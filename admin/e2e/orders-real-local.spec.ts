@@ -70,6 +70,11 @@ for (const scenario of [
     costCenterId: null, notes: "Existencias de la regresión local de pedidos",
     lines: [{ lineNumber: 1, productId: createdProduct.productId, quantityChange: 20, explicitUnitCost: 10000 }],
   }, { "Idempotency-Key": `inventory-adjustment-${stockDocumentId}` });
+  const balancesPath = `${api}/inventory/balances?warehouseId=${workspace!.warehouseId}&productId=${createdProduct.productId}&page=1&pageSize=50`;
+  await expect.poll(async () => {
+    const balances = await scopedJson<InventoryPage<InventoryBalanceItem>>("GET", balancesPath);
+    return balances.items[0]?.quantityOnHand;
+  }, { timeout: 30_000, intervals: [500, 1000, 2000], message: "El ajuste inicial debe estar aplicado antes de vender" }).toBe(20);
   const catalog = await scopedJson<SellerCatalogPage>("POST", `${api}/seller-orders/catalog`, {
     businessId, warehouseId: workspace!.warehouseId, customerId: customer.customerId, search: productName, skip: 0, take: 10,
   });
@@ -229,8 +234,7 @@ for (const scenario of [
     expect(replay.isReplay).toBe(true);
     expect(replay.results[0].documentId).toBe(result.documentId);
   }
-  const balances = await scopedJson<InventoryPage<InventoryBalanceItem>>("GET",
-    `${api}/inventory/balances?warehouseId=${workspace!.warehouseId}&productId=${product!.productId}&page=1&pageSize=50`);
+  const balances = await scopedJson<InventoryPage<InventoryBalanceItem>>("GET", balancesPath);
   expect(balances.items).toHaveLength(1);
   expect(balances.items[0].quantityOnHand).toBe(20 - scenario.count - 2);
   await page.screenshot({ path: `test-results/pedidos-reales-${scenario.count}-${scenario.method}.png`, fullPage: true });

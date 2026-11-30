@@ -12,6 +12,28 @@ import { createRealProduct } from "./support/real-product";
 test.use({ serviceWorkers: "block", actionTimeout: 40_000 });
 type Context = Awaited<ReturnType<typeof realAccountingContext>>;
 
+test("DEV: el enlace compartido por WhatsApp conserva el pedido y protege el detalle", async ({ page }) => {
+  test.skip(process.env.AURALY_E2E_TARGET !== "dev", "Verifica la versión publicada en DEV.");
+  const orderNumber = "PED-PRUEBA-DEV";
+  const identifiers = new URLSearchParams({
+    orderId: randomUUID(),
+    tenantId: "a0a10000-0000-0000-0000-000000000000",
+    businessId: "b24a3ab4-a226-4dab-bc0c-4d634e34c3fb",
+  });
+  const path = `/menu/pedido/${orderNumber}?${identifiers}`;
+  const response = await page.request.get(path, {
+    maxRedirects: 0, headers: { "User-Agent": "WhatsApp/2.25" },
+  });
+  expect(response.status()).toBe(200);
+  expect(response.headers()["cache-control"]).toBe("no-store");
+  const html = await response.text();
+  expect(html).toContain(`<meta property="og:title" content="Pedido ${orderNumber}">`);
+  expect(html).not.toMatch(/auraly|og:image|apple-touch-icon/i);
+  await page.goto(path);
+  await expect(page).toHaveURL(url =>
+    url.pathname === "/login" && url.searchParams.get("redirect") === `/dashboard/orders?${identifiers}`);
+});
+
 async function checkoutResult(response: Response, context: Context) {
   expect(response.ok(), await response.text()).toBe(true);
   const result = await response.json() as { receipt: { documentId: string }; isDuplicate?: boolean; isReplay?: boolean };
