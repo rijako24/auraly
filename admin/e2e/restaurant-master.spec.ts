@@ -548,6 +548,50 @@ test("los dos enlaces reutilizan la carta y solo pedidos pide sede y habilita el
   ]);
 });
 
+test("Todos recorre la carta por scroll y busca en productos de cualquier página", async ({ page }) => {
+  const publicCode = "c".repeat(32);
+  const drinks = "77777777-7777-7777-7777-777777777777";
+  const firstPage = Array.from({ length: 24 }, (_, index) => ({
+    productId: `plato-${index + 1}`, name: `Plato ${index + 1}`, price: 10000, currencyCode: "COP",
+  }));
+  const lemonade = { productId: "limonada", name: "Limonada natural", price: 6000, currencyCode: "COP" };
+  const reads: [string | null, string | null, string | null][] = [];
+  const endpoint = `/api/public/v1/restaurant-menus/${publicCode}`;
+  await page.route(`**${endpoint}`, route => json(route, {
+    title: "Carta para recorrer", categories: [
+      { categoryId: productId, name: "Platos", productCount: 24 },
+      { categoryId: drinks, name: "Bebidas", productCount: 1 },
+    ],
+  }));
+  await page.route(`**${endpoint}/products?**`, route => {
+    const { searchParams } = new URL(route.request().url());
+    const category = searchParams.get("categoryId");
+    const search = searchParams.get("search");
+    const number = searchParams.get("page");
+    reads.push([category, search, number]);
+    const lastPage = Boolean(category || search || number === "2");
+    return json(route, { items: lastPage ? [lemonade] : firstPage, hasMore: !lastPage });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/menu/${publicCode}`);
+  await expect(page.getByRole("button", { name: "Todos", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("article")).toHaveCount(24);
+  expect(reads).toEqual([[null, null, "1"]]);
+  await page.getByRole("textbox", { name: "Buscar en la carta" }).fill("limon");
+  await expect(page.getByRole("heading", { name: "Limonada natural" })).toBeVisible();
+  await expect(page.locator("article")).toHaveCount(1);
+  expect(reads).toEqual([[null, null, "1"], [null, "limon", "1"]]);
+  await page.getByRole("textbox", { name: "Buscar en la carta" }).clear();
+  await expect(page.locator("article")).toHaveCount(24);
+  await page.getByRole("button", { name: "Ver más productos" }).scrollIntoViewIfNeeded();
+  await expect(page.locator("article")).toHaveCount(25);
+  expect(reads).toEqual([[null, null, "1"], [null, "limon", "1"], [null, null, "1"], [null, null, "2"]]);
+  await page.getByRole("button", { name: "Bebidas", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Bebidas", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("article")).toHaveCount(1);
+  expect(reads.at(-1)).toEqual([drinks, null, "1"]);
+});
+
 test("una configuración publicada ofrece los dos enlaces y el QR apunta a consulta", async ({ page }) => {
   await setup(page);
   const publicCode = "a".repeat(32);

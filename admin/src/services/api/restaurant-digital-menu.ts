@@ -77,10 +77,10 @@ export const restaurantDigitalMenuApi = {
   preview: () => apiClient.get<RestaurantDigitalMenuView>(
     "/commerce/v1/restaurant/digital-menu/preview", undefined,
     { cache: "no-store" }),
-  previewProducts: (categoryId: string, page: number) =>
+  previewProducts: (categoryId: string | null, search: string, page: number, signal: AbortSignal) =>
     apiClient.get<RestaurantDigitalMenuProductPage>(
       "/commerce/v1/restaurant/digital-menu/preview/products",
-      { categoryId, page }, { cache: "no-store" }),
+      { categoryId: categoryId ?? undefined, search: search || undefined, page }, { cache: "no-store", signal }),
   uploadCover: (file: File) => {
     const form = new FormData();
     form.append("file", file);

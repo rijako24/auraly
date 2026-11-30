@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, ChefHat, ChevronDown, ChevronRight, MapPin, Minus, Plus, Search, ShoppingBag } from "lucide-react";
@@ -24,27 +25,25 @@ function safeImageUrl(value: string | null): string | null {
   } catch { return null; }
 }
 
-export function PublicRestaurantMenu({ code, access = "menu", preview = false, previewTitle,
+export function PublicRestaurantMenu({ code, access = "menu", preview = false, previewBusinessId, previewTitle,
   previewIntroduction, previewCoverUrl, previewPhone = false }: { code?: string;
   access?: "menu" | "orders" | "choose-order-site";
-  preview?: boolean; previewTitle?: string; previewIntroduction?: string;
+  preview?: boolean; previewBusinessId?: string; previewTitle?: string; previewIntroduction?: string;
   previewPhone?: boolean; previewCoverUrl?: string | null }) {
   const [menu, setMenu] = useState<RestaurantDigitalMenuView | null>(null);
   const [siteChosen, setSiteChosen] = useState(false);
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
-  const [products, setProducts] = useState<RestaurantDigitalMenuProductPage["items"]>([]);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
   const [loadingMenu, setLoadingMenu] = useState(true);
-  const [loadingProducts, setLoadingProducts] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
   const [cart, setCart] = useState<RestaurantCartLine[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [detail, setDetail] = useState<{ product: RestaurantDigitalMenuProduct; lineId?: string;
     options: PublicRestaurantOptionSelection[] } | null>(null);
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const menuHeading = useRef<HTMLHeadingElement>(null);
+  const nextPageButton = useRef<HTMLButtonElement>(null);
   const cartQuantity = cart.reduce((sum, item) => sum + item.quantity, 0);
   const sites = menu?.sites ?? [];
   const chooseSite = access === "choose-order-site";
@@ -106,7 +105,6 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
     void request.then((value) => {
         if (controller.signal.aborted) return;
         setMenu(value);
-        setActiveCategoryId(value.categories[0]?.categoryId ?? null);
         setError("");
       }).catch((cause) => {
         if (!controller.signal.aborted)
@@ -120,37 +118,46 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
   }, [chooseSite, code, preview]);
 
   useEffect(() => {
-    if (!activeCategoryId || selectingSite) return;
-    const controller = new AbortController();
-    setLoadingProducts(true);
-    const request = preview ? restaurantDigitalMenuApi.previewProducts(activeCategoryId, page) :
-      fetch(`/api/public/v1/restaurant-menus/${encodeURIComponent(code ?? "")}/products?categoryId=${encodeURIComponent(activeCategoryId)}&page=${page}`,
-        { signal: controller.signal, cache: "no-store" })
-        .then(async (response) => {
-          if (!response.ok) throw new Error("No pudimos cargar los productos.");
-          return response.json() as Promise<RestaurantDigitalMenuProductPage>;
-        });
-    void request.then((value) => {
-        if (controller.signal.aborted) return;
-        setProducts((current) => page === 1 ? value.items :
-          [...current, ...value.items]);
-        setHasMore(value.hasMore);
-        setError("");
-      }).catch((cause) => {
-        if (!controller.signal.aborted)
-          setError(cause instanceof Error ? cause.message :
-            "No pudimos cargar los productos.");
-      }).finally(() => {
-        if (!controller.signal.aborted) setLoadingProducts(false);
-      });
-    return () => controller.abort();
-  }, [code, preview, activeCategoryId, page, selectingSite]);
+    const timeout = window.setTimeout(() => setSearchTerm(search.trim()), 250);
+    return () => window.clearTimeout(timeout);
+  }, [search]);
 
-  const visible = search.trim()
-    ? products.filter((product) => `${product.name} ${product.description ?? ""}`
-        .toLocaleLowerCase("es")
-        .includes(search.trim().toLocaleLowerCase("es")))
-    : products;
+  const catalog = useInfiniteQuery({
+    queryKey: ["restaurant-menu-products", preview, preview ? previewBusinessId : code, activeCategoryId, searchTerm],
+    queryFn: async ({ pageParam, signal }): Promise<RestaurantDigitalMenuProductPage> => {
+      if (preview) return restaurantDigitalMenuApi.previewProducts(activeCategoryId, searchTerm, pageParam, signal);
+      const params = new URLSearchParams({ page: String(pageParam) });
+      if (activeCategoryId) params.set("categoryId", activeCategoryId);
+      if (searchTerm) params.set("search", searchTerm);
+      const response = await fetch(`/api/public/v1/restaurant-menus/${encodeURIComponent(code ?? "")}/products?${params}`,
+        { signal, cache: "no-store" });
+      if (!response.ok) throw new Error("No pudimos cargar los productos.");
+      return response.json();
+    },
+    initialPageParam: 1,
+    getNextPageParam: (lastPage, _pages, lastPageParam) => lastPage.hasMore ? lastPageParam + 1 : undefined,
+    enabled: Boolean(menu?.categories.length && !selectingSite),
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = catalog;
+  const products = useMemo(() => catalog.data?.pages.flatMap(page => page.items) ?? [], [catalog.data]);
+
+  useEffect(() => {
+    const button = nextPageButton.current;
+    if (!button || activeCategoryId || selectingSite || !hasNextPage || isFetching || isFetchNextPageError ||
+        search.trim() !== searchTerm || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        observer.disconnect();
+        void fetchNextPage({ cancelRefetch: false });
+      }
+    }, { rootMargin: "0px 0px 140px" });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [activeCategoryId, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, search, searchTerm, selectingSite]);
   const cover = preview && previewCoverUrl !== undefined ? previewCoverUrl : safeImageUrl(menu?.coverUrl ?? null);
   const logo = safeImageUrl(menu?.logoUrl ?? null);
   const description = preview ? previewIntroduction : menu?.introduction;
@@ -216,18 +223,24 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
       {error && <div role="alert" className="mt-6 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-rose-900 dark:bg-rose-950 dark:text-rose-100">{error}</div>}
       {menu && !menu.categories.length && <div className="mt-5 rounded-xl border bg-card px-4 py-8 text-center"><ChefHat className="mx-auto size-7 text-primary"/><h2 className="mt-3 text-lg font-semibold">{preview ? "Elige los productos de tu carta" : "Pronto encontrarás nuestra carta aquí"}</h2>{preview && <p className="mt-2 text-sm text-muted-foreground">Guarda una selección de productos para verla aquí.</p>}</div>}
       {menu && menu.categories.length > 0 && <><div className={`sticky top-0 z-10 -mx-4 border-b bg-background/95 px-4 py-2.5 backdrop-blur ${previewPhone ? "" : "sm:-mx-8 sm:px-8"}`}>
-          <div className="flex gap-2 overflow-x-auto pb-1">{menu.categories.map((category) =>
-            <button key={category.categoryId} type="button" onClick={() => {
+          <div role="group" aria-label="Categorías" className="flex gap-2 overflow-x-auto pb-1">{[{ categoryId: null, name: "Todos" }, ...menu.categories].map((category) =>
+            <button key={category.categoryId ?? "all"} type="button" onClick={() => {
               if (activeCategoryId === category.categoryId) return;
-              setActiveCategoryId(category.categoryId); setPage(1);
-              setProducts([]); setSearch("");
+              setActiveCategoryId(category.categoryId);
+              setSearch("");
+              setSearchTerm("");
             }} aria-pressed={activeCategoryId === category.categoryId} className={`min-h-10 shrink-0 rounded-full border px-3.5 text-sm font-semibold transition ${activeCategoryId === category.categoryId ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:border-primary/50"}`}>{category.name}</button>)}</div>
         </div>
-        {activeCategoryId && <><label className="relative mt-3 block w-full"><Search className="absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden/><input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Buscar en esta categoría" placeholder="Buscar en esta categoría" className="h-10 w-full rounded-lg border bg-card pl-9 pr-3 text-base outline-none focus:border-primary"/></label>
-          {(selectingSite || (loadingProducts && page === 1)) && <div aria-hidden="true" className={`mt-3 grid gap-2 ${previewPhone ? "" : "md:grid-cols-2"}`}>
+        <label className="relative mt-3 block w-full"><Search className="absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden/>
+          <input value={search} maxLength={120} onChange={event => setSearch(event.target.value)}
+            aria-label={activeCategoryId ? "Buscar en esta categoría" : "Buscar en la carta"}
+            placeholder={activeCategoryId ? "Buscar en esta categoría" : "Buscar en la carta"}
+            className="h-10 w-full rounded-lg border bg-card pl-9 pr-3 text-base outline-none focus:border-primary"/>
+        </label>
+          {(selectingSite || catalog.isPending) && <div aria-hidden="true" className={`mt-3 grid gap-2 ${previewPhone ? "" : "md:grid-cols-2"}`}>
             {Array.from({ length: 4 }, (_, index) => <div key={index} className={`h-24 rounded-xl bg-muted ${selectingSite ? "" : "motion-safe:animate-pulse"}`} />)}
           </div>}
-          <div className={`mt-3 grid gap-2.5 ${previewPhone ? "" : "md:grid-cols-2"}`}>{visible.map((product) => {
+          <div className={`mt-3 grid gap-2.5 ${previewPhone ? "" : "md:grid-cols-2"}`}>{products.map((product) => {
             const image = safeImageUrl(product.imageUrl);
             return <article key={product.productId} className="relative flex items-start gap-3 rounded-xl border bg-card p-2.5 transition-colors hover:border-primary/40 sm:p-3">
               <button type="button" aria-label={`Ver ${product.name}`} aria-haspopup="dialog"
@@ -250,9 +263,16 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
                   }}><Plus className="h-4 w-4" />Agregar</Button>}</div>
               </div></article>;
           })}</div>
-          {!selectingSite && !loadingProducts && !visible.length && <div className="mt-8 rounded-[1.75rem] border border-dashed p-12 text-center text-slate-500">No encontramos productos en esta categoría.</div>}
-          {hasMore && !search && <button className="mx-auto mt-8 flex min-h-12 items-center gap-2 rounded-full border bg-white px-6 font-semibold transition hover:border-emerald-600 dark:bg-slate-900" disabled={loadingProducts} onClick={() => setPage((current) => current + 1)}>{loadingProducts ? "Cargando…" : "Ver más productos"}<ChevronDown className="h-4 w-4"/></button>}
-        </>}
+          {catalog.isError && !isFetchNextPageError && <div role="alert" className="mt-6 rounded-xl border p-4 text-center">
+            No pudimos cargar los productos. <Button variant="link" onClick={() => void catalog.refetch()}>Reintentar</Button>
+          </div>}
+          {catalog.isSuccess && !products.length && <div className="mt-8 rounded-[1.75rem] border border-dashed p-12 text-center text-slate-500">
+            {activeCategoryId ? "No encontramos productos en esta categoría." : "No encontramos productos en la carta."}
+          </div>}
+          {hasNextPage && <button ref={nextPageButton} type="button" className="mx-auto mt-8 flex min-h-12 items-center gap-2 rounded-full border bg-white px-6 font-semibold transition hover:border-emerald-600 dark:bg-slate-900"
+            disabled={isFetching || search.trim() !== searchTerm} onClick={() => void fetchNextPage({ cancelRefetch: false })}>
+            {catalog.isFetchingNextPage ? "Cargando…" : isFetchNextPageError ? "Reintentar carga" : "Ver más productos"}<ChevronDown className="h-4 w-4" aria-hidden />
+          </button>}
       </>}
       {sitePicker}
       {ordering && code && menu && <>

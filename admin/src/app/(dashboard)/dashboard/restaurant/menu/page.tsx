@@ -307,7 +307,7 @@ export default function RestaurantDigitalMenuSettingsPage() {
         <DialogHeader className="flex-row items-center justify-between gap-3 border-b px-6 py-4 pr-12 text-left"><div><DialogTitle>Vista previa del menú</DialogTitle><p className="mt-1 text-xs text-muted-foreground">Así lo verá el cliente. Guarda la selección de productos para verla aquí; la vista previa no publica la carta.</p></div>
           <div className="flex gap-1 rounded-xl border bg-muted/40 p-1"><Button size="sm" variant={previewMode === "phone" ? "default" : "ghost"} onClick={() => setPreviewMode("phone")} aria-label="Vista de celular"><Smartphone className="mr-1.5 h-4 w-4"/>Celular</Button><Button size="sm" variant={previewMode === "desktop" ? "default" : "ghost"} onClick={() => setPreviewMode("desktop")} aria-label="Vista de computador"><Monitor className="mr-1.5 h-4 w-4"/>Computador</Button></div></DialogHeader>
         <div className="min-h-0 flex-1 overflow-auto bg-stone-200/70 p-3 dark:bg-slate-950 sm:p-6"><div className={`mx-auto overflow-hidden bg-background shadow-2xl transition-[max-width,border-radius] duration-300 ${previewMode === "phone" ? "max-w-[390px] rounded-[2rem] border-[8px] border-slate-800" : "max-w-[960px] rounded-2xl border"}`}>
-          {previewOpen && <PublicRestaurantMenu key={businessId} preview previewPhone={previewMode === "phone"} previewTitle={title} previewIntroduction={introduction}
+          {previewOpen && <PublicRestaurantMenu key={businessId} preview previewBusinessId={businessId ?? undefined} previewPhone={previewMode === "phone"} previewTitle={title} previewIntroduction={introduction}
             previewCoverUrl={clearCover ? null : coverPreview ?? undefined} />}</div></div>
       </DialogContent>
     </Dialog>

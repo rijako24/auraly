@@ -82,14 +82,14 @@ public static class RestaurantDigitalMenuApi
                 return Results.Ok(new { coverMediaRef = reference });
             })).WithMetadata(new RequestSizeLimitAttribute(CoverMaxBytes + 65_536)).DisableAntiforgery();
         admin.MapGet("/preview/products", async (HttpContext context,
-            RestaurantDigitalMenuService service, Guid categoryId,
-            int? page, CancellationToken ct) =>
+            RestaurantDigitalMenuService service, Guid? categoryId,
+            string? search, int? page, CancellationToken ct) =>
             await RestaurantAccountApi.Handle(async () =>
             {
                 var actor = context.User.ToPartyUserIdentity();
                 var products = await service.GetPreviewProductsAsync(
                     actor.TenantId, actor.BusinessId, actor.Permissions,
-                    categoryId, page ?? 1, ct);
+                    categoryId, search, page ?? 1, ct);
                 return products is null ? Results.NotFound() :
                     Results.Ok(products);
             }));
@@ -129,11 +129,11 @@ public static class RestaurantDigitalMenuApi
             }));
         publicMenus.MapGet("/{code}/products", async (
             RestaurantDigitalMenuService service, string code,
-            Guid categoryId, int? page, CancellationToken ct) =>
+            Guid? categoryId, string? search, int? page, CancellationToken ct) =>
             await RestaurantAccountApi.Handle(async () =>
             {
                 var products = await service.GetPublicProductsAsync(
-                    code, categoryId, page ?? 1, ct);
+                    code, categoryId, search, page ?? 1, ct);
                 return products is null ? Results.NotFound() : Results.Ok(products);
             }));
         publicMenus.MapGet("/{code}/qr", async (

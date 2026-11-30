@@ -12,11 +12,11 @@ public interface IRestaurantDigitalMenuStore
     Task<RestaurantDigitalMenuView?> GetPublicAsync(
         string publicCode, CancellationToken ct, bool includeSites = false);
     Task<RestaurantDigitalMenuProductPage?> GetPublicProductsAsync(
-        string publicCode, Guid categoryId, int page, CancellationToken ct);
+        string publicCode, Guid? categoryId, string? search, int page, CancellationToken ct);
     Task<RestaurantDigitalMenuView?> GetPreviewAsync(
         Guid tenantId, Guid businessId, CancellationToken ct);
     Task<RestaurantDigitalMenuProductPage?> GetPreviewProductsAsync(
-        Guid tenantId, Guid businessId, Guid categoryId, int page,
+        Guid tenantId, Guid businessId, Guid? categoryId, string? search, int page,
         CancellationToken ct);
     Task<PublicRestaurantQuote> QuoteOrderAsync(
         string publicCode, PublicRestaurantQuoteRequest request, CancellationToken ct);
@@ -96,13 +96,11 @@ public sealed class RestaurantDigitalMenuService(IRestaurantDigitalMenuStore sto
         store.GetPublicAsync(ValidateCode(publicCode), ct, includeSites);
 
     public Task<RestaurantDigitalMenuProductPage?> GetPublicProductsAsync(
-        string publicCode, Guid categoryId, int page, CancellationToken ct)
+        string publicCode, Guid? categoryId, string? search, int page, CancellationToken ct)
     {
-        if (categoryId == Guid.Empty || page is < 1 or > 1000)
-            throw new RestaurantAccountValidationException(
-                "La categoría o página no es válida.");
+        search = ValidateProductPage(categoryId, search, page);
         return store.GetPublicProductsAsync(ValidateCode(publicCode),
-            categoryId, page, ct);
+            categoryId, search, page, ct);
     }
 
     public Task<PublicRestaurantQuote> QuoteOrderAsync(
@@ -164,14 +162,22 @@ public sealed class RestaurantDigitalMenuService(IRestaurantDigitalMenuStore sto
 
     public Task<RestaurantDigitalMenuProductPage?> GetPreviewProductsAsync(
         Guid tenantId, Guid businessId, IReadOnlySet<string> permissions,
-        Guid categoryId, int page, CancellationToken ct)
+        Guid? categoryId, string? search, int page, CancellationToken ct)
     {
         DemandConfiguration(tenantId, businessId, permissions);
-        if (categoryId == Guid.Empty || page is < 1 or > 1000)
-            throw new RestaurantAccountValidationException(
-                "La categoría o página no es válida.");
+        search = ValidateProductPage(categoryId, search, page);
         return store.GetPreviewProductsAsync(tenantId, businessId,
-            categoryId, page, ct);
+            categoryId, search, page, ct);
+    }
+
+    private static string? ValidateProductPage(Guid? categoryId, string? search, int page)
+    {
+        if (categoryId == Guid.Empty || page is < 1 or > 1000)
+            throw new RestaurantAccountValidationException("La categoría o página no es válida.");
+        search = search?.Trim();
+        if (search?.Length > 120)
+            throw new RestaurantAccountValidationException("La búsqueda admite hasta 120 caracteres.");
+        return string.IsNullOrEmpty(search) ? null : search;
     }
 
     private static string ValidateCode(string? code)

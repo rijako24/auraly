@@ -400,7 +400,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
     }
 
     public async Task<RestaurantDigitalMenuProductPage?> GetPublicProductsAsync(
-        string publicCode, Guid categoryId, int page, CancellationToken ct)
+        string publicCode, Guid? categoryId, string? search, int page, CancellationToken ct)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
@@ -412,16 +412,17 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
              AND business.TenantId=menu.TenantId
              AND business.IsActive=1
              AND business.PointOfSaleMode=N'RestaurantBar'
-            JOIN dbo.ProductCategories category
-              ON category.TenantId=menu.TenantId
-             AND category.ProductCategoryId=@CategoryId
-             AND category.IsActive=1 AND category.IsBrowsable=1
-            WHERE menu.PublicCode=@Code AND menu.IsPublished=1;
+            WHERE menu.PublicCode=@Code AND menu.IsPublished=1
+              AND (@CategoryId IS NULL OR EXISTS(
+                SELECT 1 FROM dbo.ProductCategories category
+                WHERE category.TenantId=menu.TenantId
+                  AND category.ProductCategoryId=@CategoryId
+                  AND category.IsActive=1 AND category.IsBrowsable=1));
 
             WITH page AS (
             SELECT product.ProductId,product.Name,
                    selected.PublicDescription,price.Amount,
-                   price.CurrencyCode,image.MediaUrl,
+                   price.CurrencyCode,
                    CAST(CASE WHEN product.IsGenericProduct=0 AND product.IsWeighable=0 THEN 1 ELSE 0 END AS bit) CanOrder,
                    selected.OptionGroupsJson,selected.SortOrder,menu.BusinessId,menu.ContentBusinessId,menu.TenantId,product.AllowsFractionalSale
             FROM sales.RestaurantDigitalMenuSites menu
@@ -431,8 +432,11 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
             JOIN dbo.Products product
               ON product.TenantId=menu.TenantId
              AND product.ProductId=selected.ProductId
-             AND product.ProductCategoryId=@CategoryId
              AND product.IsActive=1 AND product.IsIngredient=0
+            JOIN dbo.ProductCategories category
+              ON category.TenantId=product.TenantId
+             AND category.ProductCategoryId=product.ProductCategoryId
+             AND category.IsActive=1 AND category.IsBrowsable=1
             CROSS APPLY(
               SELECT TOP(1) Amount,CurrencyCode
               FROM dbo.ProductPrices price
@@ -444,21 +448,14 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
                      price.ValidUntil>SYSDATETIMEOFFSET())
               ORDER BY price.ValidFrom DESC,price.ProductPriceId
             ) price
-            OUTER APPLY(
-              SELECT TOP(1) MediaUrl
-              FROM dbo.ProductImages image
-              WHERE image.TenantId=menu.TenantId
-                AND image.ProductId=product.ProductId
-                AND image.ProductOfferId IS NULL
-                AND image.IsActive=1
-              ORDER BY image.IsPrimary DESC,image.DisplayOrder,
-                       image.ProductImageId
-            ) image
             WHERE menu.PublicCode=@Code AND menu.IsPublished=1
+              AND (@CategoryId IS NULL OR category.ProductCategoryId=@CategoryId)
+              AND (@Search IS NULL OR CHARINDEX(@Search,
+                CONCAT(product.Name,N' ',selected.PublicDescription) COLLATE Latin1_General_100_CI_AI)>0)
             ORDER BY selected.SortOrder,product.Name,product.ProductId
             OFFSET @Skip ROWS FETCH NEXT 25 ROWS ONLY
             )
-            SELECT page.ProductId,page.Name,page.PublicDescription,page.Amount,page.CurrencyCode,page.MediaUrl,page.CanOrder,
+            SELECT page.ProductId,page.Name,page.PublicDescription,page.Amount,page.CurrencyCode,image.MediaUrl,page.CanOrder,
                    CASE WHEN page.OptionGroupsJson IS NOT NULL THEN (
                      SELECT groupRow.GroupId,groupRow.Name,groupRow.Minimum,groupRow.Maximum,
                        JSON_QUERY((SELECT choice.ProductId,choice.Name
@@ -479,10 +476,21 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
                      CROSS APPLY OPENJSON(sourceGroup.[value]) WITH (
                        GroupId uniqueidentifier,Name nvarchar(80),Minimum int,Maximum int,ProductIds nvarchar(max) AS JSON) groupRow
                      ORDER BY CONVERT(int,sourceGroup.[key]) FOR JSON PATH) END,page.AllowsFractionalSale
-            FROM page ORDER BY page.SortOrder,page.Name,page.ProductId;
+            FROM page
+            OUTER APPLY(
+              SELECT TOP(1) MediaUrl
+              FROM dbo.ProductImages image
+              WHERE image.TenantId=page.TenantId
+                AND image.ProductId=page.ProductId
+                AND image.ProductOfferId IS NULL
+                AND image.IsActive=1
+              ORDER BY image.IsPrimary DESC,image.DisplayOrder,image.ProductImageId
+            ) image
+            ORDER BY page.SortOrder,page.Name,page.ProductId;
             """, connection);
         command.Parameters.AddWithValue("@Code", publicCode);
-        command.Parameters.AddWithValue("@CategoryId", categoryId);
+        command.Parameters.Add("@CategoryId", SqlDbType.UniqueIdentifier).Value = (object?)categoryId ?? DBNull.Value;
+        command.Parameters.Add("@Search", SqlDbType.NVarChar, 120).Value = (object?)search ?? DBNull.Value;
         command.Parameters.AddWithValue("@Skip", (page - 1) * 24);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
@@ -586,7 +594,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
     }
 
     public async Task<RestaurantDigitalMenuProductPage?> GetPreviewProductsAsync(
-        Guid tenantId, Guid businessId, Guid categoryId, int page,
+        Guid tenantId, Guid businessId, Guid? categoryId, string? search, int page,
         CancellationToken ct)
     {
         await using var connection = connections.Create();
@@ -594,24 +602,30 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
         await using var command = new SqlCommand("""
             SELECT business.BusinessId
             FROM dbo.Businesses business
-            JOIN dbo.ProductCategories category
-              ON category.TenantId=business.TenantId
-             AND category.ProductCategoryId=@CategoryId
-             AND category.IsActive=1 AND category.IsBrowsable=1
             WHERE business.TenantId=@TenantId
               AND business.BusinessId=@BusinessId
               AND business.IsActive=1
-              AND business.PointOfSaleMode=N'RestaurantBar';
+              AND business.PointOfSaleMode=N'RestaurantBar'
+              AND (@CategoryId IS NULL OR EXISTS(
+                SELECT 1 FROM dbo.ProductCategories category
+                WHERE category.TenantId=business.TenantId
+                  AND category.ProductCategoryId=@CategoryId
+                  AND category.IsActive=1 AND category.IsBrowsable=1));
 
-            SELECT product.ProductId,product.Name,
+            WITH page AS (
+            SELECT product.ProductId,product.Name,selected.SortOrder,
                    selected.PublicDescription,price.Amount,
-                   price.CurrencyCode,image.MediaUrl
+                   price.CurrencyCode
             FROM sales.RestaurantDigitalMenuSites menu
             JOIN sales.RestaurantDigitalMenuProducts selected ON selected.BusinessId=menu.ContentBusinessId
               AND selected.TenantId=menu.TenantId
             JOIN dbo.Products product
               ON product.TenantId=selected.TenantId
              AND product.ProductId=selected.ProductId
+            JOIN dbo.ProductCategories category
+              ON category.TenantId=product.TenantId
+             AND category.ProductCategoryId=product.ProductCategoryId
+             AND category.IsActive=1 AND category.IsBrowsable=1
             CROSS APPLY(
               SELECT TOP(1) Amount,CurrencyCode
               FROM dbo.ProductPrices price
@@ -623,26 +637,32 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
                      price.ValidUntil>SYSDATETIMEOFFSET())
               ORDER BY price.ValidFrom DESC,price.ProductPriceId
             ) price
+            WHERE product.TenantId=@TenantId
+              AND menu.BusinessId=@BusinessId AND menu.IsAssigned=1
+              AND (@CategoryId IS NULL OR category.ProductCategoryId=@CategoryId)
+              AND (@Search IS NULL OR CHARINDEX(@Search,
+                CONCAT(product.Name,N' ',selected.PublicDescription) COLLATE Latin1_General_100_CI_AI)>0)
+              AND product.IsActive=1 AND product.IsIngredient=0
+            ORDER BY selected.SortOrder,product.Name,product.ProductId
+            OFFSET @Skip ROWS FETCH NEXT 25 ROWS ONLY
+            )
+            SELECT page.ProductId,page.Name,page.PublicDescription,page.Amount,page.CurrencyCode,image.MediaUrl
+            FROM page
             OUTER APPLY(
               SELECT TOP(1) MediaUrl
               FROM dbo.ProductImages image
               WHERE image.TenantId=@TenantId
-                AND image.ProductId=product.ProductId
+                AND image.ProductId=page.ProductId
                 AND image.ProductOfferId IS NULL
                 AND image.IsActive=1
-              ORDER BY image.IsPrimary DESC,image.DisplayOrder,
-                       image.ProductImageId
+              ORDER BY image.IsPrimary DESC,image.DisplayOrder,image.ProductImageId
             ) image
-            WHERE product.TenantId=@TenantId
-              AND menu.BusinessId=@BusinessId AND menu.IsAssigned=1
-              AND product.ProductCategoryId=@CategoryId
-              AND product.IsActive=1 AND product.IsIngredient=0
-            ORDER BY selected.SortOrder,product.Name,product.ProductId
-            OFFSET @Skip ROWS FETCH NEXT 25 ROWS ONLY;
+            ORDER BY page.SortOrder,page.Name,page.ProductId;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         command.Parameters.AddWithValue("@BusinessId", businessId);
-        command.Parameters.AddWithValue("@CategoryId", categoryId);
+        command.Parameters.Add("@CategoryId", SqlDbType.UniqueIdentifier).Value = (object?)categoryId ?? DBNull.Value;
+        command.Parameters.Add("@Search", SqlDbType.NVarChar, 120).Value = (object?)search ?? DBNull.Value;
         command.Parameters.AddWithValue("@Skip", (page - 1) * 24);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;

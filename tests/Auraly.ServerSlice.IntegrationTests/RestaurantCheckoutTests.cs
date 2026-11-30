@@ -980,9 +980,69 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
                 Assert.Equal(HttpStatusCode.BadRequest, ordersQr.StatusCode);
                 config = await VerifySharedMenuSitesAsync(admin, visitor, config, categoryId, productId);
                 await VerifyPublicOrderCaptureAsync(admin, visitor, config, categoryId, productId, excludedProductId);
+                await VerifyAllMenuCategoriesAsync(admin, visitor, productId);
             }
         }
         finally { await RestoreModeAsync(); }
+    }
+
+    private async Task VerifyAllMenuCategoriesAsync(HttpClient admin, HttpClient visitor, Guid sourceProductId)
+    {
+        var meals = Guid.NewGuid();
+        var drinks = Guid.NewGuid();
+        var ids = Enumerable.Range(0, 26).Select(_ => Guid.NewGuid()).ToArray();
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var seed = new SqlCommand("""
+                    DECLARE @TaxId uniqueidentifier=(SELECT TaxProfileId FROM dbo.Products WHERE ProductId=@Source);
+                    INSERT dbo.ProductCategories(ProductCategoryId,TenantId,Name,DisplayOrder,IsActive,IsBrowsable)
+                    VALUES(@Meals,@TenantId,N'Platos carta paginada',10,1,1),
+                          (@Drinks,@TenantId,N'Bebidas carta paginada',20,1,1);
+                    INSERT dbo.Products(ProductId,TenantId,ProductCode,BaseUnitCode,TaxProfileId,ProductCategoryId,
+                        Name,Currency,ManageStock,IsIngredient,IsActive,CreatedAt)
+                    SELECT TRY_CONVERT(uniqueidentifier,value),@TenantId,LEFT(CONCAT(N'MENU-',value),32),N'EA',@TaxId,
+                        CASE WHEN CONVERT(int,[key])<24 THEN @Meals ELSE @Drinks END,
+                        CASE WHEN [key]=N'25' THEN N'Limonada de hierbabuena' ELSE CONCAT(N'Producto paginado ',[key]) END,
+                        N'COP',0,0,1,SYSUTCDATETIME()
+                    FROM OPENJSON(@Ids);
+                    INSERT dbo.ProductPrices(ProductPriceId,BusinessId,ProductId,Amount,PreparedAmount,
+                        CurrencyCode,ValidFrom,IsActive,CreatedAt)
+                    SELECT NEWID(),@BusinessId,TRY_CONVERT(uniqueidentifier,value),8000,8000,
+                        N'COP',DATEADD(day,-1,SYSDATETIMEOFFSET()),1,SYSDATETIMEOFFSET()
+                    FROM OPENJSON(@Ids);
+                    """, connection);
+            seed.Parameters.AddWithValue("@Source", sourceProductId);
+            seed.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+            seed.Parameters.AddWithValue("@Meals", meals);
+            seed.Parameters.AddWithValue("@Drinks", drinks);
+            seed.Parameters.AddWithValue("@Ids", JsonSerializer.Serialize(ids));
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        const string settings = "/api/commerce/v1/restaurant/digital-menu";
+        var current = (await admin.GetFromJsonAsync<RestaurantDigitalMenuConfiguration>(settings))!;
+        using var saved = await admin.PutAsJsonAsync(settings,
+            new SaveRestaurantDigitalMenuRequest("Carta paginada", null, true, current.RowVersion,
+                ids.Select(id => new RestaurantDigitalMenuSelectedProductInput(id, null)).ToArray()));
+        Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+        var config = (await saved.Content.ReadFromJsonAsync<RestaurantDigitalMenuConfiguration>())!;
+        var url = $"/api/public/v1/restaurant-menus/{config.PublicCode}/products";
+        var first = (await visitor.GetFromJsonAsync<RestaurantDigitalMenuProductPage>($"{url}?page=1"))!;
+        Assert.Equal(ids.Take(24), first.Items.Select(product => product.ProductId));
+        Assert.True(first.HasMore);
+        var next = (await visitor.GetFromJsonAsync<RestaurantDigitalMenuProductPage>($"{url}?page=2"))!;
+        Assert.Equal(ids.Skip(24), next.Items.Select(product => product.ProductId));
+        Assert.False(next.HasMore);
+        var category = (await visitor.GetFromJsonAsync<RestaurantDigitalMenuProductPage>(
+            $"{url}?categoryId={drinks:D}"))!;
+        Assert.Equal(ids.Skip(24), category.Items.Select(product => product.ProductId));
+        var found = (await visitor.GetFromJsonAsync<RestaurantDigitalMenuProductPage>($"{url}?search=LIMÓNADA"))!;
+        Assert.Equal(ids[^1], Assert.Single(found.Items).ProductId);
+        Assert.False(found.HasMore);
+        var preview = (await admin.GetFromJsonAsync<RestaurantDigitalMenuProductPage>($"{settings}/preview/products?page=2"))!;
+        Assert.Equal(ids.Skip(24), preview.Items.Select(product => product.ProductId));
     }
 
     private async Task<RestaurantDigitalMenuConfiguration> VerifySharedMenuSitesAsync(HttpClient admin,
