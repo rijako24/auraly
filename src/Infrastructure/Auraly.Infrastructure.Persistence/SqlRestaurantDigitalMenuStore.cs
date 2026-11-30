@@ -405,7 +405,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand("""
-            SELECT menu.BusinessId
+            SELECT menu.TenantId
             FROM sales.RestaurantDigitalMenuSites menu
             JOIN dbo.Businesses business
               ON business.BusinessId=menu.BusinessId
@@ -486,6 +486,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
         command.Parameters.AddWithValue("@Skip", (page - 1) * 24);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
+        var tenantId = reader.GetGuid(0);
         await reader.NextResultAsync(ct);
         var items = new List<RestaurantDigitalMenuProduct>(25);
         while (await reader.ReadAsync(ct))
@@ -495,9 +496,8 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
                 reader.IsDBNull(5) ? null : reader.GetString(5), reader.GetBoolean(6),
                 reader.IsDBNull(7) ? null : JsonSerializer.Deserialize<PublicRestaurantMenuOptionGroup[]>(reader.GetString(7)),
                 reader.GetBoolean(8)));
-        var hasMore = items.Count > 24;
-        if (hasMore) items.RemoveAt(24);
-        return new(items, hasMore);
+        await reader.CloseAsync();
+        return await ResolveProductPageAsync(tenantId, items, ct);
     }
 
     public async Task<RestaurantDigitalMenuView?> GetPreviewAsync(
@@ -653,8 +653,30 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
                 reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.GetDecimal(3), reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetString(5)));
+        await reader.CloseAsync();
+        return await ResolveProductPageAsync(tenantId, items, ct);
+    }
+
+    private async Task<RestaurantDigitalMenuProductPage> ResolveProductPageAsync(
+        Guid tenantId, List<RestaurantDigitalMenuProduct> items, CancellationToken ct)
+    {
         var hasMore = items.Count > 24;
         if (hasMore) items.RemoveAt(24);
+
+        // Catalog uploads live in the tenant container, including products used by several sites.
+        var references = items.Select(item => item.ImageUrl).OfType<string>()
+            .Where(reference => !string.IsNullOrWhiteSpace(reference) && !reference.StartsWith('/') &&
+                !Uri.TryCreate(reference, UriKind.Absolute, out _))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (references.Length == 0) return new(items, hasMore);
+
+        var urls = await mediaUrls.ResolveTenantBatchAsync(tenantId, references, ct);
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (item.ImageUrl is { } reference && urls.TryGetValue(reference, out var url))
+                items[index] = item with { ImageUrl = url };
+        }
         return new(items, hasMore);
     }
 

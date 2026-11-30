@@ -885,10 +885,12 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
         var categoryId = Guid.NewGuid();
         var productId = Guid.NewGuid();
         var excludedProductId = Guid.NewGuid();
+        var productImage = $"products/{productId:N}/plato.png";
+        var expectedImage = $"https://media.auraly.test/tenant/{fixture.TenantId:D}/{productImage}";
         await RegisterWaiterAndModeAsync(waiterId, partyId);
         try
         {
-            await SeedMenuProductAsync(categoryId, productId, excludedProductId);
+            await SeedMenuProductAsync(categoryId, productId, excludedProductId, productImage);
             using var admin = fixture.CreateAdminClient("businesses.update", "sales.create");
             using var visitor = fixture.CreateClient();
             using var coverUpload = new MultipartFormDataContent();
@@ -930,6 +932,11 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
                     RestaurantDigitalMenuConfiguration>())!;
                 Assert.Single(config.Products);
                 Assert.Equal(productId, config.Products[0].ProductId);
+                using var draftProducts = await admin.GetAsync(
+                    $"/api/commerce/v1/restaurant/digital-menu/preview/products?categoryId={categoryId:D}");
+                draftProducts.EnsureSuccessStatusCode();
+                var draft = (await draftProducts.Content.ReadFromJsonAsync<RestaurantDigitalMenuProductPage>())!;
+                Assert.Equal(expectedImage, Assert.Single(draft.Items).ImageUrl);
                 using var unpublished = await visitor.GetAsync(
                     $"/api/public/v1/restaurant-menus/{config.PublicCode}");
                 Assert.Equal(HttpStatusCode.NotFound, unpublished.StatusCode);
@@ -959,6 +966,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
                 var publishedProduct = Assert.Single(page.Items);
                 Assert.Equal(productId, publishedProduct.ProductId);
                 Assert.Equal(20000m, publishedProduct.Price);
+                Assert.Equal(expectedImage, publishedProduct.ImageUrl);
                 Assert.Equal("Descripción elegida para clientes",
                     publishedProduct.Description);
                 Assert.DoesNotContain(page.Items,
@@ -1418,7 +1426,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
     }
 
     private async Task SeedMenuProductAsync(Guid categoryId, Guid productId,
-        Guid excludedProductId)
+        Guid excludedProductId, string productImage)
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
@@ -1441,6 +1449,8 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
                 Amount,PreparedAmount,CurrencyCode,ValidFrom,IsActive,CreatedAt)
             VALUES(NEWID(),@BusinessId,@ProductId,20000,20000,N'COP',
                 DATEADD(day,-1,SYSDATETIMEOFFSET()),1,SYSDATETIMEOFFSET());
+            INSERT dbo.ProductImages(TenantId,ProductId,MediaUrl,IsPrimary)
+            VALUES(@TenantId,@ProductId,@ProductImage,1);
             INSERT dbo.Products(ProductId,TenantId,ProductCode,BaseUnitCode,
                 TaxProfileId,ProductCategoryId,Name,Description,Currency,
                 ManageStock,IsIngredient,IsActive,CreatedAt)
@@ -1456,6 +1466,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
         command.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
         command.Parameters.AddWithValue("@CategoryId", categoryId);
         command.Parameters.AddWithValue("@ProductId", productId);
+        command.Parameters.AddWithValue("@ProductImage", productImage);
         command.Parameters.AddWithValue("@ExcludedProductId", excludedProductId);
         command.Parameters.AddWithValue("@TaxCode", $"IVA-{productId:N}"[..32]);
         command.Parameters.AddWithValue("@ProductCode", $"MENU-{productId:N}"[..32]);
