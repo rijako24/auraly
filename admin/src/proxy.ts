@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { AUTH_COOKIE_NAMES } from "@/lib/auth-cookies";
+import { buildLoginRedirect } from "@/lib/login-redirect";
 
 const PUBLIC_PATHS = ["/login", "/register", "/forgot-password", "/reset-password", "/activate", "/pos", "/menu"];
 
@@ -20,9 +21,7 @@ export function proxy(request: NextRequest) {
   const hasToken = request.cookies.has(AUTH_COOKIE_NAMES.accessToken);
 
   if (!hasToken) {
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("redirect", pathname);
-    return NextResponse.redirect(loginUrl);
+    return NextResponse.redirect(new URL(buildLoginRedirect(pathname, request.nextUrl.search), request.url));
   }
 
   return NextResponse.next();

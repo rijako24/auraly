@@ -26,6 +26,7 @@ public static class OrdersApi
             Guid? customerId,
             string? product,
             string? status,
+            string? statuses,
             int? source,
             DateTimeOffset? createdFrom,
             DateTimeOffset? createdTo,
@@ -56,7 +57,8 @@ public static class OrdersApi
                     OnlyCreatedByActor: onlyMine ?? false,
                     SellerId: sellerId,
                     CustomerId: customerId,
-                    CreatedByUserId: createdByUserId),
+                    CreatedByUserId: createdByUserId,
+                    Statuses: statuses),
                 ct)));
 
         group.MapGet("/{orderId:guid}", async (
@@ -66,6 +68,11 @@ public static class OrdersApi
             CancellationToken ct) =>
             await Handle(() => service.GetAsync(
                 context.ToOrderUserActor(), orderId, ct)));
+
+        group.MapPost("/{orderId:guid}/accept-restaurant", async (
+            HttpContext context, Guid orderId, AcceptRestaurantOrderRequest request,
+            OrderService service, CancellationToken ct) => await Handle(() =>
+                service.AcceptRestaurantOrderAsync(context.ToOrderUserActor(), orderId, request, ct)));
 
         group.MapPost("/print-batch", async (
             HttpContext context,

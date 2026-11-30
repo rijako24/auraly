@@ -1,11 +1,34 @@
 using Auraly.Application.Sales;
 using Auraly.Contracts.Sales;
+using Auraly.Platform.Application.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Threading.RateLimiting;
 using QRCoder;
 
 namespace Auraly.Api;
 
 public static class RestaurantDigitalMenuApi
 {
+    internal const string OrderSubmissionPolicy = "restaurant-menu-order-submit";
+    internal const string OrderQuotePolicy = "restaurant-menu-order-quote";
+    private const int CoverMaxBytes = 8 * 1024 * 1024;
+
+    public static void AddRestaurantMenuOrderLimits(this RateLimiterOptions options)
+    {
+        options.AddFixedWindowLimiter(OrderSubmissionPolicy, limiter =>
+        {
+            limiter.PermitLimit = 120;
+            limiter.Window = TimeSpan.FromMinutes(1);
+        });
+        options.AddFixedWindowLimiter(OrderQuotePolicy, limiter =>
+        {
+            limiter.PermitLimit = 240;
+            limiter.Window = TimeSpan.FromMinutes(1);
+        });
+        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    }
+
     public static IEndpointRouteBuilder MapRestaurantDigitalMenuApi(
         this IEndpointRouteBuilder endpoints)
     {
@@ -40,6 +63,24 @@ public static class RestaurantDigitalMenuApi
                     actor.BusinessId, actor.Permissions, ct);
                 return menu is null ? Results.NotFound() : Results.Ok(menu);
             }));
+        admin.MapPost("/cover", async (HttpContext context, IFormFile file,
+            IBlobStorageService blobs, CancellationToken ct) =>
+            await RestaurantAccountApi.Handle(async () =>
+            {
+                var actor = context.User.ToPartyUserIdentity();
+                RestaurantDigitalMenuService.DemandConfiguration(actor.TenantId, actor.BusinessId, actor.Permissions);
+                if (file.Length is < 12 or > CoverMaxBytes)
+                    throw new RestaurantAccountValidationException("Elige una foto de portada JPG, PNG o WEBP de máximo 8 MB.");
+                await using var image = file.OpenReadStream();
+                var header = new byte[12];
+                await image.ReadExactlyAsync(header, ct);
+                image.Position = 0;
+                var extension = DetectCoverExtension(header) ?? throw new RestaurantAccountValidationException(
+                    "Usa una foto de portada en formato JPG, PNG o WEBP.");
+                var reference = await blobs.UploadImageAsync(actor.BusinessId, image,
+                    $"{RestaurantDigitalMenuService.CoverDirectory}{Guid.NewGuid():N}{extension}", ct);
+                return Results.Ok(new { coverMediaRef = reference });
+            })).WithMetadata(new RequestSizeLimitAttribute(CoverMaxBytes + 65_536)).DisableAntiforgery();
         admin.MapGet("/preview/products", async (HttpContext context,
             RestaurantDigitalMenuService service, Guid categoryId,
             int? page, CancellationToken ct) =>
@@ -55,12 +96,35 @@ public static class RestaurantDigitalMenuApi
 
         var publicMenus = endpoints.MapGroup(
             "/api/public/v1/restaurant-menus").AllowAnonymous();
+        publicMenus.MapPost("/{code}/orders/quote", async (
+            HttpContext context, RestaurantDigitalMenuService service, string code,
+            PublicRestaurantQuoteRequest request, CancellationToken ct) =>
+            await RestaurantAccountApi.Handle(async () =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.Ok(await service.QuoteOrderAsync(code, request, ct));
+            }))
+            .WithMetadata(new RequestSizeLimitAttribute(32_768))
+            .RequireRateLimiting(OrderQuotePolicy);
+        publicMenus.MapPost("/{code}/orders", async (
+            HttpContext context, RestaurantDigitalMenuService service, string code,
+            PublicRestaurantOrderRequest request, CancellationToken ct) =>
+            await RestaurantAccountApi.Handle(async () =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                var result = await service.CreateOrderAsync(code, request, ct);
+                return result.Receipt is { } receipt
+                    ? Results.Ok(receipt)
+                    : Results.Conflict(result.UpdatedQuote);
+            }))
+            .WithMetadata(new RequestSizeLimitAttribute(32_768))
+            .RequireRateLimiting(OrderSubmissionPolicy);
         publicMenus.MapGet("/{code}", async (
-            RestaurantDigitalMenuService service, string code,
+            RestaurantDigitalMenuService service, string code, bool? includeSites,
             CancellationToken ct) =>
             await RestaurantAccountApi.Handle(async () =>
             {
-                var menu = await service.GetPublicAsync(code, ct);
+                var menu = await service.GetPublicAsync(code, ct, includeSites == true);
                 return menu is null ? Results.NotFound() : Results.Ok(menu);
             }));
         publicMenus.MapGet("/{code}/products", async (
@@ -98,5 +162,12 @@ public static class RestaurantDigitalMenuApi
                     "image/svg+xml; charset=utf-8");
             }));
         return endpoints;
+    }
+
+    private static string? DetectCoverExtension(ReadOnlySpan<byte> header)
+    {
+        if (header.StartsWith(new byte[] { 0xFF, 0xD8, 0xFF })) return ".jpg";
+        if (header.StartsWith(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A })) return ".png";
+        return header[..4].SequenceEqual("RIFF"u8) && header[8..12].SequenceEqual("WEBP"u8) ? ".webp" : null;
     }
 }

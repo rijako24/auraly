@@ -10,6 +10,98 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
 {
     private static readonly Guid AuralyTenantId = Guid.Parse("A0A10000-0000-0000-0000-000000000000");
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Assignments_use_the_same_site_limits_on_create_and_edit(bool companyWide)
+    {
+        var tenantId = Guid.NewGuid();
+        var actorId = Guid.NewGuid();
+        var actorRoleId = Guid.NewGuid();
+        var operatorRoleId = Guid.NewGuid();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var third = Guid.NewGuid();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var seed = connection.CreateCommand();
+        seed.CommandText = """
+            INSERT dbo.Tenants(TenantId,TenantKey,Name,Email,IsActive,MaximumUsers,MaximumEnrolledDevices,CreatedAt)
+            VALUES(@Tenant,CONCAT(N'@scope-',LEFT(CONVERT(NVARCHAR(36),@Tenant),8)),N'Acceso por sede',CONCAT(@Tenant,N'@test.example'),1,10,1,SYSUTCDATETIME());
+            INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website)
+            VALUES(@First,@Tenant,N'Primera',N'',N'',N'',N'',N''),
+                  (@Second,@Tenant,N'Segunda',N'',N'',N'',N'',N''),
+                  (@Third,@Tenant,N'Tercera',N'',N'',N'',N'',N'');
+            INSERT dbo.AppUsers(UserId,TenantId,Username,NormalizedUsername,Email,NormalizedEmail,FirstName,LastName,IsActive,EmailConfirmed,CreatedAt)
+            VALUES(@Actor,@Tenant,N'admin',N'ADMIN',N'admin@test.example',N'ADMIN@TEST.EXAMPLE',N'Admin',N'Prueba',1,1,SYSUTCDATETIME());
+            INSERT dbo.AppRoles(RoleId,TenantId,Name,NormalizedName,Description,IsActive,IsSystemRole,CreatedAt)
+            VALUES(@ActorRole,@Tenant,N'Administrador',N'ADMINISTRADOR',N'',1,0,SYSUTCDATETIME()),
+                  (@OperatorRole,@Tenant,N'Operador',N'OPERADOR',N'',1,0,SYSUTCDATETIME());
+            INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
+            SELECT NEWID(),@ActorRole,PermissionId,SYSUTCDATETIME() FROM dbo.Permissions
+            WHERE Resource IN(N'users.read',N'users.create',N'users.update',N'users.assign_role',N'users.remove_role');
+            INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
+            SELECT NEWID(),@OperatorRole,PermissionId,SYSUTCDATETIME() FROM dbo.Permissions WHERE Resource=N'users.read';
+            IF @CompanyWide=1
+              INSERT dbo.UserRoles(UserRoleId,UserId,RoleId,BusinessId,AssignedAt)
+              VALUES(NEWID(),@Actor,@ActorRole,NULL,SYSUTCDATETIME());
+            ELSE
+              INSERT dbo.UserRoles(UserRoleId,UserId,RoleId,BusinessId,AssignedAt)
+              VALUES(NEWID(),@Actor,@ActorRole,@First,SYSUTCDATETIME()),(NEWID(),@Actor,@ActorRole,@Second,SYSUTCDATETIME());
+            """;
+        seed.Parameters.AddWithValue("@Tenant", tenantId);
+        seed.Parameters.AddWithValue("@Actor", actorId);
+        seed.Parameters.AddWithValue("@ActorRole", actorRoleId);
+        seed.Parameters.AddWithValue("@OperatorRole", operatorRoleId);
+        seed.Parameters.AddWithValue("@First", first);
+        seed.Parameters.AddWithValue("@Second", second);
+        seed.Parameters.AddWithValue("@Third", third);
+        seed.Parameters.AddWithValue("@CompanyWide", companyWide);
+        await seed.ExecuteNonQueryAsync();
+
+        using var client = fixture.CreateTenantUserClient(tenantId, actorId,
+            "users.read", "users.create", "users.update", "users.assign_role", "users.remove_role");
+        client.DefaultRequestHeaders.Add("X-Business-Id", first.ToString("D"));
+        var draft = new CreateUserRequest("delegado", "delegado@test.example", "Auraly-Test-2026!",
+            "Cuenta", "Delegada", null, Roles: [new(operatorRoleId, first)]);
+
+        if (!companyWide)
+        {
+            using var unauthorizedCreate = await client.PostAsJsonAsync("/api/v1/users",
+                draft with { Roles = [new(operatorRoleId, first), new(operatorRoleId, third)] });
+            Assert.Equal(HttpStatusCode.Forbidden, unauthorizedCreate.StatusCode);
+            using var globalCreate = await client.PostAsJsonAsync("/api/v1/users", draft with { Roles = [new(operatorRoleId)] });
+            Assert.Equal(HttpStatusCode.Forbidden, globalCreate.StatusCode);
+        }
+
+        using var created = await client.PostAsJsonAsync("/api/v1/users", draft);
+        created.EnsureSuccessStatusCode();
+        var account = (await created.Content.ReadFromJsonAsync<UserDto>())!;
+        Assert.Equal(first, Assert.Single(account.Roles).BusinessId);
+        var endpoint = $"/api/v1/users/{account.UserId:D}/roles";
+
+        if (!companyWide)
+        {
+            using var unauthorizedUpdate = await client.PutAsJsonAsync(endpoint,
+                new UpdateUserRoleAssignmentsRequest([new(operatorRoleId, third)], [new(operatorRoleId, first)]));
+            Assert.Equal(HttpStatusCode.Forbidden, unauthorizedUpdate.StatusCode);
+            using var legacyGlobal = await client.PostAsJsonAsync(endpoint, new AssignRoleRequest(operatorRoleId));
+            Assert.Equal(HttpStatusCode.Forbidden, legacyGlobal.StatusCode);
+        }
+
+        var expected = companyWide ? third : second;
+        var change = new UpdateUserRoleAssignmentsRequest([new(operatorRoleId, expected)], [new(operatorRoleId, first)]);
+        using var updated = await client.PutAsJsonAsync(endpoint, change);
+        updated.EnsureSuccessStatusCode();
+        var grants = (await updated.Content.ReadFromJsonAsync<UserDto>())!.Roles;
+        var grant = Assert.Single(grants);
+        Assert.Equal(expected, grant.BusinessId);
+        Assert.Equal(companyWide ? "Tercera" : "Segunda", grant.BusinessName);
+        using var replay = await client.PutAsJsonAsync(endpoint, change);
+        replay.EnsureSuccessStatusCode();
+        Assert.Equal(grant, Assert.Single((await replay.Content.ReadFromJsonAsync<UserDto>())!.Roles));
+    }
+
     [Fact]
     public async Task Platform_administration_is_delegable_inside_auraly_and_denied_without_explicit_permissions()
     {

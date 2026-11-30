@@ -149,7 +149,7 @@ public sealed record RestaurantCommandCardView(
     Guid CardId, Guid StationId, string StationName, string TableCode,
     string State, DateTimeOffset ReceivedAt, string RowVersion,
     IReadOnlyList<RestaurantCommandLineView> Lines,
-    string? PrintState = null, string? PrintError = null);
+    string? PrintState = null, string? PrintError = null, string? RestaurantOrderMode = null);
 
 public sealed record RestaurantCommandBoardPage(
     IReadOnlyList<RestaurantCommandCardView> Items, int Page, bool HasMore,

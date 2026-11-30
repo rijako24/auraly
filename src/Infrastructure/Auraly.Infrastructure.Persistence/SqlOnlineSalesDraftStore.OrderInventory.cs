@@ -56,8 +56,10 @@ public sealed partial class SqlOnlineSalesDraftStore
             SELECT o.Status,o.WarehouseId,
                    COALESCE(NULLIF(o.ExternalDocumentNumber,N''),
                             CONCAT(N'PED-',LEFT(CONVERT(nvarchar(36),o.OrderId),8))),
-                   CASE WHEN link.OrderId IS NULL THEN 0 ELSE 1 END,
-                   claim.WorkSessionId,claim.UserId
+                   CASE WHEN link.OrderId IS NOT NULL OR (o.Source=3 AND EXISTS(
+                     SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt WHERE receipt.SourceOrderId=o.OrderId
+                       AND receipt.BusinessId=o.BusinessId AND receipt.Status=N'Prepared')) THEN 1 ELSE 0 END,
+                   claim.WorkSessionId,claim.UserId,o.Source
             FROM dbo.Orders o WITH(UPDLOCK,HOLDLOCK)
             INNER JOIN dbo.Businesses business
               ON business.BusinessId=o.BusinessId AND business.TenantId=@TenantId
@@ -78,6 +80,7 @@ public sealed partial class SqlOnlineSalesDraftStore
         bool hasInvoice;
         Guid? claimedWorkSessionId;
         Guid? claimedUserId;
+        int source;
         await using (var command = new SqlCommand(orderSql, connection, transaction))
         {
             command.Parameters.AddWithValue("@TenantId", actor.TenantId);
@@ -93,13 +96,14 @@ public sealed partial class SqlOnlineSalesDraftStore
             hasInvoice = reader.GetInt32(3) == 1;
             claimedWorkSessionId = reader.IsDBNull(4) ? null : reader.GetGuid(4);
             claimedUserId = reader.IsDBNull(5) ? null : reader.GetGuid(5);
+            source = reader.GetInt32(6);
         }
 
         if (status == 6)
             return new(orderId, orderNumber, true);
-        if (status is not (2 or 4 or 5) || hasInvoice)
+        if (status is not (2 or 4 or 5 or 8) || hasInvoice)
             throw new OrderConflictException(
-                "Solo se puede eliminar un pedido disponible o en revisión que todavía no haya sido facturado.");
+                "El pedido no se puede cancelar en su estado actual o ya está en emisión.");
         if (warehouseId is null)
             throw new OrderConflictException(
                 "El pedido no tiene una bodega de venta asignada.");
@@ -108,7 +112,8 @@ public sealed partial class SqlOnlineSalesDraftStore
             throw new OrderConflictException(
                 "El pedido está siendo usado en otra venta y no se puede eliminar.");
 
-        await ReleaseOrderInventoryCoreAsync(
+        if (status != 8)
+            await ReleaseOrderInventoryCoreAsync(
             connection,
             transaction,
             new OnlineSalesUserIdentity(actor.UserId, actor.TenantId, actor.Permissions),
@@ -118,10 +123,13 @@ public sealed partial class SqlOnlineSalesDraftStore
             cancellationToken);
 
         var now = time.GetUtcNow();
+        if (source == 3 && status is 2 or 4)
+            await SqlRestaurantAccountStore.CancelOrderCommandsAsync(connection,transaction,
+                new(actor.UserId,actor.TenantId,actor.BusinessId,actor.Permissions),orderId,now,cancellationToken);
         await using (var command = new SqlCommand("""
             UPDATE dbo.Orders
             SET Status=6,RequiresStockReview=0,ExternalStatus=N'Cancelled',UpdatedAt=@Now
-            WHERE OrderId=@OrderId AND BusinessId=@BusinessId AND Status IN(2,4,5);
+            WHERE OrderId=@OrderId AND BusinessId=@BusinessId AND Status IN(2,4,5,8);
             IF @@ROWCOUNT<>1 THROW 51241,'The order could not be cancelled.',1;
 
             UPDATE dbo.OrderClaims
@@ -205,7 +213,7 @@ public sealed partial class SqlOnlineSalesDraftStore
             INNER JOIN dbo.Products product WITH(UPDLOCK,HOLDLOCK)
               ON product.ProductId=item.ProductId
              AND product.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=item.BusinessId)
-            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND product.ManageStock=1
+            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND (product.ManageStock=1 OR orders.Source=3)
             GROUP BY item.ProductId
             HAVING SUM(COALESCE(
                      TRY_CONVERT(DECIMAL(19,6),JSON_VALUE(
@@ -248,7 +256,7 @@ public sealed partial class SqlOnlineSalesDraftStore
                 releaseKey,
                 new DispatchWarehouseTransferRequest(transferId, businessId, ordersWarehouseId,
                     destinationWarehouseId, time.GetUtcNow(), "WAREHOUSE_TRANSFER",
-                    $"Salida completa del pedido {orderNumber} para facturación", lines),
+                    $"Devolución de la reserva del pedido {orderNumber}", lines),
                 connection, transaction, cancellationToken);
         }
         catch (InventoryValidationException exception)

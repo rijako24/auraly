@@ -34,6 +34,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DatePicker } from "@/components/ui/date-picker";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PartyRoleSelect } from "@/components/parties/party-role-select";
@@ -51,6 +53,7 @@ import {
   type CommerceOrderPage,
   type OrderCreditValidationIssue,
   type OrderInvoiceChargeSelection,
+  type RestaurantOrderAcceptance,
 } from "@/services/orders/commerce-orders-client";
 import type { InvoiceChargePage } from "@/services/api/invoice-charges";
 import { OrderHttpError, orderOperationErrorMessage } from "@/services/orders/order-http-error";
@@ -89,6 +92,7 @@ type OrdersWorkspaceProps = {
   connected?: boolean;
   showHeader?: boolean;
   initialStatus?: string;
+  initialOrderId?: string;
   loadPage: (filters: CommerceOrderFilters & {
     page: number;
     pageSize: number;
@@ -97,6 +101,7 @@ type OrdersWorkspaceProps = {
   onRecover?: (order: CommerceOrderListItem) => Promise<void>;
   onRetryEmission?: (orderId: string) => Promise<void>;
   onCancelOrder?: (order: CommerceOrderListItem) => Promise<void>;
+  onAcceptRestaurantOrder?: (orderId: string, expectedVersion: string) => Promise<RestaurantOrderAcceptance>;
   onConfirmReview?: (order: CommerceOrderDetail, lines: ReviewOrderLineInput[]) => Promise<void>;
   onEditOrder?: (order: CommerceOrderDetail) => void;
   onPrintSelected?: (orders: CommerceOrderListItem[]) => Promise<{ printedCount: number }>;
@@ -157,11 +162,13 @@ export function OrdersWorkspace({
   connected = true,
   showHeader = true,
   initialStatus = "Available",
+  initialOrderId,
   loadPage,
   loadDetail,
   onRecover,
   onRetryEmission,
   onCancelOrder,
+  onAcceptRestaurantOrder,
   onConfirmReview,
   onEditOrder,
   onPrintSelected,
@@ -198,6 +205,8 @@ export function OrdersWorkspace({
   const [allMatchingSelected, setAllMatchingSelected] = useState(false);
   const [selectingAll, setSelectingAll] = useState(false);
   const [detail, setDetail] = useState<CommerceOrderDetail | null>(null);
+  const [acceptanceError, setAcceptanceError] = useState("");
+  const openedLink = useRef<string | null>(null);
   const [reviewing, setReviewing] = useState<CommerceOrderDetail | null>(null);
   const [cancelling, setCancelling] = useState<CommerceOrderListItem | null>(null);
   const [loading, setLoading] = useState(false);
@@ -275,7 +284,8 @@ export function OrdersWorkspace({
     orderNumber: query || undefined,
     customerId: customerId !== "all" ? customerId : undefined,
     product: product || undefined,
-    status: status === "All" ? undefined : status,
+    status: compact && status !== "All" ? status : undefined,
+    statuses: !compact && status !== "All" ? status : undefined,
     createdFrom: createdFrom && timeZone
       ? orderDayRange(createdFrom, timeZone).createdFrom
       : undefined,
@@ -286,7 +296,7 @@ export function OrdersWorkspace({
     sellerId: sellerId !== "all" ? sellerId : undefined,
     createdByUserId: createdByUserId !== "all" ? createdByUserId : undefined,
     source,
-  }), [createdByUserId, createdFrom, createdTo, customerId, product, query, routeId, sellerId, source, status, timeZone]);
+  }), [compact, createdByUserId, createdFrom, createdTo, customerId, product, query, routeId, sellerId, source, status, timeZone]);
 
   const refresh = useCallback(async (silent = false) => {
     if (!connected || !timeZone) {
@@ -393,9 +403,10 @@ export function OrdersWorkspace({
     }
   }
 
-  async function showDetail(orderId: string) {
+  const showDetail = useCallback(async (orderId: string) => {
     setWorking(true);
     setError(null);
+    setAcceptanceError("");
     try {
       setDetail(await loadDetail(orderId));
     } catch (caught) {
@@ -403,6 +414,47 @@ export function OrdersWorkspace({
     } finally {
       setWorking(false);
     }
+  }, [loadDetail]);
+
+  useEffect(() => {
+    if (!initialOrderId || openedLink.current === initialOrderId) return;
+    openedLink.current = initialOrderId;
+    void showDetail(initialOrderId);
+  }, [initialOrderId, showDetail]);
+
+  async function acceptRestaurantOrder(order: CommerceOrderListItem, fromDetail = false) {
+    if (!onAcceptRestaurantOrder || !order.acceptanceVersion || working) return;
+    setWorking(true);
+    setAcceptanceError("");
+    setError(null);
+    try {
+      const accepted = await onAcceptRestaurantOrder(order.orderId, order.acceptanceVersion);
+      const reservations = new Map(accepted.reservations.map(line => [line.orderItemId, line.reservedQuantity]));
+      const updateRow = (row: CommerceOrderListItem) => ({
+        ...row, status: accepted.status, canInvoice: accepted.canInvoice,
+        acceptanceVersion: accepted.acceptanceVersion ?? null,
+      });
+      setDetail(current => current?.orderId === accepted.orderId ? {
+        ...current,
+        ...updateRow(current),
+        lines: current.lines.map(line => ({
+          ...line, reservedQuantity: reservations.get(line.orderItemId) ?? line.reservedQuantity,
+        })),
+      } : current);
+      setData(current => {
+        if (!current?.items.some(item => item.orderId === accepted.orderId)) return current;
+        if (status === "All" || status.split(",").includes(accepted.status))
+          return { ...current, items: current.items.map(item => item.orderId === accepted.orderId ? updateRow(item) : item) };
+        const totalCount = Math.max(0, current.totalCount - 1);
+        return { ...current, totalCount, hasMore: current.page * current.pageSize < totalCount,
+          items: current.items.filter(item => item.orderId !== accepted.orderId) };
+      });
+      setNotice(accepted.status === "InReview" ? "Pedido aceptado. Hay existencias pendientes de revisión." : "Pedido aceptado.");
+    } catch (caught) {
+      const message = orderOperationErrorMessage(caught, "No fue posible aceptar el pedido.");
+      if (fromDetail) setAcceptanceError(message);
+      else setError(message);
+    } finally { setWorking(false); }
   }
 
   async function recover(order: CommerceOrderListItem) {
@@ -705,7 +757,7 @@ export function OrdersWorkspace({
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
             <div><h3 className="font-semibold text-slate-950">Filtrar pedidos</h3><p className="text-sm text-slate-500">Combina cliente, vendedor, usuario creador, producto, estado y rango de fechas.</p></div>
-            <Button type="button" variant="ghost" size="sm" onClick={() => {
+            <Button type="button" variant="ghost" size="sm" disabled={working} onClick={() => {
               setCustomerId("all"); setProduct(""); setStatus(initialStatus); setRouteId("All"); setSellerId("all"); setCreatedByUserId("all");
               setCreatedFrom(undefined); setCreatedTo(undefined); setPage(1);
             }}>Restablecer</Button>
@@ -715,7 +767,7 @@ export function OrdersWorkspace({
             <FilterField label="Vendedor"><PartyRoleSelect role="Seller" value={sellerId} leadingOptions={[{ value: "all", label: "Todos los vendedores" }]} placeholder="Buscar vendedor" onChange={(value) => { setSellerId(value); setPage(1); }} /></FilterField>
             <FilterField label="Creado por"><PartyRoleSelect role="User" value={createdByUserId} leadingOptions={[{ value: "all", label: "Todos los usuarios" }]} placeholder="Buscar usuario creador" onChange={(value) => { setCreatedByUserId(value); setPage(1); }} /></FilterField>
             <FilterField label="Producto"><Input value={product} onChange={(event) => { setProduct(event.target.value); setPage(1); }} placeholder="Nombre, código o referencia" /></FilterField>
-            <FilterField label="Estado"><OrderStatusSelect value={status} onChange={(value) => { setStatus(value); setPage(1); }} /></FilterField>
+            <FilterField label="Estado"><OrderStatusMultiSelect value={status} disabled={working} onChange={(value) => { setStatus(value); setPage(1); }} /></FilterField>
             {routeOptions.length > 0 && <FilterField label="Ruta"><Select value={routeId} onValueChange={(next) => { setRouteId(next); setPage(1); }}><SelectTrigger><SelectValue placeholder="Todas las rutas" /></SelectTrigger><SelectContent><SelectItem value="All">Todas las rutas</SelectItem>{routeOptions.map((route) => <SelectItem key={route.routeId} value={route.routeId}>{route.name}</SelectItem>)}</SelectContent></Select></FilterField>}
             <FilterField label="Desde"><DatePicker today={today} value={createdFrom} max={createdTo || undefined} onChange={(value) => { setCreatedFrom(value); setPage(1); }} placeholder="Fecha inicial" /></FilterField>
             <FilterField label="Hasta"><DatePicker today={today} value={createdTo} min={createdFrom || undefined} onChange={(value) => { setCreatedTo(value); setPage(1); }} placeholder="Fecha final" /></FilterField>
@@ -996,7 +1048,13 @@ export function OrdersWorkspace({
                       </button>
                     )}
                     <div className={`${compact ? "" : "col-start-3 row-start-1 self-start xl:col-auto xl:row-auto xl:self-auto"} flex shrink-0 items-center justify-end gap-1.5`}>
-                      <button
+                      {order.status === "PendingRestaurantAcceptance" && order.acceptanceVersion && onAcceptRestaurantOrder ? (
+                        <Button type="button" size="sm" disabled={working} aria-label={`Aceptar ${order.orderNumber}`}
+                          onClick={() => void acceptRestaurantOrder(order)}
+                          className="h-9 gap-1.5 bg-teal-700 px-2.5 text-white hover:bg-teal-800">
+                          <Check className="h-4 w-4" aria-hidden="true" />Aceptar
+                        </Button>
+                      ) : <button
                         type="button"
                         disabled={!availability.canRecover || !onRecover || working || Boolean(recoveryBlockedReason)}
                         onClick={() => void recover(order)}
@@ -1006,8 +1064,8 @@ export function OrdersWorkspace({
                       >
                         <RotateCcw className="h-4 w-4" />
                         <span className="hidden sm:inline">{availability.actionLabel}</span>
-                      </button>
-                      {onCancelOrder && ["Available", "InReview"].includes(order.status) && (
+                      </button>}
+                      {onCancelOrder && ["Available", "InReview", "PendingRestaurantAcceptance", "RestaurantPreparing", "RestaurantReadyForDelivery"].includes(order.status) && (
                         <button
                           type="button"
                           disabled={working}
@@ -1089,21 +1147,31 @@ export function OrdersWorkspace({
             aria-label={`Pedido ${detail.orderNumber}`}
             className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
           >
-            <header className="flex items-start justify-between border-b border-slate-200 p-5">
-              <div>
+            <header className="relative shrink-0 border-b border-slate-200 px-4 py-4 sm:px-5">
+              <div className="pr-10">
                 <p className="text-xs font-bold uppercase tracking-[0.16em] text-teal-700">
-                  Pedido comercial
+                  {detail.restaurantOrderMode === "Delivery" ? "Domicilio" : detail.restaurantOrderMode === "Pickup" ? "Recogida" : "Pedido comercial"}
                 </p>
                 <h3 className="mt-1 font-mono text-xl font-black text-slate-950">
                   {detail.orderNumber}
                 </h3>
+                {detail.restaurantOrderMode && <p className="mt-1 text-sm font-semibold text-teal-800">
+                  {getOrderAvailability({ ...detail, claim: null }).label}
+                </p>}
                 <p className="mt-1 text-sm text-slate-500">
                   El IVA se determinará únicamente al facturar.
                 </p>
               </div>
-              <Button type="button" variant="ghost" size="icon" onClick={() => setDetail(null)}>
+              <Button type="button" variant="ghost" size="icon" className="absolute right-3 top-3" aria-label="Cerrar detalle" onClick={() => setDetail(null)}>
                 <X className="h-5 w-5" />
               </Button>
+              {detail.restaurantOrderMode && (detail.customerName || detail.customerPhone || detail.deliveryAddress) && (
+                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 rounded-xl bg-teal-50/80 px-3 py-2.5 text-sm text-slate-900" aria-label="Datos de entrega">
+                  {detail.customerName && <div className="min-w-0"><dt className="text-xs font-medium text-slate-600">Nombre</dt><dd className="break-words font-semibold">{detail.customerName}</dd></div>}
+                  {detail.customerPhone && <div className="min-w-0"><dt className="text-xs font-medium text-slate-600">Teléfono</dt><dd className="break-words"><a className="font-semibold text-teal-800 hover:underline" href={`tel:${detail.customerPhone.replace(/[^+\d]/g, "")}`}>{detail.customerPhone}</a></dd></div>}
+                  {detail.deliveryAddress && <div className="col-span-2 min-w-0"><dt className="text-xs font-medium text-slate-600">Dirección de entrega</dt><dd className="break-words">{detail.deliveryAddress}</dd></div>}
+                </dl>
+              )}
             </header>
             <div className="grid gap-4 overflow-auto p-5 md:grid-cols-[1fr_280px]">
               <div className="space-y-2">
@@ -1122,11 +1190,12 @@ export function OrdersWorkspace({
                       {line.quantity} × {money.format(line.unitPrice)}
                       {line.discountAmount > 0 && ` · Descuento ${money.format(line.discountAmount)}`}
                     </p>
+                    {line.preparationNote && <p className="mt-2 text-sm text-slate-700">{line.preparationNote}</p>}
                   </article>
                 ))}
               </div>
               <aside className="space-y-4">
-                <div className="rounded-xl bg-slate-50 p-4">
+                {!detail.restaurantOrderMode && <div className="rounded-xl bg-slate-50 p-4">
                   <div className="flex items-center gap-2 text-sm font-semibold text-slate-950">
                     <UserRound className="h-4 w-4 text-teal-700" />
                     {detail.customerName || "Consumidor final"}
@@ -1136,7 +1205,8 @@ export function OrdersWorkspace({
                   </p>
                   {detail.partySiteName && <p className="text-xs font-medium text-teal-700">{detail.partySiteName}</p>}
                   <p className="text-xs text-slate-500">{detail.customerPhone || "Sin teléfono"}</p>
-                </div>
+                  {detail.deliveryAddress && <p className="mt-2 break-words text-sm text-slate-700">{detail.deliveryAddress}</p>}
+                </div>}
                 <dl className="space-y-2 rounded-xl border border-slate-200 p-4 text-sm">
                   <div className="flex justify-between">
                     <dt className="text-slate-500">Subtotal comercial</dt>
@@ -1155,11 +1225,17 @@ export function OrdersWorkspace({
                   <Check className="mb-1 h-4 w-4" />
                   Al facturar se aplicarán los impuestos vigentes y se generará una factura independiente.
                 </div>
-                {onEditOrder && ["InReview","Pending","Available","Confirmed"].includes(detail.status) ? (
+                {acceptanceError && <p role="alert" className="text-sm text-red-700">{acceptanceError}</p>}
+                {onAcceptRestaurantOrder && detail.acceptanceVersion && (
+                  <Button type="button" className="w-full" disabled={working} onClick={() => void acceptRestaurantOrder(detail, true)}>
+                    {working ? "Validando pedido…" : detail.status === "InReview" ? "Volver a validar existencias" : "Aceptar pedido"}
+                  </Button>
+                )}
+                {onEditOrder && !detail.restaurantOrderMode && ["InReview","Pending","Available","Confirmed"].includes(detail.status) ? (
                   <Button type="button" className="w-full bg-teal-700 hover:bg-teal-800" onClick={() => { onEditOrder(detail); setDetail(null); }}>
                     <Pencil className="mr-2 h-4 w-4" />Editar pedido completo
                   </Button>
-                ) : detail.status === "InReview" && onConfirmReview && (
+                ) : detail.status === "InReview" && !detail.restaurantOrderMode && onConfirmReview && (
                   <Button type="button" className="w-full bg-amber-500 text-amber-950 hover:bg-amber-400" onClick={() => { setReviewing(detail); setDetail(null); }}>
                     <Pencil className="mr-2 h-4 w-4" />Revisar y ajustar existencias
                   </Button>
@@ -1295,6 +1371,7 @@ function sourceLabel(source: number) {
   if (source === 0) return "Bot";
   if (source === 1) return "Administración";
   if (source === 2) return "Integración";
+  if (source === 3) return "Menú digital";
   return "Otro origen";
 }
 
@@ -1302,17 +1379,55 @@ function FilterField({ label, children }: { label: string; children: React.React
   return <div className="space-y-1.5"><Label>{label}</Label>{children}</div>;
 }
 
+const orderStatusOptions = [
+  ["Available", "Disponibles"],
+  ["PendingRestaurantAcceptance", "Por aceptar"],
+  ["RestaurantPreparing", "En preparación"],
+  ["RestaurantReadyForDelivery", "Listo para entregar"],
+  ["InReview", "Requieren revisión"],
+  ["Invoiced", "Facturados"],
+  ["ProcessingEmission", "Procesando emisión"],
+  ["EmissionFailed", "Con error de emisión"],
+  ["Cancelled", "Cancelados"],
+] as const;
+
 function OrderStatusSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return <Select value={value} onValueChange={onChange}>
     <SelectTrigger><SelectValue /></SelectTrigger>
     <SelectContent>
-      <SelectItem value="Available">Disponibles</SelectItem>
-      <SelectItem value="InReview">Requieren revisión</SelectItem>
-      <SelectItem value="Invoiced">Facturados</SelectItem>
-      <SelectItem value="ProcessingEmission">Procesando emisión</SelectItem>
-      <SelectItem value="EmissionFailed">Con error de emisión</SelectItem>
-      <SelectItem value="Cancelled">Cancelados</SelectItem>
+      {orderStatusOptions.map(([code, label]) => <SelectItem key={code} value={code}>{label}</SelectItem>)}
       <SelectItem value="All">Todos</SelectItem>
     </SelectContent>
   </Select>;
+}
+
+function OrderStatusMultiSelect({ value, disabled, onChange }: {
+  value: string; disabled: boolean; onChange: (value: string) => void;
+}) {
+  const selected = value === "All" ? [] : value.split(",");
+  const [draft, setDraft] = useState<string[]>([]);
+  const summary = selected.length > 1 ? `${selected.length} estados`
+    : orderStatusOptions.find(([code]) => code === selected[0])?.[1] ?? "Todos los estados";
+
+  return <DropdownMenu onOpenChange={(open) => { if (open) setDraft(selected); }}>
+    <DropdownMenuTrigger asChild>
+      <Button type="button" variant="outline" aria-label={`Estado · ${summary}`} disabled={disabled} className="w-full justify-between font-normal">
+        {summary}<ChevronDown className="h-4 w-4 opacity-50" />
+      </Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="start" className="min-w-[var(--radix-dropdown-menu-trigger-width)]">
+      <DropdownMenuCheckboxItem checked={!draft.length} onSelect={(event) => event.preventDefault()}
+        onCheckedChange={() => setDraft([])}>Todos los estados</DropdownMenuCheckboxItem>
+      <DropdownMenuSeparator />
+      {orderStatusOptions.map(([code, label]) => <DropdownMenuCheckboxItem key={code} checked={draft.includes(code)}
+        onSelect={(event) => event.preventDefault()}
+        onCheckedChange={(checked) => setDraft((previous) => checked ? [...previous, code] : previous.filter((item) => item !== code))}>
+        {label}
+      </DropdownMenuCheckboxItem>)}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={() => onChange(orderStatusOptions.map(([code]) => code).filter((code) => draft.includes(code)).join(",") || "All")}>
+        Aplicar estados
+      </DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>;
 }

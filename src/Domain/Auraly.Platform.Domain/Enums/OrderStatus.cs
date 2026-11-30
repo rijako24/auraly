@@ -10,5 +10,6 @@ public enum OrderStatus
     SyncFailed = 5,
     Cancelled = 6,
     AwaitingPayment = 7,
+    PendingRestaurantAcceptance = 8,
     Expired = 91
 }

@@ -322,3 +322,320 @@ test("el menú digital sin configurar abre su formulario inicial", async ({ page
   await preview.getByRole("button", { name: "Vista de computador" }).click();
   await expect(preview.getByText(/25\.000/).first()).toBeVisible();
 });
+
+test("el menú registra un solo pedido aunque se pierda la respuesta y abre el WhatsApp de la sede", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    window.open = (url) => {
+      const attributes = document.documentElement.dataset;
+      attributes.whatsappOpened = String(url);
+      attributes.confirmationAtPopup = document.querySelector('[role="dialog"] h2')?.textContent ?? "";
+      attributes.whatsappAttempts = String(Number(attributes.whatsappAttempts ?? 0) + 1);
+      return null;
+    };
+  });
+  const code = "a".repeat(32);
+  const orderId = "55555555-5555-5555-5555-555555555555";
+  const unitPrice = 25000.45;
+  const quantity = 1.375;
+  const total = 34375.62;
+  const productName = "Hamburguesa de la casa";
+  const productDescription = "Carne a la parrilla, queso madurado y pan artesanal.";
+  const coverUrl = "/demo/restaurant/alitas-bbq.png";
+  const productImageUrl = "/demo/restaurant/hamburguesa.png";
+  const logoUrl = "/test-casona-logo.svg";
+  const groupId = "66666666-6666-6666-6666-666666666666";
+  const extraId = "77777777-7777-7777-7777-777777777777";
+  const extraPrice = 3500.25;
+  const submissions: unknown[] = [];
+  let productReads = 0;
+  await page.route(`**${logoUrl}`, route => route.fulfill({ contentType: "image/svg+xml", body:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="11" fill="#26392c"/><rect x="6" y="6" width="52" height="52" rx="8" fill="none" stroke="#cebc8f"/><text x="32" y="43" text-anchor="middle" fill="#f0dfab" font-family="Georgia,serif" font-size="34">C</text></svg>' }));
+  let releaseMenu!: () => void;
+  const menuMayLoad = new Promise<void>(resolve => { releaseMenu = resolve; });
+  await page.route(`**/api/public/v1/restaurant-menus/${code}**`, async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/products")) {
+      productReads++;
+      return json(route, { items: [{ productId, name: productName, description: productDescription,
+        price: unitPrice, currencyCode: "COP", canOrder: true, allowsFractionalSale: true, imageUrl: productImageUrl,
+        optionGroups: [{ groupId, name: "Acompañamientos", minimum: 0, maximum: 1,
+          options: [{ productId: extraId, name: "Papas artesanales" }] }] }], hasMore: false });
+    }
+    if (path.endsWith("/orders/quote")) {
+      const [line] = route.request().postDataJSON().lines;
+      const lineTotal = Math.round(unitPrice * line.quantity * 100) / 100;
+      const extra = line.options?.find((option: { productId: string; quantity?: number }) => option.productId === extraId);
+      return json(route, { version: (extra ? "B" : "A").repeat(64),
+        total: lineTotal + (extra ? extraPrice * (extra.quantity ?? 1) * line.quantity : 0), currency: "COP",
+        lines: [{ ...line, name: productName, unitPrice, lineTotal }] });
+    }
+    if (path.endsWith("/orders")) {
+      submissions.push(route.request().postDataJSON());
+      if (submissions.length === 1) return route.abort();
+      return json(route, { orderId, tenantId, businessId, whatsAppNumber: "+573005551940",
+        orderNumber: "PED-PRUEBA", total, currency: "COP" });
+    }
+    await menuMayLoad;
+    return json(route, { title: "La Casona", introduction: "Cocina a la parrilla", acceptPickupOrders: true, acceptDeliveryOrders: true,
+      coverUrl, logoUrl,
+      categories: [{ categoryId: productId, name: "Platos", productCount: 1 }] });
+  });
+  await page.goto(`/menu/${code}?elegirSede=1`);
+  try {
+    const loading = page.getByRole("status").filter({ hasText: "Cargando" });
+    const pageTurn = loading.locator('[aria-hidden="true"] span').last();
+    await expect(loading).toBeVisible();
+    await expect(loading.getByText("Cargando", { exact: true })).toHaveClass("sr-only");
+    await expect(page.getByRole("main")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(page.getByText("Iniciando Auraly")).toHaveCount(0);
+    await expect(pageTurn).toHaveCSS("animation-iteration-count", "infinite");
+    await page.screenshot({ path: info.outputPath("carga-menu-movil.png") });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(pageTurn).toHaveCSS("animation-name", "none");
+  } finally {
+    releaseMenu();
+  }
+  await expect(page.getByRole("status").filter({ hasText: "Cargando" })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Portada del restaurante" })).toHaveAttribute("src", coverUrl);
+  const coverBounds = await page.getByRole("img", { name: "Portada del restaurante" }).boundingBox();
+  expect(coverBounds?.x).toBe(0);
+  expect(coverBounds?.width).toBe(390);
+  await expect(page.getByRole("img", { name: "Logo de la empresa" })).toHaveAttribute("src", logoUrl);
+  await expect(page.locator("header").getByText(productName)).toHaveCount(0);
+  await expect.poll(() => page.locator("header img").evaluateAll(images =>
+    images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  await page.screenshot({ path: info.outputPath("carta-con-portada-y-logo.png") });
+  await page.getByRole("button", { name: `Ver ${productName}` }).click();
+  const product = page.getByRole("dialog", { name: productName });
+  await expect(product.getByRole("img", { name: `Foto de ${productName}` })).toHaveAttribute("src", productImageUrl);
+  await expect(product.getByRole("img", { name: `Foto de ${productName}` })).toHaveCSS("object-fit", "cover");
+  await expect(product.getByText(productDescription)).toBeVisible();
+  await page.screenshot({ path: info.outputPath("ficha-plato-movil.png"), animations: "disabled" });
+  await product.getByRole("button", { name: "Agregar al pedido" }).click();
+  await expect(page.getByRole("link", { name: "Hecho por Auraly" })).toHaveAttribute("href", "https://www.auralyapp.co/");
+  await page.getByRole("button", { name: /Ver pedido/ }).click();
+  const cart = page.getByRole("dialog", { name: "Tu pedido" });
+  const totalDisplay = cart.getByText("Total de productos", { exact: true }).locator("..");
+  const optionEditor = cart.getByRole("button", { name: `Editar adicionales de ${productName}` });
+  const addExtra = product.getByRole("button", { name: "Agregar una unidad de Papas artesanales" });
+  const removeExtra = product.getByRole("button", { name: "Quitar una unidad de Papas artesanales" });
+  await optionEditor.click();
+  await expect(product.getByRole("img", { name: `Foto de ${productName}` })).toBeVisible();
+  await addExtra.click();
+  await addExtra.click();
+  await expect(product.getByRole("group", { name: "Cantidad de Papas artesanales por plato" }).getByRole("status")).toHaveText("2");
+  await product.getByRole("button", { name: "Guardar adicionales" }).click();
+  await expect(cart.getByText("2 × Papas artesanales")).toBeVisible();
+  await expect(totalDisplay).toHaveText(/^Total de productos\s*\$\s*32\.001$/);
+  await optionEditor.click();
+  await removeExtra.click();
+  await removeExtra.click();
+  await product.getByRole("button", { name: "Guardar adicionales" }).click();
+  await expect(cart.getByText("Papas artesanales", { exact: false })).toHaveCount(0);
+  await expect(totalDisplay).toHaveText(/^Total de productos\s*\$\s*25\.000$/);
+  expect(productReads).toBe(1);
+  await cart.getByRole("tab", { name: "Domicilio" }).click();
+  await expect(cart.getByRole("textbox", { name: "Dirección de entrega" })).toBeVisible();
+  await cart.getByRole("tab", { name: "Recoger" }).click();
+  await expect(cart.getByRole("textbox", { name: "Dirección de entrega" })).toHaveCount(0);
+  await cart.getByRole("button", { name: `Aumentar ${productName}` }).click();
+  await expect(cart.getByRole("spinbutton", { name: `Cantidad de ${productName}` })).toHaveValue("2");
+  await cart.getByRole("button", { name: `Disminuir ${productName}` }).click();
+  await cart.getByRole("spinbutton", { name: `Cantidad de ${productName}` }).fill(String(quantity));
+  await cart.getByRole("textbox", { name: `Indicaciones para ${productName}` }).fill("Sin cebolla");
+  await expect(cart.getByRole("button", { name: "Revisar total" })).toHaveCount(0);
+  await expect(cart.getByRole("button", { name: `Eliminar ${productName}` })).toBeVisible();
+  await expect(cart.getByText("34.375,62", { exact: false })).toBeVisible();
+  await expect(totalDisplay).toHaveText(/^Total de productos\s*\$\s*34\.376$/);
+  await cart.getByRole("tab", { name: "Domicilio" }).click();
+  await cart.getByRole("textbox", { name: "Nombre" }).fill("Elena");
+  await cart.getByRole("textbox", { name: "Teléfono" }).fill("3005551999");
+  await cart.getByRole("textbox", { name: "Dirección de entrega" }).fill("Calle 10 # 4-20");
+  await page.screenshot({ path: info.outputPath("pedido-menu-movil.png"), animations: "disabled" });
+  await cart.getByRole("button", { name: "Registrar y abrir WhatsApp" }).click();
+  await expect(cart.getByRole("alert")).toContainText("Reintenta");
+  expect(await page.locator("html").getAttribute("data-whatsapp-attempts")).toBeNull();
+  await cart.getByRole("button", { name: "Confirmar y abrir WhatsApp" }).click();
+  const receipt = page.getByRole("dialog", { name: "Pedido registrado" });
+  const whatsapp = receipt.getByRole("link", { name: "Abrir WhatsApp de la sede" });
+  await expect(whatsapp).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-whatsapp-attempts", "1");
+  await expect(page.locator("html")).toHaveAttribute("data-confirmation-at-popup", "Pedido registrado");
+  await expect(page.locator("html")).toHaveAttribute("data-whatsapp-opened", (await whatsapp.getAttribute("href"))!);
+  await expect(receipt.getByText(/Total de productos/)).toHaveText(/^Total de productos\s*\$\s*34\.376$/);
+  const target = new URL((await whatsapp.getAttribute("href"))!);
+  expect(target.hostname).toBe("wa.me");
+  expect(target.pathname).toBe("/573005551940");
+  const message = target.searchParams.get("text")!;
+  const [greeting, spacer, ...details] = message.split("\n");
+  expect(greeting).toMatch(/^Hola, hice el pedido https?:\/\/\S+$/);
+  expect(spacer).toBe("");
+  expect(details.slice(0, 4)).toEqual([
+    "*Nombre* Elena", "*Teléfono* 3005551999", "*Entrega* Domicilio", "*Dirección* Calle 10 # 4-20",
+  ]);
+  expect(details[4]).toMatch(/^\*Total de productos\* \$\s*34\.376$/);
+  const shareUrl = new URL(greeting.slice("Hola, hice el pedido ".length));
+  expect(shareUrl.pathname).toBe("/menu/pedido/PED-PRUEBA");
+  expect(Object.fromEntries(shareUrl.searchParams)).toEqual({ orderId, tenantId, businessId });
+  expect(submissions).toHaveLength(2);
+  expect(submissions[0]).toMatchObject({ lines: [{ productId, quantity }] });
+  expect(submissions[0]).toEqual(submissions[1]);
+
+  const preview = await page.request.get(shareUrl.href, {
+    maxRedirects: 0, headers: { "User-Agent": "WhatsApp/2.25" },
+  });
+  expect(preview.status()).toBe(200);
+  const previewHtml = await preview.text();
+  expect(previewHtml).toContain('<meta property="og:title" content="Pedido PED-PRUEBA">');
+  expect(previewHtml).not.toMatch(/auraly|og:image|Elena|3005551999|Calle 10 # 4-20/i);
+  const invalidShare = new URL(shareUrl);
+  invalidShare.searchParams.set("businessId", "inválido");
+  expect((await page.request.get(invalidShare.href)).status()).toBe(400);
+  await page.goto(shareUrl.href);
+  const detailPath = `/dashboard/orders?${shareUrl.searchParams}`;
+  await expect(page).toHaveURL(url => url.pathname === "/login" && url.searchParams.get("redirect") === detailPath);
+});
+
+test("los dos enlaces reutilizan la carta y solo pedidos pide sede y habilita el carrito", async ({ page }) => {
+  const firstCode = "a".repeat(32);
+  const secondCode = "b".repeat(32);
+  const productReads: string[] = [];
+  const menuReads: string[] = [];
+  const coverUrl = "/demo/restaurant/alitas-bbq.png";
+  const sites = [{ publicCode: firstCode, name: "Centro", address: "Calle 10 # 4-20" },
+    { publicCode: secondCode, name: "Norte", address: "Avenida 19 # 90-10" }];
+  await page.route("**/api/public/v1/restaurant-menus/**", route => {
+    const url = new URL(route.request().url());
+    const code = url.pathname.split("/")[5];
+    if (url.pathname.endsWith("/products")) {
+      productReads.push(code);
+      return json(route, { items: [{ productId, name: "Plato del Norte", price: 23000, currencyCode: "COP", imageUrl: null, canOrder: true }], hasMore: false });
+    }
+    menuReads.push(url.pathname + url.search);
+    return json(route, { title: code === firstCode ? "Carta Centro" : "Carta Norte", coverUrl, acceptPickupOrders: true,
+      sites: url.searchParams.has("includeSites") ? sites : null,
+      categories: [{ categoryId: productId, name: "Platos", productCount: 1 }] });
+  });
+  await page.goto(`/menu/${firstCode}?elegirSede=1`);
+  const picker = page.getByRole("dialog", { name: "Elige una sede" });
+  await expect(picker).toBeVisible();
+  await expect(page.locator('main header img[alt="Portada del restaurante"]')).toHaveAttribute("src", coverUrl);
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole("button", { name: /Centro.*Calle 10/ })).toBeVisible();
+  const second = picker.getByRole("link", { name: /Norte.*Avenida 19/ });
+  await expect(second).toBeVisible();
+  expect(productReads).toEqual([]);
+  await second.click();
+  await expect(page.getByRole("heading", { name: "Carta Norte" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Plato del Norte" })).toBeVisible();
+  const add = page.getByRole("button", { name: "Agregar Plato del Norte al pedido" });
+  await expect(add).toBeVisible();
+  expect(productReads).toEqual([secondCode]);
+  await page.goto(`/menu/${secondCode}`);
+  await expect(page.getByRole("heading", { name: "Plato del Norte" })).toBeVisible();
+  await expect(picker).toHaveCount(0);
+  await expect(add).toHaveCount(0);
+  await page.getByRole("button", { name: "Ver Plato del Norte" }).click();
+  await expect(page.getByRole("dialog", { name: "Plato del Norte" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Agregar al pedido" })).toHaveCount(0);
+  expect(productReads).toEqual([secondCode, secondCode]);
+  expect(menuReads).toEqual([
+    `/api/public/v1/restaurant-menus/${firstCode}?includeSites=true`,
+    `/api/public/v1/restaurant-menus/${secondCode}`,
+    `/api/public/v1/restaurant-menus/${secondCode}`,
+  ]);
+});
+
+test("una configuración publicada ofrece los dos enlaces y el QR apunta a consulta", async ({ page }) => {
+  await setup(page);
+  const publicCode = "a".repeat(32);
+  await page.route("**/commerce/v1/restaurant/digital-menu", route => json(route, {
+    publicCode, title: "Carta Central", isPublished: true, acceptPickupOrders: true, products: [],
+  }));
+  await page.route(`**/api/public/v1/restaurant-menus/${publicCode}/qr?url=*`, route => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M2 2h28v28H2z" fill="#065f55"/></svg>',
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/dashboard/restaurant/menu");
+  const menu = page.getByRole("link", { name: "Ver menú" });
+  const orders = page.getByRole("link", { name: "Ver pedidos" });
+  const qr = page.getByRole("img", { name: "QR del menú de consulta" });
+  const origin = new URL(page.url()).origin;
+  const menuUrl = `${origin}/menu/${publicCode}`;
+  await expect(page.getByRole("heading", { name: "Presentación" })).toHaveCount(1);
+  await expect(menu).toHaveAttribute("href", menuUrl);
+  await expect(orders).toHaveAttribute("href", `${menuUrl}?elegirSede=1`);
+  await expect(qr).toHaveAttribute("src", `/api/public/v1/restaurant-menus/${publicCode}/qr?url=${encodeURIComponent(menuUrl)}`);
+  await expect(qr).toBeVisible();
+  await qr.evaluate((image: HTMLImageElement) => image.decode());
+  expect(await qr.evaluate(image => image.getBoundingClientRect().width)).toBeGreaterThan(160);
+});
+
+test("el enlace abre la sede y la lista inicial permite aceptar y combinar estados", async ({ page }) => {
+  await setup(page);
+  const targetSite = "77777777-7777-7777-7777-777777777777";
+  const orderId = "55555555-5555-5555-5555-555555555555";
+  let detailReads = 0;
+  const defaultStatuses = "Available,PendingRestaurantAcceptance,RestaurantPreparing,RestaurantReadyForDelivery";
+  const order = { orderId, businessId: targetSite, orderNumber: "PED-PRUEBA", customerName: "Elena",
+    status: "PendingRestaurantAcceptance", source: 3, currency: "COP", total: 25000, lineCount: 1,
+    createdAt: new Date().toISOString(), canInvoice: false, acceptanceVersion: "AAAAAAAAAAA=" };
+  await page.route("**/execution-context/businesses**", route => json(route, [
+    { tenantId, businessId, name: "Sede inicial", timeZone: "America/Bogota" },
+    { tenantId, businessId: targetSite, name: "Sede del pedido", timeZone: "America/Bogota" },
+  ]));
+  await page.route("**/execution-context/access**", route => json(route, {
+    tenantId, businessId: targetSite, roles: ["Administrador"], permissions: [...permissions, "orders.read", "orders.review"],
+  }));
+  await page.route("**/commerce/v1/routes?**", route => json(route, {
+    items: [], page: 1, pageSize: 100, totalCount: 0, totalPages: 0,
+  }));
+  await page.route("**/commerce/v1/orders?**", route => {
+    const url = new URL(route.request().url());
+    const matches = route.request().headers()["x-business-id"] === targetSite &&
+      url.searchParams.get("statuses") === defaultStatuses;
+    return json(route, { items: matches ? [order] : [], page: 1, pageSize: 20, totalCount: matches ? 1 : 0, hasMore: false });
+  });
+  await page.route(`**/commerce/v1/orders/${orderId}`, route => {
+    detailReads++;
+    expect(route.request().headers()["x-business-id"]).toBe(targetSite);
+    return json(route, { orderId, businessId: targetSite, orderNumber: "PED-PRUEBA",
+      customerName: "Elena", status: "PendingRestaurantAcceptance", restaurantOrderMode: "Delivery",
+      source: 3, total: 25000, subtotal: 25000, discountTotal: 0, canInvoice: false,
+      customerPhone: "3005551999", deliveryAddress: "Calle 5", acceptanceVersion: "AAAAAAAAAAA=",
+      lines: [{ orderItemId: "line-1", productName: "Bandeja paisa", quantity: 1,
+        unitPrice: 25000, lineTotal: 25000, preparationNote: "Sin cebolla" }] });
+  });
+  await page.route(`**/commerce/v1/orders/${orderId}/accept-restaurant`, route => {
+    expect(route.request().headers()["x-business-id"]).toBe(targetSite);
+    expect(route.request().postDataJSON()).toEqual({ expectedVersion: "AAAAAAAAAAA=" });
+    return json(route, { orderId, status: "RestaurantPreparing", canInvoice: true,
+      reservations: [{ orderItemId: "line-1", reservedQuantity: 1 }] });
+  });
+  await page.goto(`/menu/pedido/PED-PRUEBA?orderId=${orderId}&tenantId=${tenantId}&businessId=${targetSite}`);
+  const detail = page.getByRole("dialog", { name: "Pedido PED-PRUEBA" });
+  await expect(detail.getByText("Sin cebolla")).toBeVisible();
+  await expect(detail.locator("header").getByText("Calle 5")).toBeVisible();
+  await expect(detail.locator("header").getByRole("link", { name: "3005551999" })).toHaveAttribute("href", "tel:3005551999");
+  await expect(detail.getByRole("button", { name: "Aceptar pedido" })).toBeVisible();
+  await detail.getByRole("button", { name: "Cerrar detalle" }).click();
+  await page.getByRole("button", { name: "Aceptar PED-PRUEBA" }).click();
+  await expect(page.getByText("En preparación", { exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Seleccionar PED-PRUEBA" })).toBeEnabled();
+  expect(detailReads).toBe(1);
+
+  await page.getByRole("button", { name: /Filtros/ }).click();
+  await page.getByRole("button", { name: "Estado · 4 estados" }).click();
+  for (const label of ["Disponibles", "Por aceptar", "En preparación", "Listo para entregar"]) {
+    await expect(page.getByRole("menuitemcheckbox", { name: label, exact: true })).toHaveAttribute("aria-checked", "true");
+  }
+  await page.getByRole("menuitemcheckbox", { name: "Por aceptar", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Facturados", exact: true }).click();
+  const filtered = page.waitForResponse(response => new URL(response.url()).searchParams.get("statuses") ===
+    "Available,RestaurantPreparing,RestaurantReadyForDelivery,Invoiced");
+  await page.getByRole("menuitem", { name: "Aplicar estados" }).click();
+  expect((await filtered).ok()).toBe(true);
+});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { readBackendProxyBody } from "./backend-proxy-body";
+import { BackendProxyBodyLimitError, readBackendProxyBody } from "./backend-proxy-body";
 
 describe("readBackendProxyBody", () => {
   it("preserves multipart binary bytes without UTF-8 conversion", async () => {
@@ -28,5 +28,19 @@ describe("readBackendProxyBody", () => {
     };
 
     assert.equal(await readBackendProxyBody(request, "GET"), undefined);
+  });
+
+  it("rejects a streamed request when it exceeds the public order limit", async () => {
+    const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1, 2, 3));
+        controller.enqueue(Uint8Array.of(4, 5, 6));
+        controller.close();
+      },
+    });
+    await assert.rejects(readBackendProxyBody({
+      body,
+      arrayBuffer: () => { throw new Error("Must use bounded streaming"); },
+    }, "POST", 5), BackendProxyBodyLimitError);
   });
 });

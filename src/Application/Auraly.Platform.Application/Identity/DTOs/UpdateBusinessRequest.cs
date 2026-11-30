@@ -12,4 +12,7 @@ public record UpdateBusinessRequest(
     string? PointOfSaleMode = null,
     bool? RestaurantRequireWaiterCredential = null,
     bool? RestaurantRestrictTableToWaiter = null,
-    decimal? RestaurantSuggestedTipPercent = null);
+    decimal? RestaurantSuggestedTipPercent = null,
+    string? RestaurantOrdersWhatsAppNumber = null,
+    Guid? OrderSalesWarehouseId = null,
+    bool ClearOrderSalesWarehouse = false);

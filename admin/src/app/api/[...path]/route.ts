@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AUTH_COOKIE_NAMES } from "@/lib/auth-cookies";
-import { readBackendProxyBody } from "@/lib/backend-proxy-body";
+import { BackendProxyBodyLimitError, readBackendProxyBody } from "@/lib/backend-proxy-body";
 import { buildBackendProxyHeaders } from "@/lib/backend-proxy-headers";
 import { getBackendRequestUrl } from "@/lib/backend-request-url";
 
@@ -53,8 +53,9 @@ async function proxy(
   const searchParams = request.nextUrl.searchParams.toString();
   const url = getBackendRequestUrl(path, searchParams);
 
-  const accessToken = request.cookies.get(AUTH_COOKIE_NAMES.accessToken)?.value;
-  const authenticationClientId = request.cookies.get(
+  const publicMenu = /^public\/v1\/restaurant-menus(?:\/|$)/.test(path);
+  const accessToken = publicMenu ? undefined : request.cookies.get(AUTH_COOKIE_NAMES.accessToken)?.value;
+  const authenticationClientId = publicMenu ? undefined : request.cookies.get(
     AUTH_COOKIE_NAMES.clientId,
   )?.value;
   const headers = buildBackendProxyHeaders(
@@ -63,16 +64,21 @@ async function proxy(
     authenticationClientId,
   );
 
-  const body = await readBackendProxyBody(request, method);
   const reportRead = path.startsWith("commerce/v1/sales-reports/");
   const installerDownload = path === "commerce/v1/pos/installer/download";
+  const publicMenuOrder = method === "POST" &&
+    /^public\/v1\/restaurant-menus\/[^/]+\/orders(?:\/quote)?$/.test(path);
+  const cancellableRead = reportRead || (publicMenuOrder && path.endsWith("/quote"));
 
   try {
+    const maxBodySize = publicMenuOrder ? 32_768
+      : path === "commerce/v1/restaurant/digital-menu/cover" ? 8 * 1024 * 1024 + 65_536 : undefined;
+    const body = await readBackendProxyBody(request, method, maxBodySize);
     const res = await fetch(url, {
       method,
       headers,
       body,
-      signal: reportRead ? request.signal : undefined,
+      signal: cancellableRead ? request.signal : undefined,
       redirect: installerDownload ? "manual" : "follow",
     });
 
@@ -99,7 +105,10 @@ async function proxy(
       headers: responseHeaders,
     });
   } catch (error) {
-    if (reportRead && request.signal.aborted) return new NextResponse(null, { status: 499 });
+    if (error instanceof BackendProxyBodyLimitError) {
+      return NextResponse.json({ detail: error.message }, { status: 413 });
+    }
+    if (cancellableRead && request.signal.aborted) return new NextResponse(null, { status: 499 });
     console.error("[api/proxy]", method, path, error);
     return NextResponse.json(
       { message: "Error de conexión con el servidor" },

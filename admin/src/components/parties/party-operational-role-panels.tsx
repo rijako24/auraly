@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, CircleDollarSign, KeyRound, ReceiptText, Scissors, X } from "lucide-react";
@@ -12,13 +12,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { useRoles } from "@/hooks/use-roles";
 import { useServices } from "@/hooks/use-services";
 import { useCities } from "@/hooks/use-parties";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
 import { employeesApi, usersApi } from "@/services/api";
 import type { PartySiteDetail, UserRoleDetail } from "@/services/api/parties";
-import { configuredPasswordMask, effectiveUserRoleAssignments } from "@/lib/party-user-role-selection";
+import { configuredPasswordMask, userRoleChanges, type UserGrant } from "@/lib/party-user-role-selection";
+import { UserAccessEditor } from "@/components/users/user-access-fields";
 import { counterpartyWithholdingRuleIsCandidate, isIncomeTaxSelfWithholdingSupplier } from "@/lib/party-tax-profile";
 import { taxationApi, type WithholdingRule } from "@/services/api/taxation";
 import { receivablesApi } from "@/services/api/receivables";
@@ -256,19 +256,17 @@ export function PartyEmployeeRolePanel({ partyId, employeeId, editing, registerS
   </div>;
 }
 
-export type PartyUserDraft = { username?: string; selectedIds: string[]; active: boolean; approvalValidity: "once" | "8" | "168" | "always"; revokeApprovalCredential: boolean };
+export type PartyUserDraft = { username?: string; accessAssignments?: UserGrant[]; active: boolean; approvalValidity: "once" | "8" | "168" | "always"; revokeApprovalCredential: boolean };
 
 export function PartyUserRolePanel({ user, editing, registerSave, initialDraft, onDraftChange }: { user: UserRoleDetail; editing: boolean; registerSave: RegisterSave; initialDraft?: PartyUserDraft; onDraftChange?: (draft: PartyUserDraft) => void }) {
   const userId = user.userId;
-  const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
-  const roles = useRoles({ page: 1, pageSize: 500 });
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [roleToAdd, setRoleToAdd] = useState("");
+  const [accessAssignments, setAccessAssignments] = useState<UserGrant[]>(initialDraft?.accessAssignments ?? user.roles);
+  const canAddRoles = useAuthStore(state => state.user?.permissions.includes("users.assign_role") ?? false);
+  const canRemoveRoles = useAuthStore(state => state.user?.permissions.includes("users.remove_role") ?? false);
   const [active, setActive] = useState(true);
   const [username, setUsername] = useState(initialDraft?.username ?? user.username);
   const [usernameError, setUsernameError] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [roleError, setRoleError] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const canManageUsers = useAuthStore((state) =>
     state.user?.permissions.includes("users.update") ?? false);
@@ -285,11 +283,6 @@ export function PartyUserRolePanel({ user, editing, registerSave, initialDraft, 
   const [approvalConfirmation, setApprovalConfirmation] = useState("");
   const [approvalValidity, setApprovalValidity] = useState<"once" | "8" | "168" | "always">("always");
   const [revokeApprovalCredential, setRevokeApprovalCredential] = useState(false);
-  const scopedAssignments = useMemo(
-    () => effectiveUserRoleAssignments(user.roles, businessId),
-    [user.roles, businessId],
-  );
-
   useEffect(() => {
     setActive(initialDraft?.active ?? user.isActive);
     setUsername(initialDraft?.username ?? user.username);
@@ -299,35 +292,33 @@ export function PartyUserRolePanel({ user, editing, registerSave, initialDraft, 
     setApprovalSecret("");
     setApprovalConfirmation("");
   }, [initialDraft, user.isActive, user.username]);
-  useEffect(() => { setSelectedIds(new Set(initialDraft?.selectedIds ?? scopedAssignments.map((item) => item.roleId))); }, [initialDraft, scopedAssignments]);
+  useEffect(() => { setAccessAssignments(initialDraft?.accessAssignments ?? user.roles); }, [initialDraft, user.roles]);
   useEffect(() => {
-    onDraftChange?.({ username, selectedIds: [...selectedIds], active, approvalValidity, revokeApprovalCredential });
-  }, [active, approvalValidity, onDraftChange, revokeApprovalCredential, selectedIds, username]);
+    onDraftChange?.({ username, accessAssignments, active, approvalValidity, revokeApprovalCredential });
+  }, [accessAssignments, active, approvalValidity, onDraftChange, revokeApprovalCredential, username]);
 
   const validate = useCallback(() => {
-    const nextRoleError = selectedIds.size === 0 ? "Este campo es requerido" : "";
     const nextPasswordError = newPassword && newPassword.length < 10 ? "Debe tener al menos 10 caracteres" : "";
     const nextUsernameError = canManageUsers && (!username.trim() || username.trim().length > 100) ? "El nombre de usuario debe tener entre 1 y 100 caracteres." : "";
-    setRoleError(nextRoleError); setPasswordError(nextPasswordError); setUsernameError(nextUsernameError);
-    if (nextRoleError || nextPasswordError || nextUsernameError) throw new Error(nextRoleError || nextPasswordError || nextUsernameError);
+    setPasswordError(nextPasswordError); setUsernameError(nextUsernameError);
+    if (nextPasswordError || nextUsernameError) throw new Error(nextPasswordError || nextUsernameError);
     if (canManageApprovalCredential && !revokeApprovalCredential && approvalSecret &&
         (approvalSecret.length < 6 || approvalSecret !== approvalConfirmation))
       throw new Error("La clave de autorización debe tener mínimo 6 caracteres y coincidir.");
-  }, [selectedIds, newPassword, canManageUsers, username, canManageApprovalCredential, revokeApprovalCredential, approvalSecret, approvalConfirmation]);
+  }, [newPassword, canManageUsers, username, canManageApprovalCredential, revokeApprovalCredential, approvalSecret, approvalConfirmation]);
   const save = useCallback(async () => {
-    if (!businessId) return;
     validate();
     if (canManageUsers && username.trim() !== user.username) {
       try { await usersApi.update(userId, { username: username.trim() }); }
       catch (error) { setUsernameError(error instanceof Error ? error.message : "No fue posible cambiar el nombre de usuario."); throw error; }
     }
-    const currentIds = new Set(scopedAssignments.map((item) => item.roleId));
-    const roleResults = await Promise.allSettled([
-      ...[...selectedIds].filter((roleId) => !currentIds.has(roleId)).map((roleId) => usersApi.assignRole(userId, { roleId, businessId })),
-      ...scopedAssignments.filter((item) => !selectedIds.has(item.roleId)).map((item) => usersApi.removeRole(userId, item.roleId, item.businessId)),
-    ]);
-    const failedRole = roleResults.find(result => result.status === "rejected");
-    if (failedRole?.status === "rejected") throw failedRole.reason;
+    const changes = userRoleChanges(user.roles, accessAssignments);
+    if (changes.add.length || changes.remove.length) {
+      const saved = await usersApi.updateRoleAssignments(userId, changes);
+      setAccessAssignments((saved.roles ?? []).map(role => ({
+        roleId: role.roleId, businessId: role.businessId ?? null, roleName: role.roleName,
+      })));
+    }
     if (active !== user.isActive) await (active ? usersApi.activate(userId) : usersApi.deactivate(userId));
     if (canManageUsers && newPassword) await usersApi.resetPassword(userId, newPassword);
     if (canManageApprovalCredential && revokeApprovalCredential) {
@@ -346,10 +337,9 @@ export function PartyUserRolePanel({ user, editing, registerSave, initialDraft, 
       await refreshApprovalCredential();
     }
     setNewPassword("");
-  }, [businessId, userId, user, scopedAssignments, selectedIds, active, username, newPassword, canManageUsers, canManageApprovalCredential, revokeApprovalCredential, approvalSecret, approvalValidity, refreshApprovalCredential, validate]);
+  }, [userId, user, accessAssignments, active, username, newPassword, canManageUsers, canManageApprovalCredential, revokeApprovalCredential, approvalSecret, approvalValidity, refreshApprovalCredential, validate]);
   useEffect(() => registerSave(`user-${userId}`, save, validate), [registerSave, userId, save, validate]);
 
-  const available = (roles.data?.items ?? []).filter((item) => item.isActive && !selectedIds.has(item.roleId));
   return <div className="space-y-5">
     <PanelHeader icon={KeyRound} title="Acceso al sistema" description="Inicio de sesión, roles y autorizaciones de caja.">
       <div className="flex items-center gap-3"><span className="text-sm text-slate-300">Usuario habilitado</span><Switch checked={active} onCheckedChange={setActive} disabled={!editing}/></div>
@@ -359,7 +349,12 @@ export function PartyUserRolePanel({ user, editing, registerSave, initialDraft, 
       <Input id={`username-${userId}`} value={username} onChange={event => { setUsername(event.target.value); setUsernameError(""); }} readOnly={!editing || !canManageUsers} maxLength={100} autoComplete="off" autoCapitalize="none" spellCheck={false} aria-invalid={Boolean(usernameError)} />
       {usernameError && <p className="text-sm text-destructive" role="alert">{usernameError}</p>}
     </section>
-    <section className={`space-y-3 rounded-2xl border p-5 ${roleError ? "border-destructive" : ""}`}><div><h3 className="font-semibold">Roles en este negocio</h3><p className="text-sm text-muted-foreground">Definen los menús visibles y las acciones habilitadas en cada vista.</p></div>{editing&&<Select value={roleToAdd} onValueChange={(value) => { setRoleToAdd(""); setRoleError(""); setSelectedIds((current) => new Set(current).add(value)); }}><SelectTrigger aria-invalid={Boolean(roleError)} className={roleError ? "border-destructive" : ""}><SelectValue placeholder={roles.isLoading ? "Cargando roles..." : "Agregar rol"} /></SelectTrigger><SelectContent>{available.map((role) => <SelectItem key={role.roleId} value={role.roleId}>{role.name}</SelectItem>)}{available.length === 0 && <SelectItem value="_none" disabled>Sin datos</SelectItem>}</SelectContent></Select>}{roleError && <p className="text-sm text-destructive">{roleError}</p>}<div className="grid gap-3 sm:grid-cols-2">{[...selectedIds].map((roleId) => { const role = roles.data?.items.find((item) => item.roleId === roleId); const assigned = scopedAssignments.find((item) => item.roleId === roleId); return <div key={roleId} className="flex items-center justify-between rounded-xl border bg-card p-4"><div><p className="font-medium">{role?.name ?? assigned?.roleName ?? "Rol"}</p><p className="text-xs text-muted-foreground">{role?.description ?? "Permisos asignados"}</p></div>{editing&&<Button type="button" variant="ghost" size="icon" onClick={() => setSelectedIds((current) => { const next = new Set(current); next.delete(roleId); return next; })}><X className="h-4 w-4" /></Button>}</div>; })}{selectedIds.size === 0 && <EmptyState text="Sin roles asignados en este negocio." />}</div></section>
+    <section className="space-y-3 rounded-2xl border p-5">
+      <h3 className="font-semibold">Roles y sedes</h3>
+      <UserAccessEditor original={user.roles} value={accessAssignments}
+        onChange={setAccessAssignments} canAdd={editing && canManageUsers && canAddRoles}
+        canRemove={editing && canManageUsers && canRemoveRoles} />
+    </section>
     {editing&&canManageUsers&&<section className={`space-y-3 rounded-2xl border p-5 ${passwordError ? "border-destructive" : ""}`}><div><Label htmlFor={`reset-${userId}`}>Restablecer contraseña de acceso y modo sin conexión POS</Label><p className="text-sm text-muted-foreground">Por seguridad la contraseña actual nunca se puede consultar. Los puntos indican que ya existe una; escribe una nueva solo para reemplazarla.</p></div><Input id={`reset-${userId}`} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => { setNewPassword(event.target.value); setPasswordError(""); }} aria-invalid={Boolean(passwordError)} className={`${passwordError ? "border-destructive" : ""} placeholder:text-foreground placeholder:opacity-100`} placeholder={configuredPasswordMask} />{passwordError && <p className="text-sm text-destructive">{passwordError}</p>}</section>}
     {canManageApprovalCredential&&<section className="space-y-4 rounded-2xl border p-5"><div><h3 className="font-semibold">Clave de autorización de supervisor</h3><p className="text-sm text-muted-foreground">Permite que este usuario autorice una sola acción sensible en la caja, como cerrar una sesión de venta. Es independiente de su contraseña de acceso.</p></div>{approvalCredential.data?.isConfigured&&<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-emerald-50 p-4 text-sm"><div><strong>Clave configurada</strong><p className="text-muted-foreground">{approvalCredential.data.isOneTime?"Válida para una sola autorización":approvalCredential.data.validUntil?`Vence ${new Date(approvalCredential.data.validUntil).toLocaleString("es-CO")}`:"Sin vencimiento"}</p></div>{editing&&<Button type="button" variant={revokeApprovalCredential?"outline":"destructive"} size="sm" onClick={()=>setRevokeApprovalCredential(value=>!value)}>{revokeApprovalCredential?"Conservar clave":"Revocar al guardar"}</Button>}</div>}{editing&&<div className="grid gap-4 md:grid-cols-3"><div className="space-y-2"><Label>Nueva clave</Label><Input type="password" minLength={6} maxLength={32} value={approvalSecret} onChange={event=>{setApprovalSecret(event.target.value);setRevokeApprovalCredential(false)}} autoComplete="new-password" placeholder="Mínimo 6 caracteres"/></div><div className="space-y-2"><Label>Confirmar clave</Label><Input type="password" minLength={6} maxLength={32} value={approvalConfirmation} onChange={event=>setApprovalConfirmation(event.target.value)} autoComplete="new-password"/></div><div className="space-y-2"><Label>Vigencia</Label><Select value={approvalValidity} onValueChange={value=>setApprovalValidity(value as typeof approvalValidity)}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent><SelectItem value="once">Un solo uso</SelectItem><SelectItem value="8">8 horas</SelectItem><SelectItem value="168">1 semana</SelectItem><SelectItem value="always">Sin vencimiento</SelectItem></SelectContent></Select></div>{approvalConfirmation&&approvalSecret!==approvalConfirmation&&<p className="text-sm text-destructive md:col-span-3">Las claves no coinciden.</p>}<p className="text-xs text-muted-foreground md:col-span-3">La nueva clave o la revocación se aplicará al pulsar “Guardar tercero”.</p></div>}</section>}
   </div>;

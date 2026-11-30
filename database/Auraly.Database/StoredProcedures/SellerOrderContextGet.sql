@@ -10,7 +10,9 @@ BEGIN
     SELECT COALESCE(p.DisplayName,p.LegalName,CONCAT(p.FirstName,N' ',p.LastName)),p.Identification,email.Value,
            COALESCE(NULLIF(LTRIM(RTRIM(site.Phone)),N''),phone.Value),
            COALESCE(site.AddressLine,N''),orders.WarehouseId,site.PartySiteId,
-           CAST(COALESCE(sourceWarehouse.AllowNegativeStockSales,0) AS BIT)
+           CAST(COALESCE(sourceWarehouse.AllowNegativeStockSales,0) AS BIT),
+           CAST(CASE WHEN business.OrderSalesWarehouseId=sourceWarehouse.WarehouseId
+             AND sourceWarehouse.UseForSales=1 AND sourceWarehouse.IsSystem=0 THEN 1 ELSE 0 END AS BIT)
     FROM dbo.Customers customer INNER JOIN dbo.Parties p ON p.PartyId=customer.PartyId
     OUTER APPLY(SELECT TOP(1) contact.Value FROM dbo.PartyContacts contact WHERE contact.PartyId=p.PartyId AND contact.ContactType=N'Email' AND contact.IsActive=1 ORDER BY contact.IsPrimary DESC,contact.CreatedAt) email
     OUTER APPLY(SELECT TOP(1) contact.Value FROM dbo.PartyContacts contact WHERE contact.PartyId=p.PartyId AND contact.ContactType=N'Phone' AND contact.IsActive=1 ORDER BY contact.IsPrimary DESC,contact.CreatedAt) phone

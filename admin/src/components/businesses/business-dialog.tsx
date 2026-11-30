@@ -11,10 +11,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
+import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useBusiness, useBusinesses, useCreateBusiness, useUpdateBusiness } from "@/hooks/use-businesses";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
-import type { Business } from "@/types/entities";
-import type { CreateBusinessRequest } from "@/services/api/businesses";
+import type { Business, BusinessOrderWarehouse } from "@/types/entities";
+import { businessesApi, type CreateBusinessRequest } from "@/services/api/businesses";
 
 export type BusinessDialogMode = "create" | "view" | "edit";
 type Props = { mode: BusinessDialogMode; businessId?: string; initialBusiness?: Business; canCreate: boolean; canEdit: boolean; onEdit: () => void; onClose: () => void };
@@ -40,6 +42,7 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
   const posModes = useReferenceOptions("point-of-sale-mode");
   const readOnly = mode === "view" || mode === "edit" && !canEdit;
   const [error, setError] = useState<string | null>(null);
+  const [orderWarehouse, setOrderWarehouse] = useState<BusinessOrderWarehouse | null>();
   const [form, setForm] = useState<CreateBusinessRequest>(() => ({
     name: business?.name ?? "", description: business?.description ?? "", address: business?.address ?? "",
     phone: business?.phone ?? "", email: business?.email ?? "", website: business?.website ?? "",
@@ -47,6 +50,7 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
     pointOfSaleMode: business?.pointOfSaleMode ?? "DirectSale", restaurantRequireWaiterCredential: business?.restaurantRequireWaiterCredential ?? true,
     restaurantRestrictTableToWaiter: business?.restaurantRestrictTableToWaiter ?? false,
     restaurantSuggestedTipPercent: business?.restaurantSuggestedTipPercent ?? 0, priceSourceBusinessId: "",
+    restaurantOrdersWhatsAppNumber: business?.restaurantOrdersWhatsAppNumber ?? "",
   }));
   const pending = create.isPending || update.isPending;
   const set = <K extends keyof CreateBusinessRequest>(key: K, value: CreateBusinessRequest[K]) => setForm(current => ({ ...current, [key]: value }));
@@ -59,14 +63,22 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
     if (readOnly || pending || !valid) return;
     setError(null);
     onSaving(true);
+    const orderNumber = form.restaurantOrdersWhatsAppNumber?.trim() ?? "";
     const values = { ...form, name: form.name.trim(), address: form.address.trim(), email: form.email.trim(), phone: form.phone.trim(), website: form.website.trim(), timeZone: form.timeZone.trim(),
+      restaurantOrdersWhatsAppNumber: form.pointOfSaleMode === "RestaurantBar" &&
+        orderNumber !== (business?.restaurantOrdersWhatsAppNumber ?? "") ? orderNumber : undefined,
       restaurantSuggestedTipPercent: form.pointOfSaleMode === "RestaurantBar" ? form.restaurantSuggestedTipPercent : 0 };
     try {
       if (mode === "create") await create.mutateAsync(values);
       else if (business) {
         const { priceSourceBusinessId, ...updated } = values;
         void priceSourceBusinessId;
-        await update.mutateAsync({ id: business.businessId, values: updated });
+        await update.mutateAsync({ id: business.businessId, values: {
+          ...updated,
+          orderSalesWarehouseId: orderWarehouse?.warehouseId === business.orderSalesWarehouseId
+            ? undefined : orderWarehouse?.warehouseId,
+          clearOrderSalesWarehouse: orderWarehouse === null && Boolean(business.orderSalesWarehouseId) || undefined,
+        } });
       }
       toast.success(mode === "create" ? "Sede creada." : "Sede actualizada.");
       onClose();
@@ -81,6 +93,17 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
         <Field label="Correo" id="business-email"><Input id="business-email" type="email" required={mode === "create"} readOnly={readOnly} value={form.email} onChange={event => set("email", event.target.value)}/></Field>
         <Field label="Dirección" id="business-address"><Input id="business-address" required={mode === "create"} readOnly={readOnly} value={form.address} onChange={event => set("address", event.target.value)}/></Field>
         <Field label="Teléfono" id="business-phone"><Input id="business-phone" required={mode === "create"} readOnly={readOnly} value={form.phone} onChange={event => set("phone", event.target.value)}/></Field>
+        {form.pointOfSaleMode === "RestaurantBar" && <Field label="WhatsApp de pedidos" id="business-orders-whatsapp">
+          <Input id="business-orders-whatsapp" type="tel" readOnly={readOnly}
+            aria-describedby="business-orders-whatsapp-help"
+            value={form.restaurantOrdersWhatsAppNumber ?? ""}
+            onChange={event => set("restaurantOrdersWhatsAppNumber", event.target.value)} />
+          <p id="business-orders-whatsapp-help" className="text-xs text-muted-foreground">
+            Incluye + y el código de país, sin espacios ni guiones.
+          </p>
+        </Field>}
+        {business && <OrderSalesWarehouseField business={business} readOnly={readOnly}
+          selection={orderWarehouse} onSelect={setOrderWarehouse} />}
         <Field label="Sitio web" id="business-website"><Input id="business-website" readOnly={readOnly} value={form.website} onChange={event => set("website", event.target.value)}/></Field>
         <Field label="Zona horaria" id="business-timezone"><Input id="business-timezone" required maxLength={100} readOnly={readOnly} aria-describedby="business-timezone-help" placeholder="America/Bogota" value={form.timeZone} onChange={event => set("timeZone", event.target.value)}/><p id="business-timezone-help" className="text-xs text-muted-foreground">Define el día y la hora de operación de esta sede. Usa una zona como America/Bogota; las fechas de calendario conservan su día.</p></Field>
         <Field label="Descripción" id="business-description" className="sm:col-span-2"><Textarea id="business-description" readOnly={readOnly} value={form.description} onChange={event => set("description", event.target.value)}/></Field>
@@ -113,6 +136,44 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
         : <Button key="save" type="submit" disabled={pending || !valid}>{pending && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}{pending ? mode === "create" ? "Creando…" : "Guardando…" : mode === "create" ? "Crear" : "Guardar"}</Button>}
     </DialogFooter>
   </form>;
+}
+
+function OrderSalesWarehouseField({ business, readOnly, selection, onSelect }: {
+  business: Business;
+  readOnly: boolean;
+  selection: BusinessOrderWarehouse | null | undefined;
+  onSelect: (value: BusinessOrderWarehouse | null) => void;
+}) {
+  const contextWarehouse = useBusinessContextStore(state =>
+    state.businesses.find(item => item.businessId === business.businessId)?.orderSalesWarehouse);
+  const warehouse = selection === undefined ? contextWarehouse ?? business.orderSalesWarehouse : selection;
+  const value = selection === undefined ? business.orderSalesWarehouseId ?? "" : selection?.warehouseId ?? "";
+  const toOption = (item: BusinessOrderWarehouse) => ({
+    value: item.warehouseId,
+    label: `${item.code} · ${item.name}`,
+  });
+  const selectedOption = warehouse?.warehouseId === value && warehouse ? toOption(warehouse)
+    : value ? { value, label: "Bodega asignada" } : undefined;
+
+  return <div className="space-y-1.5">
+    <Label>Bodega de venta para pedidos</Label>
+    <PagedEntitySelect<BusinessOrderWarehouse>
+      queryKey={["business-order-sales-warehouses", business.tenantId, business.businessId]}
+      value={value}
+      selectedOption={selectedOption}
+      loadPage={(search, page) => businessesApi.orderSalesWarehouses(business.businessId, page, search)}
+      getOption={toOption}
+      onChange={(_, __, item) => { if (item) onSelect(item); }}
+      onClear={value ? () => onSelect(null) : undefined}
+      searchPlaceholder="Buscar bodega de venta"
+      ariaLabel="Bodega de venta para pedidos"
+      placeholder="Sin asignar"
+      emptyMessage="No hay bodegas de venta que coincidan."
+      disabled={readOnly}
+      pageSize={20}
+    />
+    <p className="text-xs text-muted-foreground">Bodega de origen del inventario de los pedidos de esta sede.</p>
+  </div>;
 }
 
 function BusinessPriceSource({ value, onChange }: { value: string; onChange: (id: string) => void }) {

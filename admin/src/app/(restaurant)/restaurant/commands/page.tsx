@@ -410,7 +410,18 @@ export default function RestaurantCommandsPage() {
       cards.data?.items.length ? <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards.data.items.map((card, index) => {
         const style = appearance[card.state as ActiveCommandState];
         return <article key={card.cardId} className={`overflow-hidden rounded-[1.75rem] border bg-card shadow-sm ${style.card}`}>
-          <div className={`flex items-start justify-between gap-3 border-b p-5 ${style.header}`}><div><p className="text-xs font-bold uppercase tracking-wider text-primary">{card.stationName} · llegada {String((page - 1) * 60 + index + 1).padStart(2, "0")}</p><button className="mt-1 text-left text-2xl font-bold underline-offset-4 hover:underline" onClick={() => selectTable(card.tableCode)}>Mesa {card.tableCode}</button><p className="mt-1 text-sm text-muted-foreground">{new Date(card.receivedAt).toLocaleString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</p></div><span className={`rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${style.badge}`}>{style.label}</span></div>
+          <div className={`flex items-start justify-between gap-3 border-b p-5 ${style.header}`}>
+            <div className="min-w-0">
+              <p className="text-xs font-bold uppercase tracking-wider text-primary">{card.stationName} · llegada {String((page - 1) * 60 + index + 1).padStart(2, "0")}</p>
+              {card.restaurantOrderMode ? (
+                <h2 className="mt-1 break-words text-xl font-bold">{card.restaurantOrderMode === "Delivery" ? "Domicilio" : "Recogida"} {card.tableCode}</h2>
+              ) : (
+                <button className="mt-1 text-left text-2xl font-bold underline-offset-4 hover:underline" onClick={() => selectTable(card.tableCode)}>Mesa {card.tableCode}</button>
+              )}
+              <p className="mt-1 text-sm text-muted-foreground">{new Date(card.receivedAt).toLocaleString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</p>
+            </div>
+            <span className={`rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${style.badge}`}>{style.label}</span>
+          </div>
           {card.printState && <div className={`mx-5 mt-4 rounded-xl px-3 py-2 text-xs font-semibold ${card.printState === "Failed" || card.printState === "Uncertain" ? "bg-red-100 text-red-900 dark:bg-red-900/40 dark:text-red-100" : "bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100"}`} role={card.printState === "Failed" || card.printState === "Uncertain" ? "alert" : undefined}>
             {({ Pending: "Tirilla pendiente de envío", Claimed: "Tirilla aceptada por el equipo", Submitted: "Tirilla entregada a Windows", Failed: "No se pudo imprimir la tirilla", Uncertain: "Resultado de impresión incierto" } as Record<string, string>)[card.printState]}
             {card.printError && <span className="block font-normal">{card.printError}</span>}

@@ -1,5 +1,6 @@
 import type { BusinessContextOption } from "@/stores/business-context-store";
 import type { ExecutionTenant } from "@/stores/tenant-context-store";
+import type { Business } from "@/types/entities";
 import { fetchWithSessionRetry } from "./client";
 
 export type ExecutionAccess = {
@@ -59,14 +60,23 @@ async function request<T>(
   return value;
 }
 
+export function applyBusinessToExecutionContext(item: BusinessContextOption, business: Business): BusinessContextOption {
+  if (item.businessId !== business.businessId) return item;
+  const { name, sharesProductPrices, timeZone, orderSalesWarehouseId, orderSalesWarehouse } = business;
+  return {
+    ...item, name, sharesProductPrices, timeZone,
+    orderSalesWarehouse: orderSalesWarehouse ?? (
+      orderSalesWarehouseId === null ? null : item.orderSalesWarehouse
+    ),
+  };
+}
+
 export const executionContextApi = {
-  updateCachedBusiness: (business: BusinessContextOption) => {
+  updateCachedBusiness: (business: Business) => {
     const key = contextCacheKey("businesses", business.tenantId);
     const cached = readCachedContext<BusinessContextOption[]>(key);
     if (!Array.isArray(cached)) return;
-    const updated = cached.map(item => item.businessId === business.businessId ? {
-      ...item, name: business.name, sharesProductPrices: business.sharesProductPrices, timeZone: business.timeZone,
-    } : item);
+    const updated = cached.map(item => applyBusinessToExecutionContext(item, business));
     try { localStorage.setItem(key, JSON.stringify(updated)); } catch { /* Offline cache is best effort. */ }
   },
   tenants: () => request<ExecutionTenant[]>("tenants"),

@@ -13,4 +13,5 @@ public record CreateBusinessRequest(
     string? PointOfSaleMode = null,
     bool RestaurantRequireWaiterCredential = true,
     bool RestaurantRestrictTableToWaiter = false,
-    decimal RestaurantSuggestedTipPercent = 0);
+    decimal RestaurantSuggestedTipPercent = 0,
+    string? RestaurantOrdersWhatsAppNumber = null);

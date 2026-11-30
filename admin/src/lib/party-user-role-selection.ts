@@ -1,18 +1,20 @@
-import type { PartyUserRoleAssignment } from "@/services/api/parties";
-
 export const configuredPasswordMask = "••••••••••";
 
-const sameId = (left: string | null, right: string | null) =>
-  left?.toLocaleLowerCase() === right?.toLocaleLowerCase();
+export type UserGrant = { roleId: string; businessId: string | null; roleName?: string };
 
-export function effectiveUserRoleAssignments(
-  assignments: PartyUserRoleAssignment[],
-  businessId: string | null,
-) {
-  if (!businessId) return assignments.filter((item) => item.businessId === null);
-  return assignments.filter(
-    (item) => item.businessId === null || sameId(item.businessId, businessId),
-  );
+export function userRoleAssignments(roleIds: ReadonlySet<string>, siteIds: ReadonlySet<string>) {
+  return [...siteIds].flatMap(businessId => [...roleIds].map(roleId => ({ roleId, businessId })));
+}
+
+export function userRoleChanges(before: readonly UserGrant[], after: readonly UserGrant[]) {
+  const key = (grant: UserGrant) => `${grant.roleId.toLowerCase()}:${grant.businessId?.toLowerCase() ?? ""}`;
+  const existing = new Set(before.map(key));
+  const wanted = new Set(after.map(key));
+  const toRequest = ({ roleId, businessId }: UserGrant) => ({ roleId, businessId });
+  return {
+    add: after.filter(grant => !existing.has(key(grant))).map(toRequest),
+    remove: before.filter(grant => !wanted.has(key(grant))).map(toRequest),
+  };
 }
 
 export type PartyRoleSaveHandler = { save: () => Promise<void>; validate?: () => void };

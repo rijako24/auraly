@@ -17,5 +17,6 @@ describe("buildLoginRedirect", () => {
 
   it("does not accept a non-local pathname", () => {
     assert.equal(buildLoginRedirect("https://evil.test"), "/login?redirect=%2F");
+    assert.equal(buildLoginRedirect("//evil.test"), "/login?redirect=%2F");
   });
 });

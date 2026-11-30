@@ -24,6 +24,9 @@ public interface IOrderStore
         Guid orderId,
         CancellationToken cancellationToken);
 
+    Task<RestaurantOrderAcceptance> AcceptRestaurantOrderAsync(
+        OrderActor actor, Guid orderId, byte[] expectedVersion, CancellationToken cancellationToken);
+
     Task<IReadOnlyDictionary<Guid, OrderDetail>> GetBatchAsync(
         OrderActor actor,
         IReadOnlyCollection<Guid> orderIds,
@@ -94,6 +97,18 @@ public sealed class OrderService(
             throw new OrderValidationException("El pedido es obligatorio.");
         return await orders.GetAsync(actor, orderId, cancellationToken)
             ?? throw new OrderNotFoundException("El pedido no existe en esta sede.");
+    }
+
+    public Task<RestaurantOrderAcceptance> AcceptRestaurantOrderAsync(
+        OrderActor actor, Guid orderId, AcceptRestaurantOrderRequest request, CancellationToken ct)
+    {
+        Demand(actor, OrderPermissionCodes.Review);
+        var version = new byte[8];
+        if (orderId == Guid.Empty || request.ExpectedVersion is not { Length: 12 } ||
+            !Convert.TryFromBase64String(request.ExpectedVersion, version, out var written) ||
+            written != version.Length)
+            throw new OrderValidationException("Abre el detalle actualizado antes de aceptar el pedido.");
+        return orders.AcceptRestaurantOrderAsync(actor, orderId, version, ct);
     }
 
     internal Task<IReadOnlyDictionary<Guid, OrderDetail>> GetBatchAsync(

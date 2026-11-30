@@ -187,6 +187,76 @@ public sealed class ExecutionContextTests(ServerSliceFixture fixture)
     }
 
     [Fact]
+    public async Task Order_warehouses_are_returned_for_authorized_sites_only()
+    {
+        var tenantId = Guid.NewGuid();
+        var firstSite = Guid.NewGuid();
+        var secondSite = Guid.NewGuid();
+        var hiddenSite = Guid.NewGuid();
+        var roleId = Guid.NewGuid();
+        var firstWarehouse = Guid.NewGuid();
+        var secondWarehouse = Guid.NewGuid();
+        await SeedAdditionalMembership(tenantId, firstSite, roleId);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        async Task ExecuteAsync(string sql)
+        {
+            await using var command = new SqlCommand(sql, connection);
+            command.Parameters.AddWithValue("@TenantId", tenantId);
+            command.Parameters.AddWithValue("@First", firstSite);
+            command.Parameters.AddWithValue("@Second", secondSite);
+            command.Parameters.AddWithValue("@Hidden", hiddenSite);
+            command.Parameters.AddWithValue("@User", fixture.UserId);
+            command.Parameters.AddWithValue("@Role", roleId);
+            command.Parameters.AddWithValue("@FirstWarehouse", firstWarehouse);
+            command.Parameters.AddWithValue("@SecondWarehouse", secondWarehouse);
+            await command.ExecuteNonQueryAsync();
+        }
+        try
+        {
+            await ExecuteAsync("""
+                INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website)
+                VALUES(@Second,@TenantId,N'Sede dos',N'',N'',N'',N'',N''),
+                      (@Hidden,@TenantId,N'Sede tres',N'',N'',N'',N'',N'');
+                INSERT dbo.Warehouses(WarehouseId,BusinessId,Code,Name,AllowNegativeStockSales,CreatedAt)
+                VALUES(@FirstWarehouse,@First,N'VEN',N'Venta uno',0,SYSUTCDATETIME()),
+                      (@SecondWarehouse,@Second,N'VEN',N'Venta dos',1,SYSUTCDATETIME());
+                UPDATE dbo.Businesses SET OrderSalesWarehouseId=@FirstWarehouse WHERE BusinessId=@First;
+                UPDATE dbo.Businesses SET OrderSalesWarehouseId=@SecondWarehouse WHERE BusinessId=@Second;
+                """);
+            using var client = fixture.CreateAdminClient();
+            client.DefaultRequestHeaders.Remove("X-Business-Id");
+            client.DefaultRequestHeaders.Add("X-Tenant-Id", tenantId.ToString("D"));
+            const string url = "/api/v1/execution-context/businesses";
+            var only = Assert.Single((await client.GetFromJsonAsync<List<BusinessOption>>(url))!);
+            Assert.Equal(firstSite, only.BusinessId);
+            Assert.Equal(firstWarehouse, only.OrderSalesWarehouse?.WarehouseId);
+
+            await ExecuteAsync("""
+                INSERT dbo.UserRoles(UserRoleId,UserId,RoleId,BusinessId,AssignedAt)
+                VALUES(NEWID(),@User,@Role,@Second,SYSUTCDATETIME());
+                """);
+            var assigned = (await client.GetFromJsonAsync<List<BusinessOption>>(url))!;
+            Assert.Equal(2, assigned.Count);
+            Assert.Contains(assigned, business => business.BusinessId == firstSite && business.OrderSalesWarehouse?.WarehouseId == firstWarehouse);
+            Assert.Contains(assigned, business => business.BusinessId == secondSite
+                && business.OrderSalesWarehouse?.WarehouseId == secondWarehouse
+                && business.OrderSalesWarehouse.AllowsNegativeStockSales);
+            Assert.DoesNotContain(assigned, business => business.BusinessId == hiddenSite);
+        }
+        finally
+        {
+            await ExecuteAsync("""
+                DELETE dbo.UserRoles WHERE RoleId=@Role AND BusinessId=@Second;
+                UPDATE dbo.Businesses SET OrderSalesWarehouseId=NULL WHERE BusinessId IN (@First,@Second);
+                DELETE dbo.Warehouses WHERE WarehouseId IN (@FirstWarehouse,@SecondWarehouse);
+                DELETE dbo.Businesses WHERE BusinessId IN (@Second,@Hidden);
+                """);
+            await DeleteAdditionalMembership(tenantId, firstSite, roleId);
+        }
+    }
+
+    [Fact]
     public async Task Allows_reading_work_sessions_in_an_assigned_selected_tenant()
     {
         var tenantId = Guid.NewGuid();
@@ -522,5 +592,6 @@ public sealed class ExecutionContextTests(ServerSliceFixture fixture)
         await command.ExecuteNonQueryAsync();
     }
     private sealed record TenantOption(Guid TenantId, string Name);
-    private sealed record BusinessOption(Guid BusinessId, Guid TenantId, string Name, string TimeZone);
+    private sealed record BusinessOption(Guid BusinessId, Guid TenantId, string Name, string TimeZone,
+        Auraly.Platform.Domain.Repositories.BusinessOrderWarehouse? OrderSalesWarehouse);
 }

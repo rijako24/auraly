@@ -1,10 +1,10 @@
 import { apiClient, withPagedDefaults } from "./client";
 import type { PagedRequest, PagedResponse } from "@/types/api";
-import type { Business, BusinessAvailabilityBlock, BusinessAvailabilityBlockPayload, WorkingHour } from "@/types/entities";
+import type { Business, BusinessAvailabilityBlock, BusinessAvailabilityBlockPayload, BusinessOrderWarehouse, WorkingHour } from "@/types/entities";
 
 export type CreateBusinessRequest = Pick<
   Business,
-  "name" | "description" | "address" | "phone" | "email" | "website" | "timeZone" | "sharesProductPrices" | "pointOfSaleMode" | "restaurantRequireWaiterCredential" | "restaurantRestrictTableToWaiter" | "restaurantSuggestedTipPercent"
+  "name" | "description" | "address" | "phone" | "email" | "website" | "timeZone" | "sharesProductPrices" | "pointOfSaleMode" | "restaurantRequireWaiterCredential" | "restaurantRestrictTableToWaiter" | "restaurantSuggestedTipPercent" | "restaurantOrdersWhatsAppNumber"
 > & {
   priceSourceBusinessId: string;
 };
@@ -16,9 +16,12 @@ export const businessesApi = {
       withPagedDefaults({ pageSize: 500, ...(params ?? {}) })
     ),
   getById: (id: string) => apiClient.get<Business>(`/businesses/${id}`),
+  orderSalesWarehouses: (id: string, page: number, search: string) =>
+    apiClient.get<PagedResponse<BusinessOrderWarehouse>>(
+      `/businesses/${id}/order-sales-warehouses`, { page, search }),
   create: (data: CreateBusinessRequest) =>
     apiClient.post<Business>("/businesses", data),
-  update: (id: string, data: Partial<Business>) =>
+  update: (id: string, data: Partial<Business> & { clearOrderSalesWarehouse?: boolean }) =>
     apiClient.put<Business>(`/businesses/${id}`, data),
   delete: (id: string) => apiClient.delete(`/businesses/${id}`),
   getWorkingHours: (id: string) =>

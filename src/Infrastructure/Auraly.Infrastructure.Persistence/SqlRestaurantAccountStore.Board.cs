@@ -34,6 +34,7 @@ public sealed partial class SqlRestaurantAccountStore
             IF @@ROWCOUNT<>1
               THROW 51083,N'La comanda cambió o no admite este estado.',1;
 
+
             INSERT dbo.AuditLogs
               (AuditLogId,UserId,TenantId,BusinessId,Action,
                EntityType,EntityId,NewValues,Timestamp)
@@ -77,7 +78,7 @@ public sealed partial class SqlRestaurantAccountStore
         const string sql = """
             SELECT card.CardId,card.StationId,card.StationName,card.TableCode,
                    card.State,card.ReceivedAt,card.RowVersion,
-                   line.AdditionId,CASE WHEN card.State=N'Cancelled'
+                   COALESCE(line.AdditionId,line.OrderItemId),CASE WHEN line.OrderItemId IS NOT NULL OR card.State=N'Cancelled'
                      THEN line.Quantity ELSE addition.Quantity END,line.ProductName,
                    line.AddedByName,line.AddedAt,line.PreparationNote,
                    CASE WHEN printJob.State=N'Claimed' AND
@@ -86,9 +87,9 @@ public sealed partial class SqlRestaurantAccountStore
                    printJob.LastError,
                    cancellation.CancellationId,cancellation.Quantity,
                    cancellation.Status,cancellation.PreparationState,
-                   cancellation.RowVersion
+                   cancellation.RowVersion,orderRow.RestaurantOrderMode
             FROM (
-                SELECT CardId,StationId,StationName,TableCode,State,ReceivedAt,RowVersion
+                SELECT CardId,StationId,StationName,TableCode,State,ReceivedAt,RowVersion,OrderId
                 FROM sales.RestaurantCommandCards
                 WHERE TenantId=@TenantId AND BusinessId=@BusinessId
                   AND (@StationId IS NULL OR StationId=@StationId)
@@ -100,15 +101,17 @@ public sealed partial class SqlRestaurantAccountStore
                 OFFSET @Offset ROWS FETCH NEXT 61 ROWS ONLY
             ) card
             JOIN sales.RestaurantCommandLines line ON line.CardId=card.CardId
-            JOIN sales.RestaurantAccountAdditions addition
+            LEFT JOIN sales.RestaurantAccountAdditions addition
               ON addition.AdditionId=line.AdditionId
              AND addition.AccountId=line.AccountId
              AND (addition.Status=N'Sent' OR card.State=N'Cancelled')
+            LEFT JOIN dbo.Orders orderRow ON orderRow.OrderId=card.OrderId AND orderRow.BusinessId=@BusinessId
             LEFT JOIN sales.RestaurantCommandPrintJobs printJob ON printJob.CardId=card.CardId
             LEFT JOIN sales.RestaurantCancellationRequests cancellation
               ON cancellation.AdditionId=line.AdditionId
              AND cancellation.Status IN(N'Requested',N'Confirmed')
-            ORDER BY card.ReceivedAt,card.CardId,line.AddedAt,line.AdditionId;
+            WHERE line.OrderItemId IS NOT NULL OR addition.AdditionId IS NOT NULL
+            ORDER BY card.ReceivedAt,card.CardId,line.AddedAt,line.LineId;
 
             SELECT DISTINCT card.State
             FROM sales.RestaurantCommandCards card
@@ -145,7 +148,8 @@ public sealed partial class SqlRestaurantAccountStore
                     reader.GetFieldValue<DateTimeOffset>(5),
                     Convert.ToBase64String((byte[])reader.GetValue(6)), lines,
                     reader.IsDBNull(13) ? null : reader.GetString(13),
-                    reader.IsDBNull(14) ? null : reader.GetString(14)));
+                    reader.IsDBNull(14) ? null : reader.GetString(14),
+                    reader.IsDBNull(20) ? null : reader.GetString(20)));
                 lastCardId = cardId;
             }
             lines!.Add(new(reader.GetGuid(7), reader.GetDecimal(8),

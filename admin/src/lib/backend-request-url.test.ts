@@ -26,6 +26,10 @@ describe("getBackendRequestUrl", () => {
       getBackendRequestUrl("auth/login"),
       "https://api.auraly.test/api/v1/auth/login",
     );
+    assert.equal(
+      getBackendRequestUrl("public/v1/restaurant-menus/abc/orders/quote"),
+      "https://api.auraly.test/api/public/v1/restaurant-menus/abc/orders/quote",
+    );
   });
 
   it("uses the root health endpoint of the same API", () => {

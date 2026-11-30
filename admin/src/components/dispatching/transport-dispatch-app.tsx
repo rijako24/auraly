@@ -229,6 +229,7 @@ function DeliveryDialog({dispatchId,document,onClose,onSaved}:{dispatchId:string
   return <>
     <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[96dvh] max-w-3xl grid-cols-[minmax(0,1fr)] overflow-y-auto rounded-3xl">
       <DialogHeader><DialogTitle>Confirmar entrega</DialogTitle><DialogDescription>{document.customerName} · <DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/></DialogDescription></DialogHeader>
+      {document.deliveryPhone && <a className="w-fit text-sm font-medium text-teal-700 underline" href={`tel:${document.deliveryPhone}`}>Llamar al {document.deliveryPhone}</a>}
       <div className="space-y-5">
         <section className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-950 p-4 text-center text-white"><MiniMoney label="Factura" value={document.documentTotal}/><MiniMoney label="Devolución" value={returnedTotal}/><MiniMoney label={keepCurrent?"A recibir":isCredit?"Venta a crédito":"A recibir"} value={keepCurrent?0:isCredit?Math.max(0,document.creditAmount-returnedTotal):immediateAmount}/></section>
         <Field label="¿Cómo terminó la visita?"><div className="grid grid-cols-2 gap-3"><DeliveryResultButton active={status==="Delivered"} icon={PackageCheck} title="Entregado" onClick={()=>{setStatus("Delivered");setReason("")}}/><DeliveryResultButton active={status==="NotDelivered"} icon={XCircle} title="No se entregó" onClick={()=>setStatus("NotDelivered")}/></div></Field>

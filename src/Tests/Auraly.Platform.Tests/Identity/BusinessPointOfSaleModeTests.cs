@@ -100,6 +100,38 @@ public sealed class BusinessPointOfSaleModeTests
     }
 
     [Fact]
+    public async Task Restaurant_order_number_is_returned_by_the_existing_write_without_extra_reads()
+    {
+        const string number = "+573000000001";
+        var result = await Service.UpdateAsync(_business.TenantId, false, _business.BusinessId,
+            new(null, null, null, null, null, null, null,
+                RestaurantOrdersWhatsAppNumber: number), default);
+
+        Assert.Equal(number, result.RestaurantOrdersWhatsAppNumber);
+        _businesses.Verify(repo => repo.GetByIdAsync(_business.BusinessId), Times.Once);
+        _work.Verify(work => work.SaveChangesAsync(default), Times.Once);
+        _options.VerifyNoOtherCalls();
+        _pricingSynchronization.VerifyNoOtherCalls();
+        _synchronization.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("573000000001")]
+    [InlineData("+073000000001")]
+    [InlineData("+573000000001 ext 12")]
+    [InlineData("+5730000000000000")]
+    public async Task Invalid_order_number_is_rejected_before_mutating_the_business(string number)
+    {
+        await Assert.ThrowsAsync<DomainValidationException>(() => Service.UpdateAsync(
+            _business.TenantId, false, _business.BusinessId,
+            new("Nombre no guardado", null, null, null, null, null, null,
+                RestaurantOrdersWhatsAppNumber: number), default));
+
+        Assert.Equal("Sede", _business.Name);
+        _work.Verify(work => work.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Exclusive_waiter_policy_cannot_disable_credential()
     {
         await Assert.ThrowsAsync<DomainValidationException>(() => Service.UpdateAsync(

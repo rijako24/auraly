@@ -100,6 +100,16 @@ renderizar el historial sin una resincronización.
 
 ### Inventario del pedido
 
+Los pedidos públicos conservan modalidad y bodega de origen y reutilizan el procedimiento de captura existente. El enlace de WhatsApp abre el detalle autorizado por sede. Aceptar desde la lista o el detalle reserva existencias propias en `PED` y envía los productos con estación asignada a Comandas. Los faltantes quedan en revisión cuando la bodega prohíbe negativos. Una nueva validación mueve solo la cantidad pendiente. El reintento de la misma versión conserva el resultado. El pedido aceptado utiliza el estado comercial **Disponible** en los motores existentes. Pedidos muestra **En preparación** o **Listo para entregar** según Comandas. Cancelar antes de la emisión devuelve exactamente la reserva al origen y cancela las comandas activas. Un pedido aún por aceptar se puede cancelar sin afectar existencias.
+
+En Mis rutas la bodega configurada en la sede activa llega en el contexto de
+ejecución autorizado. Se usa para el catálogo y la captura. El writer valida
+el origen de una captura online dentro de la lectura actual del pedido. Un
+pedido ya guardado o en la cola local conserva la bodega con la que se capturó.
+Después de publicar, los teléfonos deben abrir Mis rutas con conexión una vez
+para guardar el contexto actualizado. Si cambia la bodega de una sede, la
+preparación de catálogo y existencias se hace para la nueva bodega.
+
 La reserva y su consumo nunca se fragmentan ni se reconstruyen durante la factura:
 
 - al confirmar el pedido, una sola `WarehouseTransfer` multilínea mueve todos los

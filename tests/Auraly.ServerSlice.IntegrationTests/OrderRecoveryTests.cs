@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Net;
 using System.Diagnostics;
 using Auraly.Api;
 using Auraly.Contracts.Authorization;
@@ -111,40 +112,70 @@ public sealed class OrderRecoveryTests(
         var body = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
         var orderId = body.GetProperty("orderId").GetGuid();
 
-        var secondStopwatch = Stopwatch.StartNew();
-        using var secondResponse = await client.PostAsJsonAsync(
-            "/api/commerce/v1/seller-orders",
-            new
+        var configuredRequest = new
+        {
+            businessId = fixture.BusinessId,
+            warehouseId = fixture.WarehouseId,
+            customerId,
+            partySiteId = secondaryPartySiteId,
+            capturedOffline = false,
+            useConfiguredOrderWarehouse = true,
+            notes = "Pedido para la segunda sede del mismo cliente",
+            idempotencyKey = Guid.NewGuid().ToString("N"),
+            lines = new[]
             {
-                businessId = fixture.BusinessId,
-                warehouseId = fixture.WarehouseId,
-                customerId,
-                partySiteId = secondaryPartySiteId,
-                capturedOffline = false,
-                notes = "Pedido para la segunda sede del mismo cliente",
-                idempotencyKey = Guid.NewGuid().ToString("N"),
-                lines = new[]
+                new
                 {
-                    new
-                    {
-                        productId,
-                        quantity = 1m,
-                        unitPrice = 12500m,
-                        discountAmount = 0m,
-                        priceSource = "Public",
-                    },
+                    productId,
+                    quantity = 1m,
+                    unitPrice = 12500m,
+                    discountAmount = 0m,
+                    priceSource = "Public",
                 },
-            });
-        secondStopwatch.Stop();
-        Assert.True(secondResponse.IsSuccessStatusCode,
-            $"El pedido de la sede alterna respondió {(int)secondResponse.StatusCode}: {await secondResponse.Content.ReadAsStringAsync()}");
-        Assert.True(secondStopwatch.Elapsed < TimeSpan.FromSeconds(1),
-            $"Guardar el pedido de la sede alterna tardó {secondStopwatch.Elapsed.TotalMilliseconds:N0} ms.");
-        var secondBody = await secondResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        var secondOrderId = secondBody.GetProperty("orderId").GetGuid();
+            },
+        };
 
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
+        await using var configure = new SqlCommand("""
+            UPDATE dbo.Businesses SET OrderSalesWarehouseId=@WarehouseId
+            OUTPUT deleted.OrderSalesWarehouseId WHERE BusinessId=@BusinessId;
+            """, connection);
+        configure.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+        var warehouseParameter = configure.Parameters.Add("@WarehouseId", System.Data.SqlDbType.UniqueIdentifier);
+        warehouseParameter.Value = DBNull.Value;
+        var originalWarehouse = await configure.ExecuteScalarAsync() ?? DBNull.Value;
+        Guid secondOrderId;
+        try
+        {
+            using var missingWarehouse = await client.PostAsJsonAsync("/api/commerce/v1/seller-orders", configuredRequest);
+            Assert.Equal(HttpStatusCode.Conflict, missingWarehouse.StatusCode);
+
+            warehouseParameter.Value = fixture.WarehouseId;
+            await configure.ExecuteScalarAsync();
+            var secondStopwatch = Stopwatch.StartNew();
+            using var secondResponse = await client.PostAsJsonAsync("/api/commerce/v1/seller-orders", configuredRequest);
+            secondStopwatch.Stop();
+            Assert.True(secondResponse.IsSuccessStatusCode,
+                $"El pedido de la sede alterna respondió {(int)secondResponse.StatusCode}: {await secondResponse.Content.ReadAsStringAsync()}");
+            Assert.True(secondStopwatch.Elapsed < TimeSpan.FromSeconds(1),
+                $"Guardar el pedido de la sede alterna tardó {secondStopwatch.Elapsed.TotalMilliseconds:N0} ms.");
+            var secondBody = await secondResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+            secondOrderId = secondBody.GetProperty("orderId").GetGuid();
+
+            warehouseParameter.Value = DBNull.Value;
+            await configure.ExecuteScalarAsync();
+            using var replay = await client.PostAsJsonAsync("/api/commerce/v1/seller-orders", configuredRequest);
+            replay.EnsureSuccessStatusCode();
+            Assert.Equal(secondOrderId,
+                (await replay.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("orderId").GetGuid());
+        }
+        finally
+        {
+            warehouseParameter.Value = originalWarehouse;
+            await configure.ExecuteScalarAsync();
+        }
+
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT CapturedByUserId,SellerId,PartySiteId
@@ -155,7 +186,7 @@ public sealed class OrderRecoveryTests(
             FROM dbo.OrderItems
             WHERE OrderId=@OrderId AND BusinessId=@BusinessId
             ORDER BY TRY_CONVERT(int,JSON_VALUE(RawPayloadJson,'$.LinePosition'));
-            SELECT PartySiteId
+            SELECT PartySiteId,WarehouseId
             FROM dbo.Orders
             WHERE OrderId=@SecondOrderId AND BusinessId=@BusinessId;
             """;
@@ -184,6 +215,7 @@ public sealed class OrderRecoveryTests(
         Assert.True(await reader.NextResultAsync());
         Assert.True(await reader.ReadAsync());
         Assert.Equal(secondaryPartySiteId, reader.GetGuid(0));
+        Assert.Equal(fixture.WarehouseId, reader.GetGuid(1));
     }
 
     [Fact]

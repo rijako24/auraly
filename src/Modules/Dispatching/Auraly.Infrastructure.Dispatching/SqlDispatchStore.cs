@@ -21,6 +21,11 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
             WHEN s.CreditAmount-priorReturns.Credit>s.PayableAmount-priorReturns.Total THEN s.PayableAmount-priorReturns.Total
             ELSE s.CreditAmount-priorReturns.Credit END Credit) remaining
         """;
+    private const string RestaurantDeliverySql = """
+        LEFT JOIN dbo.OrderInvoiceLinks link ON link.DocumentId=s.DocumentId AND link.BusinessId=@BusinessId
+        LEFT JOIN dbo.Orders delivery ON delivery.OrderId=link.OrderId AND delivery.BusinessId=link.BusinessId
+          AND delivery.Source=3 AND delivery.RestaurantOrderMode='Delivery'
+        """;
     private const string EligibleDriver = """
         u.TenantId=@TenantId AND u.IsActive=1 AND EXISTS (
           SELECT 1 FROM dbo.UserRoles ur
@@ -108,15 +113,16 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
             {source}
             ORDER BY s.IssuedAt DESC,s.DocumentNumber,s.DocumentId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY
           )
-          SELECT page.DocumentId,page.DocumentType,page.DocumentNumber,page.IssuedAt,page.WarehouseId,page.WarehouseName,
-            page.CustomerId,page.CustomerName,address.AddressLine,page.SellerName,lines.LineCount,lines.Quantity,page.PayableAmount,page.FiscalNumber
-          FROM Selected page
-          OUTER APPLY(SELECT TOP(1) site.AddressLine FROM dbo.PartySites site WHERE site.PartyId=page.PartyId AND site.IsActive=1 ORDER BY site.IsPrimary DESC,site.CreatedAt,site.PartySiteId) address
+          SELECT s.DocumentId,s.DocumentType,s.DocumentNumber,s.IssuedAt,s.WarehouseId,s.WarehouseName,
+            s.CustomerId,COALESCE(delivery.CustomerNameSnapshot,s.CustomerName),COALESCE(delivery.DeliveryAddressSnapshot,address.AddressLine),s.SellerName,lines.LineCount,lines.Quantity,s.PayableAmount,s.FiscalNumber
+          FROM Selected s
+          {RestaurantDeliverySql}
+          OUTER APPLY(SELECT TOP(1) site.AddressLine FROM dbo.PartySites site WHERE site.PartyId=s.PartyId AND site.IsActive=1 ORDER BY site.IsPrimary DESC,site.CreatedAt,site.PartySiteId) address
           CROSS APPLY(SELECT COUNT(*) LineCount,COALESCE(SUM(l.Quantity-COALESCE(returned.Quantity,0)),0) Quantity
             FROM dbo.SalesDocumentLines l OUTER APPLY(SELECT SUM(prior.Quantity) Quantity FROM dbo.SalesReturnLines prior
               WHERE prior.OriginalDocumentId=l.DocumentId AND prior.OriginalLineNumber=l.LineNumber) returned
-            WHERE l.DocumentId=page.DocumentId AND l.Quantity>COALESCE(returned.Quantity,0)) lines
-          ORDER BY page.IssuedAt DESC,page.DocumentNumber,page.DocumentId;
+            WHERE l.DocumentId=s.DocumentId AND l.Quantity>COALESCE(returned.Quantity,0)) lines
+          ORDER BY s.IssuedAt DESC,s.DocumentNumber,s.DocumentId;
           """, connection);
         Scope(command, actor);
         command.Parameters.AddWithValue("@Search", (object?)query.Search ?? DBNull.Value);
@@ -308,9 +314,15 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
               FROM dbo.SalesReturnLines returned WHERE returned.OriginalDocumentId=line.DocumentId
                 AND returned.OriginalLineNumber=line.LineNumber),0)))
           THROW 51000,N'Una venta ya no tiene mercancía pendiente después de sus devoluciones.',1;
-        INSERT dbo.DispatchSourceDocuments(DispatchSourceDocumentId,DispatchId,SourceDocumentId,SourceDocumentType,DocumentNumberSnapshot,CustomerId,CustomerNameSnapshot,DeliveryAddressSnapshot,SellerId,SellerNameSnapshot,DocumentTotalSnapshot,CreditAmountSnapshot,Status,CreatedAt)
-        SELECT NEWID(),@Id,s.DocumentId,s.DocumentType,s.DocumentNumber,s.CustomerId,COALESCE(NULLIF(p.DisplayName,N''),NULLIF(p.LegalName,N''),CASE WHEN s.CustomerId IS NULL THEN N'Consumidor final' END,s.CustomerIdentification),site.AddressLine,s.SoldByUserId,COALESCE(NULLIF(CONCAT(u.FirstName,N' ',u.LastName),N' '),N'Sin vendedor'),remaining.Total,remaining.Credit,N'Pending',@Now
-        FROM @Ids i INNER JOIN dbo.SalesDocuments s ON s.DocumentId=i.Id LEFT JOIN dbo.Customers c ON c.CustomerId=s.CustomerId LEFT JOIN dbo.Parties p ON p.PartyId=c.PartyId LEFT JOIN dbo.AppUsers u ON u.UserId=s.SoldByUserId OUTER APPLY(SELECT TOP(1) ps.AddressLine FROM dbo.PartySites ps WHERE ps.PartyId=p.PartyId AND ps.IsActive=1 ORDER BY ps.IsPrimary DESC,ps.CreatedAt) site
+        INSERT dbo.DispatchSourceDocuments(DispatchSourceDocumentId,DispatchId,SourceDocumentId,SourceDocumentType,DocumentNumberSnapshot,CustomerId,CustomerNameSnapshot,DeliveryAddressSnapshot,DeliveryPhoneSnapshot,SellerId,SellerNameSnapshot,DocumentTotalSnapshot,CreditAmountSnapshot,Status,CreatedAt)
+        SELECT NEWID(),@Id,s.DocumentId,s.DocumentType,s.DocumentNumber,s.CustomerId,
+          COALESCE(delivery.CustomerNameSnapshot,NULLIF(p.DisplayName,N''),NULLIF(p.LegalName,N''),CASE WHEN s.CustomerId IS NULL THEN N'Consumidor final' END,s.CustomerIdentification),
+          COALESCE(delivery.DeliveryAddressSnapshot,site.AddressLine),delivery.CustomerPhoneSnapshot,
+          s.SoldByUserId,COALESCE(NULLIF(CONCAT(u.FirstName,N' ',u.LastName),N' '),N'Sin vendedor'),remaining.Total,remaining.Credit,N'Pending',@Now
+        FROM @Ids i INNER JOIN dbo.SalesDocuments s ON s.DocumentId=i.Id
+        {RestaurantDeliverySql}
+        LEFT JOIN dbo.Customers c ON c.CustomerId=s.CustomerId LEFT JOIN dbo.Parties p ON p.PartyId=c.PartyId LEFT JOIN dbo.AppUsers u ON u.UserId=s.SoldByUserId
+        OUTER APPLY(SELECT TOP(1) ps.AddressLine FROM dbo.PartySites ps WHERE ps.PartyId=p.PartyId AND ps.IsActive=1 ORDER BY ps.IsPrimary DESC,ps.CreatedAt,ps.PartySiteId) site
         {SaleReturnBalanceSql};
         INSERT dbo.DispatchLines(DispatchLineId,DispatchId,DispatchSourceDocumentId,SourceLineNumber,ProductId,ProductCodeSnapshot,DescriptionSnapshot,AssignedQuantity,VerifiedQuantity,ShortageQuantity,UnitPriceSnapshot,LineTotalSnapshot,Status)
         SELECT NEWID(),@Id,sd.DispatchSourceDocumentId,l.LineNumber,l.ProductId,COALESCE(p.ProductCode,p.Sku,CONVERT(nvarchar(36),p.ProductId)),l.Description,l.Quantity-COALESCE(returned.Quantity,0),0,0,l.UnitPrice,l.LineTotal-COALESCE(returned.Total,0),N'Pending'

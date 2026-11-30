@@ -36,13 +36,20 @@ public class AppUserRepository : IAppUserRepository
             .FirstOrDefaultAsync(ct);
 
     public async Task<AppUser?> GetWithRolesAndPermissionsAsync(Guid userId, CancellationToken ct = default) =>
-        await _context.AppUsers
+        await WithRoles(_context.AppUsers).FirstOrDefaultAsync(u => u.UserId == userId, ct);
+
+    public Task<AppUser?> GetForRoleUpdateAsync(Guid tenantId, Guid userId, CancellationToken ct) =>
+        WithRoles(_context.AppUsers.FromSqlInterpolated(
+                $"SELECT * FROM dbo.AppUsers WITH (UPDLOCK, HOLDLOCK) WHERE TenantId={tenantId} AND UserId={userId}"))
+            .SingleOrDefaultAsync(ct);
+
+    private static IQueryable<AppUser> WithRoles(IQueryable<AppUser> users) =>
+        users
             .Include(u => u.Tenant)
             .Include(u => u.UserRoles)
                 .ThenInclude(ur => ur.Role)
             .Include(u => u.UserRoles)
-                .ThenInclude(ur => ur.Business)
-            .FirstOrDefaultAsync(u => u.UserId == userId, ct);
+                .ThenInclude(ur => ur.Business);
 
     public async Task<(IReadOnlyList<AppUser> Items, int TotalCount)> GetPagedByTenantAsync(
         Guid tenantId, int page, int pageSize, string? search, CancellationToken ct = default)

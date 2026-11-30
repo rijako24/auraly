@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.RegularExpressions;
+using Auraly.Platform.Application.Common.DTOs;
 using Auraly.Platform.Application.Identity.DTOs;
+using Auraly.Platform.Domain.Repositories;
 using Microsoft.Data.SqlClient;
 
 namespace Auraly.ServerSlice.IntegrationTests;
@@ -83,13 +85,105 @@ public sealed class RestaurantConfigurationTests(ServerSliceFixture fixture)
             priceSourceBusinessId = fixture.BusinessId,
             pointOfSaleMode = "RestaurantBar",
             restaurantRequireWaiterCredential = false,
-            restaurantRestrictTableToWaiter = false
+            restaurantRestrictTableToWaiter = false,
+            restaurantOrdersWhatsAppNumber = "+573000000001"
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var business = await created.Content.ReadFromJsonAsync<BusinessDto>();
         Assert.False(business!.RestaurantRequireWaiterCredential);
         var reloaded = await client.GetFromJsonAsync<BusinessDto>($"/api/v1/businesses/{business.BusinessId}");
         Assert.False(reloaded!.RestaurantRequireWaiterCredential);
+        Assert.Equal("+573000000001", reloaded.RestaurantOrdersWhatsAppNumber);
+    }
+
+    [Fact]
+    public async Task Restaurant_order_number_is_scoped_to_the_site_and_can_be_cleared()
+    {
+        var businessId = await CreateBusinessAsync(grantAdminAccess: true);
+        var url = $"/api/v1/businesses/{businessId}";
+        using var client = fixture.CreateAdminClient("businesses.read", "businesses.update");
+        const string number = "+573000000002";
+        using var wrongMode = await client.PutAsJsonAsync(url, new { restaurantOrdersWhatsAppNumber = number });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongMode.StatusCode);
+
+        using var saved = await client.PutAsJsonAsync(url, new
+        {
+            pointOfSaleMode = "RestaurantBar",
+            restaurantOrdersWhatsAppNumber = number
+        });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(number, (await saved.Content.ReadFromJsonAsync<BusinessDto>())!.RestaurantOrdersWhatsAppNumber);
+
+        using var legacy = await client.PutAsJsonAsync(url, new { name = "Restaurante actualizado" });
+        Assert.Equal(HttpStatusCode.OK, legacy.StatusCode);
+        Assert.Equal(number, (await client.GetFromJsonAsync<BusinessDto>(url))!.RestaurantOrdersWhatsAppNumber);
+        Assert.Null((await client.GetFromJsonAsync<BusinessDto>($"/api/v1/businesses/{fixture.BusinessId}"))!
+            .RestaurantOrdersWhatsAppNumber);
+
+        using var waiter = fixture.CreateAdminClient("restaurant.attend");
+        using var forbidden = await waiter.PutAsJsonAsync(url, new { restaurantOrdersWhatsAppNumber = "" });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var cleared = await client.PutAsJsonAsync(url, new { restaurantOrdersWhatsAppNumber = "" });
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Null((await client.GetFromJsonAsync<BusinessDto>(url))!.RestaurantOrdersWhatsAppNumber);
+
+        using var restored = await client.PutAsJsonAsync(url, new { restaurantOrdersWhatsAppNumber = number });
+        Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+        using var modeChanged = await client.PutAsJsonAsync(url, new { pointOfSaleMode = "DirectSale" });
+        Assert.Equal(HttpStatusCode.OK, modeChanged.StatusCode);
+        Assert.Equal(number, (await modeChanged.Content.ReadFromJsonAsync<BusinessDto>())!.RestaurantOrdersWhatsAppNumber);
+    }
+
+    [Fact]
+    public async Task Order_sales_warehouse_options_and_saves_use_the_same_site_and_eligibility()
+    {
+        var businessId = await CreateBusinessAsync(grantAdminAccess: true);
+        var otherBusinessId = await CreateBusinessAsync();
+        var eligible = Guid.NewGuid();
+        var foreign = Guid.NewGuid();
+        var system = Guid.NewGuid();
+        var inactive = Guid.NewGuid();
+        var noSales = Guid.NewGuid();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new SqlCommand("""
+            INSERT dbo.Warehouses(WarehouseId,BusinessId,Code,Name,AllowNegativeStockSales,
+                                  IsSystem,UseForSales,IsActive,CreatedAt)
+            VALUES(@Eligible,@Site,N'VEN',N'Venta local',0,0,1,1,SYSUTCDATETIME()),
+                  (@Foreign,@OtherSite,N'VEN',N'Venta ajena',0,0,1,1,SYSUTCDATETIME()),
+                  (@System,@Site,N'PED',N'Reservas',0,1,1,1,SYSUTCDATETIME()),
+                  (@Inactive,@Site,N'INA',N'Inactiva',0,0,1,0,SYSUTCDATETIME()),
+                  (@NoSales,@Site,N'ALM',N'Almacén',0,0,0,1,SYSUTCDATETIME());
+            """, connection);
+        command.Parameters.AddWithValue("@Site", businessId);
+        command.Parameters.AddWithValue("@OtherSite", otherBusinessId);
+        command.Parameters.AddWithValue("@Eligible", eligible);
+        command.Parameters.AddWithValue("@Foreign", foreign);
+        command.Parameters.AddWithValue("@System", system);
+        command.Parameters.AddWithValue("@Inactive", inactive);
+        command.Parameters.AddWithValue("@NoSales", noSales);
+        await command.ExecuteNonQueryAsync();
+
+        using var client = fixture.CreateAdminClient("businesses.read", "businesses.update");
+        var url = $"/api/v1/businesses/{businessId}";
+        using var inaccessible = await client.GetAsync($"/api/v1/businesses/{otherBusinessId}/order-sales-warehouses");
+        Assert.Equal(HttpStatusCode.Forbidden, inaccessible.StatusCode);
+        var options = await client.GetFromJsonAsync<PagedResponse<BusinessOrderWarehouse>>($"{url}/order-sales-warehouses");
+        Assert.Equal(eligible, Assert.Single(options!.Items).WarehouseId);
+        Assert.Equal(1, options.TotalCount);
+        foreach (var invalid in new[] { foreign, system, inactive, noSales })
+        {
+            using var rejected = await client.PutAsJsonAsync(url, new { orderSalesWarehouseId = invalid });
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        }
+
+        using var saved = await client.PutAsJsonAsync(url, new { orderSalesWarehouseId = eligible });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(eligible, (await saved.Content.ReadFromJsonAsync<BusinessDto>())!.OrderSalesWarehouseId);
+        Assert.Equal(eligible, (await client.GetFromJsonAsync<BusinessDto>(url))!.OrderSalesWarehouseId);
+        using var cleared = await client.PutAsJsonAsync(url, new { clearOrderSalesWarehouse = true });
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Null((await cleared.Content.ReadFromJsonAsync<BusinessDto>())!.OrderSalesWarehouseId);
     }
 
     [Fact]
@@ -202,7 +296,7 @@ public sealed class RestaurantConfigurationTests(ServerSliceFixture fixture)
         await transaction.RollbackAsync();
     }
 
-    private async Task<Guid> CreateBusinessAsync()
+    private async Task<Guid> CreateBusinessAsync(bool grantAdminAccess = false)
     {
         var id = Guid.NewGuid();
         await using var connection = new SqlConnection(fixture.ConnectionString);
@@ -210,9 +304,15 @@ public sealed class RestaurantConfigurationTests(ServerSliceFixture fixture)
         await using var command = new SqlCommand("""
             INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website)
             VALUES(@Id,@TenantId,N'Sede modo POS',N'',N'',N'',N'',N'');
+            IF @GrantAdminAccess=1
+                INSERT dbo.UserRoles(UserRoleId,UserId,RoleId,BusinessId,AssignedAt)
+                VALUES(NEWID(),@UserId,@RoleId,@Id,SYSUTCDATETIME());
             """, connection);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        command.Parameters.AddWithValue("@GrantAdminAccess", grantAdminAccess);
+        command.Parameters.AddWithValue("@UserId", fixture.UserId);
+        command.Parameters.AddWithValue("@RoleId", fixture.RoleId);
         await command.ExecuteNonQueryAsync();
         return id;
     }

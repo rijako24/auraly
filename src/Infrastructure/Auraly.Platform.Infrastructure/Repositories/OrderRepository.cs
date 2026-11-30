@@ -17,6 +17,10 @@ public sealed class OrderRepository : IOrderRepository
             .Include(o => o.Items)
             .FirstOrDefaultAsync(o => o.BusinessId == businessId && o.OrderId == orderId, ct);
 
+    public Task<Order?> GetByTenantAndIdAsync(Guid tenantId, Guid orderId, CancellationToken ct) =>
+        _context.Orders.AsNoTracking().Include(order => order.Items)
+            .FirstOrDefaultAsync(order => order.OrderId == orderId && order.Business.TenantId == tenantId, ct);
+
     public Task<Order?> GetByPaymentTransactionIdAsync(Guid businessId, Guid paymentTransactionId, CancellationToken ct = default) =>
         _context.Orders
             .Include(o => o.Items)

@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowUp, ChefHat, ChevronDown, Search, Sparkles,
-  UtensilsCrossed } from "lucide-react";
-import { restaurantDigitalMenuApi, type RestaurantDigitalMenuProductPage, type RestaurantDigitalMenuView } from
+import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { ArrowUpRight, ChefHat, ChevronDown, ChevronRight, MapPin, Minus, Plus, Search, ShoppingBag } from "lucide-react";
+import { restaurantDigitalMenuApi, type RestaurantDigitalMenuProduct, type RestaurantDigitalMenuProductPage, type RestaurantDigitalMenuView, type PublicRestaurantOptionSelection } from
   "@/services/api/restaurant-digital-menu";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { formatCurrency } from "@/lib/utils";
+import { PublicRestaurantOrderCart, type RestaurantCartLine } from "./public-restaurant-order-cart";
+import loadingStyles from "./public-restaurant-menu-loading.module.css";
 
-const formatPrice = (value: number, currency: string) =>
-  new Intl.NumberFormat("es-CO", { style: "currency", currency,
-    maximumFractionDigits: 0 }).format(value);
+const formatQuantity = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 3 });
 
 function safeImageUrl(value: string | null): string | null {
   if (!value) return null;
@@ -20,11 +24,13 @@ function safeImageUrl(value: string | null): string | null {
   } catch { return null; }
 }
 
-export function PublicRestaurantMenu({ code, preview = false, previewTitle,
-  previewIntroduction, previewPhone = false }: { code?: string;
+export function PublicRestaurantMenu({ code, access = "menu", preview = false, previewTitle,
+  previewIntroduction, previewCoverUrl, previewPhone = false }: { code?: string;
+  access?: "menu" | "orders" | "choose-order-site";
   preview?: boolean; previewTitle?: string; previewIntroduction?: string;
-  previewPhone?: boolean }) {
+  previewPhone?: boolean; previewCoverUrl?: string | null }) {
   const [menu, setMenu] = useState<RestaurantDigitalMenuView | null>(null);
+  const [siteChosen, setSiteChosen] = useState(false);
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
   const [products, setProducts] = useState<RestaurantDigitalMenuProductPage["items"]>([]);
   const [page, setPage] = useState(1);
@@ -33,12 +39,65 @@ export function PublicRestaurantMenu({ code, preview = false, previewTitle,
   const [loadingProducts, setLoadingProducts] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const [cart, setCart] = useState<RestaurantCartLine[]>([]);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [detail, setDetail] = useState<{ product: RestaurantDigitalMenuProduct; lineId?: string;
+    options: PublicRestaurantOptionSelection[] } | null>(null);
+  const detailTrigger = useRef<HTMLButtonElement>(null);
+  const menuHeading = useRef<HTMLHeadingElement>(null);
+  const cartQuantity = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const sites = menu?.sites ?? [];
+  const chooseSite = access === "choose-order-site";
+  const selectingSite = chooseSite && sites.length > 1 && !siteChosen;
+  const ordering = Boolean(!preview && access !== "menu" && code && (menu?.acceptPickupOrders || menu?.acceptDeliveryOrders));
+  const cartFull = cart.length >= 40 || cartQuantity >= 200;
+
+  function openDetail(product: RestaurantDigitalMenuProduct, trigger: HTMLButtonElement, line?: RestaurantCartLine) {
+    detailTrigger.current = trigger;
+    setDetail({ product, lineId: line?.id, options: line?.options ?? [] });
+  }
+
+  function changeOptionQuantity(groupId: string, productId: string, quantity: number) {
+    setDetail(current => {
+      if (!current) return current;
+      const options = current.options.filter(choice => choice.groupId !== groupId || choice.productId !== productId);
+      if (quantity > 0) options.push({ groupId, productId, quantity: quantity === 1 ? undefined : quantity });
+      return { ...current, options };
+    });
+  }
+
+  function confirmDetail() {
+    if (!detail) return;
+    const selections = detail.options.length ? detail.options : undefined;
+    if (detail.lineId) {
+      setCart(current => {
+        const existing = current.find(line => line.id === detail.lineId);
+        const prior = existing?.options ?? [];
+        if (!existing || (prior.length === detail.options.length && prior.every(choice =>
+          detail.options.some(option => option.groupId === choice.groupId && option.productId === choice.productId &&
+            (option.quantity ?? 1) === (choice.quantity ?? 1))))) return current;
+        return current.map(line => line.id === detail.lineId ? { ...line, options: selections } : line);
+      });
+    } else {
+      addToCart(detail.product, selections);
+    }
+    setDetail(null);
+  }
+
+  function addToCart(product: RestaurantDigitalMenuProduct, selections?: PublicRestaurantOptionSelection[]) {
+    setCart(current => {
+      const existing = !selections && current.find(item => item.product.productId === product.productId && !item.note && !item.options && item.quantity < 50);
+      return existing
+        ? current.map(item => item.id === existing.id ? { ...item, quantity: Number((item.quantity + 1).toFixed(3)) } : item)
+        : [...current, { id: crypto.randomUUID(), product, quantity: 1, note: "", options: selections }];
+    });
+  }
 
   useEffect(() => {
     const controller = new AbortController();
     setLoadingMenu(true);
     const request = preview ? restaurantDigitalMenuApi.preview() :
-      fetch(`/api/public/v1/restaurant-menus/${encodeURIComponent(code ?? "")}`,
+      fetch(`/api/public/v1/restaurant-menus/${encodeURIComponent(code ?? "")}${chooseSite ? "?includeSites=true" : ""}`,
         { signal: controller.signal, cache: "no-store" })
         .then(async (response) => {
           if (!response.ok) throw new Error("Este menú no está disponible.");
@@ -58,10 +117,10 @@ export function PublicRestaurantMenu({ code, preview = false, previewTitle,
         if (!controller.signal.aborted) setLoadingMenu(false);
       });
     return () => controller.abort();
-  }, [code, preview]);
+  }, [chooseSite, code, preview]);
 
   useEffect(() => {
-    if (!activeCategoryId) return;
+    if (!activeCategoryId || selectingSite) return;
     const controller = new AbortController();
     setLoadingProducts(true);
     const request = preview ? restaurantDigitalMenuApi.previewProducts(activeCategoryId, page) :
@@ -85,63 +144,189 @@ export function PublicRestaurantMenu({ code, preview = false, previewTitle,
         if (!controller.signal.aborted) setLoadingProducts(false);
       });
     return () => controller.abort();
-  }, [code, preview, activeCategoryId, page]);
+  }, [code, preview, activeCategoryId, page, selectingSite]);
 
   const visible = search.trim()
     ? products.filter((product) => `${product.name} ${product.description ?? ""}`
         .toLocaleLowerCase("es")
         .includes(search.trim().toLocaleLowerCase("es")))
     : products;
-  const featured = products.find((product) => safeImageUrl(product.imageUrl)) ?? products[0];
-  const featuredImage = safeImageUrl(featured?.imageUrl ?? null);
-  return <main className="min-h-screen bg-[#f7f5ef] text-[#182e2b] dark:bg-[#101918] dark:text-slate-50">
-    <header className={`relative overflow-hidden bg-[#173d36] text-white ${previewPhone ? "px-5 pb-9 pt-9" : "px-5 pb-12 pt-12 sm:px-8 sm:pb-16 sm:pt-16"}`}>
-      <div className="pointer-events-none absolute -left-32 -top-32 h-96 w-96 rounded-full border border-white/10"/><div className="pointer-events-none absolute -left-16 -top-16 h-72 w-72 rounded-full border border-white/10"/>
-      <div className={`relative mx-auto grid max-w-6xl items-center gap-8 ${previewPhone ? "" : "lg:grid-cols-[minmax(0,1fr)_minmax(300px,.8fr)]"}`}>
-        <div><div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[.26em] text-[#dfd5ad]"><UtensilsCrossed className="h-4 w-4"/>La carta · hecha para disfrutar</div>
-          {loadingMenu ? <div className="mt-10 h-12 w-64 animate-pulse rounded-xl bg-white/20"/>
-            : <><h1 className={`mt-7 max-w-3xl font-serif font-semibold leading-[1.05] tracking-tight ${previewPhone ? "text-4xl" : "text-4xl sm:text-6xl"}`}>{(preview && previewTitle?.trim()) || menu?.title || "Menú no disponible"}</h1>
-              {(preview ? previewIntroduction : menu?.introduction) && <p className="mt-5 max-w-2xl text-sm leading-relaxed text-emerald-50/80 sm:text-lg">{preview ? previewIntroduction : menu?.introduction}</p>}</>}
-          <div className="mt-7 flex items-center gap-2 border-t border-white/20 pt-5 text-xs font-medium text-[#e4dfc8]"><Sparkles className="h-4 w-4"/>Explora cada categoría y elige tu favorito</div>
-        </div>
-        <div className={`relative overflow-hidden rounded-[2rem] border border-white/15 bg-[#244f44] shadow-2xl ${previewPhone ? "h-48" : "h-60 sm:h-80"}`}>
-          {featuredImage ?
-            // Product image URLs may come from tenant media storage.
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={featuredImage} alt="" className="h-full w-full object-cover"/> : <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(circle_at_65%_40%,#427262,#173d36_68%)]"><div className="grid h-40 w-40 place-items-center rounded-full border-[12px] border-[#faf5e4]/70 bg-[#ecdfbd]/15 shadow-[0_18px_50px_#061d1980] sm:h-56 sm:w-56"><UtensilsCrossed className="h-12 w-12 text-[#ece1c2]"/></div></div>}
-          {featured && <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#09241f]/95 via-[#09241f]/55 to-transparent p-5 pt-12"><span className="text-[10px] font-bold uppercase tracking-[.2em] text-[#e2d6ad]">En la carta</span><p className="mt-1 font-serif text-xl font-semibold">{featured.name}</p></div>}
-        </div>
+  const cover = preview && previewCoverUrl !== undefined ? previewCoverUrl : safeImageUrl(menu?.coverUrl ?? null);
+  const logo = safeImageUrl(menu?.logoUrl ?? null);
+  const description = preview ? previewIntroduction : menu?.introduction;
+  const detailImage = safeImageUrl(detail?.product.imageUrl ?? null);
+  const canEditOptions = Boolean(detail && ordering && (detail.lineId || detail.product.canOrder));
+  if (loadingMenu && !menu) return <main className={`${loadingStyles.stage} ${preview ? "min-h-[55dvh]" : "min-h-dvh"}`}>
+    <div role="status">
+      <span className="sr-only">Cargando</span>
+      <div className={loadingStyles.book} aria-hidden="true">
+        <span className={loadingStyles.lines} />
+        <span className={loadingStyles.leaf} />
       </div>
-    </header>
-    <div className={`relative mx-auto max-w-6xl pb-20 ${previewPhone ? "px-4" : "px-4 sm:px-8"}`}>
+    </div>
+  </main>;
+  const sitePicker = selectingSite && <Dialog open>
+    <DialogContent showClose={false} overlayClassName="bg-white/45 backdrop-blur-[5px] motion-reduce:animate-none"
+      className="flex max-h-[min(85dvh,38rem)] w-[calc(100%-1.5rem)] max-w-md flex-col gap-0 overflow-hidden rounded-[1.65rem] border-[#dce6dd] bg-white p-0 font-sans text-[#18221e] shadow-[0_24px_72px_-24px_#183d2e70] motion-reduce:animate-none"
+      onEscapeKeyDown={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()}
+      onCloseAutoFocus={event => {
+        event.preventDefault();
+        menuHeading.current?.focus({ preventScroll: true });
+      }}>
+        <DialogHeader className="shrink-0 px-5 pb-4 pt-6 text-left sm:px-7 sm:pt-7">
+          <DialogTitle className="text-2xl font-semibold tracking-tight sm:text-3xl">Elige una sede</DialogTitle>
+          <DialogDescription className="mt-2 text-sm leading-relaxed text-[#53645a]">Verás la carta y los precios de esa ubicación.</DialogDescription>
+        </DialogHeader>
+        <ul className="grid min-h-0 gap-2.5 overflow-y-auto overscroll-contain px-5 pb-6 pt-1 sm:px-7 sm:pb-7" aria-label="Sedes con carta publicada">
+          {sites.map(site => {
+            const content = <>
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#e8f1eb] text-[#235c47]" aria-hidden="true"><MapPin size={18} /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block break-words text-[1.0625rem] font-semibold leading-snug">{site.name}</span>
+                {site.address && <span className="mt-1 block break-words text-sm leading-relaxed text-[#53645a]">{site.address}</span>}
+              </span>
+              <span className="grid size-8 shrink-0 place-items-center rounded-full text-[#315e4d] transition-colors group-hover:bg-[#e8f1eb]" aria-hidden="true"><ChevronRight size={18} /></span>
+            </>;
+            const rowClass = "group flex min-h-[4.75rem] w-full items-center gap-3 rounded-2xl border border-[#dce6dd] bg-white px-3 py-3.5 text-left transition-colors hover:border-[#698b77] hover:bg-[#f7faf7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#245b48] sm:px-4";
+            return <li key={site.publicCode}>{site.publicCode === code
+              ? <button type="button" className={rowClass} onClick={() => setSiteChosen(true)}>{content}</button>
+              : <Link prefetch={false} className={rowClass} href={`/menu/${encodeURIComponent(site.publicCode)}?pedidos=1`}>{content}</Link>}</li>;
+          })}
+        </ul>
+    </DialogContent>
+  </Dialog>;
+  return <main className="min-h-dvh bg-background font-sans text-foreground">
+    <div className={`mx-auto max-w-5xl px-4 ${previewPhone ? "" : "sm:px-8"} ${cart.length ? "pb-[calc(4.5rem+env(safe-area-inset-bottom))]" : "pb-[env(safe-area-inset-bottom)]"}`}>
+      <header className={`-mx-4 border-b border-border ${previewPhone ? "" : "sm:-mx-8"}`}>
+        {cover && <div className="bg-muted">
+          {/* eslint-disable-next-line @next/next/no-img-element -- La portada usa la imagen administrada de la sede. */}
+          <img src={cover} alt="Portada del restaurante" className="aspect-[3/1] max-h-60 w-full object-cover" />
+        </div>}
+        <div className={`relative flex items-start gap-3 px-4 py-5 ${previewPhone ? "" : "sm:px-8"}`}>
+          {logo && <div className={`grid size-14 shrink-0 place-items-center overflow-hidden rounded-xl border bg-card p-1.5 ${cover ? "-mt-8 shadow-sm ring-2 ring-background" : ""}`}>
+            {/* eslint-disable-next-line @next/next/no-img-element -- El logo proviene del perfil de la empresa. */}
+            <img src={logo} alt="Logo de la empresa" className="h-full w-full object-contain" />
+          </div>}
+          <div className="min-w-0">
+            <h1 ref={menuHeading} tabIndex={-1} className="break-words text-2xl font-semibold tracking-tight focus:outline-none sm:text-3xl">{(preview && previewTitle?.trim()) || menu?.title || "Menú no disponible"}</h1>
+            {description && <p className="mt-1 max-w-prose text-sm leading-relaxed text-muted-foreground">{description}</p>}
+          </div>
+        </div>
+      </header>
       {error && <div role="alert" className="mt-6 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-rose-900 dark:bg-rose-950 dark:text-rose-100">{error}</div>}
-      {menu && !menu.categories.length && <div className="mt-8 rounded-3xl border border-[#dfd9c9] bg-white p-8 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900"><ChefHat className="mx-auto h-10 w-10 text-emerald-700 dark:text-emerald-300"/><h2 className="mt-4 font-serif text-2xl font-semibold">{preview ? "Elige los productos de tu carta" : "Pronto encontrarás nuestra carta aquí"}</h2><p className="mt-2 text-sm text-muted-foreground">{preview ? "Guarda una selección de productos para verla en esta vista previa." : "Estamos preparando el menú para ti."}</p></div>}
-      {menu && menu.categories.length > 0 && <><div className={`sticky top-0 z-10 -mx-4 border-b border-[#dfd9c9] bg-[#f7f5ef]/95 px-4 py-4 backdrop-blur dark:border-slate-800 dark:bg-[#101918]/95 ${previewPhone ? "" : "sm:-mx-8 sm:px-8"}`}>
+      {menu && !menu.categories.length && <div className="mt-5 rounded-xl border bg-card px-4 py-8 text-center"><ChefHat className="mx-auto size-7 text-primary"/><h2 className="mt-3 text-lg font-semibold">{preview ? "Elige los productos de tu carta" : "Pronto encontrarás nuestra carta aquí"}</h2>{preview && <p className="mt-2 text-sm text-muted-foreground">Guarda una selección de productos para verla aquí.</p>}</div>}
+      {menu && menu.categories.length > 0 && <><div className={`sticky top-0 z-10 -mx-4 border-b bg-background/95 px-4 py-2.5 backdrop-blur ${previewPhone ? "" : "sm:-mx-8 sm:px-8"}`}>
           <div className="flex gap-2 overflow-x-auto pb-1">{menu.categories.map((category) =>
             <button key={category.categoryId} type="button" onClick={() => {
+              if (activeCategoryId === category.categoryId) return;
               setActiveCategoryId(category.categoryId); setPage(1);
               setProducts([]); setSearch("");
-            }} className={`min-h-12 shrink-0 rounded-full border px-5 text-sm font-semibold transition active:scale-95 ${activeCategoryId === category.categoryId ? "border-emerald-800 bg-emerald-800 text-white shadow-md" : "border-slate-200 bg-white hover:border-emerald-500 dark:border-slate-700 dark:bg-slate-900"}`}>{category.name} <span className="ml-1 opacity-70">{category.productCount}</span></button>)}</div>
+            }} aria-pressed={activeCategoryId === category.categoryId} className={`min-h-10 shrink-0 rounded-full border px-3.5 text-sm font-semibold transition ${activeCategoryId === category.categoryId ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:border-primary/50"}`}>{category.name}</button>)}</div>
         </div>
-        {activeCategoryId && <><div className={`mt-9 flex justify-between gap-4 ${previewPhone ? "flex-col" : "flex-col sm:flex-row sm:items-end"}`}><div><p className="text-xs font-bold uppercase tracking-[.18em] text-emerald-700 dark:text-emerald-400">Nuestra selección</p><h2 className="mt-1 font-serif text-4xl font-semibold">{menu.categories.find((category) => category.categoryId === activeCategoryId)?.name}</h2><p className="mt-1 text-sm text-muted-foreground">Explora los sabores de esta sección.</p></div>
-          <label className={`relative block w-full ${previewPhone ? "" : "sm:w-72"}`}><Search className="absolute left-4 top-3.5 h-5 w-5 text-slate-500"/><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar en esta categoría" className="h-12 w-full rounded-2xl border bg-white pl-11 pr-4 outline-none focus:border-emerald-600 dark:bg-slate-900"/></label></div>
-          {loadingProducts && page === 1 && <div className={`mt-6 grid gap-4 ${previewPhone ? "" : "sm:grid-cols-2 lg:grid-cols-3"}`}>{Array.from({ length: 6 }, (_, index) => <div key={index} className="h-80 animate-pulse rounded-[1.75rem] bg-slate-200 dark:bg-slate-800"/>)}</div>}
-          <div className={`mt-6 grid gap-4 ${previewPhone ? "" : "sm:grid-cols-2 lg:grid-cols-3"}`}>{visible.map((product) => {
+        {activeCategoryId && <><label className="relative mt-3 block w-full"><Search className="absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden/><input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Buscar en esta categoría" placeholder="Buscar en esta categoría" className="h-10 w-full rounded-lg border bg-card pl-9 pr-3 text-base outline-none focus:border-primary"/></label>
+          {(selectingSite || (loadingProducts && page === 1)) && <div aria-hidden="true" className={`mt-3 grid gap-2 ${previewPhone ? "" : "md:grid-cols-2"}`}>
+            {Array.from({ length: 4 }, (_, index) => <div key={index} className={`h-24 rounded-xl bg-muted ${selectingSite ? "" : "motion-safe:animate-pulse"}`} />)}
+          </div>}
+          <div className={`mt-3 grid gap-2.5 ${previewPhone ? "" : "md:grid-cols-2"}`}>{visible.map((product) => {
             const image = safeImageUrl(product.imageUrl);
-            return <article key={product.productId} className="group overflow-hidden rounded-[1.75rem] border border-slate-200 bg-white shadow-sm transition duration-300 hover:-translate-y-1 hover:shadow-xl dark:border-slate-800 dark:bg-slate-900">
-              <div className="relative grid aspect-[16/10] place-items-center overflow-hidden bg-gradient-to-br from-emerald-100 to-stone-100 dark:from-emerald-950 dark:to-slate-900">{image
+            return <article key={product.productId} className="relative flex items-start gap-3 rounded-xl border bg-card p-2.5 transition-colors hover:border-primary/40 sm:p-3">
+              <button type="button" aria-label={`Ver ${product.name}`} aria-haspopup="dialog"
+                className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                onClick={event => openDetail(product, event.currentTarget)} />
+              <div className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-lg bg-muted sm:size-20">{image
                 // Product image URLs may come from tenant media storage.
                 // eslint-disable-next-line @next/next/no-img-element
-                ? <img src={image} alt={product.name} loading="lazy" className="h-full w-full object-cover transition duration-500 group-hover:scale-105"/>
-                : <ChefHat className="h-16 w-16 text-emerald-700/65 dark:text-emerald-400/65"/>}</div>
-              <div className="p-5"><div className="flex items-start justify-between gap-3"><h3 className="text-lg font-bold leading-tight">{product.name}</h3><span className="shrink-0 rounded-full bg-emerald-50 px-3 py-1 text-sm font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">{formatPrice(product.price, product.currencyCode)}</span></div>
-                {product.description && <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">{product.description}</p>}</div></article>;
+                ? <img src={image} alt="" loading="lazy" className="h-full w-full object-cover"/>
+                : <ChefHat aria-hidden className="size-6 text-primary/55"/>}</div>
+              <div className="min-w-0 flex-1"><h3 className="break-words text-sm font-semibold leading-snug sm:text-base">{product.name}</h3>
+                {product.description && <p className="mt-1 text-xs leading-snug text-muted-foreground sm:text-sm">{product.description}</p>}
+                <div className="mt-1.5 flex min-h-9 items-center justify-between gap-1"><span className="shrink-0 text-sm font-semibold tabular-nums text-primary">{formatCurrency(product.price, product.currencyCode, 2)}</span>
+                {ordering && product.canOrder && <Button type="button" variant="outline" size="sm" aria-label={`Agregar ${product.name} al pedido`}
+                  className="relative min-h-9 shrink-0 gap-1 rounded-lg px-2 text-primary hover:text-primary sm:px-3"
+                  disabled={cartFull}
+                  onClick={event => {
+                    if (!product.optionGroups?.length) return addToCart(product);
+                    openDetail(product, event.currentTarget);
+                  }}><Plus className="h-4 w-4" />Agregar</Button>}</div>
+              </div></article>;
           })}</div>
-          {!loadingProducts && !visible.length && <div className="mt-8 rounded-[1.75rem] border border-dashed p-12 text-center text-slate-500">No encontramos productos en esta categoría.</div>}
+          {!selectingSite && !loadingProducts && !visible.length && <div className="mt-8 rounded-[1.75rem] border border-dashed p-12 text-center text-slate-500">No encontramos productos en esta categoría.</div>}
           {hasMore && !search && <button className="mx-auto mt-8 flex min-h-12 items-center gap-2 rounded-full border bg-white px-6 font-semibold transition hover:border-emerald-600 dark:bg-slate-900" disabled={loadingProducts} onClick={() => setPage((current) => current + 1)}>{loadingProducts ? "Cargando…" : "Ver más productos"}<ChevronDown className="h-4 w-4"/></button>}
         </>}
       </>}
-      {!preview && <button type="button" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })} aria-label="Volver arriba" className="fixed bottom-5 right-5 grid h-12 w-12 place-items-center rounded-full bg-emerald-800 text-white shadow-lg transition hover:-translate-y-1"><ArrowUp className="h-5 w-5"/></button>}
+      {sitePicker}
+      {ordering && code && menu && <>
+        {cart.length > 0 && <button type="button" onClick={() => setCartOpen(true)}
+          className="fixed inset-x-4 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-20 mx-auto flex min-h-12 max-w-sm items-center justify-between gap-4 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-lg focus-visible:ring-2 focus-visible:ring-primary">
+          <span className="flex items-center gap-2"><ShoppingBag className="h-5 w-5" /> Ver pedido</span>
+          <span aria-live="polite">{formatQuantity.format(cartQuantity)} {cartQuantity === 1 ? "unidad" : "unidades"}</span>
+        </button>}
+        <PublicRestaurantOrderCart code={code} open={cartOpen} onOpenChange={setCartOpen}
+          lines={cart} onLinesChange={setCart} pickup={!!menu.acceptPickupOrders} delivery={!!menu.acceptDeliveryOrders}
+          onEditOptions={(line, trigger) => openDetail(line.product, trigger, line)} />
+      </>}
+      <Dialog open={!!detail} onOpenChange={open => !open && setDetail(null)}>
+        {detail && <DialogContent className="z-[1003] flex max-h-[min(90dvh,780px)] w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden rounded-2xl bg-card p-0"
+          overlayClassName="z-[1002] bg-slate-950/60" onCloseAutoFocus={event => {
+            event.preventDefault();
+            detailTrigger.current?.focus({ preventScroll: true });
+          }}>
+          <DialogHeader className="shrink-0 border-b px-4 py-4 pr-12 text-left sm:px-6">
+            <DialogTitle className="text-xl">{detail.product.name}</DialogTitle>
+            <DialogDescription className="sr-only">{detail.lineId ? "Edita los adicionales de esta porción." : "Detalle del producto"}</DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 overflow-y-auto overscroll-contain">
+            {detailImage && <div className="bg-muted">
+              {/* eslint-disable-next-line @next/next/no-img-element -- Reutiliza la imagen administrada del catálogo. */}
+              <img src={detailImage} alt={`Foto de ${detail.product.name}`} className="block h-[clamp(9rem,32dvh,18rem)] w-full object-cover" />
+            </div>}
+            <div className="space-y-4 p-4 sm:px-6">
+            {detail.product.description && <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{detail.product.description}</p>}
+            <p className="text-lg font-semibold tabular-nums text-primary">{formatCurrency(detail.product.price, detail.product.currencyCode, 2)}</p>
+            {canEditOptions && !!detail.product.optionGroups?.length && <p className="text-sm font-medium">Cantidades por plato</p>}
+            {canEditOptions && detail.product.optionGroups?.map(group => {
+              const picked = detail.options.filter(option => option.groupId === group.groupId);
+              const kinds = group.maximum === 1 ? "tipo" : "tipos";
+              return <fieldset key={group.groupId} className="space-y-1 rounded-xl border px-3 pb-2">
+                <legend className="px-1 font-semibold">{group.name}</legend>
+                <p className="mb-2 text-sm text-muted-foreground">{group.minimum === 0 ? `Opcional · Hasta ${group.maximum} ${kinds}` : group.minimum === group.maximum
+                  ? `Elige ${group.minimum} ${kinds}` : `Elige de ${group.minimum} a ${group.maximum} ${kinds}`}</p>
+                {group.options.length < group.minimum && <p role="status" className="text-sm text-amber-700">Opciones obligatorias agotadas.</p>}
+                {group.options.map(option => {
+                  const selected = picked.find(choice => choice.productId === option.productId);
+                  const quantity = selected ? (selected.quantity ?? 1) : 0;
+                  return <div key={option.productId} className="flex min-h-11 items-center justify-between gap-3 rounded-lg bg-muted/50 py-1 pl-2.5 pr-1.5 text-sm">
+                    <span className="min-w-0 break-words">{option.name}</span>
+                    <div className="flex shrink-0 items-center rounded-md border bg-card" role="group" aria-label={`Cantidad de ${option.name} por plato`}>
+                      <Button type="button" variant="ghost" size="icon" className="size-9 rounded-r-none" aria-label={`Quitar una unidad de ${option.name}`}
+                        disabled={quantity === 0} onClick={() => changeOptionQuantity(group.groupId, option.productId, quantity - 1)}><Minus size={15} aria-hidden /></Button>
+                      <output className="min-w-7 text-center tabular-nums">{quantity}</output>
+                      <Button type="button" variant="ghost" size="icon" className="size-9 rounded-l-none" aria-label={`Agregar una unidad de ${option.name}`}
+                        disabled={quantity >= 50 || (!selected && picked.length >= group.maximum)}
+                        onClick={() => changeOptionQuantity(group.groupId, option.productId, quantity + 1)}><Plus size={15} aria-hidden /></Button>
+                    </div>
+                  </div>;
+                })}
+              </fieldset>;
+            })}
+            </div>
+          </div>
+          {canEditOptions && <div className="shrink-0 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+            <Button type="button" className="min-h-11 w-full" disabled={(!detail.lineId && cartFull) || detail.product.optionGroups?.some(group =>
+              detail.options.filter(choice => choice.groupId === group.groupId).length < group.minimum)} onClick={confirmDetail}>
+              {detail.lineId ? "Guardar adicionales" : "Agregar al pedido"}
+            </Button>
+          </div>}
+        </DialogContent>}
+      </Dialog>
+      <footer className="mt-5 flex justify-center border-t bg-background py-3 text-sm text-muted-foreground">
+        <a href="https://www.auralyapp.co/" target="_blank" rel="noopener noreferrer"
+          className="inline-flex min-h-11 items-center gap-2.5 rounded-xl px-3 transition hover:bg-emerald-100/60 focus-visible:ring-2 focus-visible:ring-emerald-600 dark:hover:bg-emerald-950">
+          <Image src="/brand/auraly-mark.png" width={27} height={27} alt="" className="rounded-md" />
+          <span>Hecho por <strong className="font-semibold text-[#173d36] dark:text-emerald-200">Auraly</strong></span>
+          <ArrowUpRight className="h-4 w-4 text-emerald-800 dark:text-emerald-200" aria-hidden="true" />
+        </a>
+      </footer>
     </div>
   </main>;
 }

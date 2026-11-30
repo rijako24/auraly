@@ -48,6 +48,7 @@ CREATE TABLE [dbo].[DispatchSourceDocuments] (
     [CustomerId] UNIQUEIDENTIFIER NULL,
     [CustomerNameSnapshot] NVARCHAR(200) NOT NULL,
     [DeliveryAddressSnapshot] NVARCHAR(500) NULL,
+    [DeliveryPhoneSnapshot] NVARCHAR(50) NULL,
     [SellerId] UNIQUEIDENTIFIER NULL,
     [SellerNameSnapshot] NVARCHAR(201) NOT NULL,
     [DocumentTotalSnapshot] DECIMAL(19,4) NOT NULL,

@@ -74,6 +74,9 @@ export enum OrderStatus {
   SyncFailed = "SyncFailed",
   Cancelled = "Cancelled",
   AwaitingPayment = "AwaitingPayment",
+  PendingRestaurantAcceptance = "PendingRestaurantAcceptance",
+  RestaurantPreparing = "RestaurantPreparing",
+  RestaurantReadyForDelivery = "RestaurantReadyForDelivery",
   Expired = "Expired",
 }
 
@@ -86,6 +89,9 @@ export const OrderStatusLabels: Record<OrderStatus, string> = {
   [OrderStatus.SyncFailed]: "Fallo sync",
   [OrderStatus.Cancelled]: "Cancelado",
   [OrderStatus.AwaitingPayment]: "Esperando pago",
+  [OrderStatus.PendingRestaurantAcceptance]: "Por aceptar",
+  [OrderStatus.RestaurantPreparing]: "En preparación",
+  [OrderStatus.RestaurantReadyForDelivery]: "Listo para entregar",
   [OrderStatus.Expired]: "Expirado",
 };
 
@@ -98,6 +104,9 @@ export const OrderStatusColors: Record<OrderStatus, string> = {
   [OrderStatus.SyncFailed]: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300",
   [OrderStatus.Cancelled]: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-300",
   [OrderStatus.AwaitingPayment]: "bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-300",
+  [OrderStatus.PendingRestaurantAcceptance]: "bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-200",
+  [OrderStatus.RestaurantPreparing]: "bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-200",
+  [OrderStatus.RestaurantReadyForDelivery]: "bg-emerald-100 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-100",
   [OrderStatus.Expired]: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-300",
 };
 
@@ -105,12 +114,14 @@ export enum OrderSource {
   Bot = "Bot",
   Admin = "Admin",
   Api = "Api",
+  RestaurantMenu = "RestaurantMenu",
 }
 
 export const OrderSourceLabels: Record<OrderSource, string> = {
   [OrderSource.Bot]: "Bot",
   [OrderSource.Admin]: "Admin",
   [OrderSource.Api]: "API",
+  [OrderSource.RestaurantMenu]: "Menú digital",
 };
 
 export enum OrderFulfillmentMode {

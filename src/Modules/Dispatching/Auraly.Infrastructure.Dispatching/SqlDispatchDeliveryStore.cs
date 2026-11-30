@@ -69,7 +69,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             destination.Latitude,destination.Longitude,COALESCE(delivery.DeliveryStatus,N'Pending'),delivery.Reason,delivery.Notes,delivery.Latitude,delivery.Longitude,delivery.OccurredAt,
             COALESCE(delivery.ReturnTotal,0),sale.UntaxedAmount+sale.TaxAmount,sale.PayableAmount-sale.UntaxedAmount-sale.TaxAmount,
             sale.UntaxedAmount+sale.TaxAmount-COALESCE(prior.Unrounded,0),sale.PayableAmount-sale.UntaxedAmount-sale.TaxAmount-COALESCE(prior.Rounding,0),sale.CollectionMode,
-            COALESCE(available.AvailableAmount,0),COALESCE(uncollected.Amount,0),sale.FiscalNumber
+            COALESCE(available.AvailableAmount,0),COALESCE(uncollected.Amount,0),sale.FiscalNumber,source.DeliveryPhoneSnapshot
           FROM dbo.DispatchSourceDocuments source INNER JOIN dbo.Dispatches dispatch ON dispatch.DispatchId=source.DispatchId
           INNER JOIN dbo.SalesDocuments sale ON sale.DocumentId=source.SourceDocumentId
           LEFT JOIN dbo.Receivables receivable ON receivable.SourceDocumentId=sale.DocumentId
@@ -80,7 +80,9 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             WHERE sale.CollectionMode=N'Dispatch') uncollected
           LEFT JOIN dbo.DispatchDocumentSequences custom ON custom.DispatchId=source.DispatchId AND custom.DispatchSourceDocumentId=source.DispatchSourceDocumentId
           OUTER APPLY(SELECT TOP(1) stop.Sequence,stop.PartySiteId FROM dbo.SalesRouteStops stop LEFT JOIN dbo.PartySites stopSite ON stopSite.PartySiteId=stop.PartySiteId WHERE stop.RouteId=dispatch.RouteId AND stop.CustomerId=source.CustomerId AND stop.IsActive=1 ORDER BY CASE WHEN stopSite.AddressLine=source.DeliveryAddressSnapshot THEN 0 ELSE 1 END,stop.Sequence,stop.RouteStopId) routeStop
-          OUTER APPLY(SELECT TOP(1) site.Latitude,site.Longitude FROM dbo.Customers customer INNER JOIN dbo.PartySites site ON site.PartyId=customer.PartyId AND site.IsActive=1 WHERE customer.CustomerId=source.CustomerId ORDER BY CASE WHEN site.PartySiteId=routeStop.PartySiteId THEN 0 WHEN site.IsPrimary=1 THEN 1 ELSE 2 END,site.CreatedAt) destination
+          OUTER APPLY(SELECT TOP(1) site.Latitude,site.Longitude FROM dbo.Customers customer INNER JOIN dbo.PartySites site ON site.PartyId=customer.PartyId AND site.IsActive=1
+            WHERE customer.CustomerId=source.CustomerId AND (source.DeliveryPhoneSnapshot IS NULL OR site.AddressLine=source.DeliveryAddressSnapshot)
+            ORDER BY CASE WHEN site.PartySiteId=routeStop.PartySiteId THEN 0 WHEN site.IsPrimary=1 THEN 1 ELSE 2 END,site.CreatedAt) destination
           LEFT JOIN dbo.DispatchDeliveryEvents delivery ON delivery.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND delivery.IsCurrent=1
           OUTER APPLY(SELECT SUM(returned.UntaxedAmount+returned.TaxAmount) Unrounded,
             SUM(returned.TotalAmount-returned.UntaxedAmount-returned.TaxAmount) Rounding
@@ -92,7 +94,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
           JOIN dbo.SalesReturns returned ON returned.ReturnId=selected.ReturnId AND returned.BusinessId=operation.BusinessId
           WHERE operation.DispatchId=@Id ORDER BY returned.DocumentNumber,returned.ReturnId;
         """,connection))
-        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);documents.Add(new(documentId,reader.GetGuid(1),reader.GetString(2),reader.GetString(3),Convert.ToInt32(reader.GetValue(4)),NullableGuid(reader,5),reader.GetString(6),NullableString(reader,7),reader.GetDecimal(8),reader.GetDecimal(9),NullableDecimal(reader,10),NullableDecimal(reader,11),reader.GetString(12),NullableString(reader,13),NullableString(reader,14),NullableDecimal(reader,15),NullableDecimal(reader,16),reader.IsDBNull(17)?null:reader.GetDateTimeOffset(17),lines.GetValueOrDefault(documentId)??[],payments.GetValueOrDefault(documentId)??[],returns.GetValueOrDefault(documentId)??[],reader.GetDecimal(18),new(reader.GetDecimal(19),reader.GetDecimal(20),reader.GetDecimal(21),reader.GetDecimal(22)),reader.GetString(23),reader.GetDecimal(24),reader.GetDecimal(25)){FiscalNumber=NullableString(reader,26)});}
+        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);documents.Add(new(documentId,reader.GetGuid(1),reader.GetString(2),reader.GetString(3),Convert.ToInt32(reader.GetValue(4)),NullableGuid(reader,5),reader.GetString(6),NullableString(reader,7),reader.GetDecimal(8),reader.GetDecimal(9),NullableDecimal(reader,10),NullableDecimal(reader,11),reader.GetString(12),NullableString(reader,13),NullableString(reader,14),NullableDecimal(reader,15),NullableDecimal(reader,16),reader.IsDBNull(17)?null:reader.GetDateTimeOffset(17),lines.GetValueOrDefault(documentId)??[],payments.GetValueOrDefault(documentId)??[],returns.GetValueOrDefault(documentId)??[],reader.GetDecimal(18),new(reader.GetDecimal(19),reader.GetDecimal(20),reader.GetDecimal(21),reader.GetDecimal(22)),reader.GetString(23),reader.GetDecimal(24),reader.GetDecimal(25)){FiscalNumber=NullableString(reader,26),DeliveryPhone=NullableString(reader,27)});}
           await reader.NextResultAsync(ct);
           while(await reader.ReadAsync(ct)) linkedReturns.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2),reader.GetDecimal(3),reader.GetString(4)));
         }

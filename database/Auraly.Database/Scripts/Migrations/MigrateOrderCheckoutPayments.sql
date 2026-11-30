@@ -57,17 +57,4 @@ BEGIN
         WHERE [PaymentTransactionId] IS NOT NULL;
 END
 
-IF EXISTS (
-    SELECT 1
-    FROM sys.check_constraints
-    WHERE name = N'CK_Orders_Status'
-      AND parent_object_id = OBJECT_ID(N'dbo.Orders'))
-BEGIN
-    ALTER TABLE dbo.Orders DROP CONSTRAINT [CK_Orders_Status];
-END
-
-ALTER TABLE dbo.Orders
-ADD CONSTRAINT [CK_Orders_Status]
-    CHECK ([Status] IN (0, 1, 2, 3, 4, 5, 6, 7, 91));
-
 GO

@@ -21,6 +21,9 @@ public static class OrderRules
             5 => "InReview",
             6 => "Cancelled",
             7 => "AwaitingPayment",
+            8 => "PendingRestaurantAcceptance",
+            9 => "RestaurantPreparing",
+            10 => "RestaurantReadyForDelivery",
             91 => "Expired",
             _ => "Pending"
         };

@@ -174,6 +174,8 @@ test("tienda real: guarda un pedido desde el borrador compartido y lo recupera p
   const customerRow = customer.locator("button").filter({ has: page.locator("strong") }).first();
   await expect(customerRow.or(customer.getByText("No encontramos clientes.", { exact: true }))).toBeVisible();
   const saved = page.waitForResponse(response => response.request().method() === "POST" && /\/seller-orders$/.test(new URL(response.url()).pathname));
+  const clearedDraft = page.waitForResponse(response => response.request().method() === "POST" &&
+    /\/pos\/drafts\/[^/]+\/complete-order$/.test(new URL(response.url()).pathname));
   if (await customerRow.isVisible()) await customerRow.click();
   else {
     await customer.getByRole("button", { name: "Nuevo cliente", exact: true }).click();
@@ -192,6 +194,8 @@ test("tienda real: guarda un pedido desde el borrador compartido y lo recupera p
   }
   const response = await saved;
   expect(response.ok(), await response.text()).toBe(true);
+  const cleared = await clearedDraft;
+  expect(cleared.ok(), await cleared.text()).toBe(true);
   await expect(customer).toBeHidden();
   await expect(page.getByRole("spinbutton", { name: /Cantidad de/ })).toHaveCount(0);
   const order = await response.json() as { orderNumber: string };

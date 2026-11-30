@@ -30,6 +30,7 @@ import {
 } from "@/services/pos/pos-launch-session";
 import { readRememberedTenantKey, rememberTenantKey } from "@/lib/remembered-tenant-key";
 import { defaultStartRoute, requiresCloudWorkspace } from "@/lib/default-start-route";
+import { localRedirectPath } from "@/lib/login-redirect";
 import {
   clearPreviousWebIdentityContext,
   runAuthenticationSessionReplacement,
@@ -48,7 +49,9 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const setAuth = useAuthStore((state) => state.setAuth);
   const tenantFromUrl = searchParams.get("tenant")?.trim() ?? "";
-  const forceCloud = searchParams.get("cloud") === "1";
+  const requestedRedirect = searchParams.get("redirect");
+  const forceCloud = searchParams.get("cloud") === "1" ||
+    localRedirectPath(requestedRedirect ?? "", "").startsWith("/dashboard");
   const [tenantKey, setTenantKey] = useState(tenantFromUrl);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -160,9 +163,8 @@ function LoginForm() {
         return;
       }
       const verifiedUser = await loginToCloud();
-      const redirect = searchParams.get("redirect")
-        ?? defaultStartRoute(verifiedUser.roles, verifiedUser.permissions);
-      router.push(redirect.startsWith("/") ? redirect : "/dashboard");
+      const redirect = requestedRedirect ?? defaultStartRoute(verifiedUser.roles, verifiedUser.permissions);
+      router.push(localRedirectPath(redirect, "/dashboard"));
     } catch (err) {
       const apiError = err as ApiError;
       setError(apiError?.message || (edgeClient && !forceCloud

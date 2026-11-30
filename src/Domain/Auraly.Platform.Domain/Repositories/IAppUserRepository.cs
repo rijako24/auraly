@@ -9,6 +9,7 @@ public interface IAppUserRepository
     Task<AppUser?> GetByEmailAsync(Guid tenantId, string normalizedEmail, CancellationToken ct = default);
     Task<AppUser?> GetByExternalLoginAsync(string provider, string providerKey, CancellationToken ct = default);
     Task<AppUser?> GetWithRolesAndPermissionsAsync(Guid userId, CancellationToken ct = default);
+    Task<AppUser?> GetForRoleUpdateAsync(Guid tenantId, Guid userId, CancellationToken ct);
     Task<int> CountActiveByTenantAsync(Guid tenantId, CancellationToken ct = default);
     Task<(IReadOnlyList<AppUser> Items, int TotalCount)> GetPagedByTenantAsync(
         Guid tenantId, int page, int pageSize, string? search = null, CancellationToken ct = default);

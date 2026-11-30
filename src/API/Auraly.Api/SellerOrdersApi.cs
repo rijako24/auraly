@@ -24,7 +24,8 @@ public static class SellerOrdersApi
         Guid? WorkSessionId = null, Guid? SellerId = null);
     public sealed record CreateSellerOrderRequest(Guid BusinessId, Guid WarehouseId, Guid CustomerId,
         Guid PartySiteId, Guid? RouteId, Guid? RouteStopId, bool CapturedOffline, string? Notes,
-        string IdempotencyKey, IReadOnlyCollection<SellerOrderLineInput> Lines, Guid? SellerId = null);
+        string IdempotencyKey, IReadOnlyCollection<SellerOrderLineInput> Lines, Guid? SellerId = null,
+        bool UseConfiguredOrderWarehouse = false);
     public sealed record SellerCatalogRequest(Guid BusinessId, Guid WarehouseId, Guid CustomerId,
         string? Search, int Skip = 0, int Take = 10);
     public sealed record SellerCatalogItem(Guid ProductId, string ProductCode, string? Reference, string Name, string UnitCode,
@@ -341,6 +342,9 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             var replay=await ReplayAsync(connection,transaction,actor.BusinessId,request.IdempotencyKey,token);
             if(replay is not null){await transaction.CommitAsync(token);return replay;}
             var context=await LoadContextAsync(connection,transaction,actor,request,token);
+            if (request.UseConfiguredOrderWarehouse && !request.CapturedOffline && !context.IsConfiguredOrderWarehouse)
+                throw new SellerOrderConflictException(
+                    "La bodega de pedidos de la sede cambió o ya no está disponible. Vuelve a abrir Mis rutas.");
             var requested=NormalizeOrderLines(request.Lines);
             var lines=new List<OrderLine>();var warnings=new List<string>();var position=0;
             var resolvedLines=await ResolveProductFactsAsync(connection,transaction,request.BusinessId,request.WarehouseId,request.CustomerId,requested,token);
@@ -421,7 +425,19 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
     private static Task<CustomerContext> LoadContextAsync(SqlConnection connection,SqlTransaction transaction,SellerOrderActor actor,SellerOrdersApi.CreateSellerOrderRequest request,CancellationToken token)
         =>LoadContextAsync(connection,transaction,actor,request.BusinessId,request.WarehouseId,request.CustomerId,request.PartySiteId,token);
     private static async Task<CustomerContext> LoadContextAsync(SqlConnection connection,SqlTransaction transaction,SellerOrderActor actor,Guid businessId,Guid warehouseId,Guid customerId,Guid partySiteId,CancellationToken token)
-    {await using var command=Procedure("dbo.SellerOrderContextGet",connection,transaction);command.Parameters.AddRange([P("@SiteId",partySiteId),P("@BusinessId",businessId),P("@TenantId",actor.TenantId),P("@CustomerId",customerId),P("@WarehouseId",warehouseId)]);await using var reader=await command.ExecuteReaderAsync(token);if(!await reader.ReadAsync(token))throw new SellerOrderValidationException("El cliente, su sede o la bodega de pedidos no están disponibles.");return new(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetString(1),reader.IsDBNull(2)?null:reader.GetString(2),reader.IsDBNull(3)?null:reader.GetString(3),reader.GetString(4),reader.GetGuid(5),reader.GetGuid(6),reader.GetBoolean(7));}
+    {
+        await using var command = Procedure("dbo.SellerOrderContextGet", connection, transaction);
+        command.Parameters.AddRange([
+            P("@SiteId",partySiteId), P("@BusinessId",businessId), P("@TenantId",actor.TenantId),
+            P("@CustomerId",customerId), P("@WarehouseId",warehouseId)
+        ]);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token))
+            throw new SellerOrderValidationException("El cliente, su sede o la bodega de pedidos no están disponibles.");
+        return new(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetString(1),
+            reader.IsDBNull(2)?null:reader.GetString(2),reader.IsDBNull(3)?null:reader.GetString(3),
+            reader.GetString(4),reader.GetGuid(5),reader.GetGuid(6),reader.GetBoolean(7),reader.GetBoolean(8));
+    }
 
     private static async Task<IReadOnlyDictionary<Guid,OrderLine>> ResolveProductFactsAsync(
         SqlConnection connection,SqlTransaction transaction,Guid businessId,Guid warehouseId,
@@ -473,7 +489,7 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
     private static SqlParameter P(string name,object? value)=>new(name,value??DBNull.Value);
     private static SqlParameter Money(string name,decimal value)=>new(name,SqlDbType.Decimal){Precision=19,Scale=4,Value=value};
     private static SqlCommand Procedure(string name,SqlConnection connection,SqlTransaction? transaction=null)=>new(name,connection,transaction){CommandType=CommandType.StoredProcedure};
-    private sealed record CustomerContext(string Name,string? Identification,string? Email,string? Phone,string Address,Guid OrdersWarehouseId,Guid PartySiteId,bool SourceWarehouseAllowsNegativeStock);
+    private sealed record CustomerContext(string Name,string? Identification,string? Email,string? Phone,string Address,Guid OrdersWarehouseId,Guid PartySiteId,bool SourceWarehouseAllowsNegativeStock,bool IsConfiguredOrderWarehouse);
     private sealed record OrderLine(Guid ProductId,string Code,string Name,string UnitCode,decimal Quantity,decimal UnitPrice,string PriceSource,decimal Available,bool ManageStock,decimal TaxRate,int Position,decimal DocumentUnitCost,decimal DiscountAmount=0m,Guid InventoryProductId=default,decimal InventoryFactor=1m,string TaxCode="01",bool CanReserve=false,bool IsGenericProductSnapshot=false)
     {
         public decimal LineTotal=>MonetaryRounding.RoundLineAmount(UnitPrice*Quantity-DiscountAmount);

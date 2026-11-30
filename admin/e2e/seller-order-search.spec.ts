@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-for (const width of [1366, 390]) for (const editing of [false, true]) {
+for (const width of [1366, 768, 390]) for (const editing of [false, true]) {
   test(`pedido de ruta conserva búsqueda y aplica cantidad exacta ${editing ? "editar" : "crear"} ${width}`, async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width, height: 900 });
     const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-2222-2222-2222-222222222222";
@@ -24,19 +24,34 @@ for (const width of [1366, 390]) for (const editing of [false, true]) {
       let body: unknown = [];
       if (path.endsWith("/auth/me")) body = user;
       else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Auraly" }];
-      else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Auraly", timeZone: "America/Bogota" }];
+      else if (path.endsWith("/execution-context/businesses")) body = [{
+        tenantId, businessId, name: "Auraly", timeZone: "America/Bogota",
+        orderSalesWarehouse: { warehouseId, code: "VEN", name: "Ventas", allowsNegativeStockSales: false },
+      }];
       else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions: user.permissions };
-      else if (path.endsWith("/pos/workspace/options")) body = [{ businessId, businessName: "Auraly", warehouseId, warehouseCode: "VEN", warehouseName: "Ventas", warehouseAllowsNegativeStockSales: false, hasActiveEdgeEnrollment: false }];
+      else if (path.endsWith("/pos/workspace/options")) throw new Error("Mis rutas debe usar el contexto autorizado.");
       else if (path.endsWith("/routes")) body = { items: [{ ...route, days: [1, 2, 3, 4, 5, 6, 7], stopCount: 1 }], page: 1, pageSize: 100, totalCount: 1, totalPages: 1 };
       else if (path.endsWith(`/routes/${routeId}`)) body = route;
       else if (path.endsWith(`/routes/${routeId}/visits`)) body = request.request().method() === "PUT" ? { ...request.request().postDataJSON(), routeVisitId: "visit-1" } : [];
       else if (path.endsWith("/seller-orders/catalog")) { catalogReads++; body = { items, hasMore: false, nextOffset: null }; }
-      else if (path.endsWith("/seller-orders") || path.endsWith(`/seller-orders/${orderId}`)) { savedLines = request.request().postDataJSON().lines; body = { orderId, orderNumber: order.orderNumber, status: "Confirmed", total: editing ? 7700 : 5700, requiresReview: false, warnings: [] }; }
+      else if (path.endsWith("/seller-orders") || path.endsWith(`/seller-orders/${orderId}`)) {
+        const payload = request.request().postDataJSON();
+        if (!editing) expect(payload).toMatchObject({ businessId, warehouseId, useConfiguredOrderWarehouse: true });
+        savedLines = payload.lines;
+        body = { orderId, orderNumber: order.orderNumber, status: "Confirmed", total: editing ? 7700 : 5700, requiresReview: false, warnings: [] };
+      }
       else if (path.endsWith(`/orders/${orderId}`)) body = order;
       else if (path.endsWith("/orders")) body = { items: editing || savedLines ? [order] : [], page: 1, pageSize: 100, totalCount: editing || savedLines ? 1 : 0, hasMore: false };
       await request.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
     });
     await page.goto("/dashboard/my-routes");
+    await expect(page.getByText("Bodega de pedidos · Ventas", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Bodega configurada|Elegir bodega/ })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    if (!editing) {
+      await expect(page.getByRole("button", { name: "Tomar pedido", exact: true })).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`route-toolbar-${width}.png`) });
+    }
     if (editing) {
       await page.getByRole("button", { name: "Pedidos", exact: true }).click();
       await page.getByRole("button", { name: /PED-QA-BUSQUEDA/ }).click();

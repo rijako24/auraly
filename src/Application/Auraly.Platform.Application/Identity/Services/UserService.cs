@@ -69,10 +69,9 @@ public class UserService : IUserService
             if (await _unitOfWork.AppUsers.ExistsWithEmailAsync(tenantId, normalizedEmail, ct: ct))
                 throw new ConflictException($"El email '{request.Email}' ya está registrado.");
 
-            if (requestedRoles
-                .GroupBy(item => new { item.RoleId, item.BusinessId })
-                .Any(group => group.Count() > 1))
-                throw new ConflictException("No se puede asignar dos veces el mismo rol en el mismo alcance.");
+            ValidateRoleAssignments(requestedRoles);
+            await AuthorizeRoleChangesAsync(tenantId,
+                requestedRoles.Select(item => (item, "users.create")).ToArray(), createdByUserId, ct);
 
             var offlinePassword = PosOfflinePasswordHasher.Hash(request.Password, DateTimeOffset.UtcNow);
             var user = new AppUser
@@ -99,27 +98,7 @@ public class UserService : IUserService
 
             await _unitOfWork.AppUsers.AddAsync(user, ct);
             foreach (var assignment in requestedRoles)
-            {
-                var role = await AuthorizeRoleDelegationAsync(user, assignment.RoleId, createdByUserId, ct);
-                if (!role.IsActive) throw new ConflictException("El rol está inactivo.");
-                if (assignment.BusinessId.HasValue)
-                {
-                    var business = await _unitOfWork.Businesses.GetByIdAsync(assignment.BusinessId.Value)
-                        ?? throw new NotFoundException(nameof(Business), assignment.BusinessId.Value);
-                    if (business.TenantId != tenantId)
-                        throw new ForbiddenException("El negocio, el rol y el usuario deben pertenecer a la misma organización.");
-                }
-
-                await _unitOfWork.UserRoles.AddAsync(new UserRole
-                {
-                    UserRoleId = Guid.NewGuid(),
-                    UserId = user.UserId,
-                    RoleId = role.RoleId,
-                    BusinessId = assignment.BusinessId,
-                    AssignedAt = DateTime.UtcNow,
-                    AssignedByUserId = createdByUserId
-                }, ct);
-            }
+                await _unitOfWork.UserRoles.AddAsync(NewRoleAssignment(user.UserId, assignment, createdByUserId), ct);
             await _unitOfWork.SaveChangesAsync(ct);
             await _securitySynchronization.EnqueueUserAsync(tenantId, user.UserId, ct);
             _logger.LogInformation(
@@ -129,7 +108,7 @@ public class UserService : IUserService
                 ?? throw new NotFoundException(nameof(AppUser), user.UserId);
             return MapToDto(created);
         }, ct);
-        await DispatchSecurityAsync(tenantId, ct);
+        await DispatchSecurityAsync(tenantId);
         return result;
     }
 
@@ -160,7 +139,7 @@ public class UserService : IUserService
             await _securitySynchronization.EnqueueUserAsync(user.TenantId, user.UserId, ct);
             return (User: MapToDto(user), user.TenantId);
         }, ct);
-        await DispatchSecurityAsync(result.TenantId, ct);
+        await DispatchSecurityAsync(result.TenantId);
         return result.User;
     }
 
@@ -188,7 +167,7 @@ public class UserService : IUserService
             await _securitySynchronization.EnqueueUserAsync(user.TenantId, user.UserId, ct);
             return user.TenantId;
         }, ct);
-        await DispatchSecurityAsync(tenantId, ct);
+        await DispatchSecurityAsync(tenantId);
     }
     public async Task DeactivateAsync(Guid userId, CancellationToken ct)
     {
@@ -204,7 +183,7 @@ public class UserService : IUserService
             await _securitySynchronization.EnqueueUserAsync(user.TenantId, user.UserId, ct);
             return user.TenantId;
         }, ct);
-        await DispatchSecurityAsync(tenantId, ct);
+        await DispatchSecurityAsync(tenantId);
     }
 
     public async Task ActivateAsync(Guid userId, CancellationToken ct)
@@ -225,96 +204,142 @@ public class UserService : IUserService
             await _securitySynchronization.EnqueueUserAsync(user.TenantId, user.UserId, ct);
             return (user.TenantId, Changed: true);
         }, ct);
-        if (result.Changed) await DispatchSecurityAsync(result.TenantId, ct);
+        if (result.Changed) await DispatchSecurityAsync(result.TenantId);
     }
 
-    public async Task AssignRoleAsync(Guid userId, AssignRoleRequest request, Guid assignedByUserId, CancellationToken ct)
-    {
-        var tenantId = await _unitOfWork.ExecuteInTransactionAsync(async () =>
-        {
-            var user = await _unitOfWork.AppUsers.GetByIdAsync(userId, ct)
-                ?? throw new NotFoundException(nameof(AppUser), userId);
-            var role = await AuthorizeRoleDelegationAsync(user, request.RoleId, assignedByUserId, ct);
-            if (!role.IsActive) throw new ConflictException("El rol está inactivo.");
+    public async Task AssignRoleAsync(Guid tenantId, Guid userId, AssignRoleRequest request,
+        Guid actorUserId, CancellationToken ct) =>
+        await ChangeRoleAssignmentsAsync(tenantId, userId, new([request], []), actorUserId, strict: true, ct);
 
-            if (request.BusinessId.HasValue)
+    public async Task RemoveRoleAsync(Guid tenantId, Guid userId, Guid roleId, Guid? businessId,
+        Guid actorUserId, CancellationToken ct) =>
+        await ChangeRoleAssignmentsAsync(tenantId, userId, new([], [new(roleId, businessId)]), actorUserId, strict: true, ct);
+
+    public Task<UserDto> UpdateRoleAssignmentsAsync(Guid tenantId, Guid userId,
+        UpdateUserRoleAssignmentsRequest request, Guid actorUserId, CancellationToken ct) =>
+        ChangeRoleAssignmentsAsync(tenantId, userId, request, actorUserId, strict: false, ct);
+
+    private async Task<UserDto> ChangeRoleAssignmentsAsync(Guid tenantId, Guid userId,
+        UpdateUserRoleAssignmentsRequest request, Guid actorUserId, bool strict, CancellationToken ct)
+    {
+        if (request.Add is null || request.Remove is null)
+            throw new DomainValidationException(nameof(request), "Indica las asignaciones que quieres añadir y quitar.");
+        ValidateRoleAssignments(request.Add.Concat(request.Remove).ToArray());
+        var changes = request.Add.Select(item => (Assignment: item, Action: "users.assign_role"))
+            .Concat(request.Remove.Select(item => (Assignment: item, Action: "users.remove_role"))).ToArray();
+
+        var (result, changed) = await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        {
+            var user = await _unitOfWork.AppUsers.GetForRoleUpdateAsync(tenantId, userId, ct)
+                ?? throw new NotFoundException(nameof(AppUser), userId);
+            await AuthorizeRoleChangesAsync(tenantId, changes, actorUserId, ct);
+
+            var current = user.UserRoles.ToDictionary(item => new AssignRoleRequest(item.RoleId, item.BusinessId));
+            var additions = request.Add.Where(item => !current.ContainsKey(item)).ToArray();
+            var removals = request.Remove.Where(current.ContainsKey).ToArray();
+            if (strict && request.Add.Count != additions.Length)
+                throw new ConflictException("El usuario ya tiene asignado este rol en el alcance indicado.");
+            if (strict && request.Remove.Count != removals.Length)
             {
-                var business = await _unitOfWork.Businesses.GetByIdAsync(request.BusinessId.Value)
-                    ?? throw new NotFoundException(nameof(Business), request.BusinessId.Value);
-                if (business.TenantId != user.TenantId)
-                    throw new ForbiddenException("El negocio y el usuario deben pertenecer a la misma organización.");
+                var missing = request.Remove.Single();
+                throw new NotFoundException("UserRole", $"{userId}/{missing.RoleId}/{missing.BusinessId}");
             }
+            if (additions.Length == 0 && removals.Length == 0)
+                return (MapToDto(user), false);
 
-            if (await _unitOfWork.UserRoles.ExistsAsync(userId, request.RoleId, request.BusinessId, ct))
-                throw new ConflictException("El usuario ya tiene asignado este rol en el scope indicado.");
-
-            await _unitOfWork.UserRoles.AddAsync(new UserRole
+            foreach (var item in removals)
             {
-                UserRoleId = Guid.NewGuid(), UserId = userId, RoleId = request.RoleId,
-                BusinessId = request.BusinessId, AssignedAt = DateTime.UtcNow,
-                AssignedByUserId = assignedByUserId
-            }, ct);
-            await _unitOfWork.SaveChangesAsync(ct);
-            await _securitySynchronization.EnqueueUserAsync(user.TenantId, user.UserId, ct);
-            return user.TenantId;
-        }, ct);
-        await DispatchSecurityAsync(tenantId, ct);
-    }
+                _unitOfWork.UserRoles.Delete(current[item]);
+                user.UserRoles.Remove(current[item]);
+            }
+            foreach (var item in additions)
+                await _unitOfWork.UserRoles.AddAsync(NewRoleAssignment(userId, item, actorUserId), ct);
 
-    public async Task RemoveRoleAsync(Guid userId, Guid roleId, Guid? businessId, Guid actorUserId, CancellationToken ct)
-    {
-        var tenantId = await _unitOfWork.ExecuteInTransactionAsync(async () =>
-        {
-            var user = await _unitOfWork.AppUsers.GetByIdAsync(userId, ct)
+            await _unitOfWork.SaveChangesAsync(ct);
+            await _securitySynchronization.EnqueueUserAsync(tenantId, userId, ct);
+            // Hydrate the new assignments with the same role and site labels as the user detail.
+            var updated = await _unitOfWork.AppUsers.GetWithRolesAndPermissionsAsync(userId, ct)
                 ?? throw new NotFoundException(nameof(AppUser), userId);
-            await AuthorizeRoleDelegationAsync(user, roleId, actorUserId, ct);
-            var userRole = await _unitOfWork.UserRoles.GetAsync(userId, roleId, businessId, ct)
-                ?? throw new NotFoundException("UserRole", $"{userId}/{roleId}/{businessId}");
-            _unitOfWork.UserRoles.Delete(userRole);
-            await _unitOfWork.SaveChangesAsync(ct);
-            await _securitySynchronization.EnqueueUserAsync(user.TenantId, user.UserId, ct);
-            return user.TenantId;
+            return (MapToDto(updated), true);
         }, ct);
-        await DispatchSecurityAsync(tenantId, ct);
+
+        if (changed) await DispatchSecurityAsync(tenantId);
+        return result;
     }
 
-    private async Task<AppRole> AuthorizeRoleDelegationAsync(AppUser targetUser, Guid roleId, Guid actorUserId, CancellationToken ct)
+    private static void ValidateRoleAssignments(IReadOnlyCollection<AssignRoleRequest> assignments)
     {
-        var role = await _unitOfWork.AppRoles.GetWithPermissionsAsync(roleId, ct)
-            ?? throw new NotFoundException(nameof(AppRole), roleId);
+        if (assignments.Count > 500 || assignments.Any(item => item is null || item.RoleId == Guid.Empty || item.BusinessId == Guid.Empty))
+            throw new DomainValidationException(nameof(assignments), "Las asignaciones contienen identificadores inválidos o demasiados cambios.");
+        if (assignments.Distinct().Count() != assignments.Count)
+            throw new ConflictException("No puedes indicar dos cambios para el mismo rol en el mismo alcance.");
+    }
+
+    private static UserRole NewRoleAssignment(Guid userId, AssignRoleRequest assignment, Guid actorUserId) => new()
+    {
+        UserRoleId = Guid.NewGuid(),
+        UserId = userId,
+        RoleId = assignment.RoleId,
+        BusinessId = assignment.BusinessId,
+        AssignedAt = DateTime.UtcNow,
+        AssignedByUserId = actorUserId
+    };
+
+    private async Task AuthorizeRoleChangesAsync(Guid tenantId,
+        IReadOnlyCollection<(AssignRoleRequest Assignment, string Action)> changes, Guid actorUserId, CancellationToken ct)
+    {
+        if (changes.Count == 0) return;
         var actor = await _unitOfWork.AppUsers.GetByIdAsync(actorUserId, ct)
             ?? throw new NotFoundException(nameof(AppUser), actorUserId);
-        var actorPermissions = (await _unitOfWork.Permissions.GetResourcesByUserIdAsync(actorUserId, null, ct)).ToHashSet(StringComparer.Ordinal);
-        var actorTenant = await _unitOfWork.Tenants.GetByIdAsync(actor.TenantId, ct)
-            ?? throw new NotFoundException(nameof(Tenant), actor.TenantId);
-        var targetTenant = await _unitOfWork.Tenants.GetByIdAsync(targetUser.TenantId, ct)
-            ?? throw new NotFoundException(nameof(Tenant), targetUser.TenantId);
-        var isAuralyAdministrator =
-            string.Equals(actorTenant.TenantKey, PlatformPermissions.PlatformTenantKey,
-                StringComparison.OrdinalIgnoreCase) &&
-            actorPermissions.Contains(PlatformPermissions.TenantsRead);
-        if (role.TenantId != targetUser.TenantId ||
-            targetUser.TenantId != actor.TenantId && !isAuralyAdministrator)
-            throw new ForbiddenException("El usuario y el rol deben pertenecer a la organización seleccionada, y quien lo asigna debe tener alcance sobre ella.");
+        var grants = await _unitOfWork.UserRoles.GetActiveGrantsAsync(actorUserId, ct);
+        var globalPermissions = Resources(grants.Where(grant => grant.BusinessId == null &&
+            (grant.Role.TenantId == actor.TenantId || grant.Role.TenantId == null)));
+        var isPlatform = string.Equals(actor.Tenant.TenantKey, PlatformPermissions.PlatformTenantKey,
+            StringComparison.OrdinalIgnoreCase);
+        var isPlatformAdministrator = isPlatform && globalPermissions.Contains(PlatformPermissions.TenantsRead);
+        if (!actor.IsActive || (tenantId != actor.TenantId && !isPlatformAdministrator))
+            throw new ForbiddenException("No puedes administrar roles en esta organización.");
 
-        var rolePermissions = role.RolePermissions.Select(item => item.Permission.Resource).ToArray();
-        var unauthorized = isAuralyAdministrator
-            ? null
-            : rolePermissions.FirstOrDefault(resource => !actorPermissions.Contains(resource));
-        if (unauthorized is not null)
-            throw new ForbiddenException($"No puede delegar un rol con el permiso '{unauthorized}' porque no lo posee.");
+        var businessIds = changes
+            .Where(change => change.Action != "users.remove_role" && change.Assignment.BusinessId.HasValue)
+            .Select(change => change.Assignment.BusinessId!.Value)
+            .Distinct().ToArray();
+        if (businessIds.Length > 0 &&
+            await _unitOfWork.Businesses.CountActiveForTenantAsync(tenantId, businessIds, ct) != businessIds.Length)
+            throw new ForbiddenException("Solo puedes asignar roles en sedes activas de esta organización.");
 
-        if (rolePermissions.Any(PlatformPermissions.IsPlatformPermission))
+        var roleIds = changes.Select(change => change.Assignment.RoleId).Distinct().ToArray();
+        var roles = (await _unitOfWork.AppRoles.GetWithPermissionsAsync(roleIds, ct))
+            .ToDictionary(role => role.RoleId);
+        var permissionsBySite = grants.Where(grant => grant.BusinessId.HasValue && grant.Role.TenantId == tenantId)
+            .GroupBy(grant => grant.BusinessId!.Value).ToDictionary(group => group.Key, Resources);
+        foreach (var (assignment, action) in changes)
         {
-            if (!string.Equals(targetTenant.TenantKey, PlatformPermissions.PlatformTenantKey,
-                    StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(actorTenant.TenantKey, PlatformPermissions.PlatformTenantKey,
-                    StringComparison.OrdinalIgnoreCase) ||
-                !actorPermissions.Contains(PlatformPermissions.Assign))
+            if (!roles.TryGetValue(assignment.RoleId, out var role))
+                throw new NotFoundException(nameof(AppRole), assignment.RoleId);
+            if (role.TenantId != tenantId)
+                throw new ForbiddenException("El usuario y el rol deben pertenecer a la misma organización.");
+            if (!role.IsActive && action != "users.remove_role")
+                throw new ConflictException("El rol está inactivo.");
+
+            var localPermissions = assignment.BusinessId is { } id ? permissionsBySite.GetValueOrDefault(id) : null;
+            bool CanDelegate(string resource) =>
+                globalPermissions.Contains(resource) || localPermissions?.Contains(resource) == true;
+            if (!CanDelegate(action))
+                throw new ForbiddenException("No tienes permiso para administrar roles en ese alcance.");
+            var rolePermissions = role.RolePermissions.Select(item => item.Permission.Resource);
+            if (!isPlatformAdministrator && rolePermissions.Any(resource => !CanDelegate(resource)))
+                throw new ForbiddenException("El rol incluye permisos que no puedes delegar en esa sede.");
+            if (rolePermissions.Any(PlatformPermissions.IsPlatformPermission) &&
+                (!isPlatform || tenantId != actor.TenantId || !globalPermissions.Contains(PlatformPermissions.Assign)))
                 throw new ForbiddenException("Los roles con permisos de plataforma solo se pueden delegar dentro de @auraly por un usuario autorizado.");
         }
-        return role;
     }
+
+    private static HashSet<string> Resources(IEnumerable<UserRole> grants) =>
+        grants.SelectMany(grant => grant.Role.RolePermissions.Select(item => item.Permission.Resource))
+            .ToHashSet(StringComparer.Ordinal);
+
     public async Task<IReadOnlyList<string>> GetUserPermissionsAsync(Guid userId, Guid? businessId, CancellationToken ct)
     {
         return await _unitOfWork.Permissions.GetResourcesByUserIdAsync(userId, businessId, ct);
@@ -332,13 +357,8 @@ public class UserService : IUserService
             throw new ConflictException($"La organizaci\u00f3n alcanz\u00f3 su capacidad de {tenant.MaximumUsers} usuarios activos. Inactiva un usuario o solicita a un administrador de Auraly ampliar el cupo.");
     }
 
-    private async Task DispatchSecurityAsync(Guid tenantId, CancellationToken ct)
-    {
-        var businesses = await _unitOfWork.Businesses.GetByTenantIdAsync(tenantId, ct);
-        foreach (var business in businesses.Where(item => item.IsActive))
-            await _synchronization.DispatchPendingAsync(
-                tenantId, business.BusinessId, CancellationToken.None);
-    }
+    private Task DispatchSecurityAsync(Guid tenantId) =>
+        _synchronization.DispatchTenantPendingAsync(tenantId, CancellationToken.None);
 
     private static UserDto MapToDto(AppUser user) => new(
         user.UserId, user.TenantId, user.PartyId, user.Username, user.Email,

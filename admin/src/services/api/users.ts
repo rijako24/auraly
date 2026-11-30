@@ -1,6 +1,6 @@
 import { apiClient, withPagedDefaults } from "./client";
 import { PagedResponse, PagedRequest } from "@/types/api";
-import { AppUser, UserRole } from "@/types/entities";
+import { AppUser } from "@/types/entities";
 
 export interface CreateUserInput {
   username: string;
@@ -22,9 +22,8 @@ export const usersApi = {
   resetPassword: (id: string, password: string) => apiClient.post(`/users/${id}/reset-password`, { password }),
   deactivate: (id: string) => apiClient.post(`/users/${id}/deactivate`, {}),
   activate: (id: string) => apiClient.post(`/users/${id}/activate`, {}),
-  getRoles: (userId: string) => apiClient.get<UserRole[]>(`/users/${userId}/roles`),
-  assignRole: (userId: string, data: { roleId: string; businessId?: string }) =>
-    apiClient.post<UserRole>(`/users/${userId}/roles`, data),
-  removeRole: (userId: string, roleId: string, businessId?: string | null) =>
-    apiClient.delete(`/users/${userId}/roles/${roleId}${businessId ? `?businessId=${encodeURIComponent(businessId)}` : ""}`),
+  updateRoleAssignments: (userId: string, changes: {
+    add: Array<{ roleId: string; businessId: string | null }>;
+    remove: Array<{ roleId: string; businessId: string | null }>;
+  }) => apiClient.put<AppUser>(`/users/${userId}/roles`, changes),
 };

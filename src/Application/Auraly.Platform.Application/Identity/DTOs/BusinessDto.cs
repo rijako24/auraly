@@ -16,4 +16,7 @@ public record BusinessDto(
     string PointOfSaleMode = Auraly.Platform.Domain.Enums.PointOfSaleModes.DirectSale,
     bool RestaurantRequireWaiterCredential = true,
     bool RestaurantRestrictTableToWaiter = false,
-    decimal RestaurantSuggestedTipPercent = 0);
+    decimal RestaurantSuggestedTipPercent = 0,
+    string? RestaurantOrdersWhatsAppNumber = null,
+    Guid? OrderSalesWarehouseId = null,
+    Auraly.Platform.Domain.Repositories.BusinessOrderWarehouse? OrderSalesWarehouse = null);

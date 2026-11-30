@@ -1,6 +1,7 @@
 using System.Data;
 using Auraly.Application.Orders;
 using Auraly.BuildingBlocks.Domain.Identifiers;
+using Auraly.BuildingBlocks.Application.Synchronization;
 using Auraly.Contracts.Orders;
 using Auraly.Domain.Orders;
 using Microsoft.Data.SqlClient;
@@ -9,13 +10,16 @@ using PaymentTransactionStatus = Auraly.Platform.Domain.Enums.PaymentTransaction
 
 namespace Auraly.Infrastructure.Persistence;
 
-public sealed class SqlOrderStore(
+public sealed partial class SqlOrderStore(
     SqlServerConnectionFactory connections,
     IAuralyIdGenerator ids,
-    TimeProvider time) : IOrderStore
+    TimeProvider time,
+    SqlInventoryOperationStore inventory,
+    IPosSynchronizationOutboxDispatcher synchronization) : IOrderStore
 {
     // CapturedByUserId is authoritative; legacy producers stored the same identity in attributes.
     private const string CreatorSql = "COALESCE(o.CapturedByUserId,TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(o.CustomAttributesJson)=1 THEN o.CustomAttributesJson END,'$.createdBy')))";
+    private const string DisplayStatusSql = "CASE WHEN o.Source=3 AND o.Status IN(2,4) AND link.OrderId IS NULL THEN sales.RestaurantOrderKitchenStatus(o.BusinessId,o.OrderId) ELSE o.Status END";
 
     public async Task<OrderPage> PageAsync(
         OrderActor actor,
@@ -109,7 +113,7 @@ public sealed class SqlOrderStore(
             parameters.Add(P("@CreatedByUserId", request.CreatedByUserId.Value));
         }
 
-        AddStatusFilter(filters, parameters, request.Status);
+        AddStatusFilter(filters, request.Status, request.Statuses);
         if (!request.IncludeClaimedByOthers)
         {
             filters.Add("""
@@ -165,7 +169,8 @@ public sealed class SqlOrderStore(
               claim.OrderClaimId,claim.WorkSessionId,claim.DeviceId,claim.UserId,claim.ExpiresAt,
               o.CustomerId,o.PartySiteId,site.Name,
               {CreatorSql} CreatedByUserId,
-              COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(creator.FirstName,N' ',creator.LastName))),N''),creator.Username) CreatedByName
+              COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(creator.FirstName,N' ',creator.LastName))),N''),creator.Username) CreatedByName,
+              o.WarehouseId,{DisplayStatusSql},CASE WHEN o.Source=3 AND o.Status IN(5,8) THEN o.RowVersion END
             {fromSql}
             INNER JOIN Page selected ON selected.OrderId=o.OrderId
             LEFT JOIN dbo.AppUsers creator ON creator.UserId={CreatorSql} AND creator.TenantId=b.TenantId
@@ -188,7 +193,7 @@ public sealed class SqlOrderStore(
                 reader.GetGuid(0),
                 reader.GetString(1),
                 OrderRules.CanonicalStatus(
-                    storedStatus,
+                    reader.GetInt32(26),
                     hasInvoice,
                     NullableString(reader, 13),
                     NullableString(reader, 14)),
@@ -207,7 +212,9 @@ public sealed class SqlOrderStore(
                 reader.IsDBNull(21) ? null : reader.GetGuid(21),
                 NullableString(reader, 22),
                 reader.IsDBNull(23) ? null : reader.GetGuid(23),
-                NullableString(reader, 24)));
+                NullableString(reader, 24),
+                reader.IsDBNull(25) ? null : reader.GetGuid(25),
+                reader.IsDBNull(27) ? null : Convert.ToBase64String(reader.GetFieldValue<byte[]>(27))));
         }
 
         return new OrderPage(
@@ -225,7 +232,7 @@ public sealed class SqlOrderStore(
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
-        const string headerSql = """
+        const string headerSql = $"""
             SELECT
               o.OrderId,o.BusinessId,
               COALESCE(NULLIF(o.ExternalDocumentNumber,N''),CONCAT(N'PED-',LEFT(CONVERT(nvarchar(36),o.OrderId),8))),
@@ -238,7 +245,8 @@ public sealed class SqlOrderStore(
               document.ProcessingStatus,processingJob.Status,
               claim.OrderClaimId,claim.WorkSessionId,claim.DeviceId,claim.UserId,claim.ExpiresAt,
               COALESCE(o.WarehouseId,TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(o.CustomAttributesJson)=1 THEN o.CustomAttributesJson END,'$.WarehouseId'))),
-              o.PartySiteId,CAST(COALESCE(customer.RequiresElectronicInvoice,0) AS bit),o.RowVersion,o.SellerId,sellerParty.DisplayName
+              o.PartySiteId,CAST(COALESCE(customer.RequiresElectronicInvoice,0) AS bit),o.RowVersion,o.SellerId,
+              sellerParty.DisplayName,o.RestaurantOrderMode,{DisplayStatusSql}
             FROM dbo.Orders o
             INNER JOIN dbo.Businesses b ON b.BusinessId=o.BusinessId
             LEFT JOIN dbo.Customers customer
@@ -278,7 +286,7 @@ public sealed class SqlOrderStore(
             BusinessId = header.GetGuid(1),
             Number = header.GetString(2),
             Status = OrderRules.CanonicalStatus(
-                storedStatus,
+                header.GetInt32(35),
                 hasInvoice,
                 NullableString(header, 21),
                 NullableString(header, 22)),
@@ -304,7 +312,8 @@ public sealed class SqlOrderStore(
             RequiresElectronicInvoice = header.GetBoolean(30),
             SnapshotVersion = (byte[])header.GetValue(31),
             SellerId = header.IsDBNull(32) ? (Guid?)null : header.GetGuid(32),
-            SellerName = NullableString(header,33)
+            SellerName = NullableString(header,33),
+            RestaurantOrderMode = NullableString(header,34)
         };
         await header.CloseAsync();
 
@@ -321,7 +330,8 @@ public sealed class SqlOrderStore(
                    item.DocumentUnitCost,item.TaxAmount,
                    COALESCE(NULLIF(JSON_VALUE(CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.TaxCode'),N''),tax.DianTaxCode,N'01'),
                    COALESCE(TRY_CONVERT(DECIMAL(9,4),JSON_VALUE(CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.TaxRate')),tax.Rate,0),
-                   item.IsGenericProductSnapshot
+                   item.IsGenericProductSnapshot,
+                   CASE WHEN @IsRestaurantOrder=1 THEN item.DescriptionSnapshot ELSE NULL END
             FROM dbo.OrderItems item
             LEFT JOIN dbo.Products product
               ON product.ProductId=item.ProductId AND product.TenantId=@TenantId
@@ -339,7 +349,7 @@ public sealed class SqlOrderStore(
         lineCommand.Parameters.AddRange([
             P("@OrderId", orderId), P("@BusinessId", actor.BusinessId),
             P("@TenantId", actor.TenantId), P("@WarehouseId", values.WarehouseId),
-            P("@StoredStatus", storedStatus)
+            P("@StoredStatus", storedStatus), P("@IsRestaurantOrder", values.RestaurantOrderMode is not null)
         ]);
         await using var lineReader = await lineCommand.ExecuteReaderAsync(cancellationToken);
         var lines = new List<OrderLine>();
@@ -364,7 +374,8 @@ public sealed class SqlOrderStore(
                 lineReader.GetDecimal(15),
                 lineReader.GetString(16),
                 lineReader.GetDecimal(17),
-                lineReader.GetBoolean(18)));
+                lineReader.GetBoolean(18),
+                NullableString(lineReader, 19)));
         }
 
         return new OrderDetail(
@@ -376,7 +387,8 @@ public sealed class SqlOrderStore(
             values.PaymentStatus, values.CreatedAt,
             OrderRules.CanInvoice(storedStatus, values.Confirmed, hasInvoice),
             values.DocumentId, claim, lines, values.WarehouseId, values.PartySiteId,
-            values.RequiresElectronicInvoice, values.SnapshotVersion, values.SellerId, values.SellerName);
+            values.RequiresElectronicInvoice, values.SnapshotVersion, values.SellerId, values.SellerName,
+            values.RestaurantOrderMode);
     }
 
     public async Task<IReadOnlyDictionary<Guid, OrderDetail>> GetBatchAsync(
@@ -937,47 +949,58 @@ public sealed class SqlOrderStore(
 
     private static void AddStatusFilter(
         ICollection<string> filters,
-        ICollection<SqlParameter> parameters,
-        string? status)
+        string? status,
+        string? statuses)
     {
-        if (string.IsNullOrWhiteSpace(status))
-            return;
-        var normalized = status.Trim();
-        switch (normalized.ToUpperInvariant())
+        if (string.IsNullOrWhiteSpace(statuses))
         {
-            case "INVOICED":
-                filters.Add("link.OrderId IS NOT NULL AND document.ProcessingStatus=N'Completed'");
-                break;
-            case "PROCESSINGEMISSION":
-                filters.Add("link.OrderId IS NOT NULL AND ISNULL(document.ProcessingStatus,N'')<>N'Completed' AND ISNULL(processingJob.Status,N'')<>N'DeadLettered'");
-                break;
-            case "EMISSIONFAILED":
-                filters.Add("link.OrderId IS NOT NULL AND processingJob.Status=N'DeadLettered'");
-                break;
-            case "AVAILABLE":
-                filters.Add("link.OrderId IS NULL AND o.CustomerConfirmed=1 AND o.Status IN(2,4)");
-                break;
-            case "INREVIEW":
-                filters.Add("link.OrderId IS NULL AND o.Status=5");
-                break;
-            case "CANCELLED":
-                filters.Add("link.OrderId IS NULL AND o.Status=6");
-                break;
-            case "AWAITINGPAYMENT":
-                filters.Add("link.OrderId IS NULL AND o.Status=7");
-                break;
-            case "EXPIRED":
-                filters.Add("link.OrderId IS NULL AND o.Status=91");
-                break;
-            case "PENDING":
-                filters.Add("link.OrderId IS NULL AND o.Status NOT IN(2,4,5,6,7,91)");
-                break;
-            default:
-                filters.Add("1=0");
-                parameters.Add(P("@IgnoredStatus", normalized));
-                break;
+            if (!string.IsNullOrWhiteSpace(status))
+                filters.Add(StatusPredicate(status.Trim().ToUpperInvariant(), exactAvailable: false) ?? "1=0");
+            return;
         }
+
+        if (statuses.Length > 512)
+        {
+            filters.Add("1=0");
+            return;
+        }
+
+        var selected = statuses.ToUpperInvariant().Split(',', StringSplitOptions.TrimEntries).ToHashSet();
+        var includeAllKitchen = selected.Contains("RESTAURANTPREPARING") && selected.Contains("RESTAURANTREADYFORDELIVERY");
+        if (includeAllKitchen)
+        {
+            selected.Remove("RESTAURANTPREPARING");
+            selected.Remove("RESTAURANTREADYFORDELIVERY");
+        }
+
+        var predicates = selected.Select(value => StatusPredicate(value, exactAvailable: true)).ToList();
+        if (predicates.Any(predicate => predicate is null))
+        {
+            filters.Add("1=0");
+            return;
+        }
+        if (includeAllKitchen)
+            predicates.Add("link.OrderId IS NULL AND o.Source=3 AND o.Status IN(2,4)");
+        filters.Add($"({string.Join(" OR ", predicates.Select(predicate => $"({predicate})"))})");
     }
+
+    private static string? StatusPredicate(string status, bool exactAvailable) => status switch
+    {
+        "INVOICED" => "link.OrderId IS NOT NULL AND document.ProcessingStatus=N'Completed'",
+        "PROCESSINGEMISSION" => "link.OrderId IS NOT NULL AND ISNULL(document.ProcessingStatus,N'')<>N'Completed' AND ISNULL(processingJob.Status,N'')<>N'DeadLettered'",
+        "EMISSIONFAILED" => "link.OrderId IS NOT NULL AND processingJob.Status=N'DeadLettered'",
+        "AVAILABLE" when exactAvailable => "link.OrderId IS NULL AND o.CustomerConfirmed=1 AND o.Status IN(2,4) AND o.Source<>3",
+        "AVAILABLE" => "link.OrderId IS NULL AND o.CustomerConfirmed=1 AND o.Status IN(2,4)",
+        "INREVIEW" => "link.OrderId IS NULL AND o.Status=5",
+        "CANCELLED" => "link.OrderId IS NULL AND o.Status=6",
+        "AWAITINGPAYMENT" => "link.OrderId IS NULL AND o.Status=7",
+        "EXPIRED" => "link.OrderId IS NULL AND o.Status=91",
+        "PENDING" => "link.OrderId IS NULL AND o.Status NOT IN(2,4,5,6,7,8,91)",
+        "PENDINGRESTAURANTACCEPTANCE" => "link.OrderId IS NULL AND o.Status=8 AND o.Source=3",
+        "RESTAURANTPREPARING" => "o.Source=3 AND o.Status IN(2,4) AND link.OrderId IS NULL AND sales.RestaurantOrderKitchenStatus(o.BusinessId,o.OrderId)=9",
+        "RESTAURANTREADYFORDELIVERY" => "o.Source=3 AND o.Status IN(2,4) AND link.OrderId IS NULL AND sales.RestaurantOrderKitchenStatus(o.BusinessId,o.OrderId)=10",
+        _ => null,
+    };
 
     private static OrderClaimSummary? ReadClaim(
         SqlDataReader reader,

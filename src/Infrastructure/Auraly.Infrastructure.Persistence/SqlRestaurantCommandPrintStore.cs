@@ -49,23 +49,25 @@ public sealed class SqlRestaurantCommandPrintStore(
 
             SELECT job.CardId,job.ProfileKey,job.CopyNumber,card.StationId,card.StationName,
                    card.TableCode,card.State,card.ReceivedAt,card.RowVersion,
-                   line.AdditionId,addition.Quantity,line.ProductName,
+                   COALESCE(line.AdditionId,line.OrderItemId),COALESCE(addition.Quantity,line.Quantity),line.ProductName,
                    line.AddedByName,line.AddedAt,line.PreparationNote,
-                   job.PrintKind,cancellation.Quantity,correctedLine.ProductName
+                   job.PrintKind,cancellation.Quantity,correctedLine.ProductName,orderRow.RestaurantOrderMode
             FROM sales.RestaurantCommandPrintJobs job
             JOIN sales.RestaurantCommandCards card ON card.CardId=job.CardId
             JOIN sales.RestaurantCommandLines line ON line.CardId=card.CardId
-            JOIN sales.RestaurantAccountAdditions addition
+            LEFT JOIN sales.RestaurantAccountAdditions addition
               ON addition.AdditionId=line.AdditionId
              AND addition.AccountId=line.AccountId
              AND (addition.Status=N'Sent' OR card.State=N'Cancelled')
+            LEFT JOIN dbo.Orders orderRow ON orderRow.OrderId=card.OrderId AND orderRow.BusinessId=card.BusinessId
             LEFT JOIN sales.RestaurantCancellationRequests cancellation
               ON cancellation.CancellationId=job.CorrectionCancellationId
             LEFT JOIN sales.RestaurantCommandLines correctedLine
               ON correctedLine.AdditionId=cancellation.AdditionId
             WHERE job.TenantId=@TenantId AND job.DeviceId=@DeviceId
               AND job.LeaseToken=@LeaseToken AND job.State=N'Claimed'
-            ORDER BY card.ReceivedAt,card.CardId,line.AddedAt,line.AdditionId;
+              AND (line.OrderItemId IS NOT NULL OR addition.AdditionId IS NOT NULL)
+            ORDER BY card.ReceivedAt,card.CardId,line.AddedAt,line.LineId;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         command.Parameters.AddWithValue("@DeviceId", deviceId);
@@ -85,7 +87,7 @@ public sealed class SqlRestaurantCommandPrintStore(
                             reader.GetString(5), reader.GetString(6),
                             reader.GetFieldValue<DateTimeOffset>(7),
                             Convert.ToBase64String(reader.GetFieldValue<byte[]>(8)),
-                            lines),reader.GetString(15),
+                            lines, RestaurantOrderMode: reader.IsDBNull(18) ? null : reader.GetString(18)),reader.GetString(15),
                         reader.IsDBNull(16) ? null : reader.GetDecimal(16),
                         reader.IsDBNull(17) ? null : reader.GetString(17)));
                 }

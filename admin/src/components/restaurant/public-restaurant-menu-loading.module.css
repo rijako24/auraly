@@ -1,0 +1,68 @@
+.stage {
+  display: grid;
+  place-items: center;
+  background: #fff;
+}
+
+.book {
+  position: relative;
+  width: 72px;
+  height: 51px;
+  perspective: 150px;
+  filter: drop-shadow(0 5px 7px #0e4e3d1a);
+}
+
+.book::before,
+.book::after,
+.leaf {
+  position: absolute;
+  top: 0;
+  width: 50%;
+  height: 100%;
+  border: 1px solid #83b5a6;
+  background: #fff;
+  content: "";
+}
+
+.book::before {
+  left: 0;
+  border-radius: 7px 0 0 7px;
+}
+
+.book::after {
+  right: 0;
+  border-radius: 0 7px 7px 0;
+}
+
+.leaf {
+  z-index: 1;
+  left: 50%;
+  border-radius: 0 7px 7px 0;
+  transform-origin: left;
+  background: #ccebe0;
+  animation: turn 2s ease-in-out infinite;
+}
+
+.leaf::before,
+.lines {
+  position: absolute;
+  top: 15px;
+  width: 17px;
+  height: 3px;
+  border-radius: 2px;
+  background: #0d7563;
+  box-shadow: 0 8px #8fc6b6, 0 16px #aad3c6;
+  content: "";
+}
+
+.leaf::before { left: 8px; }
+.lines { z-index: 1; left: 9px; }
+
+@keyframes turn {
+  0%, 12%, 100% { transform: rotateY(-128deg); }
+  55%, 86% { transform: rotateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaf { animation: none; }
+}

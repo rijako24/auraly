@@ -166,6 +166,10 @@ La pestaña Usuario de la ficha del tercero muestra el nombre de acceso. Con `us
 
 PartyId puede ser nulo para cuentas técnicas. Ser cliente, proveedor, empleado o vendedor no concede acceso. Permisos se asignan a UserId. No se migran contraseñas. Correo de acceso y correo fiscal pueden diferir.
 
+**Acceso del usuario.** Usuarios y la pestaña Usuario del tercero usan el mismo selector de roles y sedes. Al crear la cuenta se registra cada combinación de rol y sede seleccionada. Las sedes vienen del contexto de ejecución del administrador. Un administrador con acceso a toda la organización ve sus sedes activas. Un usuario con acceso a sedes específicas ve las que tiene asignadas.
+
+Identidad valida cada asignación en `UserRoles` con el rol, la organización, la sede y los permisos de quien hace el cambio. La asignación y la revocación de varios accesos se guardan en una sola transacción, con la sincronización de seguridad existente. Las asignaciones antiguas con alcance de toda la organización conservan su vigencia hasta que un administrador autorizado las retire.
+
 ## 5. Composición, no herencia
 
 No se usará table-per-hierarchy, table-per-type, un grafo EF común ni una tabla PartyRoles que duplique las tablas especializadas.

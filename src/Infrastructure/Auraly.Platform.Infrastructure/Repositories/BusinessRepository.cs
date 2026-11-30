@@ -83,9 +83,44 @@ public class BusinessRepository : IBusinessRepository
 
     public Task<Business> UpdateAsync(Business business)
     {
-        _context.Businesses.Update(business);
+        // Business administration loads the entity before applying the supplied fields.
+        // Keep EF's per-property tracking so a partial edit doesn't overwrite concurrent edits.
+        if (_context.Entry(business).State == EntityState.Detached)
+            _context.Businesses.Update(business);
         return Task.FromResult(business);
     }
+
+    private IQueryable<Data.ReadModels.InventoryWarehouseScopeRow> OrderSalesWarehouses(Guid businessId) =>
+        _context.InventoryWarehouseScopes.AsNoTracking().Where(warehouse =>
+            warehouse.BusinessId == businessId && warehouse.IsActive && warehouse.UseForSales && !warehouse.IsSystem);
+
+    public Task<int> CountActiveForTenantAsync(Guid tenantId, IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
+        _context.Businesses.CountAsync(business =>
+            business.TenantId == tenantId && business.IsActive && ids.Contains(business.BusinessId), ct);
+
+    public Task<BusinessOrderWarehouse?> FindOrderSalesWarehouseAsync(Guid businessId, Guid warehouseId, CancellationToken ct) =>
+        ProjectOrderSalesWarehouses(OrderSalesWarehouses(businessId).Where(warehouse => warehouse.WarehouseId == warehouseId))
+            .SingleOrDefaultAsync(ct);
+
+    public async Task<(IReadOnlyList<BusinessOrderWarehouse> Items, int TotalCount)> GetOrderSalesWarehousesAsync(
+        Guid businessId, string search, int skip, int take, CancellationToken ct)
+    {
+        var query = OrderSalesWarehouses(businessId);
+        if (search.Length > 0)
+            query = query.Where(warehouse => warehouse.Name.Contains(search) || warehouse.Code.Contains(search));
+
+        var count = await query.CountAsync(ct);
+        var items = await ProjectOrderSalesWarehouses(query.OrderBy(warehouse => warehouse.Code)
+            .ThenBy(warehouse => warehouse.WarehouseId)
+            .Skip(skip).Take(take))
+            .ToListAsync(ct);
+        return (items, count);
+    }
+
+    private static IQueryable<BusinessOrderWarehouse> ProjectOrderSalesWarehouses(
+        IQueryable<Data.ReadModels.InventoryWarehouseScopeRow> query) =>
+        query.Select(warehouse => new BusinessOrderWarehouse(warehouse.WarehouseId, warehouse.Code, warehouse.Name,
+            warehouse.AllowNegativeStockSales));
 }
 
 

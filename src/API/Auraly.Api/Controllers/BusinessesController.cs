@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Auraly.Platform.Application.Common.DTOs;
 using Auraly.Platform.Application.Identity.DTOs;
 using Auraly.Platform.Application.Identity.Interfaces;
+using Auraly.Platform.Domain.Repositories;
 using Auraly.Api.Authorization;
 using Auraly.Api.Extensions;
 
@@ -15,9 +16,12 @@ public class BusinessesController : ControllerBase
 {
     private readonly IBusinessAdminService _businessService;
 
-    public BusinessesController(IBusinessAdminService businessService)
+    private readonly IExecutionAccessResolver _access;
+
+    public BusinessesController(IBusinessAdminService businessService, IExecutionAccessResolver access)
     {
         _businessService = businessService;
+        _access = access;
     }
 
     [HttpGet]
@@ -37,6 +41,18 @@ public class BusinessesController : ControllerBase
             User.GetTenantId(), false, businessId, ct));
     }
 
+    [HttpGet("{businessId:guid}/order-sales-warehouses")]
+    [PermissionAuthorize("businesses.read")]
+    public async Task<ActionResult<PagedResponse<BusinessOrderWarehouse>>> GetOrderSalesWarehouses(
+        Guid businessId, [FromQuery] int page = 1, [FromQuery] string? search = null,
+        CancellationToken ct = default)
+    {
+        if (!await HasBusinessPermissionAsync(businessId, "businesses.read", ct))
+            return Forbid();
+        return Ok(await _businessService.GetOrderSalesWarehousesAsync(
+            User.GetTenantId(), businessId, page, search, ct));
+    }
+
     [HttpPost]
     [PermissionAuthorize("businesses.create")]
     public async Task<ActionResult<BusinessDto>> Create(
@@ -51,6 +67,10 @@ public class BusinessesController : ControllerBase
     public async Task<ActionResult<BusinessDto>> Update(
         Guid businessId, [FromBody] UpdateBusinessRequest request, CancellationToken ct)
     {
+        var changesOrderSettings = request.RestaurantOrdersWhatsAppNumber is not null ||
+            request.OrderSalesWarehouseId is not null || request.ClearOrderSalesWarehouse;
+        if (changesOrderSettings && !await HasBusinessPermissionAsync(businessId, "businesses.update", ct))
+            return Forbid();
         return Ok(await _businessService.UpdateAsync(
             User.GetTenantId(), false, businessId, request, ct));
     }
@@ -63,4 +83,9 @@ public class BusinessesController : ControllerBase
             User.GetTenantId(), false, businessId, ct);
         return NoContent();
     }
+
+    private Task<bool> HasBusinessPermissionAsync(Guid businessId, string permission, CancellationToken ct) =>
+        Guid.TryParse(User.FindFirst("business_id")?.Value, out var selected) && selected == businessId
+            ? Task.FromResult(User.HasPermission(permission))
+            : _access.HasPermissionForBusinessesAsync(User.GetUserId(), User.GetTenantId(), [businessId], permission, ct);
 }

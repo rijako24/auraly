@@ -186,6 +186,7 @@ export type RestaurantCommandCard = {
   stationName: string;
   tableCode: string;
   state: "Pending" | "Preparing" | "Ready" | "ToDeliver" | "Delivered" | "Cancelled";
+  restaurantOrderMode?: "Pickup" | "Delivery" | null;
   receivedAt: string;
   rowVersion: string;
   printState?: "Pending" | "Claimed" | "Submitted" | "Failed" | "Uncertain" | null;

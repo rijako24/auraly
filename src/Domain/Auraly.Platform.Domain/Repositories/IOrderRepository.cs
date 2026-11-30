@@ -6,6 +6,7 @@ namespace Auraly.Platform.Domain.Repositories;
 public interface IOrderRepository
 {
     Task<Order?> GetByIdAsync(Guid businessId, Guid orderId, CancellationToken ct = default);
+    Task<Order?> GetByTenantAndIdAsync(Guid tenantId, Guid orderId, CancellationToken ct);
     Task<Order?> GetByPaymentTransactionIdAsync(Guid businessId, Guid paymentTransactionId, CancellationToken ct = default);
     Task<Order?> GetActiveDraftByConversationAsync(Guid businessId, Guid conversationId, CancellationToken ct = default);
     Task<IReadOnlyList<Order>> GetActiveDraftsByConversationAsync(Guid businessId, Guid conversationId, CancellationToken ct = default);

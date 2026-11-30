@@ -8,14 +8,18 @@ import { useBusinessContextStore } from "@/stores/business-context-store";
 
 export default function MyRoutesPage() {
   const router = useRouter();
-  const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
+  const business = useBusinessContextStore((state) =>
+    state.businesses.find(item => item.businessId === state.selectedBusinessId));
 
-  if (!businessId)
+  if (!business)
     return <PageError message="Selecciona una sede para consultar tus rutas." />;
 
   return (
     <DailyRouteApp
-      businessId={businessId}
+      key={`${business.businessId}:${business.orderSalesWarehouse?.warehouseId ?? ""}`}
+      businessId={business.businessId}
+      businessName={business.name}
+      workspace={business.orderSalesWarehouse ?? null}
       onAdministrative={() => router.push("/dashboard/orders")}
     />
   );

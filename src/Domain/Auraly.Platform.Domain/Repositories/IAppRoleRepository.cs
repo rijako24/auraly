@@ -6,6 +6,7 @@ public interface IAppRoleRepository
 {
     Task<AppRole?> GetByIdAsync(Guid roleId, CancellationToken ct = default);
     Task<AppRole?> GetWithPermissionsAsync(Guid roleId, CancellationToken ct = default);
+    Task<IReadOnlyList<AppRole>> GetWithPermissionsAsync(IReadOnlyCollection<Guid> roleIds, CancellationToken ct);
     Task<IReadOnlyList<AppRole>> GetByTenantAsync(Guid? tenantId, bool includeSystemRoles = true, CancellationToken ct = default);
     Task<IReadOnlyList<AppRole>> GetActiveAdministratorRolesAsync(CancellationToken ct = default);
     Task<(IReadOnlyList<AppRole> Items, int TotalCount)> GetPagedByTenantAsync(

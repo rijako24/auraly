@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { AuralyLoadingState } from "@/components/brand/auraly-loading-state";
 
 export function AppBootScreen() {
+  const pathname = usePathname();
   const [visible, setVisible] = useState(true);
 
   useEffect(() => {
@@ -11,6 +13,6 @@ export function AppBootScreen() {
     return () => window.clearTimeout(minimumDisplay);
   }, []);
 
-  if (!visible) return null;
+  if (!visible || pathname?.startsWith("/menu/")) return null;
   return <AuralyLoadingState title="Iniciando Auraly" overlay />;
 }

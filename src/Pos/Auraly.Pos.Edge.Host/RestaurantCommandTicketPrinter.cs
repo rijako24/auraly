@@ -71,7 +71,13 @@ public static class RestaurantCommandTicketRenderer
         Line(output, isCopy ? $"{heading} - COPIA" : heading);
         Line(output, card.StationName);
         output.Write([0x1B, 0x45, 0x00, 0x1B, 0x61, 0x00]);
-        Line(output, $"Mesa {card.TableCode}  {card.ReceivedAt.ToLocalTime():dd/MM HH:mm}");
+        var source = card.RestaurantOrderMode switch
+        {
+            "Delivery" => $"Domicilio {card.TableCode}",
+            "Pickup" => $"Recogida {card.TableCode}",
+            _ => $"Mesa {card.TableCode}"
+        };
+        Line(output, $"{source}  {card.ReceivedAt.ToLocalTime():dd/MM HH:mm}");
         Line(output, $"Ronda {card.CardId.ToString("N")[..8].ToUpperInvariant()}");
         Line(output, new string('-', columns));
         if (printKind == "Correction" && removedQuantity is > 0 &&

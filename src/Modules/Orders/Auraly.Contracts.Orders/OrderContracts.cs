@@ -31,7 +31,8 @@ public sealed record OrderPageRequest(
     bool OnlyCreatedByActor = false,
     Guid? SellerId = null,
     Guid? CustomerId = null,
-    Guid? CreatedByUserId = null);
+    Guid? CreatedByUserId = null,
+    string? Statuses = null);
 
 public sealed record OrderClaimSummary(
     Guid ClaimId,
@@ -60,7 +61,9 @@ public sealed record OrderListItem(
     Guid? PartySiteId = null,
     string? PartySiteName = null,
     Guid? CreatedByUserId = null,
-    string? CreatedByName = null);
+    string? CreatedByName = null,
+    Guid? WarehouseId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AcceptanceVersion = null);
 
 public sealed record OrderPage(
     IReadOnlyList<OrderListItem> Items,
@@ -88,7 +91,8 @@ public sealed record OrderLine(
     decimal TaxAmount = 0m,
     string TaxCode = "01",
     decimal TaxRate = 0m,
-    bool IsGenericProductSnapshot = false);
+    bool IsGenericProductSnapshot = false,
+    string? PreparationNote = null);
 
 public sealed record OrderDetail(
     Guid OrderId,
@@ -117,7 +121,21 @@ public sealed record OrderDetail(
     Guid? WarehouseId = null,
     Guid? PartySiteId = null,
     bool CustomerRequiresElectronicInvoice = false,
-    [property: JsonIgnore] byte[]? SnapshotVersion = null, Guid? SellerId = null, string? SellerName = null);
+    [property: JsonIgnore] byte[]? SnapshotVersion = null, Guid? SellerId = null, string? SellerName = null,
+    string? RestaurantOrderMode = null)
+{
+    public string? AcceptanceVersion { get; init; } =
+        RestaurantOrderMode is not null && (Status is "PendingRestaurantAcceptance" or "InReview") && SnapshotVersion is not null
+            ? Convert.ToBase64String(SnapshotVersion) : null;
+}
+
+public sealed record AcceptRestaurantOrderRequest(string ExpectedVersion);
+
+public sealed record RestaurantOrderAcceptance(
+    Guid OrderId, string Status, bool CanInvoice, IReadOnlyList<RestaurantOrderReservation> Reservations,
+    string? AcceptanceVersion = null);
+
+public sealed record RestaurantOrderReservation(Guid OrderItemId, decimal ReservedQuantity);
 
 public sealed record OrderPrintBatchRequest(IReadOnlyCollection<Guid> OrderIds);
 

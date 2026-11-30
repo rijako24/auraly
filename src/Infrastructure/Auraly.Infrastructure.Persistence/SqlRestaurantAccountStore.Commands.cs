@@ -38,18 +38,9 @@ public sealed partial class SqlRestaurantAccountStore
             throw new RestaurantAccountConflictException(
                 "La cuenta cambió. Revisa los pendientes antes de enviar.");
 
-        var (total, unrouted) = await InspectPendingAsync(connection, transaction,
-            actor, accountId, request.AdditionId, ct);
-        if (total == 0)
-            throw new RestaurantAccountConflictException(
-                "No hay productos pendientes para enviar.");
-        if (unrouted > 0)
-            throw new RestaurantAccountConflictException(
-                "Hay productos sin estación o comanda activa. Corrige su destino antes de enviar.");
-
         var roundId = Guid.NewGuid();
-        await PersistRoundAsync(connection, transaction, actor, account,
-            roundId, request, now, ct);
+        await PersistRoundAsync(connection, transaction, actor, accountId, null,
+            roundId, request.OperationId, request.ExpectedVersion, request.AdditionId, now, ct);
         var result = await ReadResultAsync(connection, transaction, actor,
             accountId, roundId, ct);
         await SaveReceiptAsync(connection, transaction, actor, roundId,
@@ -62,108 +53,119 @@ public sealed partial class SqlRestaurantAccountStore
         return result;
     }
 
-    private static async Task<(int Total, int Unrouted)> InspectPendingAsync(
-        SqlConnection connection, SqlTransaction transaction,
-        RestaurantAccountActor actor, Guid accountId, Guid? additionId,
-        CancellationToken ct)
-    {
-        const string sql = """
-            SELECT COUNT(*),COALESCE(SUM(CASE WHEN station.StationId IS NULL
-              OR configuration.ConfigurationId IS NULL THEN 1 ELSE 0 END),0)
-            FROM sales.RestaurantAccountAdditions addition WITH(UPDLOCK,HOLDLOCK)
-            LEFT JOIN sales.RestaurantProductRoutes route
-              ON route.BusinessId=addition.BusinessId
-             AND route.ProductId=addition.ProductId
-            LEFT JOIN sales.RestaurantStations station
-              ON station.BusinessId=route.BusinessId
-             AND station.StationId=route.StationId AND station.IsActive=1
-            LEFT JOIN sales.RestaurantCommandConfigurations configuration
-              ON configuration.BusinessId=station.BusinessId
-             AND configuration.StationId=station.StationId
-             AND configuration.IsActive=1
-            WHERE addition.TenantId=@TenantId
-              AND addition.BusinessId=@BusinessId
-              AND addition.AccountId=@AccountId
-              AND addition.Status=N'Pending'
-              AND (@AdditionId IS NULL OR addition.AdditionId=@AdditionId);
+    internal static Task SendOrderToKitchenAsync(SqlConnection connection,
+        SqlTransaction transaction, RestaurantAccountActor actor, Guid orderId,
+        DateTimeOffset now, CancellationToken ct) =>
+        PersistRoundAsync(connection, transaction, actor, null, orderId,
+            Guid.NewGuid(), Guid.NewGuid(), null, null, now, ct);
 
-            """;
-        await using var command = new SqlCommand(sql, connection, transaction);
-        AddScope(command, actor);
-        command.Parameters.AddWithValue("@AccountId", accountId);
-        command.Parameters.Add("@AdditionId", SqlDbType.UniqueIdentifier)
-            .Value = (object?)additionId ?? DBNull.Value;
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-        return (reader.GetInt32(0), reader.GetInt32(1));
+    internal static async Task CancelOrderCommandsAsync(SqlConnection connection,SqlTransaction transaction,
+        RestaurantAccountActor actor,Guid orderId,DateTimeOffset now,CancellationToken ct)
+    {
+        await using var command = new SqlCommand("""
+            DECLARE @Changed TABLE(CardId uniqueidentifier PRIMARY KEY,RoundId uniqueidentifier NOT NULL);
+            UPDATE card SET State=N'Cancelled',UpdatedAt=@Now
+            OUTPUT inserted.CardId,inserted.RoundId INTO @Changed
+            FROM sales.RestaurantCommandRounds roundRow
+            JOIN sales.RestaurantCommandCards card ON card.RoundId=roundRow.RoundId AND card.BusinessId=roundRow.BusinessId
+            WHERE roundRow.TenantId=@TenantId AND roundRow.BusinessId=@BusinessId AND roundRow.OrderId=@OrderId
+              AND card.State<>N'Cancelled';
+            IF NOT EXISTS(SELECT 1 FROM @Changed) RETURN;
+            DECLARE @Cursor bigint;
+            SELECT @Cursor=COALESCE(MAX(AvailableThroughCursor),0)+1
+            FROM dbo.PosSynchronizationOutboxMessages WITH(UPDLOCK,HOLDLOCK)
+            WHERE BusinessId=@BusinessId AND Stream=N'RestaurantCommands';
+            INSERT dbo.PosSynchronizationOutboxMessages
+              (NotificationId,BusinessId,Stream,AvailableThroughCursor,OccurredAt,EntityType,EntityId,ChangeKind)
+            SELECT TOP(1) NEWID(),@BusinessId,N'RestaurantCommands',@Cursor,@Now,N'RestaurantCommandRound',RoundId,N'Upsert'
+            FROM @Changed ORDER BY CardId;
+            """,connection,transaction);
+        AddScope(command,actor);
+        command.Parameters.AddWithValue("@OrderId",orderId);
+        command.Parameters.AddWithValue("@Now",now);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task PersistRoundAsync(
         SqlConnection connection, SqlTransaction transaction,
-        RestaurantAccountActor actor, RestaurantAccount account,
-        Guid roundId, SendRestaurantPendingRequest request,
+        RestaurantAccountActor actor, Guid? accountId, Guid? orderId,
+        Guid roundId, Guid operationId, long? expectedVersion, Guid? additionId,
         DateTimeOffset now, CancellationToken ct)
     {
         const string sql = """
+            DECLARE @Label nvarchar(32);
+            IF @AccountId IS NOT NULL
+                SELECT @Label=restaurantTable.Code
+                FROM sales.RestaurantAccounts account
+                JOIN sales.RestaurantTables restaurantTable
+                  ON restaurantTable.BusinessId=account.BusinessId AND restaurantTable.TableId=account.TableId
+                WHERE account.BusinessId=@BusinessId AND account.AccountId=@AccountId;
+            ELSE
+                SELECT @Label=ExternalDocumentNumber FROM dbo.Orders
+                WHERE BusinessId=@BusinessId AND OrderId=@OrderId AND Source=3;
+
+            SELECT input.AdditionId,input.OrderItemId,input.Quantity,input.PreparationNote,input.AddedByUserId,
+                   input.AddedByName,input.AddedAt,COALESCE(route.ShortName,input.ProductName) ProductName,
+                   route.ProductId RoutedProductId,station.StationId,station.Name StationName,station.Kind,configuration.ConfigurationId
+            INTO #PendingCommandLines
+            FROM (
+                SELECT addition.AdditionId,CAST(NULL AS uniqueidentifier) OrderItemId,
+                       addition.ProductId,addition.Quantity,addition.Description ProductName,
+                       addition.PreparationNote,addition.AddedByUserId,addition.AddedByName,addition.AddedAt
+                FROM sales.RestaurantAccountAdditions addition WITH(UPDLOCK,HOLDLOCK)
+                WHERE addition.BusinessId=@BusinessId AND addition.TenantId=@TenantId
+                  AND addition.AccountId=@AccountId AND addition.Status=N'Pending'
+                  AND (@AdditionId IS NULL OR addition.AdditionId=@AdditionId)
+                UNION ALL
+                SELECT NULL,item.OrderItemId,item.ProductId,item.Quantity,item.ProductNameSnapshot,
+                       CONVERT(nvarchar(500),item.DescriptionSnapshot),@UserId,
+                       COALESCE(NULLIF(TRIM(CONCAT(actor.FirstName,N' ',actor.LastName)),N''),actor.Username),
+                       TODATETIMEOFFSET(item.CreatedAt,'+00:00')
+                FROM dbo.OrderItems item
+                JOIN dbo.AppUsers actor ON actor.UserId=@UserId AND actor.TenantId=@TenantId
+                WHERE item.BusinessId=@BusinessId AND item.OrderId=@OrderId
+            ) input
+            LEFT JOIN sales.RestaurantProductRoutes route
+              ON route.BusinessId=@BusinessId AND route.ProductId=input.ProductId
+            LEFT JOIN sales.RestaurantStations station
+              ON station.BusinessId=route.BusinessId AND station.StationId=route.StationId AND station.IsActive=1
+            LEFT JOIN sales.RestaurantCommandConfigurations configuration
+              ON configuration.BusinessId=station.BusinessId AND configuration.StationId=station.StationId AND configuration.IsActive=1;
+
+            IF @Label IS NULL OR NOT EXISTS(SELECT 1 FROM #PendingCommandLines)
+                THROW 51084,N'No hay productos pendientes para enviar.',1;
+            IF EXISTS(SELECT 1 FROM #PendingCommandLines WHERE ConfigurationId IS NULL
+                        AND (@AccountId IS NOT NULL OR RoutedProductId IS NOT NULL))
+                THROW 51085,N'Hay productos sin estación o comanda activa. Corrige su destino antes de enviar.',1;
+            DELETE FROM #PendingCommandLines WHERE RoutedProductId IS NULL;
+            IF NOT EXISTS(SELECT 1 FROM #PendingCommandLines) RETURN;
+
             INSERT sales.RestaurantCommandRounds
-              (RoundId,TenantId,BusinessId,AccountId,OperationId,
+              (RoundId,TenantId,BusinessId,AccountId,OrderId,OperationId,
                ExpectedAccountVersion,SelectedAdditionId,SentByUserId,
                ConnectedUserId,SentAt)
-            VALUES(@RoundId,@TenantId,@BusinessId,@AccountId,@OperationId,
+            VALUES(@RoundId,@TenantId,@BusinessId,@AccountId,@OrderId,@OperationId,
                    @ExpectedVersion,@AdditionId,@UserId,@ConnectedUserId,@Now);
 
             INSERT sales.RestaurantCommandCards
-              (CardId,TenantId,BusinessId,RoundId,AccountId,StationId,
+              (CardId,TenantId,BusinessId,RoundId,AccountId,OrderId,StationId,
                ConfigurationId,StationName,TableCode,State,ReceivedAt,UpdatedAt)
-            SELECT NEWID(),@TenantId,@BusinessId,@RoundId,@AccountId,
-                   station.StationId,configuration.ConfigurationId,
-                   station.Name,[table].Code,
-                   CASE WHEN station.Kind=N'Pickup' THEN N'ToDeliver'
+            SELECT NEWID(),@TenantId,@BusinessId,@RoundId,@AccountId,@OrderId,
+                   StationId,ConfigurationId,StationName,@Label,
+                   CASE WHEN Kind=N'Pickup' THEN N'ToDeliver'
                         ELSE N'Pending' END,@Now,@Now
-            FROM sales.RestaurantAccountAdditions addition
-            JOIN sales.RestaurantProductRoutes route
-              ON route.BusinessId=addition.BusinessId
-             AND route.ProductId=addition.ProductId
-            JOIN sales.RestaurantStations station
-              ON station.BusinessId=route.BusinessId
-             AND station.StationId=route.StationId AND station.IsActive=1
-            JOIN sales.RestaurantCommandConfigurations configuration
-              ON configuration.BusinessId=station.BusinessId
-             AND configuration.StationId=station.StationId
-             AND configuration.IsActive=1
-            JOIN sales.RestaurantAccounts account
-              ON account.AccountId=addition.AccountId
-             AND account.BusinessId=addition.BusinessId
-            JOIN sales.RestaurantTables [table]
-              ON [table].BusinessId=account.BusinessId
-             AND [table].TableId=account.TableId
-            WHERE addition.TenantId=@TenantId
-              AND addition.BusinessId=@BusinessId
-              AND addition.AccountId=@AccountId
-              AND addition.Status=N'Pending'
-              AND (@AdditionId IS NULL OR addition.AdditionId=@AdditionId)
-            GROUP BY station.StationId,station.Name,station.Kind,
-                     configuration.ConfigurationId,[table].Code;
+            FROM #PendingCommandLines GROUP BY StationId,ConfigurationId,StationName,Kind;
 
             INSERT sales.RestaurantCommandLines
-              (CardId,AdditionId,AccountId,Quantity,ProductName,PreparationNote,
+              (CardId,AdditionId,AccountId,OrderItemId,OrderId,Quantity,ProductName,PreparationNote,
                AddedByUserId,AddedByName,AddedAt)
-            SELECT card.CardId,addition.AdditionId,@AccountId,
-                   addition.Quantity,COALESCE(route.ShortName,addition.Description),
-                   addition.PreparationNote,
-                   addition.AddedByUserId,addition.AddedByName,addition.AddedAt
-            FROM sales.RestaurantAccountAdditions addition
-            JOIN sales.RestaurantProductRoutes route
-              ON route.BusinessId=addition.BusinessId
-             AND route.ProductId=addition.ProductId
+            SELECT card.CardId,input.AdditionId,@AccountId,input.OrderItemId,@OrderId,
+                   input.Quantity,input.ProductName,input.PreparationNote,
+                   input.AddedByUserId,input.AddedByName,input.AddedAt
+            FROM #PendingCommandLines input
             JOIN sales.RestaurantCommandCards card
               ON card.RoundId=@RoundId AND card.BusinessId=@BusinessId
-             AND card.StationId=route.StationId
-            WHERE addition.TenantId=@TenantId
-              AND addition.BusinessId=@BusinessId
-              AND addition.AccountId=@AccountId
-              AND addition.Status=N'Pending'
-              AND (@AdditionId IS NULL OR addition.AdditionId=@AdditionId);
+             AND card.StationId=input.StationId;
 
             INSERT sales.RestaurantCommandPrintJobs
               (CardId,TenantId,BusinessId,DeviceId,ProfileKey,
@@ -205,15 +207,15 @@ public sealed partial class SqlRestaurantAccountStore
             WHERE AccountId=@AccountId AND TenantId=@TenantId
               AND BusinessId=@BusinessId AND Version=@ExpectedVersion
               AND Status=N'Open';
-            IF @@ROWCOUNT<>1
+            IF @AccountId IS NOT NULL AND @@ROWCOUNT<>1
               THROW 51082,N'La cuenta cambió durante el envío.',1;
 
             INSERT dbo.AuditLogs
               (AuditLogId,UserId,TenantId,BusinessId,Action,
                EntityType,EntityId,NewValues,CorrelationId,Timestamp)
             VALUES(NEWID(),@UserId,@TenantId,@BusinessId,
-                   N'RestaurantCommandSent',N'RestaurantAccount',
-                   CONVERT(NVARCHAR(100),@AccountId),@Audit,
+                   N'RestaurantCommandSent',CASE WHEN @OrderId IS NULL THEN N'RestaurantAccount' ELSE N'Order' END,
+                   CONVERT(NVARCHAR(100),COALESCE(@OrderId,@AccountId)),@Audit,
                    CONVERT(NVARCHAR(100),@OperationId),@AuditTime);
 
             DECLARE @Cursor BIGINT;
@@ -242,26 +244,29 @@ public sealed partial class SqlRestaurantAccountStore
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
         AddScope(command, actor);
-        command.Parameters.AddWithValue("@AccountId", account.AccountId);
+        command.Parameters.Add("@AccountId", SqlDbType.UniqueIdentifier).Value = (object?)accountId ?? DBNull.Value;
+        command.Parameters.Add("@OrderId", SqlDbType.UniqueIdentifier).Value = (object?)orderId ?? DBNull.Value;
         command.Parameters.AddWithValue("@RoundId", roundId);
-        command.Parameters.AddWithValue("@OperationId", request.OperationId);
-        command.Parameters.AddWithValue("@ExpectedVersion", request.ExpectedVersion);
+        command.Parameters.AddWithValue("@OperationId", operationId);
+        command.Parameters.Add("@ExpectedVersion", SqlDbType.BigInt).Value = (object?)expectedVersion ?? DBNull.Value;
         command.Parameters.AddWithValue("@UserId", actor.UserId);
         command.Parameters.Add("@ConnectedUserId", SqlDbType.UniqueIdentifier)
             .Value = (object?)actor.ConnectedUserId ?? DBNull.Value;
         command.Parameters.Add("@AdditionId", SqlDbType.UniqueIdentifier)
-            .Value = (object?)request.AdditionId ?? DBNull.Value;
+            .Value = (object?)additionId ?? DBNull.Value;
         command.Parameters.Add("@Now", SqlDbType.DateTimeOffset).Value = now;
         command.Parameters.Add("@AuditTime", SqlDbType.DateTime2).Value = now.UtcDateTime;
         command.Parameters.Add("@Audit", SqlDbType.NVarChar, -1).Value =
             JsonSerializer.Serialize(new { RoundId = roundId,
-                request.AdditionId, actor.ConnectedUserId,
+                AdditionId = additionId, actor.ConnectedUserId,
                 actor.CredentialVerified,
-                AccountVersion = request.ExpectedVersion + 1 });
+                AccountVersion = expectedVersion + 1 });
         try { await command.ExecuteNonQueryAsync(ct); }
         catch (SqlException error) when (error.Number == 51082)
         { throw new RestaurantAccountConflictException(
             "La cuenta cambió durante el envío. Revisa los pendientes."); }
+        catch (SqlException error) when (error.Number is 51084 or 51085)
+        { throw new RestaurantAccountConflictException(error.Message); }
     }
 
     private static async Task<RoundIdentity?> FindRoundAsync(
@@ -273,7 +278,7 @@ public sealed partial class SqlRestaurantAccountStore
                    SentByUserId,ConnectedUserId,ResultJson
             FROM sales.RestaurantCommandRounds WITH(UPDLOCK,HOLDLOCK)
             WHERE BusinessId=@BusinessId AND TenantId=@TenantId
-              AND OperationId=@OperationId;
+              AND OperationId=@OperationId AND AccountId IS NOT NULL;
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
         AddScope(command, actor);

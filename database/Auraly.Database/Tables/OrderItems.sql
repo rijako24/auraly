@@ -22,6 +22,7 @@ CREATE TABLE [dbo].[OrderItems] (
     [CreatedAt] DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
     [UpdatedAt] DATETIME2 NULL,
     [RowVersion] ROWVERSION NOT NULL,
+    CONSTRAINT [UQ_OrderItems_Order_Id] UNIQUE ([OrderId],[OrderItemId]),
     CONSTRAINT [FK_OrderItems_Orders] FOREIGN KEY ([OrderId])
         REFERENCES [dbo].[Orders] ([OrderId])
         ON DELETE CASCADE,

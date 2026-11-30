@@ -9,7 +9,7 @@ export function captureRecoveryBlockedReason(lineCount: number): string | null {
 type OrderAvailabilityInput = Pick<
   CommerceOrderListItem,
   "orderId" | "canInvoice" | "status" | "claim"
->;
+> & Partial<Pick<CommerceOrderListItem, "source">>;
 
 export type OrderAvailability = {
   canUseInCurrentSession: boolean;
@@ -60,11 +60,22 @@ export function getOrderAvailability(
       tone: "available",
     };
   }
+  if (order.status === "RestaurantPreparing") {
+    return { canUseInCurrentSession: order.canInvoice, canRecover: order.canInvoice,
+      label: "En preparación", actionLabel: "Recuperar", tone: "claimed" };
+  }
+  if (order.status === "RestaurantReadyForDelivery") {
+    return { canUseInCurrentSession: order.canInvoice, canRecover: order.canInvoice,
+      label: "Listo para entregar", actionLabel: "Recuperar", tone: "available" };
+  }
   if (order.status === "Invoiced") {
     return { canUseInCurrentSession: false, canRecover: false, label: "Facturado", actionLabel: "Facturado", tone: "invoiced" };
   }
   if (order.status === "InReview") {
-    return { canUseInCurrentSession: false, canRecover: true, label: "Requiere revisión", actionLabel: "Recuperar", tone: "claimed" };
+    return { canUseInCurrentSession: false, canRecover: order.source !== 3, label: "Requiere revisión", actionLabel: "Recuperar", tone: "claimed" };
+  }
+  if (order.status === "PendingRestaurantAcceptance") {
+    return { canUseInCurrentSession: false, canRecover: false, label: "Por aceptar", actionLabel: "Por aceptar", tone: "neutral" };
   }
   if (order.status === "ProcessingEmission") {
     return { canUseInCurrentSession: false, canRecover: false, label: "Procesando emisión", actionLabel: "Procesando emisión", tone: "claimed" };

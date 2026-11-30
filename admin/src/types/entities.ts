@@ -41,6 +41,13 @@ export interface Tenant {
   businesses?: Business[];
 }
 
+export type BusinessOrderWarehouse = {
+  warehouseId: string;
+  code: string;
+  name: string;
+  allowsNegativeStockSales: boolean;
+};
+
 export interface Business {
   businessId: string;
   tenantId: string;
@@ -56,6 +63,9 @@ export interface Business {
   restaurantRequireWaiterCredential: boolean;
   restaurantRestrictTableToWaiter: boolean;
   restaurantSuggestedTipPercent: number;
+  restaurantOrdersWhatsAppNumber?: string | null;
+  orderSalesWarehouseId?: string | null;
+  orderSalesWarehouse?: BusinessOrderWarehouse | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string | null;
@@ -642,6 +652,7 @@ export interface UserRole {
   userRoleId: string;
   userId: string;
   roleId: string;
+  roleName?: string;
   businessId: string | null;
   assignedAt: string;
   role?: AppRole;

@@ -12,7 +12,9 @@ public interface IUserService
     Task ResetPasswordAsync(Guid userId, ResetUserPasswordRequest request, CancellationToken ct = default);
     Task DeactivateAsync(Guid userId, CancellationToken ct = default);
     Task ActivateAsync(Guid userId, CancellationToken ct = default);
-    Task AssignRoleAsync(Guid userId, AssignRoleRequest request, Guid assignedByUserId, CancellationToken ct = default);
-    Task RemoveRoleAsync(Guid userId, Guid roleId, Guid? businessId, Guid actorUserId, CancellationToken ct = default);
+    Task AssignRoleAsync(Guid tenantId, Guid userId, AssignRoleRequest request, Guid actorUserId, CancellationToken ct = default);
+    Task RemoveRoleAsync(Guid tenantId, Guid userId, Guid roleId, Guid? businessId, Guid actorUserId, CancellationToken ct = default);
+    Task<UserDto> UpdateRoleAssignmentsAsync(Guid tenantId, Guid userId, UpdateUserRoleAssignmentsRequest request,
+        Guid actorUserId, CancellationToken ct);
     Task<IReadOnlyList<string>> GetUserPermissionsAsync(Guid userId, Guid? businessId = null, CancellationToken ct = default);
 }

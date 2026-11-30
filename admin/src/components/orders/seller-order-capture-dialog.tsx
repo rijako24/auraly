@@ -16,7 +16,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { editableOrderInitialState, editableOrderAvailableQuantity, sellerOrderMaximumQuantity, sellerOrderSubmitDisabled } from "@/components/orders/order-review";
 
 const money = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
-export function SellerOrderCaptureDialog({ businessId, warehouseId, route, stop, editing, localFirst = false, allowsNegativeStockSales = false, onClose, onCreated }: { businessId: string; warehouseId: string; route: SalesRouteDetail | null; stop: SalesRouteStop; editing?: CommerceOrderDetail|null; localFirst?: boolean; allowsNegativeStockSales?: boolean; onClose: () => void; onCreated: (orderId: string) => Promise<void> }) {
+export function SellerOrderCaptureDialog({ businessId, warehouseId, route, stop, editing, localFirst = false, allowsNegativeStockSales = false, useConfiguredOrderWarehouse, onClose, onCreated }: { businessId: string; warehouseId: string; route: SalesRouteDetail | null; stop: SalesRouteStop; editing?: CommerceOrderDetail|null; localFirst?: boolean; allowsNegativeStockSales?: boolean; useConfiguredOrderWarehouse?: boolean; onClose: () => void; onCreated: (orderId: string) => Promise<void> }) {
   const userId = useAuthStore((state) => state.user?.userId ?? "");
   const key = `${businessId}:${warehouseId}:${route?.routeId ?? "outside-route"}:${stop.routeStopId}:${editing?.orderId??"new"}`;
   const initialEditingState = useMemo(
@@ -185,7 +185,7 @@ export function SellerOrderCaptureDialog({ businessId, warehouseId, route, stop,
     if (!userId) { toast.error("No encontramos el usuario de esta sesión. Vuelve a iniciar sesión."); return; }
     setSaving(true);
     try {
-      const request: SellerOrderRequest = { businessId, warehouseId, customerId: stop.customerId, partySiteId: stop.partySiteId, routeId: route?.routeId ?? null, routeStopId: route ? stop.routeStopId : null, capturedOffline: !online, notes: notes || null, idempotencyKey: crypto.randomUUID(), lines: selected.map(({ item, quantity }) => {const original=originalLinesByProduct.get(item.productId);return { productId: item.productId, description:item.name, quantity, unitPrice:item.unitPrice, discountAmount:original?.discountAmount??0, priceSource:item.priceSource, documentUnitCost:item.documentUnitCost??original?.documentUnitCost };}) };
+      const request: SellerOrderRequest = { businessId, warehouseId, customerId: stop.customerId, partySiteId: stop.partySiteId, routeId: route?.routeId ?? null, routeStopId: route ? stop.routeStopId : null, capturedOffline: !online, useConfiguredOrderWarehouse, notes: notes || null, idempotencyKey: crypto.randomUUID(), lines: selected.map(({ item, quantity }) => {const original=originalLinesByProduct.get(item.productId);return { productId: item.productId, description:item.name, quantity, unitPrice:item.unitPrice, discountAmount:original?.discountAmount??0, priceSource:item.priceSource, documentUnitCost:item.documentUnitCost??original?.documentUnitCost };}) };
       let synchronized = online;
       let result: SellerOrderResult;
       if (editing) {

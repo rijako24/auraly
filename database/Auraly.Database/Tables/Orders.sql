@@ -39,6 +39,9 @@ CREATE TABLE [dbo].[Orders] (
     [ExternalStatus] NVARCHAR(100) NULL,
     [IdempotencyKey] NVARCHAR(200) NULL,
     [CustomAttributesJson] NVARCHAR(MAX) NULL,
+    [RestaurantOrderMode] VARCHAR(8) NULL,
+    [PublicOrderRequestHash] BINARY(32) NULL,
+    [PublicOrderWhatsAppNumber] VARCHAR(16) NULL,
     [CreatedAt] DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
     [UpdatedAt] DATETIME2 NULL,
     [RowVersion] ROWVERSION NOT NULL,
@@ -68,9 +71,16 @@ CREATE TABLE [dbo].[Orders] (
     CONSTRAINT [FK_Orders_RouteStop] FOREIGN KEY ([RouteStopId]) REFERENCES [dbo].[SalesRouteStops] ([RouteStopId]),
     CONSTRAINT [FK_Orders_PartySite] FOREIGN KEY ([PartySiteId]) REFERENCES [dbo].[PartySites] ([PartySiteId]),
     CONSTRAINT [FK_Orders_CapturedBy] FOREIGN KEY ([CapturedByUserId]) REFERENCES [dbo].[AppUsers] ([UserId]),
-    CONSTRAINT [CK_Orders_Source] CHECK ([Source] IN (0, 1, 2)),
+    CONSTRAINT [CK_Orders_Source] CHECK ([Source] IN (0, 1, 2, 3)),
     CONSTRAINT [CK_Orders_FulfillmentMode] CHECK ([FulfillmentMode] IN (0, 1)),
-    CONSTRAINT [CK_Orders_Status] CHECK ([Status] IN (0, 1, 2, 3, 4, 5, 6, 7, 91)),
+    CONSTRAINT [UQ_Orders_Business_Id] UNIQUE ([BusinessId],[OrderId]),
+    CONSTRAINT [CK_Orders_Status] CHECK ([Status] IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 91)),
+    CONSTRAINT [CK_Orders_PublicRestaurantOrder] CHECK (
+        ([Source] = 3 AND [RestaurantOrderMode] IS NOT NULL AND [RestaurantOrderMode] IN ('Pickup', 'Delivery')
+         AND [PublicOrderRequestHash] IS NOT NULL AND [PublicOrderWhatsAppNumber] IS NOT NULL
+         AND [IdempotencyKey] IS NOT NULL AND [WarehouseId] IS NOT NULL AND [OrdersWarehouseId] IS NOT NULL)
+        OR ([Source] <> 3 AND [Status] <> 8 AND [RestaurantOrderMode] IS NULL
+            AND [PublicOrderRequestHash] IS NULL AND [PublicOrderWhatsAppNumber] IS NULL)),
     CONSTRAINT [CK_Orders_CustomerSitePair] CHECK (
         ([CustomerId] IS NULL AND [PartySiteId] IS NULL)
         OR ([CustomerId] IS NOT NULL AND [PartySiteId] IS NOT NULL))

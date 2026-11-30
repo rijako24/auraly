@@ -80,8 +80,7 @@ public class UsersController(IUserService userService) : ControllerBase
     [PermissionAuthorize("users.assign_role")]
     public async Task<IActionResult> AssignRole(Guid userId, [FromBody] AssignRoleRequest request, CancellationToken ct)
     {
-        await EnsureOwnTenantAsync(userId, ct);
-        await userService.AssignRoleAsync(userId, request, User.GetUserId(), ct);
+        await userService.AssignRoleAsync(User.GetTenantId(), userId, request, User.GetUserId(), ct);
         return NoContent();
     }
 
@@ -89,10 +88,15 @@ public class UsersController(IUserService userService) : ControllerBase
     [PermissionAuthorize("users.remove_role")]
     public async Task<IActionResult> RemoveRole(Guid userId, Guid roleId, [FromQuery] Guid? businessId, CancellationToken ct)
     {
-        await EnsureOwnTenantAsync(userId, ct);
-        await userService.RemoveRoleAsync(userId, roleId, businessId, User.GetUserId(), ct);
+        await userService.RemoveRoleAsync(User.GetTenantId(), userId, roleId, businessId, User.GetUserId(), ct);
         return NoContent();
     }
+
+    [HttpPut("{userId:guid}/roles")]
+    [PermissionAuthorize("users.update")]
+    public async Task<ActionResult<UserDto>> UpdateRoleAssignments(Guid userId,
+        [FromBody] UpdateUserRoleAssignmentsRequest request, CancellationToken ct) =>
+        Ok(await userService.UpdateRoleAssignmentsAsync(User.GetTenantId(), userId, request, User.GetUserId(), ct));
 
     [HttpGet("{userId:guid}/permissions")]
     [PermissionAuthorize("users.read")]
@@ -111,13 +115,6 @@ public class UsersController(IUserService userService) : ControllerBase
 
     private async Task EnsureScopeAsync(Guid userId, CancellationToken ct) =>
         EnsureScope(await userService.GetByIdAsync(userId, ct));
-
-    private async Task EnsureOwnTenantAsync(Guid userId, CancellationToken ct)
-    {
-        var target = await userService.GetByIdAsync(userId, ct);
-        if (target.TenantId != User.GetTenantId())
-            throw new ForbiddenException("Los roles se administran únicamente dentro de la organización que los define.");
-    }
 
     private void EnsureScope(UserDto user)
     {

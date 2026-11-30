@@ -317,6 +317,7 @@ builder.Services.AddScoped<IRestaurantCollectionStore, SqlRestaurantCollectionSt
 builder.Services.AddScoped<RestaurantCollectionService>();
 builder.Services.AddScoped<IRestaurantDigitalMenuStore, SqlRestaurantDigitalMenuStore>();
 builder.Services.AddScoped<RestaurantDigitalMenuService>();
+builder.Services.AddRateLimiter(options => options.AddRestaurantMenuOrderLimits());
 builder.Services.AddScoped<IRestaurantAttentionStore, SqlRestaurantAttentionStore>();
 builder.Services.AddScoped<RestaurantAttentionService>();
 builder.Services.AddScoped<IRestaurantProductCatalog, SqlOnlineSalesDraftStore>();
@@ -584,6 +585,7 @@ app.Services.GetRequiredService<RsaOfflineAuthenticationLeaseSigner>()
 app.UseResponseCompression();
 app.UseAuralyPlatformBeforeAuthentication();
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuralyExecutionContext();
 app.UseMiddleware<TenantSubscriptionAccessMiddleware>();
 app.UseAuthorization();

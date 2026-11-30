@@ -23,7 +23,11 @@ CREATE PROCEDURE [dbo].[SellerOrderCreate]
     @ExternalStatus NVARCHAR(100),
     @IdempotencyKey NVARCHAR(200),
     @LinesJson NVARCHAR(MAX),
-    @RequestedSellerId UNIQUEIDENTIFIER = NULL
+    @RequestedSellerId UNIQUEIDENTIFIER = NULL,
+    @RestaurantOrderMode VARCHAR(8) = NULL,
+    @PublicOrderRequestHash BINARY(32) = NULL,
+    @PublicOrderWhatsAppNumber VARCHAR(16) = NULL,
+    @Currency NVARCHAR(10) = N'COP'
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -58,7 +62,7 @@ BEGIN
         THROW 51300,N'El vendedor seleccionado debe coincidir con la ruta del pedido.',1;
       SET @SellerId=@RequestedSellerId;
     END;
-    IF NOT EXISTS(
+    IF @RestaurantOrderMode IS NULL AND NOT EXISTS(
       SELECT 1
       FROM dbo.Customers customer
       INNER JOIN dbo.PartySites site
@@ -66,6 +70,11 @@ BEGIN
       WHERE customer.CustomerId=@CustomerId AND customer.TenantId=@TenantId
         AND customer.IsActive=1)
       THROW 51300,'La sede del pedido no pertenece al cliente seleccionado.',1;
+    IF @RestaurantOrderMode IS NOT NULL AND (
+        @CustomerId IS NOT NULL OR @PartySiteId IS NOT NULL OR @CapturedByUserId IS NOT NULL
+        OR @RouteId IS NOT NULL OR @RouteStopId IS NOT NULL OR @SellerId IS NOT NULL
+        OR @ReservationTransferId IS NOT NULL OR @Status<>8)
+      THROW 51300,N'El pedido público debe quedar pendiente de aceptación.',1;
     IF @RouteStopId IS NOT NULL AND NOT EXISTS(
       SELECT 1 FROM dbo.SalesRouteStops stop
       WHERE stop.RouteStopId=@RouteStopId AND stop.RouteId=@RouteId
@@ -83,19 +92,23 @@ BEGIN
         Source,FulfillmentMode,Status,CustomerNameSnapshot,
         CustomerEmailSnapshot,CustomerPhoneSnapshot,CustomerDocumentSnapshot,DeliveryAddressSnapshot,Notes,
         Currency,Subtotal,DiscountTotal,TaxTotal,Total,CustomerConfirmed,ExternalDocumentNumber,ExternalStatus,
-        IdempotencyKey,CreatedAt,UpdatedAt)
+        IdempotencyKey,RestaurantOrderMode,PublicOrderRequestHash,PublicOrderWhatsAppNumber,CreatedAt,UpdatedAt)
     VALUES(@OrderId,@BusinessId,@CustomerId,@WarehouseId,@OrdersWarehouseId,@ReservationTransferId,
         @SellerId,@RouteId,@RouteStopId,@PartySiteId,@CapturedByUserId,@CapturedOffline,@RequiresStockReview,
-        1,0,@Status,@CustomerName,@Email,@Phone,@Identification,@Address,@Notes,
-        N'COP',@Subtotal,@DiscountTotal,0,@Total,1,@Number,@ExternalStatus,@IdempotencyKey,SYSUTCDATETIME(),SYSUTCDATETIME());
+        CASE WHEN @RestaurantOrderMode IS NULL THEN 1 ELSE 3 END,0,@Status,@CustomerName,@Email,@Phone,@Identification,@Address,@Notes,
+        @Currency,@Subtotal,@DiscountTotal,0,@Total,1,@Number,@ExternalStatus,@IdempotencyKey,
+        @RestaurantOrderMode,@PublicOrderRequestHash,@PublicOrderWhatsAppNumber,SYSUTCDATETIME(),SYSUTCDATETIME());
 
     INSERT dbo.OrderItems(OrderItemId,OrderId,BusinessId,ProductId,Sku,ProductCodeSnapshot,ProductNameSnapshot,
         DescriptionSnapshot,UnitCodeSnapshot,Quantity,UnitPrice,DocumentUnitCost,IsGenericProductSnapshot,DiscountAmount,TaxAmount,LineTotal,RawPayloadJson,CreatedAt)
-    SELECT NEWID(),@OrderId,@BusinessId,j.ProductId,j.Code,j.Code,j.Name,j.Name,j.UnitCode,j.Quantity,j.UnitPrice,j.DocumentUnitCost,j.IsGenericProductSnapshot,j.DiscountAmount,j.TaxAmount,j.LineTotal,j.RawPayloadJson,SYSUTCDATETIME()
+    SELECT NEWID(),@OrderId,@BusinessId,j.ProductId,j.Code,j.Code,j.Name,
+        CASE WHEN @RestaurantOrderMode IS NULL THEN j.Name ELSE j.Description END,
+        j.UnitCode,j.Quantity,j.UnitPrice,j.DocumentUnitCost,j.IsGenericProductSnapshot,j.DiscountAmount,j.TaxAmount,j.LineTotal,j.RawPayloadJson,SYSUTCDATETIME()
     FROM OPENJSON(@LinesJson) WITH(
         ProductId UNIQUEIDENTIFIER '$.productId',
         Code NVARCHAR(100) '$.code',
         Name NVARCHAR(250) '$.name',
+        Description NVARCHAR(250) '$.description',
         UnitCode NVARCHAR(24) '$.unitCode',
         Quantity DECIMAL(19,6) '$.quantity',
         UnitPrice DECIMAL(19,4) '$.unitPrice',

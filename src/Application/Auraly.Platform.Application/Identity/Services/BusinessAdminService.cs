@@ -60,6 +60,19 @@ public class BusinessAdminService : IBusinessAdminService
         return businesses.Select(MapToDto).ToList();
     }
 
+    public async Task<PagedResponse<BusinessOrderWarehouse>> GetOrderSalesWarehousesAsync(Guid tenantId, Guid businessId,
+        int page, string? search, CancellationToken ct)
+    {
+        const int pageSize = 20;
+        var term = search?.Trim() ?? string.Empty;
+        if (page is < 1 or > 1000 || term.Length > 160)
+            throw new DomainValidationException(nameof(page), "La búsqueda de bodegas no es válida.");
+        await GetBusinessForScopeAsync(tenantId, false, businessId);
+        var (items, total) = await _unitOfWork.Businesses.GetOrderSalesWarehousesAsync(
+            businessId, term, (page - 1) * pageSize, pageSize, ct);
+        return new(items, total, page, pageSize);
+    }
+
     public async Task<PagedResponse<BusinessDto>> GetPagedByTenantAsync(
         Guid tenantId, PagedRequest request, CancellationToken ct)
     {
@@ -81,6 +94,7 @@ public class BusinessAdminService : IBusinessAdminService
     {
         var mode = request.PointOfSaleMode ?? PointOfSaleModes.DirectSale;
         await ValidatePointOfSaleModeAsync(mode, ct);
+        var restaurantOrdersWhatsApp = ValidateRestaurantOrdersWhatsApp(request.RestaurantOrdersWhatsAppNumber, mode);
         ValidateRestaurantWaiterPolicy(request.RestaurantRequireWaiterCredential,
             request.RestaurantRestrictTableToWaiter);
         ValidateSuggestedTip(request.RestaurantSuggestedTipPercent);
@@ -95,6 +109,7 @@ public class BusinessAdminService : IBusinessAdminService
             Description = request.Description ?? string.Empty,
             Address = request.Address ?? string.Empty,
             Phone = request.Phone ?? string.Empty,
+            RestaurantOrdersWhatsAppNumber = restaurantOrdersWhatsApp,
             Email = request.Email ?? string.Empty,
             Website = request.Website ?? string.Empty,
             TimeZone = NormalizeTimeZone(request.TimeZone),
@@ -136,26 +151,44 @@ public class BusinessAdminService : IBusinessAdminService
         CancellationToken ct)
     {
         var business = await GetBusinessForScopeAsync(tenantId, canAccessAllTenants, businessId);
-        var modeChanged = request.PointOfSaleMode is not null && request.PointOfSaleMode != business.PointOfSaleMode;
+        var mode = request.PointOfSaleMode ?? business.PointOfSaleMode;
+        var modeChanged = mode != business.PointOfSaleMode;
         if (modeChanged)
-            await ValidatePointOfSaleModeAsync(request.PointOfSaleMode!, ct);
+            await ValidatePointOfSaleModeAsync(mode, ct);
         ValidateRestaurantWaiterPolicy(
             request.RestaurantRequireWaiterCredential ?? business.RestaurantRequireWaiterCredential,
             request.RestaurantRestrictTableToWaiter ?? business.RestaurantRestrictTableToWaiter);
         if (request.RestaurantSuggestedTipPercent is { } suggestedTip)
         {
             ValidateSuggestedTip(suggestedTip);
-            if ((request.PointOfSaleMode ?? business.PointOfSaleMode) != PointOfSaleModes.RestaurantBar &&
-                suggestedTip != 0)
+            if (mode != PointOfSaleModes.RestaurantBar && suggestedTip != 0)
                 throw new DomainValidationException(nameof(UpdateBusinessRequest.RestaurantSuggestedTipPercent),
                     "La propina sugerida solo aplica a sedes de restaurante y bar.");
         }
 
+        var restaurantOrdersWhatsApp = request.RestaurantOrdersWhatsAppNumber is null
+            ? business.RestaurantOrdersWhatsAppNumber
+            : ValidateRestaurantOrdersWhatsApp(request.RestaurantOrdersWhatsAppNumber, mode);
+        BusinessOrderWarehouse? assignedWarehouse = null;
+        if (request.OrderSalesWarehouseId is { } warehouseId)
+        {
+            if (request.ClearOrderSalesWarehouse)
+                throw new DomainValidationException(nameof(UpdateBusinessRequest.OrderSalesWarehouseId),
+                    "Selecciona o quita la bodega de pedidos en una sola acción.");
+            assignedWarehouse = await _unitOfWork.Businesses.FindOrderSalesWarehouseAsync(businessId, warehouseId, ct)
+                ?? throw new DomainValidationException(nameof(UpdateBusinessRequest.OrderSalesWarehouseId),
+                    "Selecciona una bodega de venta activa de esta sede.");
+        }
         var timeZone = request.TimeZone is null ? business.TimeZone : NormalizeTimeZone(request.TimeZone);
         if (request.Name is not null) business.Name = request.Name;
         if (request.Description is not null) business.Description = request.Description;
         if (request.Address is not null) business.Address = request.Address;
         if (request.Phone is not null) business.Phone = request.Phone;
+        business.RestaurantOrdersWhatsAppNumber = restaurantOrdersWhatsApp;
+        if (request.ClearOrderSalesWarehouse)
+            business.OrderSalesWarehouseId = null;
+        else if (request.OrderSalesWarehouseId is not null)
+            business.OrderSalesWarehouseId = request.OrderSalesWarehouseId;
         if (request.Email is not null) business.Email = request.Email;
         if (request.Website is not null) business.Website = request.Website;
         if (request.TimeZone is not null) business.TimeZone = timeZone;
@@ -183,7 +216,7 @@ public class BusinessAdminService : IBusinessAdminService
 
         if (modeChanged)
             await _synchronization.DispatchPendingAsync(business.TenantId, businessId, CancellationToken.None);
-        return MapToDto(business);
+        return MapToDto(business) with { OrderSalesWarehouse = assignedWarehouse };
     }
 
     public async Task DeactivateAsync(
@@ -240,6 +273,21 @@ public class BusinessAdminService : IBusinessAdminService
                 "Para restringir una mesa a su mesero responsable debes pedir la clave al seleccionar mesero.");
     }
 
+    private static string? ValidateRestaurantOrdersWhatsApp(string? input, string mode)
+    {
+        var number = input?.Trim();
+        if (string.IsNullOrEmpty(number))
+            return null;
+        if (mode != PointOfSaleModes.RestaurantBar)
+            throw new DomainValidationException(nameof(UpdateBusinessRequest.RestaurantOrdersWhatsAppNumber),
+                "El WhatsApp de pedidos solo aplica a sedes de restaurante y bar.");
+        if (number.Length is < 8 or > 16 || number[0] != '+' ||
+            number[1] is < '1' or > '9' || !number.Skip(2).All(char.IsAsciiDigit))
+            throw new DomainValidationException(nameof(UpdateBusinessRequest.RestaurantOrdersWhatsAppNumber),
+                "Escribe el WhatsApp de pedidos con +, el código de país y el número, sin espacios ni guiones.");
+        return number;
+    }
+
     private static void ValidateSuggestedTip(decimal percent)
     {
         if (percent < 0 || percent > 10 || decimal.Round(percent, 2) != percent)
@@ -267,5 +315,6 @@ public class BusinessAdminService : IBusinessAdminService
         b.BusinessId, b.TenantId, b.Name, b.Description, b.Address,
         b.Phone, b.Email, b.Website, BusinessTimeZoneResolver.NormalizeConfiguredId(b.TimeZone), b.SharesProductPrices, b.IsActive, b.CreatedAt,
         b.PointOfSaleMode, b.RestaurantRequireWaiterCredential,
-        b.RestaurantRestrictTableToWaiter, b.RestaurantSuggestedTipPercent);
+        b.RestaurantRestrictTableToWaiter, b.RestaurantSuggestedTipPercent, b.RestaurantOrdersWhatsAppNumber,
+        b.OrderSalesWarehouseId);
 }

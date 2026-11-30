@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import { OrdersWorkspace } from "@/components/orders/orders-workspace";
 import { PageError } from "@/components/ui/page-error";
+import { PageLoading } from "@/components/ui/page-loading";
 import {
   loadCommerceOrder,
   loadCommerceOrders,
   cancelCommerceOrder,
   retryCommerceOrderEmission,
+  acceptCommerceRestaurantOrder,
   type CommerceOrderDetail,
 } from "@/services/orders/commerce-orders-client";
 import {
@@ -32,6 +34,55 @@ import { resolvePosExecutionMode } from "@/services/pos/pos-launch-session";
 import { SellerOrderCaptureDialog } from "@/components/orders/seller-order-capture-dialog";
 
 export default function OrdersPage() {
+  return <Suspense fallback={<PageLoading />}><OrdersPageRoute /></Suspense>;
+}
+
+function OrdersPageRoute() {
+  const params = useSearchParams();
+  const orderId = params.get("orderId")?.toLowerCase();
+  const tenantId = params.get("tenantId")?.toLowerCase();
+  const businessId = params.get("businessId")?.toLowerCase();
+  const tenants = useTenantContextStore(state => state.tenants);
+  const activeTenant = useTenantContextStore(state => state.selectedTenantId);
+  const businessesLoaded = useBusinessContextStore(state => state.isLoaded);
+  const businesses = useBusinessContextStore(state => state.businesses);
+  const activeBusiness = useBusinessContextStore(state => state.selectedBusinessId);
+  const [focus, setFocus] = useState<{ orderId: string; businessId: string } | null>(null);
+  const guid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const valid = !!orderId && !!tenantId && !!businessId &&
+    [orderId, tenantId, businessId].every(id => guid.test(id));
+  const tenantAllowed = valid && tenants.some(tenant => tenant.tenantId === tenantId);
+  const businessAllowed = tenantAllowed && businesses.some(business =>
+    business.tenantId === tenantId && business.businessId === businessId);
+
+  useEffect(() => {
+    if (!orderId || !tenantId || !businessId || !tenantAllowed) return;
+    if (activeTenant !== tenantId) {
+      useBusinessContextStore.getState().clearForTenantChange();
+      useAuthStore.getState().setExecutionAccess([], []);
+      useTenantContextStore.getState().selectTenant(tenantId);
+      return;
+    }
+    if (!businessesLoaded || !businessAllowed) return;
+    if (activeBusiness !== businessId) {
+      useAuthStore.getState().setExecutionAccess([], []);
+      useBusinessContextStore.getState().selectBusiness(businessId);
+      return;
+    }
+    setFocus({ orderId, businessId });
+    const currentUrl = new URL(window.location.href);
+    for (const name of ["orderId", "tenantId", "businessId"]) currentUrl.searchParams.delete(name);
+    window.history.replaceState(null, "", currentUrl);
+  }, [activeBusiness, activeTenant, businessAllowed, businessId, businessesLoaded,
+    orderId, tenantAllowed, tenantId]);
+
+  if (orderId && (!tenantAllowed || (activeTenant === tenantId && businessesLoaded && !businessAllowed)))
+    return <PageError message="El pedido no está disponible para las sedes de tu usuario." />;
+  if (orderId) return <PageLoading />;
+  return <OrdersPageContent initialOrderId={focus?.businessId === activeBusiness ? focus.orderId : undefined} />;
+}
+
+function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
   const userId = user?.userId;
@@ -124,7 +175,7 @@ export default function OrdersPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Pedidos</h1>
           <p className="text-muted-foreground">
-            Los mismos pedidos creados por el bot, listos para recuperar o facturar.
+            Consulta los pedidos y llévalos a caja cuando estén disponibles.
           </p>
         </div>
       </header>
@@ -136,9 +187,12 @@ export default function OrdersPage() {
       <OrdersWorkspace
         key={ordersRevision}
         showHeader={false}
+        initialStatus="Available,PendingRestaurantAcceptance,RestaurantPreparing,RestaurantReadyForDelivery"
+        initialOrderId={initialOrderId}
         routeOptions={routeOptions.map((route) => ({ routeId: route.routeId, name: route.name }))}
         loadPage={loadCommerceOrders}
         loadDetail={loadCommerceOrder}
+        onAcceptRestaurantOrder={user?.permissions?.includes("orders.review") ? acceptCommerceRestaurantOrder : undefined}
         onRetryEmission={async (orderId) => {
           await retryCommerceOrderEmission(orderId);
         }}

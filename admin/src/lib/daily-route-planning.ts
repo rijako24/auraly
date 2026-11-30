@@ -16,18 +16,6 @@ export function firstPendingRouteStop<T extends IdentifiedStop>(stops: readonly 
   return pendingRouteStops(stops, visits)[0] ?? null;
 }
 
-export type SellerWorkspaceIdentity = { businessId: string; warehouseId: string };
-
-export function resolveSellerWorkspace<T extends SellerWorkspaceIdentity>(options: readonly T[], businessId: string, rememberedKey: string | null) {
-  const scoped = options.filter((option) => option.businessId === businessId);
-  return scoped.find((option) => `${option.businessId}:${option.warehouseId}` === rememberedKey)
-    ?? (scoped.length === 1 ? scoped[0] : null);
-}
-
-export function canDismissWorkspaceDialog(required: boolean, itemCount: number) {
-  return !required || itemCount === 0;
-}
-
 export type ScheduledRoute = { schedules: ReadonlyArray<{ dayOfWeek: number }> };
 
 export function routesScheduledForDate<T extends ScheduledRoute>(routes: readonly T[], date: string) {

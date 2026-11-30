@@ -4,6 +4,7 @@ test.use({ serviceWorkers: "block", actionTimeout: 15000 });
 const tenantId = "11111111-1111-1111-1111-111111111111";
 const businessId = "22222222-2222-2222-2222-222222222222";
 const sourceId = "33333333-3333-3333-3333-333333333333";
+const warehouseId = "66666666-6666-6666-6666-666666666666";
 async function setup(page: Page, readOnly = false) {
   const permissions = ["dashboard.read", "businesses.read", ...readOnly ? [] : ["businesses.create", "businesses.update"]];
   const user = { userId: "44444444-4444-4444-4444-444444444444", tenantId, username: "qa", firstName: "QA", roles: ["Administrador"], permissions };
@@ -33,11 +34,14 @@ async function setup(page: Page, readOnly = false) {
       const body = request.postDataJSON(); calls.writes.push({ method: "POST", body });
       const created = { ...original, ...body, businessId: "55555555-5555-5555-5555-555555555555" };
       businesses.push(created); value = created;
+    } else if (path.endsWith(`/businesses/${businessId}/order-sales-warehouses`)) {
+      expect(request.method()).toBe("GET");
+      value = { items: [{ warehouseId, code: "VEN", name: "Venta principal", allowsNegativeStockSales: false }], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 };
     } else if (path.endsWith(`/businesses/${businessId}`)) {
       if (request.method() === "PUT") {
         const body = request.postDataJSON(); calls.writes.push({ method: "PUT", body });
         if (failSave) return route.fulfill({ status: 409, json: { detail: "La sede cambió. Revisa los datos antes de guardar." } });
-        Object.assign(original, body); value = original;
+        Object.assign(original, body, body.orderSalesWarehouseId ? { orderSalesWarehouse: { warehouseId, code: "VEN", name: "Venta principal", allowsNegativeStockSales: false } } : {}); value = original;
       } else { calls.details++; value = original; }
     }
     await route.fulfill({ status: 200, json: value });
@@ -69,6 +73,7 @@ test("ver es de solo lectura; editar guarda todos los datos en un único comando
   await dialog.getByRole("button", { name: "Editar", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Editar sede", exact: true });
   await expect(editor).toBeVisible();
+  await expect(editor.getByLabel("WhatsApp de pedidos", { exact: true })).toHaveCount(0);
   expect(calls.writes).toHaveLength(0);
   await editor.getByLabel("Nombre", { exact: true }).fill("Principal editada");
   await editor.getByLabel("Dirección", { exact: true }).fill("Carrera 2");
@@ -76,6 +81,10 @@ test("ver es de solo lectura; editar guarda todos los datos en un único comando
   await editor.getByLabel("Teléfono", { exact: true }).fill("3011112233");
   await editor.getByRole("combobox", { name: "Tipo de operación" }).click();
   await page.getByRole("option", { name: "Restaurante y bar", exact: true }).click();
+  const whatsApp = "+573000000001";
+  await editor.getByLabel("WhatsApp de pedidos", { exact: true }).fill(whatsApp);
+  await editor.getByLabel("Bodega de venta para pedidos", { exact: true }).click();
+  await page.getByRole("option", { name: "VEN · Venta principal", exact: true }).click();
   await editor.getByLabel("Propina sugerida en la precuenta (%)").fill("2.5");
   await editor.getByRole("switch", { name: "Restringir mesa al mesero responsable" }).click();
   await editor.getByRole("switch", { name: "Compartir precios y costos" }).click();
@@ -85,9 +94,13 @@ test("ver es de solo lectura; editar guarda todos los datos en un único comando
   await expect(page.getByRole("button", { name: "Acciones de Principal editada", exact: true })).toBeVisible();
   expect(calls.writes).toEqual([{ method: "PUT", body: expect.objectContaining({ name: "Principal editada", address: "Carrera 2", email: "editada@example.test", phone: "3011112233", pointOfSaleMode: "RestaurantBar", restaurantSuggestedTipPercent: 2.5, restaurantRestrictTableToWaiter: true, sharesProductPrices: true }) }]);
   expect(calls.writes[0].body).not.toHaveProperty("priceSourceBusinessId");
+  expect(calls.writes[0].body.restaurantOrdersWhatsAppNumber).toBe(whatsApp);
+  expect(calls.writes[0].body.orderSalesWarehouseId).toBe(warehouseId);
   expect(calls).toMatchObject({ lists: 2, details: 0, contexts: 1 });
   const reopened = await open(page, "Ver", "Principal editada");
   await expect(reopened.getByLabel("Dirección", { exact: true })).toHaveValue("Carrera 2");
+  await expect(reopened.getByLabel("WhatsApp de pedidos", { exact: true })).toHaveValue(whatsApp);
+  await expect(reopened.getByLabel("Bodega de venta para pedidos", { exact: true })).toHaveText("VEN · Venta principal");
   expect(calls.details).toBe(0);
 });
 

@@ -153,6 +153,7 @@ public sealed record DispatchDeliveryProductLine(int OriginalLineNumber, Guid Pr
 public sealed record DispatchDeliveryDocument(Guid DispatchSourceDocumentId, Guid SourceDocumentId, string DocumentType, string DocumentNumber, int Sequence, Guid? CustomerId, string CustomerName, string? DeliveryAddress, decimal DocumentTotal, decimal CreditAmount, decimal? DestinationLatitude, decimal? DestinationLongitude, string DeliveryStatus, string? Reason, string? Notes, decimal? Latitude, decimal? Longitude, DateTimeOffset? DeliveredAt, IReadOnlyCollection<DispatchDeliveryProductLine> Lines, IReadOnlyCollection<DispatchDeliveryPaymentDetail> Payments, IReadOnlyCollection<DispatchDeliveryReturnDetail> Returns, decimal ReturnTotal = 0, DispatchReturnCalculation? ReturnCalculation = null, string CollectionMode = "Session", decimal? CreditCollectibleAmount = null, decimal? UncollectedPaymentAmount = null)
 {
     public string? FiscalNumber { get; init; }
+    public string? DeliveryPhone { get; init; }
 }
 public sealed record DispatchReturnCalculation(decimal OriginalUnrounded,decimal OriginalRounding,decimal UnroundedOutstanding,decimal RemainingRounding);
 public sealed record DispatchExpenseDetail(Guid ExpenseId, string Category, decimal Amount, string? Description, string? EvidenceUrl, string ApprovalStatus, decimal? ApprovedAmount,

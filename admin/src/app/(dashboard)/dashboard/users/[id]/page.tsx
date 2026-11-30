@@ -1,9 +1,9 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, KeyRound, Loader2, Plus } from "lucide-react";
+import { ArrowLeft, KeyRound, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -12,13 +12,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -29,48 +22,50 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageError } from "@/components/ui/page-error";
 import { PageLoading } from "@/components/ui/page-loading";
-import { useRoles } from "@/hooks/use-roles";
-import { useUser } from "@/hooks/use-users";
+import { userKeys, useUser } from "@/hooks/use-users";
 import { formatDate, formatDateTime, getInitials } from "@/lib/utils";
 import { usersApi } from "@/services/api";
 import { posApprovalClient } from "@/services/pos/pos-approval-client";
 import { useAuthStore } from "@/stores/auth-store";
 import { useState } from "react";
+import { UserAccessEditor } from "@/components/users/user-access-fields";
+import { userRoleChanges, type UserGrant } from "@/lib/party-user-role-selection";
 
 export default function UserDetailPage() {
   const params = useParams();
   const id = params.id as string;
-  const [selectedRole, setSelectedRole] = useState("");
   const { data: user, isLoading, isError, refetch } = useUser(id);
-  const { data: rolesData } = useRoles({ page: 1, pageSize: 100 });
-  const {
-    data: userRoles = [],
-    refetch: refetchUserRoles,
-  } = useQuery({
-    queryKey: ["users", id, "roles"],
-    queryFn: () => usersApi.getRoles(id),
-    enabled: !!id,
-  });
+  const queryClient = useQueryClient();
+  const permissions = useAuthStore(state => state.user?.permissions);
+  const canUpdate = permissions?.includes("users.update") ?? false;
+  const [draft, setDraft] = useState<UserGrant[] | null>(null);
+  const [savingRoles, setSavingRoles] = useState(false);
+  const [roleError, setRoleError] = useState("");
 
   if (isLoading) return <PageLoading cards={2} />;
   if (isError || !user) return <PageError onRetry={refetch} />;
 
   const fullName = `${user.firstName} ${user.lastName}`.trim();
-  const availableRoles = (rolesData?.items ?? []).filter(
-    (role) => !userRoles.some((userRole) => userRole.roleId === role.roleId)
-  );
+  const assignments = (user.roles ?? []).map(item => ({
+    roleId: item.roleId, businessId: item.businessId ?? null, roleName: item.roleName,
+  }));
+  const changes = userRoleChanges(assignments, draft ?? assignments);
 
-  const handleAssignRole = async () => {
-    if (!selectedRole) return;
+  async function saveRoles() {
+    if (savingRoles || (!changes.add.length && !changes.remove.length)) return;
+    setSavingRoles(true);
+    setRoleError("");
     try {
-      await usersApi.assignRole(user.userId, { roleId: selectedRole });
-      setSelectedRole("");
-      await refetchUserRoles();
-      toast.success("Rol asignado");
-    } catch {
-      toast.error("No se pudo asignar el rol");
+      const updated = await usersApi.updateRoleAssignments(id, changes);
+      queryClient.setQueryData(userKeys.detail(id), updated);
+      setDraft(null);
+      toast.success("Acceso actualizado");
+    } catch (error) {
+      setRoleError(error instanceof Error ? error.message : "No se pudo guardar el acceso.");
+    } finally {
+      setSavingRoles(false);
     }
-  };
+  }
 
   return (
     <div className="space-y-6">
@@ -115,45 +110,14 @@ export default function UserDetailPage() {
         </TabsContent>
         <TabsContent value="roles">
           <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <CardTitle>Roles asignados</CardTitle>
-                <Dialog>
-                  <DialogTrigger asChild>
-                    <Button size="sm">
-                      <Plus className="mr-2 h-4 w-4" />
-                      Asignar rol
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent>
-                    <DialogHeader><DialogTitle>Asignar rol</DialogTitle></DialogHeader>
-                    <div className="flex gap-2 pt-4">
-                      <Select value={selectedRole} onValueChange={setSelectedRole}>
-                        <SelectTrigger><SelectValue placeholder="Seleccionar rol" /></SelectTrigger>
-                        <SelectContent>
-                          {availableRoles.map((role) => (
-                            <SelectItem key={role.roleId} value={role.roleId}>
-                              {role.name}
-                            </SelectItem>
-                          ))}
-                          {availableRoles.length === 0 && <SelectItem value="_none" disabled>Sin roles disponibles</SelectItem>}
-                        </SelectContent>
-                      </Select>
-                      <Button onClick={handleAssignRole} disabled={!selectedRole}>Asignar</Button>
-                    </div>
-                  </DialogContent>
-                </Dialog>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="flex flex-wrap gap-2">
-                {userRoles.map((userRole) => (
-                  <Badge key={userRole.userRoleId} variant="secondary">
-                    {userRole.role?.name ?? userRole.roleId}
-                  </Badge>
-                ))}
-                {userRoles.length === 0 && <p className="text-sm text-muted-foreground">Sin roles asignados</p>}
-              </div>
+            <CardHeader><CardTitle>Acceso del usuario</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <UserAccessEditor original={assignments} value={draft ?? assignments}
+                onChange={setDraft} canAdd={canUpdate && !savingRoles && (permissions?.includes("users.assign_role") ?? false)}
+                canRemove={canUpdate && !savingRoles && (permissions?.includes("users.remove_role") ?? false)} />
+              {roleError && <p role="alert" className="text-sm text-destructive">{roleError}</p>}
+              {canUpdate && <Button disabled={savingRoles || (!changes.add.length && !changes.remove.length)}
+                onClick={() => void saveRoles()}>{savingRoles ? "Guardando…" : "Guardar acceso"}</Button>}
             </CardContent>
           </Card>
         </TabsContent>

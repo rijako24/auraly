@@ -88,19 +88,22 @@ test("restaurante real conserva cliente, dos ítems e impresión directa de prec
   expect(order.status).toBe("Confirmed");
   await page.getByRole("button", { name: "Ver pedidos", exact: true }).click();
   const orders = page.getByRole("dialog", { name: "Pedidos", exact: true });
+  const recoverOrder = orders.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true });
   await expect(orders.getByRole("tab", { name: /En espera/ })).toHaveCount(0);
   await orders.getByPlaceholder("Número de pedido", { exact: true }).fill(order.orderNumber);
-  await expect(orders.getByRole("button", { name: /^Recuperar/ })).toBeDisabled();
+  await expect(recoverOrder).toBeDisabled();
   await expect(orders.getByRole("status")).toHaveText("La captura tiene productos. Termínala o vacíala antes de recuperar.");
   await page.keyboard.press("Escape");
   for (const key of ["side", "recipeYes"]) {
-    await page.getByRole("button", { name: `Quitar uno de ${fixture.products[key].name}`, exact: true }).click();
+    const name = fixture.products[key].name;
+    await lines.getByRole("button", { name: `Quitar uno de ${name}`, exact: true })
+      .or(lines.getByRole("button", { name: `Eliminar producto pendiente ${name}, incorporación` })).click();
   }
   await expect(lines.locator("[data-sale-item]")).toHaveCount(0);
   await page.getByRole("button", { name: "Ver pedidos", exact: true }).click();
   await orders.getByPlaceholder("Número de pedido", { exact: true }).fill(order.orderNumber);
-  await expect(orders.getByRole("button", { name: /^Recuperar/ })).toBeEnabled();
-  await orders.getByRole("button", { name: /^Recuperar/ }).click();
+  await expect(recoverOrder).toBeEnabled();
+  await recoverOrder.click();
   await expect(page).toHaveURL(/\/pos\?workspace=orders$/);
   const quantity = page.getByRole("spinbutton", { name: `Cantidad de ${product!.name}`, exact: true });
   await expect(quantity).toHaveValue("2");

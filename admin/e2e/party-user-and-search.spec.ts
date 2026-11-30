@@ -2,9 +2,12 @@ import { expect, test, type Page } from "@playwright/test";
 
 const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-2222-2222-2222-222222222222";
 const partyId = "44444444-4444-4444-4444-444444444444", accountId = "55555555-5555-5555-5555-555555555555";
+const secondSiteId = "66666666-6666-6666-6666-666666666666";
+const thirdSiteId = "77777777-7777-7777-7777-777777777777";
 
-async function workspace(page: Page, baseURL: string, manageUsers = true) {
-  const permissions = ["dashboard.read", "parties.read", "parties.update", "roles.read", ...(manageUsers ? ["users.update"] : [])];
+async function workspace(page: Page, baseURL: string, manageUsers = true, siteCount = 1) {
+  const permissions = ["dashboard.read", "parties.read", "parties.update", "roles.read", "users.read",
+    ...(manageUsers ? ["users.update", "users.create", "users.assign_role", "users.remove_role"] : [])];
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, username: "admin", firstName: "Prueba", lastName: "E2E", roles: ["Administrator"], permissions };
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL, httpOnly: true }]);
   await page.addInitScript(({ tenantId, businessId, user }) => {
@@ -18,15 +21,36 @@ async function workspace(page: Page, baseURL: string, manageUsers = true) {
   let releaseUser!: () => void;
   const userGate = new Promise<void>(resolve => { releaseUser = resolve; });
   const identity = { partyId, partyType: "NaturalPerson", identificationCountryId: null, identificationTypeCode: "CC", identification: "100000001", displayName: "Elías Beltrán", firstName: "Elías", lastName: "Beltrán", email: "elias@example.test", phone: "3000000000", roles: ["User"], sites: [], primarySite: null, isActive: true, completionStatus: "Complete", rowVersion: "AAAA", userId: accountId };
+  const sites = [{ businessId, name: "Sede principal" }, { businessId: secondSiteId, name: "Sede norte" },
+    { businessId: thirdSiteId, name: "Sede sur" }].slice(0, siteCount);
+  let grants = [{ roleId: "role-1", roleName: "Administrativo", businessId }];
+  let created: unknown, accountReads = 0;
+  const roleWrites: unknown[] = [];
+  const account = () => ({ userId: accountId, username, email: identity.email, firstName: identity.firstName,
+    lastName: identity.lastName, isActive: true, createdAt: "2026-01-01T00:00:00Z", roles: grants });
   await page.route("**/api/**", async route => {
     const url = new URL(route.request().url()), path = url.pathname;
     let body: unknown = [];
     if (path.endsWith("/auth/me")) body = user;
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Auraly" }];
-    else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Auraly", timeZone: "America/Bogota" }];
+    else if (path.endsWith("/execution-context/businesses")) body = sites.map(site => ({ ...site, tenantId, timeZone: "America/Bogota" }));
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions };
     else if (path.endsWith("/reference-options/party-role")) body = [{ id: "user-role", code: "User", label: "Usuario" }];
+    else if (path.endsWith(`/users/${accountId}/roles`) && route.request().method() === "PUT") {
+      const changes = route.request().postDataJSON();
+      roleWrites.push(changes);
+      const removed = changes.remove.map((grant: { businessId: string }) => grant.businessId);
+      grants = grants.filter(grant => !removed.includes(grant.businessId));
+      grants.push(...changes.add.map((grant: { roleId: string; businessId: string }) => ({ ...grant, roleName: "Administrativo" })));
+      body = account();
+    }
     else if (path.endsWith("/roles")) body = { items: [{ roleId: "role-1", name: "Administrativo", isActive: true }], totalCount: 1, page: 1, pageSize: 500 };
+    else if (path.endsWith("/users") && route.request().method() === "POST") {
+      created = route.request().postDataJSON(); body = account();
+    }
+    else if (path.endsWith(`/users/${accountId}`) && route.request().method() === "GET") {
+      accountReads++; body = account();
+    }
     else if (path.endsWith(`/users/${accountId}`) && route.request().method() === "PUT") {
       const value = route.request().postDataJSON().username;
       if (value === "ocupado") return route.fulfill({ status: 409, json: { detail: "El nombre de usuario ya está en uso.", message: "El nombre de usuario ya está en uso." } });
@@ -37,7 +61,7 @@ async function workspace(page: Page, baseURL: string, manageUsers = true) {
         if (route.request().postDataJSON().rowVersion !== rowVersion) return route.fulfill({ status: 409, json: { detail: "El tercero cambió. Recarga sus datos." } });
         identityWrites++; rowVersion = `VERSION-${identityWrites}`;
       } else detailReads++;
-      body = { ...identity, rowVersion, customer: null, supplier: null, seller: null, carrier: null, employee: null, user: { userId: accountId, username, email: identity.email, isActive: true, roles: [{ roleId: "role-1", roleName: "Administrativo", businessId }] } };
+      body = { ...identity, rowVersion, customer: null, supplier: null, seller: null, carrier: null, employee: null, user: account() };
     }
     else if (path.endsWith("/commerce/v1/parties")) {
       if (url.searchParams.get("search")) { searches++; await searchGate; }
@@ -45,8 +69,47 @@ async function workspace(page: Page, baseURL: string, manageUsers = true) {
     }
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
-  return { releaseSearch, releaseUser, writes: () => writes, searches: () => searches, identityWrites: () => identityWrites, detailReads: () => detailReads };
+  return { releaseSearch, releaseUser, writes: () => writes, searches: () => searches, identityWrites: () => identityWrites,
+    detailReads: () => detailReads, created: () => created, roleWrites: () => roleWrites, accountReads: () => accountReads };
 }
+
+for (const siteCount of [2, 3]) {
+  test(`crear usuario muestra las ${siteCount} sedes autorizadas y guarda las marcadas`, async ({ page, baseURL }) => {
+    const workspaceState = await workspace(page, baseURL!, true, siteCount);
+    await page.goto("/dashboard/users/new?name=Elena+Torres&email=elena@example.test");
+    await page.getByRole("textbox", { name: "Usuario", exact: true }).fill("elena.torres");
+    await page.getByLabel("Contraseña de acceso y modo sin conexión POS").fill("Clave-prueba-2026!");
+    await page.getByRole("checkbox", { name: "Administrativo" }).check();
+    const sites = page.getByRole("group", { name: "Sedes con acceso", exact: true });
+    await expect(sites.getByRole("checkbox")).toHaveCount(siteCount);
+    await page.getByRole("button", { name: "Crear Usuario" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Selecciona al menos un rol y una sede." })).toBeVisible();
+    await sites.getByRole("checkbox", { name: "Sede norte" }).check();
+    await page.getByRole("button", { name: "Crear Usuario" }).click();
+    await expect.poll(workspaceState.created).toMatchObject({ roles: [{ roleId: "role-1", businessId: secondSiteId }] });
+  });
+}
+
+test("el acceso editado en Usuarios y Terceros usa el mismo comando", async ({ page, baseURL }) => {
+  const workspaceState = await workspace(page, baseURL!, true, 2);
+  await page.goto(`/dashboard/users/${accountId}`);
+  await page.getByRole("tab", { name: "Roles" }).click();
+  await page.getByRole("checkbox", { name: "Sede norte" }).check();
+  await page.getByRole("button", { name: "Guardar acceso" }).click();
+  await expect(page.getByRole("button", { name: "Guardar acceso" })).toBeDisabled();
+  expect(workspaceState.accountReads()).toBe(1);
+  await page.goto("/dashboard/parties");
+  await page.getByRole("button", { name: "Editar", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: /^Usuario/ }).click();
+  await expect(dialog.getByRole("checkbox", { name: "Sede norte" })).toBeChecked();
+  await dialog.getByRole("checkbox", { name: "Sede principal" }).uncheck();
+  await dialog.getByRole("button", { name: "Guardar tercero", exact: true }).click();
+  await expect.poll(workspaceState.roleWrites).toEqual([
+    { add: [{ roleId: "role-1", businessId: secondSiteId }], remove: [] },
+    { add: [], remove: [{ roleId: "role-1", businessId }] },
+  ]);
+});
 
 for (const width of [1366, 390]) {
   test(`tercero muestra y guarda el nombre de usuario sin cambiar contraseña ${width}`, async ({ page, baseURL }, info) => {

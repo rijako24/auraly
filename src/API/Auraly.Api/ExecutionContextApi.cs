@@ -3,13 +3,15 @@ using System.Security.Claims;
 using System.Text.Json;
 using Auraly.Infrastructure.Persistence;
 using Auraly.Platform.Application.Time;
+using Auraly.Platform.Domain.Repositories;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace Auraly.Api;
 
 public sealed record ExecutionTenantOption(Guid TenantId, string Name);
-public sealed record ExecutionBusinessOption(Guid BusinessId, Guid TenantId, string Name, bool SharesProductPrices, string TimeZone);
+public sealed record ExecutionBusinessOption(Guid BusinessId, Guid TenantId, string Name, bool SharesProductPrices,
+    string TimeZone, BusinessOrderWarehouse? OrderSalesWarehouse = null);
 public sealed record ExecutionAccess(
     Guid TenantId,
     Guid? BusinessId,
@@ -128,8 +130,10 @@ public sealed class SqlExecutionContextDirectory(
             // IANA values too; invalid configuration must not use the host zone.
             var configuredZone = reader.GetString(4);
             var timeZone = BusinessTimeZoneResolver.NormalizeConfiguredId(configuredZone);
+            var orderWarehouse = reader.IsDBNull(5) ? null : new BusinessOrderWarehouse(
+                reader.GetGuid(5), reader.GetString(6), reader.GetString(7), reader.GetBoolean(8));
             result.Add(new ExecutionBusinessOption(
-                reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetBoolean(3), timeZone));
+                reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetBoolean(3), timeZone, orderWarehouse));
         }
         return result;
     }

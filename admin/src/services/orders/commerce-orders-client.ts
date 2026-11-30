@@ -31,6 +31,8 @@ export type CommerceOrderListItem = {
   customerId: string | null;
   partySiteId: string | null;
   partySiteName: string | null;
+  warehouseId?: string | null;
+  acceptanceVersion?: string | null;
 };
 
 export type CommerceOrderPage = {
@@ -57,6 +59,7 @@ export type CommerceOrderLine = {
   priceSource: string;
   reservedQuantity: number;
   documentUnitCost: number;
+  preparationNote?: string | null;
 };
 
 export type CommerceOrderDetail = CommerceOrderListItem & {
@@ -72,6 +75,15 @@ export type CommerceOrderDetail = CommerceOrderListItem & {
   warehouseId: string | null;
   sellerId?: string | null;
   sellerName?: string | null;
+  restaurantOrderMode?: "Pickup" | "Delivery" | null;
+};
+
+export type RestaurantOrderAcceptance = {
+  orderId: string;
+  status: string;
+  canInvoice: boolean;
+  acceptanceVersion?: string | null;
+  reservations: { orderItemId: string; reservedQuantity: number }[];
 };
 
 export type CommerceOrderPrintLine = {
@@ -105,6 +117,7 @@ export type CommerceOrderFilters = {
   customerId?: string;
   product?: string;
   status?: string;
+  statuses?: string;
   createdFrom?: string;
   createdTo?: string;
   hasPendingBalance?: boolean;
@@ -181,6 +194,13 @@ export function loadCommerceOrder(orderId: string) {
   return orderRequest<CommerceOrderDetail>(
     `/api/commerce/v1/orders/${orderId}`,
   );
+}
+
+export function acceptCommerceRestaurantOrder(orderId: string, expectedVersion: string) {
+  return orderRequest<RestaurantOrderAcceptance>(`/api/commerce/v1/orders/${orderId}/accept-restaurant`, {
+    method: "POST",
+    body: JSON.stringify({ expectedVersion }),
+  });
 }
 
 export function recoverCommerceOrder(

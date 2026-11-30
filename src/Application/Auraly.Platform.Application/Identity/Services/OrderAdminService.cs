@@ -80,16 +80,9 @@ public class OrderAdminService : IOrderAdminService
 
     public async Task<OrderDto> GetByIdAsync(Guid tenantId, Guid orderId, CancellationToken ct = default)
     {
-        var businesses = await _unitOfWork.Businesses.GetByTenantIdAsync(tenantId, ct);
-
-        foreach (var business in businesses)
-        {
-            var order = await _unitOfWork.Orders.GetByIdAsync(business.BusinessId, orderId, ct);
-            if (order is not null)
-                return MapToDto(order);
-        }
-
-        throw new NotFoundException(nameof(Order), orderId);
+        var order = await _unitOfWork.Orders.GetByTenantAndIdAsync(tenantId, orderId, ct)
+            ?? throw new NotFoundException(nameof(Order), orderId);
+        return MapToDto(order);
     }
 
     private static OrderDto MapToDto(Order order) =>

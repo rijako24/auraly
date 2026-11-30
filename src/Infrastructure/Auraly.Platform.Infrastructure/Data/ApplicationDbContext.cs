@@ -169,6 +169,7 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.Description).HasMaxLength(2000);
             entity.Property(e => e.Address).HasMaxLength(500);
             entity.Property(e => e.Phone).HasMaxLength(50);
+            entity.Property(e => e.RestaurantOrdersWhatsAppNumber).IsUnicode(false).HasMaxLength(16);
             entity.Property(e => e.Email).HasMaxLength(200);
             entity.Property(e => e.Website).HasMaxLength(500);
             entity.Property(e => e.TimeZone).IsRequired().HasMaxLength(100);

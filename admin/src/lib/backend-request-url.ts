@@ -13,7 +13,7 @@ export function getBackendRequestUrl(
     return `${root}/health${suffix}`;
   }
 
-  const isModuleVersioned = /^(commerce|pos)\/v\d+(?:\/|$)/i.test(normalizedPath);
+  const isModuleVersioned = /^(commerce|pos|public)\/v\d+(?:\/|$)/i.test(normalizedPath);
   const versionedPath = isModuleVersioned ? normalizedPath : `v1/${normalizedPath}`;
   return `${backend}/${versionedPath}${suffix}`;
 }
