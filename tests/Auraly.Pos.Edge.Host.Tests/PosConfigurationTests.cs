@@ -61,16 +61,21 @@ public sealed class PosConfigurationTests
         }
     }
 
-    [Fact]
-    public void Restaurant_ticket_keeps_station_table_and_per_item_notes_without_prices()
+    [Theory]
+    [InlineData(null, "Mesa M-4")]
+    [InlineData("Pickup", "Recogida M-4")]
+    [InlineData("Delivery", "Domicilio M-4")]
+    public void Restaurant_ticket_keeps_station_order_source_and_per_item_notes_without_prices(
+        string? orderMode, string expectedSource)
     {
         var card = new RestaurantCommandCardView(Guid.NewGuid(), Guid.NewGuid(),
             "Cocina", "M-4", "Pending", DateTimeOffset.UtcNow,
             "version", [new(Guid.NewGuid(), 2, "Hamburguesa", "Ana",
-                DateTimeOffset.UtcNow, "Sin cebolla")]);
+                DateTimeOffset.UtcNow, "Sin cebolla")], RestaurantOrderMode: orderMode);
         var bytes = RestaurantCommandTicketRenderer.Render(card, 80);
         var text = System.Text.Encoding.ASCII.GetString(bytes);
-        Assert.Contains("Mesa M-4", text);
+        Assert.Contains("Cocina", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(expectedSource, text);
         Assert.Contains("2 x Hamburguesa", text);
         Assert.Contains("Sin cebolla", text);
         Assert.DoesNotContain("$", text);
