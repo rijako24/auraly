@@ -574,6 +574,55 @@ test("una configuración publicada ofrece los dos enlaces y el QR apunta a consu
   expect(await qr.evaluate(image => image.getBoundingClientRect().width)).toBeGreaterThan(160);
 });
 
+test("el menú configura las sedes antes de los productos con los controles de Auraly", async ({ page }) => {
+  await setup(page);
+  const secondSiteId = "77777777-7777-7777-7777-777777777777";
+  const sites = [
+    { tenantId, businessId, name: "Restaurante prueba", pointOfSaleMode: "RestaurantBar", isActive: true },
+    { tenantId, businessId: secondSiteId, name: "Sede Norte", pointOfSaleMode: "RestaurantBar",
+      isActive: true, address: "Calle 10" },
+  ];
+  const configuration = {
+    title: "Carta Central", isPublished: false, siteBusinessIds: [businessId],
+    products: [{ productId, productName: "Bandeja paisa" }],
+  };
+  await page.route("**/execution-context/businesses**", route => json(route, sites));
+  await page.route(/\/api\/businesses\?/, route => json(route, { items: sites }));
+  await page.route("**/commerce/v1/restaurant/digital-menu", route => {
+    if (route.request().method() === "PUT") {
+      const changes = route.request().postDataJSON();
+      expect(changes).toMatchObject({ isPublished: true, acceptPickupOrders: true,
+        acceptDeliveryOrders: true, siteBusinessIds: [businessId, secondSiteId] });
+      return json(route, { ...configuration, ...changes, products: configuration.products });
+    }
+    return json(route, configuration);
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/dashboard/restaurant/menu");
+  const pickup = page.getByRole("checkbox", { name: "Recogida en el restaurante" });
+  const delivery = page.getByRole("checkbox", { name: "Domicilio" });
+  await expect(pickup).toBeDisabled();
+  await page.getByText("Publicar el menú", { exact: true }).click();
+  await expect(pickup).toBeEnabled();
+  await page.getByText("Recogida en el restaurante", { exact: true }).click();
+  await delivery.focus();
+  await delivery.press("Space");
+  for (const method of [pickup, delivery]) {
+    await expect(method).toBeChecked();
+    await expect(method).toHaveAttribute("data-state", "checked");
+  }
+  const branches = page.getByRole("group", { name: "Sedes que usan esta carta" });
+  const products = page.getByRole("heading", { name: "Productos de la carta" });
+  await expect(branches.getByRole("checkbox", { name: /Sede principal/ })).toBeDisabled();
+  const secondBranch = branches.getByRole("checkbox", { name: /Sede Norte/ });
+  await expect(secondBranch).not.toBeChecked();
+  await branches.getByText("Calle 10", { exact: true }).click();
+  await expect(secondBranch).toHaveAttribute("data-state", "checked");
+  expect((await branches.boundingBox())!.y).toBeLessThan((await products.boundingBox())!.y);
+  await page.getByRole("button", { name: "Guardar menú" }).click();
+  await expect(page.getByText("Menú publicado", { exact: true })).toBeVisible();
+});
+
 test("el enlace abre la sede y la lista inicial permite aceptar y combinar estados", async ({ page }) => {
   await setup(page);
   const targetSite = "77777777-7777-7777-7777-777777777777";

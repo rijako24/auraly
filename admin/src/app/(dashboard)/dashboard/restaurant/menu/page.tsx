@@ -184,16 +184,23 @@ export default function RestaurantDigitalMenuSettingsPage() {
             <Trash2 className="mr-1.5 size-4" />Quitar portada
           </Button>}
         </div>
-        <label className="mt-6 flex cursor-pointer items-center justify-between gap-4 rounded-2xl border bg-muted/30 p-4"><div><strong className="block">Publicar el menú</strong><span className="text-sm text-muted-foreground">Al activarlo, cualquier persona con el enlace o QR podrá verlo.</span></div><input type="checkbox" className="h-6 w-6 accent-teal-600" checked={published} onChange={(event) => setPublished(event.target.checked)}/></label>
+        <label className="mt-6 flex cursor-pointer items-center justify-between gap-4 rounded-2xl border bg-muted/30 p-4">
+          <span><strong id="restaurant-menu-publish-label" className="block">Publicar el menú</strong><span id="restaurant-menu-publish-help" className="text-sm text-muted-foreground">Al activarlo, cualquier persona con el enlace o QR podrá verlo.</span></span>
+          <Checkbox className="size-6" checked={published} disabled={saving}
+            aria-labelledby="restaurant-menu-publish-label" aria-describedby="restaurant-menu-publish-help"
+            onCheckedChange={checked => setPublished(checked === true)} />
+        </label>
         <fieldset className="mt-6 rounded-2xl border p-4" disabled={!published || saving}>
           <legend className="px-2 font-semibold">Pedidos</legend>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex min-h-11 items-center gap-3 rounded-xl border px-3">
-              <input type="checkbox" checked={published && acceptPickup} onChange={event => setAcceptPickup(event.target.checked)} />
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border px-3 has-[:disabled]:cursor-not-allowed">
+              <Checkbox checked={published && acceptPickup} disabled={!published || saving}
+                onCheckedChange={checked => setAcceptPickup(checked === true)} />
               Recogida en el restaurante
             </label>
-            <label className="flex min-h-11 items-center gap-3 rounded-xl border px-3">
-              <input type="checkbox" checked={published && acceptDelivery} onChange={event => setAcceptDelivery(event.target.checked)} />
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border px-3 has-[:disabled]:cursor-not-allowed">
+              <Checkbox checked={published && acceptDelivery} disabled={!published || saving}
+                onCheckedChange={checked => setAcceptDelivery(checked === true)} />
               Domicilio
             </label>
           </div>
@@ -201,6 +208,22 @@ export default function RestaurantDigitalMenuSettingsPage() {
             Los pedidos abren el WhatsApp de la sede. Puedes pausar la recepción desmarcando ambas opciones.
           </p>
         </fieldset>
+        {sharedFromAnotherSite ? <p className="mt-6 rounded-xl border bg-muted/50 p-4 text-sm">Esta sede usa una carta compartida. Puedes editarla desde su sede principal.</p>
+          : <fieldset className="mt-6 space-y-2 rounded-2xl border p-4" disabled={saving}>
+            <legend className="px-2 font-semibold">Sedes que usan esta carta</legend>
+            <label className="flex min-h-11 items-center gap-3 rounded-xl border bg-muted/30 px-3">
+              <Checkbox checked disabled />
+              <span>{business.data?.name}<span className="block text-sm text-muted-foreground">Sede principal</span></span>
+            </label>
+            {availableSites.isLoading && <p role="status" className="text-sm text-muted-foreground">Cargando sedes…</p>}
+            {availableSites.isError && <p role="alert" className="text-sm text-muted-foreground">No se pudieron cargar las sedes. <Button type="button" variant="link" onClick={() => void availableSites.refetch()}>Reintentar</Button></p>}
+            {otherRestaurantSites.map(site => <label key={site.businessId} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border px-3">
+              <Checkbox checked={siteBusinessIds.includes(site.businessId)} disabled={saving}
+                onCheckedChange={checked => setSiteBusinessIds(current => checked === true
+                  ? [...current, site.businessId] : current.filter(id => id !== site.businessId))} />
+              <span>{site.name}{site.address && <span className="block text-sm text-muted-foreground">{site.address}</span>}</span>
+            </label>)}
+          </fieldset>}
         <div className="mt-7 border-t pt-6"><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-semibold">Productos de la carta</h2><p className="mt-1 text-sm text-muted-foreground">Solo estos productos aparecerán en el menú público. Los ingredientes no se pueden publicar.</p></div><span className="rounded-full bg-primary/10 px-3 py-1 text-sm font-semibold text-primary">{selectedProducts.length} seleccionados</span></div>
           <ProductPicker businessId={businessId} selectedProductIds={new Set(selectedProducts.map((product) => product.productId))}
             excludeIngredients disabled={saving || selectedProducts.length >= 500}
@@ -221,18 +244,6 @@ export default function RestaurantDigitalMenuSettingsPage() {
                   <Button variant="outline" size="icon" aria-label={`Quitar ${product.productName} del menú`} disabled={saving} onClick={() => removeProduct(product.productId)}><Trash2 className="h-4 w-4"/></Button>
                 </div></div>)}</div>}
         </div>
-        {sharedFromAnotherSite ? <p className="mt-6 rounded-xl border bg-muted/50 p-4 text-sm">Esta sede usa una carta compartida. Puedes editarla desde su sede principal.</p>
-          : <fieldset className="mt-6 space-y-2 rounded-xl border p-4" disabled={saving}>
-            <legend className="px-1 font-semibold">Sedes que usan esta carta</legend>
-            <label className="flex min-h-10 items-center gap-3"><Checkbox checked disabled />{business.data?.name} <span className="text-sm text-muted-foreground">Sede principal</span></label>
-            {availableSites.isLoading && <p role="status" className="text-sm text-muted-foreground">Cargando sedes…</p>}
-            {availableSites.isError && <p role="alert" className="text-sm text-muted-foreground">No se pudieron cargar las sedes. <Button type="button" variant="link" onClick={() => void availableSites.refetch()}>Reintentar</Button></p>}
-            {otherRestaurantSites.map(site => <label key={site.businessId} className="flex min-h-10 items-center gap-3">
-              <Checkbox checked={siteBusinessIds.includes(site.businessId)} onCheckedChange={checked => setSiteBusinessIds(current => checked
-                ? [...current, site.businessId] : current.filter(id => id !== site.businessId))} />
-              <span>{site.name}{site.address && <span className="block text-sm text-muted-foreground">{site.address}</span>}</span>
-            </label>)}
-          </fieldset>}
         <div className="mt-6 flex flex-wrap gap-2"><Button className="min-h-12 px-6" disabled={!title.trim() || saving || sharedFromAnotherSite} onClick={() => void save()}><Save className="mr-2 h-4 w-4"/>{saving ? "Guardando…" : "Guardar menú"}</Button>
           <Button variant="outline" className="min-h-12 px-5" onClick={() => setPreviewOpen(true)}><Eye className="mr-2 h-4 w-4"/>Vista previa</Button></div>
       </section>
@@ -273,9 +284,11 @@ export default function RestaurantDigitalMenuSettingsPage() {
             </div>
             <div className="max-h-40 overflow-y-auto rounded-lg border p-2">
               {selectedProducts.filter(choice => choice.productId !== editingOptions.productId).map(choice => (
-                <label key={choice.productId} className="flex min-h-9 items-center gap-2 text-sm">
-                  <input type="checkbox" checked={group.productIds.includes(choice.productId)} onChange={event => update({ productIds: event.target.checked
-                    ? [...group.productIds, choice.productId] : group.productIds.filter(id => id !== choice.productId) })} />{choice.productName}
+                <label key={choice.productId} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox checked={group.productIds.includes(choice.productId)} onCheckedChange={checked => update({
+                    productIds: checked === true
+                      ? [...group.productIds, choice.productId] : group.productIds.filter(id => id !== choice.productId),
+                  })} />{choice.productName}
                 </label>
               ))}
             </div>
