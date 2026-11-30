@@ -10,6 +10,18 @@ public sealed class PosSecuritySynchronizationTests(ServerSliceFixture fixture)
     [Fact]
     public async Task User_and_role_changes_enqueue_the_security_stream_for_the_tenant_business()
     {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var grant = new SqlCommand("""
+            INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
+            SELECT NEWID(),@RoleId,p.PermissionId,SYSUTCDATETIME()
+            FROM dbo.Permissions p WHERE p.Resource=N'users.assign_role'
+              AND NOT EXISTS(SELECT 1 FROM dbo.RolePermissions rp
+                  WHERE rp.RoleId=@RoleId AND rp.PermissionId=p.PermissionId);
+            """, connection);
+        grant.Parameters.AddWithValue("@RoleId", fixture.RoleId);
+        await grant.ExecuteNonQueryAsync();
+
         using var client = fixture.CreateAdminClient(
             "users.update",
             "users.assign_role",

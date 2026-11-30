@@ -194,7 +194,7 @@ public sealed class RestaurantWaiterTests(ServerSliceFixture fixture, ITestOutpu
             EXEC dbo.RestaurantWaiterRoleEnsure @TenantId=@TenantId;
             INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
             SELECT NEWID(),@OperatorRoleId,PermissionId,SYSUTCDATETIME()
-            FROM dbo.Permissions p WHERE p.Resource=N'restaurant.attend'
+            FROM dbo.Permissions p WHERE p.Resource IN(N'restaurant.attend',N'users.assign_role')
               AND NOT EXISTS(SELECT 1 FROM dbo.RolePermissions rp
                 WHERE rp.RoleId=@OperatorRoleId AND rp.PermissionId=p.PermissionId);
             COMMIT TRANSACTION;
