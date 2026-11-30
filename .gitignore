@@ -13,6 +13,7 @@
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/
+!/database/Auraly.Database/Scripts/Releases/
 x64/
 x86/
 [Ww][Ii][Nn]32/
