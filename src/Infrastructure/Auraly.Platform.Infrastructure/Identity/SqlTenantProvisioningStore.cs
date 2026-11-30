@@ -217,10 +217,12 @@ public sealed class SqlTenantProvisioningStore(
                     FROM dbo.AppRoles role
                     JOIN dbo.Permissions permission ON permission.Resource IN
                         (N'restaurant.attend',N'restaurant.commands.read',N'restaurant.commands.manage',
-                         N'restaurant.cancellations.approve',N'restaurant.tables.open_without_waiter')
+                         N'restaurant.cancellations.approve',N'restaurant.tables.open_without_waiter',
+                         N'restaurant.price_channels.select')
                     WHERE role.RoleId IN (@AdminRoleId,@AdministrativeRoleId)
                        OR role.RoleId IN (@CashierRoleId,@SupervisorRoleId)
-                          AND permission.Resource=N'restaurant.tables.open_without_waiter';
+                          AND permission.Resource IN (N'restaurant.tables.open_without_waiter',
+                                                      N'restaurant.price_channels.select');
                     EXEC dbo.RestaurantWaiterRoleEnsure @TenantId=@TenantId;
                 END;
 

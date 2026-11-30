@@ -43,6 +43,12 @@ $bundleIntermediate = Join-Path $artifacts "bundle-obj"
 $bundleSigning = Join-Path $artifacts "bundle-signing"
 $msi = Join-Path $artifacts "Auraly.Pos.Setup.msi"
 $setup = Join-Path $artifacts "Auraly Setup.exe"
+$nextDistDirectory = if ([string]::IsNullOrWhiteSpace($env:AURALY_NEXT_DIST_DIR)) {
+    ".next"
+} else {
+    $env:AURALY_NEXT_DIST_DIR
+}
+$standaloneWeb = Join-Path $root "admin\$nextDistDirectory\standalone"
 $utf8 = [Text.UTF8Encoding]::new($false)
 $normalizedThumbprint = if ([string]::IsNullOrWhiteSpace($SigningCertificateThumbprint)) {
     ""
@@ -181,8 +187,7 @@ dotnet publish `
     --self-contained true `
     --output $edge `
     "-p:FileVersion=$binaryFileVersion" `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true
+    -p:PublishSingleFile=false
 if ($LASTEXITCODE -ne 0) { throw 'La publicación de POS Edge falló.' }
 
 dotnet publish `
@@ -212,13 +217,8 @@ foreach ($requiredRuntimeFile in $requiredDesktopRuntimeFiles) {
 }
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 Copy-Item -LiteralPath $node -Destination $runtime
-Copy-Item -Path (Join-Path $root "admin\.next\standalone\*") `
+Copy-Item -Path (Join-Path $standaloneWeb "*") `
     -Destination $web -Recurse -Force
-New-Item -ItemType Directory -Force -Path (Join-Path $web ".next") | Out-Null
-Copy-Item -LiteralPath (Join-Path $root "admin\.next\static") `
-    -Destination (Join-Path $web ".next\static") -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $root "admin\public") `
-    -Destination (Join-Path $web "public") -Recurse -Force
 
 $desktopSettings = @{
     apiUrl = $ApiUrl

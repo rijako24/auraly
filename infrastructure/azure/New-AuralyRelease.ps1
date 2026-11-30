@@ -31,6 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'AuralyReleaseDatabaseScripts.ps1')
 $targetedValidation = -not [string]::IsNullOrWhiteSpace($IntegrationTestFilter)
 if ($targetedValidation -and $BaselineQualityRunId -notmatch '^[1-9][0-9]*$') {
     throw 'La validación puntual requiere identificar la regresión base revisada.'
@@ -333,6 +334,17 @@ try {
         (Join-Path $repoRoot 'database\Auraly.Database\bin\Release\Auraly.Database.dacpac') `
         -Destination (Join-Path $releasePath "auraly-database-$Version.dacpac")
 
+    $databaseScripts = [ordered]@{}
+    foreach ($phase in 'pre', 'post') {
+        $source = Join-Path $repoRoot "database/Auraly.Database/Scripts/Releases/$Version/$phase.sql"
+        if (Test-Path -LiteralPath $source -PathType Leaf) {
+            $null = Read-AuralyReleaseSql -Path $source
+            $artifactName = "auraly-database-$phase-$Version.sql"
+            Copy-Item -LiteralPath $source -Destination (Join-Path $releasePath $artifactName)
+            $databaseScripts[$phase] = $artifactName
+        }
+    }
+
     $artifacts = Get-ChildItem -LiteralPath $releasePath -File |
         Sort-Object Name |
         ForEach-Object {
@@ -349,6 +361,7 @@ try {
         commit = $commit
         reportingProjectionVersion = $reportingProjectionVersion
         enginesFunction = $true
+        databaseScripts = $databaseScripts
         dirty = [bool]$gitStatus
         validation = [ordered]@{
             scope = if ($targetedValidation) { 'Targeted' } else { 'Full' }

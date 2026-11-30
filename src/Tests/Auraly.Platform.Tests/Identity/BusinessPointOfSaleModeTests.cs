@@ -51,8 +51,8 @@ public sealed class BusinessPointOfSaleModeTests
         Assert.Equal("Nombre actualizado", result.Name);
         _businesses.Verify(repo => repo.GetByIdAsync(_business.BusinessId), Times.Once);
         _work.Verify(work => work.SaveChangesAsync(default), Times.Once);
-        _defaults.Verify(value => value.ReconcileRestaurantRolePermissionsAsync(
-            _business.TenantId, default), Times.Never);
+        _defaults.Verify(value => value.ProvisionRestaurantReasonsAsync(
+            _business.TenantId, _business.BusinessId, default), Times.Never);
         _options.VerifyNoOtherCalls();
         _pricingSynchronization.VerifyNoOtherCalls();
         _synchronization.VerifyNoOtherCalls();
@@ -156,8 +156,8 @@ public sealed class BusinessPointOfSaleModeTests
         _options.Verify(store => store.ListAsync(PointOfSaleModes.CatalogCode, default), Times.Once);
         _businesses.Verify(repo => repo.GetByIdAsync(_business.BusinessId), Times.Once);
         _work.Verify(work => work.SaveChangesAsync(default), Times.Once);
-        _defaults.Verify(value => value.ReconcileRestaurantRolePermissionsAsync(
-            _business.TenantId, default), Times.Once);
+        _defaults.Verify(value => value.ProvisionRestaurantReasonsAsync(
+            _business.TenantId, _business.BusinessId, default), Times.Never);
         _pricingSynchronization.Verify(value => value.EnqueueBusinessesAsync(
             It.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 1 && ids.Contains(_business.BusinessId)), default), Times.Once);
         _synchronization.Verify(value => value.DispatchPendingAsync(
@@ -257,8 +257,10 @@ public sealed class BusinessPointOfSaleModeTests
         _businesses.Verify(repo => repo.CreateAsync(It.Is<Business>(business =>
             business.PointOfSaleMode == PointOfSaleModes.RestaurantBar &&
             !business.RestaurantRequireWaiterCredential)), Times.Once);
-        _defaults.Verify(value => value.ReconcileRestaurantRolePermissionsAsync(
-            _business.TenantId, default), Times.Once);
+        _defaults.Verify(value => value.ProvisionWarehousesAsync(
+            _business.TenantId, result.BusinessId, It.IsAny<Guid>(), It.IsAny<string>(), default), Times.Once);
+        _defaults.Verify(value => value.ProvisionRestaurantReasonsAsync(
+            _business.TenantId, result.BusinessId, default), Times.Never);
     }
 
     [Theory]

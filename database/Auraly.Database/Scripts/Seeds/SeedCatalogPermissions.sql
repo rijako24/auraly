@@ -19,19 +19,4 @@ SELECT NEWID(),N'Catalog',p.Action,p.Resource,p.Description,SYSUTCDATETIME()
 FROM @CatalogPermissions p
 WHERE NOT EXISTS(
     SELECT 1 FROM dbo.Permissions existing WHERE existing.Resource=p.Resource);
-
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),role.RoleId,permission.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles role
-JOIN dbo.Permissions permission
-  ON permission.Resource IN (
-      N'catalog.read',N'catalog.create',N'catalog.update',N'catalog.deactivate',
-      N'catalog.prices.manage',N'catalog.costs.read',N'catalog.costs.manage')
-WHERE role.IsActive=1
-  AND role.NormalizedName=N'ADMINISTRATOR'
-  AND NOT EXISTS(
-      SELECT 1
-      FROM dbo.RolePermissions assigned
-      WHERE assigned.RoleId=role.RoleId
-        AND assigned.PermissionId=permission.PermissionId);
-
+GO

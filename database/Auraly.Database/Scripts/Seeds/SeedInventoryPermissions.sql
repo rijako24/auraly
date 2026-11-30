@@ -21,18 +21,4 @@ FROM @InventoryPermissions p WHERE NOT EXISTS(SELECT 1 FROM dbo.Permissions x WH
 UPDATE permission SET [Description]=catalog.[Description]
 FROM dbo.Permissions permission JOIN @InventoryPermissions catalog ON catalog.Resource=permission.Resource
 WHERE permission.[Description]<>catalog.[Description] OR permission.[Description] IS NULL;
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),r.RoleId,p.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles r JOIN dbo.Permissions p ON p.Resource IN
-(N'inventory.read',N'inventory.costs.read',N'inventory.warehouses.manage',N'inventory.reasons.manage',N'inventory.physical-counts.manage',N'inventory.physical-counts.capture',N'inventory.counts.confirm',N'inventory.adjustments.confirm',N'inventory.transfers.dispatch',N'inventory.transfers.receive',N'inventory.transfers.resolve-difference',N'inventory.conversions.confirm',N'inventory.damages.confirm')
-WHERE r.IsActive=1 AND r.NormalizedName=N'ADMINISTRATOR'
-AND NOT EXISTS(SELECT 1 FROM dbo.RolePermissions rp WHERE rp.RoleId=r.RoleId AND rp.PermissionId=p.PermissionId);
-
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),r.RoleId,p.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles r JOIN dbo.Permissions p ON p.Resource=N'inventory.production.confirm'
-WHERE r.IsActive=1 AND r.NormalizedName=N'ADMINISTRATOR'
-  AND NOT EXISTS(SELECT 1 FROM dbo.RolePermissions rp WHERE rp.RoleId=r.RoleId AND rp.PermissionId=p.PermissionId);
-
-DELETE rp FROM dbo.RolePermissions rp INNER JOIN dbo.Permissions p ON p.PermissionId=rp.PermissionId WHERE p.Resource=N'inventory.transfers.confirm';
-DELETE dbo.Permissions WHERE Resource=N'inventory.transfers.confirm';
+GO

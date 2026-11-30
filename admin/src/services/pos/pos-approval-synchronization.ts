@@ -20,3 +20,32 @@ export function isApprovalSynchronizationMessage(raw: string) {
     return false;
   }
 }
+
+// A push received during the status request may be newer than that response.
+// Keep one follow-up read without issuing parallel requests or polling.
+export function createApprovalRefresh(read: () => Promise<void>) {
+  let active = true;
+  let reading = false;
+  let pending = false;
+
+  return {
+    async notify() {
+      if (!active) return;
+      pending = true;
+      if (reading) return;
+      reading = true;
+      try {
+        while (active && pending) {
+          pending = false;
+          await read();
+        }
+      } finally {
+        reading = false;
+      }
+    },
+    dispose() {
+      active = false;
+      pending = false;
+    },
+  };
+}

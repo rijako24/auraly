@@ -294,12 +294,8 @@ public sealed class ServerSliceArchitectureTests
         Assert.Contains("Notifications__WebPush__PublicAppUrl", template, StringComparison.Ordinal);
         Assert.Contains("environment == 'prod' ? 'https://auralyapp.co' : 'https://${staticAdmin.properties.defaultHostname}'", template, StringComparison.Ordinal);
         Assert.Contains("Notifications__WebPush__PublicAppUrl=https://proud-moss-0d9cf540f.7.azurestaticapps.net", fastWorkflow, StringComparison.Ordinal);
-        Assert.Contains("configure_push_url_only", fastWorkflow, StringComparison.Ordinal);
-        Assert.Contains("if: ${{ !inputs.configure_push_url_only }}", fastWorkflow, StringComparison.Ordinal);
-        Assert.True(
-            fastWorkflow.IndexOf("Configure DEV Web Push application URL", StringComparison.Ordinal) <
-            fastWorkflow.IndexOf("if: ${{ false }}", StringComparison.Ordinal),
-            "The DEV push URL must be configured by an active workflow job.");
+        Assert.DoesNotContain("sqlpackage", fastWorkflow, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("BootstrapAdminPasswordHash", fastWorkflow, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Notifications__WebPush__PublicAppUrl", readiness, StringComparison.Ordinal);
     }
 

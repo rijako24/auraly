@@ -1006,6 +1006,11 @@ export class PosEdgeClient implements PosClient {
   constructor(
     private readonly sessionToken: string,
     private userSessionToken: string | null = null,
+    private readonly onlineCashDrawerContext?: {
+      tenantId: string | null;
+      businessId: string;
+      workSessionId: string | null;
+    },
   ) {}
 
   health() {
@@ -1106,7 +1111,10 @@ export class PosEdgeClient implements PosClient {
   }
 
   openCashDrawer() {
-    return this.requestVoid("/edge/v1/cash-drawer/open", { method: "POST" });
+    return this.requestVoid("/edge/v1/cash-drawer/open", {
+      method: "POST",
+      body: this.onlineCashDrawerContext ? JSON.stringify(this.onlineCashDrawerContext) : undefined,
+    });
   }
 
   printReceipt(
@@ -1235,12 +1243,14 @@ export class PosEdgeClient implements PosClient {
       void listen();
     };
     window.addEventListener("online", restart);
+    window.addEventListener("auraly-edge-connected", restart);
     document.addEventListener("visibilitychange", restart);
     void listen();
     return () => {
       controller.abort();
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       window.removeEventListener("online", restart);
+      window.removeEventListener("auraly-edge-connected", restart);
       document.removeEventListener("visibilitychange", restart);
       invalidations.dispose();
     };

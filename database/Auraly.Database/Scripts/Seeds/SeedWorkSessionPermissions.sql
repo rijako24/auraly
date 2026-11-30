@@ -22,33 +22,6 @@ SELECT NEWID(),p.Module,p.Action,p.Resource,p.Description,SYSUTCDATETIME()
 FROM @WorkSessionPermissions p
 WHERE NOT EXISTS (SELECT 1 FROM dbo.Permissions x WHERE x.Resource=p.Resource);
 
-INSERT dbo.RolePermissions (RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),r.RoleId,p.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles r
-JOIN dbo.Permissions p ON p.Resource IN
-(
-    N'work-sessions.read',
-    N'work-sessions.close',
-    N'work-sessions.close-with-paused-sales',
-    N'work-sessions.differences.read',
-    N'work-sessions.closures.reconcile'
-)
-WHERE r.IsActive=1
-  AND r.NormalizedName IN(N'ADMINISTRATOR',N'TENANTADMINISTRATOR')
-  AND NOT EXISTS
-  (
-      SELECT 1 FROM dbo.RolePermissions rp
-      WHERE rp.RoleId=r.RoleId AND rp.PermissionId=p.PermissionId
-  );
-
-DELETE assignment
-FROM dbo.RolePermissions assignment
-INNER JOIN dbo.Permissions permissionValue
-    ON permissionValue.PermissionId=assignment.PermissionId
-WHERE permissionValue.Resource=N'work-sessions.open';
-
-DELETE FROM dbo.Permissions
-WHERE Resource=N'work-sessions.open';
 
 INSERT dbo.Permissions
     (PermissionId,Module,Action,Resource,Description,CreatedAt)
@@ -66,18 +39,4 @@ WHERE NOT EXISTS
     SELECT 1 FROM dbo.Permissions p WHERE p.Resource=v.Resource
 );
 
-INSERT dbo.RolePermissions (RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),r.RoleId,p.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles r
-JOIN dbo.Permissions p ON p.Resource IN
-(
-    N'work-sessions.cash.manage',
-    N'work-sessions.cash.drawer.open',
-    N'work-sessions.cash-reasons.configure'
-)
-WHERE r.IsActive=1 AND r.NormalizedName IN(N'ADMINISTRATOR',N'TENANTADMINISTRATOR')
-  AND NOT EXISTS
-  (
-      SELECT 1 FROM dbo.RolePermissions rp
-      WHERE rp.RoleId=r.RoleId AND rp.PermissionId=p.PermissionId
-  );
+GO

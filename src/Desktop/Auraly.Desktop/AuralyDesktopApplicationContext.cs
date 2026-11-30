@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using Auraly.Pos.Edge.Infrastructure;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -11,15 +14,10 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
     private readonly DesktopConfiguration configuration;
     private readonly CancellationTokenSource shutdown;
     private readonly string data;
-    private readonly string sessionToken;
     private readonly string webOrigin;
     private readonly string edgeOrigin;
     private readonly AuralySplashForm splash;
     private readonly Stopwatch splashDuration = Stopwatch.StartNew();
-    private readonly System.Windows.Forms.Timer monitor = new() { Interval = 750 };
-    private Process? edge;
-    private bool restartingEdge;
-    private DateTimeOffset nextEdgeRestartAt;
 
     public AuralyDesktopApplicationContext(
         string root,
@@ -32,8 +30,6 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
         data = Program.DataDirectory;
         Directory.CreateDirectory(data);
         Directory.CreateDirectory(Path.Combine(data, "logs"));
-        sessionToken = Convert.ToHexString(
-            System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         webOrigin = $"http://127.0.0.1:{configuration.WebPort}";
         edgeOrigin = $"http://127.0.0.1:{configuration.EdgePort}";
         splash = new AuralySplashForm(root);
@@ -48,23 +44,31 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
             // Check the runtime before launching local services so a missing
             // prerequisite fails immediately with an actionable message.
             _ = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            if (File.Exists(Path.Combine(data, "enrollment.protected")))
+            {
+                splash.ShowFailure("Esta caja conserva un enrolamiento anterior",
+                    "Pide al supervisor que revise la caja antes de continuar. Sus datos siguen guardados.");
+                return;
+            }
             splash.SetStage("Iniciando servicios locales", 0);
             Program.StopStaleLocalComponents(root);
             var web = Program.StartWeb(root, configuration, data, webOrigin);
             Program.RegisterChild(web);
-            edge = Program.StartEdge(
-                root, configuration, data, sessionToken, webOrigin, edgeOrigin);
-            Program.RegisterChild(edge);
+            var connection = new PosDesktopConnection(configuration.Version, HandleDesktopActionAsync,
+                NotifyServiceConnectedAsync, LogLocalFailure);
+            _ = connection.RunAsync(shutdown.Token);
 
             await Program.WaitUntilReadyAsync(
                 $"{webOrigin}/login", TimeSpan.FromSeconds(45), shutdown.Token);
             splash.SetStage("Preparando Auraly", 1);
+            var sessionToken = await connection.FirstConnection.WaitAsync(TimeSpan.FromSeconds(45), shutdown.Token);
             await Program.WaitUntilReadyAsync(
                 $"{edgeOrigin}/edge/v1/health", TimeSpan.FromSeconds(45), shutdown.Token,
                 new Dictionary<string, string>
                 {
                     ["X-Auraly-Edge-Session"] = sessionToken
                 });
+            await ImportLegacyPrinterSettingsAsync(sessionToken, shutdown.Token);
 
             splash.SetStage("Abriendo Auraly", 2);
             var target = $"{webOrigin}/login#edgeToken={Uri.EscapeDataString(sessionToken)}";
@@ -83,8 +87,6 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
                 await Task.Delay(remainingSplash, shutdown.Token);
             await splash.FadeOutAsync();
 
-            monitor.Tick += async (_, _) => await RestoreEdgeAsync();
-            monitor.Start();
         }
         catch (OperationCanceledException)
         {
@@ -111,58 +113,98 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
         }
     }
 
-    private async Task RestoreEdgeAsync()
+    private async Task ImportLegacyPrinterSettingsAsync(string token, CancellationToken cancellationToken)
     {
-        if (restartingEdge || shutdown.IsCancellationRequested ||
-            DateTimeOffset.UtcNow < nextEdgeRestartAt)
-            return;
-        if (edge is not null && !edge.HasExited) return;
-        restartingEdge = true;
+        var legacy = Path.Combine(data, "printer-settings.json");
+        var imported = Path.Combine(data, "printer-settings.service-imported");
+        if (!File.Exists(legacy) || File.Exists(imported)) return;
+
         try
         {
-            if (edge is not null)
+            await using var file = File.OpenRead(legacy);
+            if (file.Length > 128 * 1024)
+                throw new InvalidDataException("La configuración anterior de impresión supera el tamaño admitido.");
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var request = new HttpRequestMessage(HttpMethod.Put,
+                $"{edgeOrigin}/edge/v1/configuration/printers?importLegacy=true");
+            request.Headers.Add("X-Auraly-Edge-Session", token);
+            request.Content = new StreamContent(file);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            using var result = await client.SendAsync(request, cancellationToken);
+            result.EnsureSuccessStatusCode();
+            await File.WriteAllTextAsync(imported, configuration.ApiUrl, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or HttpRequestException or UnauthorizedAccessException ||
+                                     error is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            LogLocalFailure($"No se pudo transferir la configuración anterior. Revisa Periféricos ({error.GetType().Name}).");
+        }
+    }
+
+    private async Task<PosDesktopReply> HandleDesktopActionAsync(
+        PosDesktopRequest request, CancellationToken cancellationToken)
+    {
+        if (MainForm is not AuralyPosForm window) return new PosDesktopReply(false);
+
+        var outputDirectory = Path.Combine(data, "receipts");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(55));
+        try
+        {
+            if (request.Action == PosDesktopAction.OnlineUserSession)
+                return await window.ReadOnlineSessionAsync();
+            if (request.Html is null) return new PosDesktopReply(false);
+            if (request.Action == PosDesktopAction.RenderedPrint &&
+                request.PrinterName is { Length: > 0 } printer &&
+                request.DocumentName is { Length: > 0 } document)
             {
-                Program.RemoveChild(edge);
-                edge = null;
+                await PosRenderedPrintProcess.PrintAsync(
+                    Path.Combine(root, "Auraly.Desktop.exe"), printer, document, request.Html,
+                    outputDirectory, request.PaperWidthMillimeters, deadline.Token);
             }
-            await Task.Delay(1200, shutdown.Token);
-            edge = Program.StartEdge(
-                root, configuration, data, sessionToken, webOrigin, edgeOrigin);
-            Program.RegisterChild(edge);
-            await Program.WaitUntilReadyAsync(
-                $"{edgeOrigin}/edge/v1/health",
-                TimeSpan.FromSeconds(30),
-                shutdown.Token,
-                new Dictionary<string, string>
-                {
-                    ["X-Auraly-Edge-Session"] = sessionToken
-                });
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception exception)
-        {
-            nextEdgeRestartAt = DateTimeOffset.UtcNow.AddSeconds(5);
-            if (edge is not null)
+            else if (request.Action == PosDesktopAction.Preview)
             {
-                Program.RemoveChild(edge);
-                edge = null;
+                Directory.CreateDirectory(outputDirectory);
+                var path = Path.Combine(outputDirectory, $"{Guid.NewGuid():N}.html");
+                await File.WriteAllTextAsync(path, request.Html, deadline.Token);
+                await new ShellReceiptPreviewLauncher().OpenAsync(path, deadline.Token);
             }
-            var log = Path.Combine(data, "logs", "desktop-error.log");
-            await File.AppendAllTextAsync(
-                log,
-                $"{DateTimeOffset.Now:O} No fue posible reiniciar el servicio local. {exception}{Environment.NewLine}");
+            else return new PosDesktopReply(false);
+            return new PosDesktopReply(true);
         }
-        finally
+        catch (Exception error) when (error is IOException or InvalidOperationException or COMException
+            or System.ComponentModel.Win32Exception or OperationCanceledException)
         {
-            restartingEdge = false;
+            LogLocalFailure($"Falló la acción local {request.Action} ({error.GetType().Name}).");
+            return new PosDesktopReply(false);
+        }
+    }
+
+    private async Task NotifyServiceConnectedAsync()
+    {
+        if (MainForm is not AuralyPosForm { IsDisposed: false } window) return;
+        try { await window.NotifyServiceConnectedAsync(); }
+        catch (Exception error) when (error is COMException or InvalidOperationException)
+        {
+            LogLocalFailure($"No se pudo notificar la reconexión a la ventana ({error.GetType().Name}).");
+        }
+    }
+
+    private void LogLocalFailure(string message)
+    {
+        try
+        {
+            File.AppendAllText(Path.Combine(data, "logs", "desktop-error.log"),
+                $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("{0} No se pudo escribir el diagnóstico local ({1}).", message, error.GetType().Name);
         }
     }
 
     protected override void ExitThreadCore()
     {
-        monitor.Stop();
         shutdown.Cancel();
         splash.Close();
         Program.StopChildren();
@@ -173,6 +215,7 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
 internal sealed class AuralyPosForm : Form
 {
     private readonly string data;
+    private readonly string webOrigin;
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
     private readonly AuralyDesktopUpdater updater;
     private bool posPresentation;
@@ -185,6 +228,7 @@ internal sealed class AuralyPosForm : Form
         CancellationTokenSource shutdown)
     {
         this.data = data;
+        this.webOrigin = webOrigin;
         updater = new AuralyDesktopUpdater(
             browser,
             webOrigin,
@@ -225,6 +269,26 @@ internal sealed class AuralyPosForm : Form
             ApplyPresentation(browser.Source);
         updater.Start();
         browser.CoreWebView2.Navigate(target);
+    }
+
+    public async Task<PosDesktopReply> ReadOnlineSessionAsync()
+    {
+        if (browser.CoreWebView2 is not { } core ||
+            browser.Source?.GetLeftPart(UriPartial.Authority) != webOrigin)
+            return new PosDesktopReply(false);
+        var cookies = await core.CookieManager.GetCookiesAsync(webOrigin);
+        var token = cookies.FirstOrDefault(cookie => cookie.Name == "auth_token" && cookie.IsHttpOnly)?.Value;
+        var clientId = cookies.FirstOrDefault(cookie => cookie.Name == "auraly_auth_client")?.Value;
+        return string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(clientId)
+            ? new PosDesktopReply(false)
+            : new PosDesktopReply(true, token, clientId);
+    }
+
+    public async Task NotifyServiceConnectedAsync()
+    {
+        if (browser.CoreWebView2 is { } core &&
+            browser.Source?.GetLeftPart(UriPartial.Authority) == webOrigin)
+            await core.ExecuteScriptAsync("window.dispatchEvent(new Event('auraly-edge-connected'))");
     }
 
     private void ApplyPresentation(Uri? source)

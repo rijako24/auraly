@@ -225,6 +225,25 @@ Las reglas concretas del motor conversacional viven exclusivamente en `docs/agen
 
 ## 15. Estrategia de pruebas
 
+### Cambios de base de datos en un release
+
+Una publicación de DEV o PROD modifica la base únicamente cuando el release
+declara `database` y archiva su `pre.sql` o `post.sql` desde
+`database/Auraly.Database/Scripts/Releases/<versión>/`. El manifiesto registra
+el archivo y su SHA-256. El pre se ejecuta antes del plan de esquema y el post
+después de publicar el DACPAC. Cada script guarda un recibo en la misma
+transacción que sus cambios, por base y por hash. Un reintento omite los scripts
+confirmados. Los scripts usan la transacción del publicador y SQL directo por
+lotes `GO`, sin directivas ni variables SQLCMD.
+
+El flujo de publicación ignora los scripts generales incrustados en el DACPAC.
+El aprovisionamiento inicial y los fixtures locales pueden usar su
+configuración propia. Los permisos efectivos, roles y asignaciones de usuarios
+se gestionan desde Identidad. Una publicación API sin scripts de base solo
+compara el contrato del esquema antes de sustituir la aplicación.
+
+### Cobertura de pruebas
+
 Toda correccion incluye una prueba que falle antes y pase despues en la capa mas baja que demuestre el comportamiento real.
 
 - **Unitarias:** invariantes, value objects, decisiones y transformaciones puras.

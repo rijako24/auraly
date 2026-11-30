@@ -2,7 +2,7 @@ SET NOCOUNT ON;
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
--- Insert-only: preserve labels, availability and role customizations on reruns.
+-- Insert-only: preserve labels and availability on reruns.
 INSERT reference.Options
     (OptionId,CatalogCode,Code,Label,Description,IsActive,SortOrder,CreatedAt,UpdatedAt)
 SELECT source.Id,N'point-of-sale-mode',source.Code,source.Label,source.Description,
@@ -76,47 +76,5 @@ FROM (VALUES
 WHERE NOT EXISTS(SELECT 1 FROM reference.Options existing
     WHERE existing.CatalogCode=N'party-role' AND existing.Code=source.Code);
 
-EXEC dbo.RestaurantWaiterRoleEnsure;
-
--- Existing restaurant tenants receive the same default access as newly
--- provisioned restaurant tenants. Direct-sale tenants are left untouched.
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),role.RoleId,permission.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles role
-JOIN dbo.Permissions permission ON permission.Resource IN
-    (N'restaurant.attend',N'restaurant.commands.read',N'restaurant.commands.manage',
-     N'restaurant.cancellations.approve',N'restaurant.tables.open_without_waiter')
-WHERE (role.NormalizedName IN (N'ADMINISTRATOR',N'ADMINISTRATIVE')
-       OR role.NormalizedName IN (N'CASHIER',N'SUPERVISOR')
-          AND permission.Resource=N'restaurant.tables.open_without_waiter')
-  AND EXISTS (SELECT 1 FROM dbo.Businesses business
-      WHERE business.TenantId=role.TenantId AND business.IsActive=1
-        AND business.PointOfSaleMode=N'RestaurantBar')
-  AND NOT EXISTS (SELECT 1 FROM dbo.RolePermissions existing
-      WHERE existing.RoleId=role.RoleId AND existing.PermissionId=permission.PermissionId);
-
--- The platform administrator is provisioned earlier in PostDeployment. Keep its
--- global permission set complete when a new restaurant permission is introduced.
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),role.RoleId,permission.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles role
-JOIN dbo.Tenants tenant ON tenant.TenantId=role.TenantId AND tenant.TenantKey=N'@auraly'
-JOIN dbo.Permissions permission ON permission.Resource=N'restaurant.tables.open_without_waiter'
-WHERE role.NormalizedName=N'ADMINISTRATOR'
-  AND NOT EXISTS (SELECT 1 FROM dbo.RolePermissions existing
-      WHERE existing.RoleId=role.RoleId AND existing.PermissionId=permission.PermissionId);
-
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),role.RoleId,permission.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles role
-JOIN dbo.Permissions permission ON permission.Resource=N'restaurant.price_channels.select'
-WHERE role.NormalizedName IN (N'ADMINISTRATOR',N'ADMINISTRATIVE',N'CASHIER',N'SUPERVISOR')
-  AND (EXISTS(SELECT 1 FROM dbo.Businesses business
-      WHERE business.TenantId=role.TenantId AND business.IsActive=1
-        AND business.PointOfSaleMode=N'RestaurantBar')
-       OR EXISTS(SELECT 1 FROM dbo.Tenants tenant
-           WHERE tenant.TenantId=role.TenantId AND tenant.TenantKey=N'@auraly'))
-  AND NOT EXISTS (SELECT 1 FROM dbo.RolePermissions existing
-      WHERE existing.RoleId=role.RoleId AND existing.PermissionId=permission.PermissionId);
 COMMIT TRANSACTION;
 GO

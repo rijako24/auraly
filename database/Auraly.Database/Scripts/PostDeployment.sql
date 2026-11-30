@@ -14,8 +14,8 @@
 --   5. Negocio dev (tenant 2222, attachments y datos base)
 --   6. Politica de agendamiento (settings y horarios por dia de la semana)
 --
--- Todos los seeds son idempotentes (MERGE / IF NOT EXISTS) y seguros de
--- re-ejecutar en cada publish.
+-- Un publish puede registrar permisos globales. Los roles y las asignaciones
+-- se inicializan únicamente al crear un tenant y se administran desde Identidad.
 -- =============================================================================
 
 :r .\Migrations\MigrateMultitenantStateArchitecture.sql
@@ -65,39 +65,52 @@ GO
 :r .\Seeds\SeedReferenceOptions.sql
 GO
 :r .\Seeds\SeedAuralyGeography.sql
+-- Catálogo global disponible antes de aprovisionar un tenant inicial.
+:r .\Seeds\SeedCorePermissions.sql
+:r .\Seeds\SeedInvoiceChargePermissions.sql
+:r .\Seeds\SeedAccountingPermissions.sql
+:r .\Seeds\SeedCatalogPermissions.sql
+:r .\Seeds\SeedDispatchPermissions.sql
+:r .\Seeds\SeedExpensePermissions.sql
+:r .\Seeds\SeedFiscalConfigurationPermissions.sql
+:r .\Seeds\SeedInventoryPermissions.sql
+:r .\Seeds\SeedOrderPermissions.sql
+:r .\Seeds\SeedPayablesPermissions.sql
+:r .\Seeds\SeedPartyWorkspacePermissions.sql
+:r .\Seeds\SeedPayrollPermissions.sql
+:r .\Seeds\SeedPosEnrollmentPermission.sql
+:r .\Seeds\SeedPricingPermissions.sql
+:r .\Seeds\SeedPurchasingPermissions.sql
+:r .\Seeds\SeedReceivablesPermissions.sql
+:r .\Seeds\SeedRoutePermissions.sql
+:r .\Seeds\SeedSalesReturnPermissions.sql
+:r .\Seeds\SeedServiceInvoicePermissions.sql
+:r .\Seeds\SeedTaxationPermissions.sql
+:r .\Seeds\SeedStandardBusinessPermissions.sql
+:r .\Seeds\SeedAuralyPlatformAdministration.sql
+:r .\Seeds\SeedPosSupervisionPermissions.sql
+:r .\Seeds\SeedPosSynchronizationPermissions.sql
+:r .\Seeds\SeedWorkSessionPermissions.sql
+:r .\Seeds\SeedRestaurantConfiguration.sql
+
+-- Acceso inicial solo cuando se crea el tenant de demostración correspondiente.
 :r .\Seeds\SeedAdminUser.sql
 :r .\Seeds\SeedAgentPermissions.sql
-:r .\Seeds\SeedCatalogPermissions.sql
 :r .\Seeds\SeedSqlAppLoginPermissions.sql
 :r .\Seeds\SeedDevBusiness.sql
 :r .\Migrations\20260903_RemoveGlobalServiceDemoSeed.sql
 :r .\Migrations\MigrateIniciacionJardinService2026.sql
 :r .\Migrations\MigrateBabySpaServiceKeywords2026.sql
-:r .\Seeds\SeedWorkSessionPermissions.sql
-:r .\Seeds\SeedSalesReturnPermissions.sql
-:r .\Seeds\SeedServiceInvoicePermissions.sql
-:r .\Seeds\SeedAccountingPermissions.sql
-:r .\Seeds\SeedTaxationPermissions.sql
-:r .\Seeds\SeedPayablesPermissions.sql
-:r .\Seeds\SeedReceivablesPermissions.sql
-:r .\Seeds\SeedPurchasingPermissions.sql
-:r .\Seeds\SeedFiscalConfigurationPermissions.sql
-:r .\Seeds\SeedExpensePermissions.sql
-:r .\Seeds\SeedInvoiceChargePermissions.sql
 :r .\Seeds\SeedPayrollCatalogs.sql
-:r .\Seeds\SeedPayrollPermissions.sql
 :r .\Seeds\SeedPayrollReports.sql
-:r .\Seeds\SeedPartyWorkspacePermissions.sql
 :r .\Seeds\SeedBillingPlans.sql
 :r .\Seeds\SeedRadaConcept.sql
 :r .\Seeds\SeedAuraly.sql
-:r .\Seeds\SeedAuralyPlatformAdministration.sql
 :r .\Seeds\SeedAuralyBillingConfiguration.sql
 :r .\Seeds\SeedTenantCommercialPlans.sql
 :r .\Seeds\SeedPlatformBillingSettings.sql
 :r .\Seeds\SeedInmobiliariaDemo.sql
 :r .\Seeds\SeedLuisPetitBarber.sql
-:r .\Seeds\SeedPricingPermissions.sql
 :r .\Seeds\SeedGoogleCalendarIntegrations.sql
 :r .\Seeds\SeedBackgroundJobs.sql
 :r .\Seeds\SeedSolorzanoBusinessIdentity.sql
@@ -140,10 +153,6 @@ GO
 :r .\Seeds\SeedDefaultEmployees.sql
 :r .\Seeds\SeedPlanAddOns.sql
 :r .\Seeds\CleanupDefaultTestServices.sql
-:r .\Seeds\SeedPosEnrollmentPermission.sql
-:r .\Seeds\SeedPosSynchronizationPermissions.sql
-:r .\Seeds\SeedPosSupervisionPermissions.sql
-:r .\Seeds\SeedOrderPermissions.sql
 :r .\Seeds\SeedSolorzanoAgentConfiguration.sql
 GO
 :r .\Migrations\MigrateAgentBotType.sql
@@ -157,21 +166,14 @@ GO
 GO
 
 
-:r .\Seeds\SeedInventoryPermissions.sql
 :r .\Seeds\SeedInventoryTransitWarehouses.sql
 :r .\Seeds\SeedInventoryReasons.sql
 :r .\Seeds\SeedInventoryDocumentSeries.sql
-:r .\Seeds\SeedRoutePermissions.sql
-:r .\Seeds\SeedSellerRole.sql
-:r .\Seeds\SeedDispatchPermissions.sql
-:r .\Seeds\SeedTransporterRole.sql
 :r .\Seeds\SeedSalesDocumentSeries.sql
 :r .\Seeds\SeedProductMerchandisingMasters.sql
-:r .\Seeds\SeedRestaurantConfiguration.sql
 :r .\Migrations\ReleaseInvoicedRestaurantAccounts.sql
 :r .\Migrations\BackfillRestaurantDailyRotation.sql
 :r .\Migrations\MarkUnroutedRestaurantAdditionsDirect.sql
-:r .\Seeds\SeedDefaultBusinessRoles.sql
 :r .\Migrations\MigrateEmployeesAndUsersToParties.sql
 :r .\Seeds\EnsureFinalConsumer.sql
 :r .\Migrations\BackfillEngineOwnedSourcesAndReportingJobs.sql

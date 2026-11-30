@@ -104,6 +104,7 @@
     <Build Include="StoredProcedures\FiscalDeviceSeriesUnassign.sql" />
     <Build Include="StoredProcedures\FiscalResolutionAlertSettingsSave.sql" />
     <Build Include="StoredProcedures\FiscalDeviceSeriesProvisioningGet.sql" />
+    <Build Include="StoredProcedures\TenantBootstrapAdministratorProvision.sql" />
     <Build Include="StoredProcedures\FiscalDeviceSeriesWorkspaceGet.sql" />
     <Build Include="StoredProcedures\DocumentProcessingPayloadGet.sql" />
     <Build Include="StoredProcedures\DocumentProcessingComplete.sql" />

@@ -2,9 +2,42 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  createApprovalRefresh,
   isApprovalSynchronizationMessage,
   shouldMaintainApprovalRealtimeConnection,
 } from "./pos-approval-synchronization";
+
+test("coalesces approvals received during a read into one follow-up read", async () => {
+  let reads = 0;
+  let releaseFirstRead!: () => void;
+  const firstRead = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+  const refresh = createApprovalRefresh(async () => {
+    reads++;
+    if (reads === 1) await firstRead;
+  });
+  const completion = refresh.notify();
+  await Promise.all([refresh.notify(), refresh.notify(), refresh.notify()]);
+  assert.equal(reads, 1);
+  releaseFirstRead();
+  await completion;
+  assert.equal(reads, 2);
+});
+
+test("closing the approval dialog cancels its pending follow-up read", async () => {
+  let reads = 0;
+  let releaseRead!: () => void;
+  const reading = new Promise<void>((resolve) => { releaseRead = resolve; });
+  const refresh = createApprovalRefresh(async () => {
+    reads++;
+    await reading;
+  });
+  const completion = refresh.notify();
+  await refresh.notify();
+  refresh.dispose();
+  releaseRead();
+  await completion;
+  assert.equal(reads, 1);
+});
 
 test("recognizes the PascalCase invalidation emitted by the API", () => {
   assert.equal(isApprovalSynchronizationMessage(JSON.stringify({

@@ -13,6 +13,7 @@
 
 
 SET NOCOUNT ON;
+SET XACT_ABORT ON;
 
 
 
@@ -32,13 +33,27 @@ DECLARE @AgentTypeId     UNIQUEIDENTIFIER;
 
 
 
-IF NOT EXISTS (SELECT 1 FROM dbo.Tenants WHERE TenantId = @TenantId)
+BEGIN TRANSACTION;
+IF NOT EXISTS (SELECT 1 FROM dbo.Tenants WITH (UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId)
 
 BEGIN
 
     INSERT INTO dbo.Tenants (TenantId, TenantKey, Name, Email, IsActive, CreatedAt)
 
     VALUES (@TenantId, N'@auraly', N'AURALY', N'admin@auraly.ai', 1, GETUTCDATE());
+
+    DECLARE @PlatformBootstrapRoleId UNIQUEIDENTIFIER=NEWID();
+    DECLARE @PlatformBootstrapPasswordHash NVARCHAR(500);
+    IF LOWER(N'$(DeploymentEnvironment)')=N'dev'
+    BEGIN
+        SET @PlatformBootstrapPasswordHash=NULLIF(N'$(BootstrapAdminPasswordHash)',N'');
+        IF @PlatformBootstrapPasswordHash IS NULL
+            THROW 51001, 'El aprovisionamiento inicial de @auraly en DEV requiere BootstrapAdminPasswordHash.', 1;
+    END;
+
+    EXEC dbo.TenantBootstrapAdministratorProvision
+        @TenantId=@TenantId, @RoleId=@PlatformBootstrapRoleId,
+        @PasswordHash=@PlatformBootstrapPasswordHash, @Email=N'admin@auraly.ai';
 
 END
 
@@ -61,6 +76,8 @@ BEGIN
 END
 
 
+
+COMMIT TRANSACTION;
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Businesses WHERE BusinessId = @BusinessId)
 

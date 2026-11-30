@@ -26,6 +26,7 @@ public enum PosSynchronizationTrigger
 public sealed class PosSynchronizationSignal
 {
     private int catchUpStarted;
+    private readonly Channel<bool> reconnects = Channel.CreateBounded<bool>(1);
 
     private readonly Channel<PosSynchronizationTrigger> channel =
         Channel.CreateUnbounded<PosSynchronizationTrigger>(
@@ -38,9 +39,17 @@ public sealed class PosSynchronizationSignal
 
     public void Signal(PosSynchronizationTrigger trigger)
     {
+        if (trigger.HasFlag(PosSynchronizationTrigger.Manual)) RequestPushReconnect();
         if (trigger != PosSynchronizationTrigger.None)
             channel.Writer.TryWrite(trigger);
     }
+
+    internal void RequestPushReconnect() => reconnects.Writer.TryWrite(true);
+
+    internal async Task WaitForPushReconnectAsync(CancellationToken cancellationToken) =>
+        await reconnects.Reader.ReadAsync(cancellationToken);
+
+    internal void ClearPushReconnect() => reconnects.Reader.TryRead(out _);
 
     internal void MarkCatchUpStarted() => Interlocked.Exchange(ref catchUpStarted, 1);
 
@@ -424,7 +433,7 @@ public sealed record PosSynchronizationNegotiation(
 
 public sealed class PosEnrollmentRevocationHandler(
     PosEdgeEnrollmentStore enrollments,
-    IHostApplicationLifetime lifetime,
+    PosEdgeHostRestart restart,
     ILogger<PosEnrollmentRevocationHandler> logger)
 {
     private int applied;
@@ -438,7 +447,7 @@ public sealed class PosEnrollmentRevocationHandler(
         logger.LogInformation(
             "Enrollment for device {DeviceId} was revoked remotely; restarting in online mode.",
             currentDeviceId);
-        lifetime.StopApplication();
+        restart.Request();
         return Task.CompletedTask;
     }
 }
@@ -496,12 +505,18 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
             credential,
             new WebPubSubClientOptions
             {
-                AutoReconnect = true,
+                // The SDK can recover a reliable session. The Edge worker
+                // owns fresh connections after recovery is exhausted.
+                AutoReconnect = false,
                 AutoRejoinGroups = true,
                 Protocol = new WebPubSubJsonReliableProtocol()
             });
-        client.Connected += OnConnectedAsync;
         client.Disconnected += OnDisconnectedAsync;
+        client.Stopped += _ =>
+        {
+            terminalDisconnections.Writer.TryWrite(true);
+            return Task.CompletedTask;
+        };
         client.GroupMessageReceived += OnGroupMessageReceivedAsync;
     }
 
@@ -512,6 +527,7 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
         await client.StartAsync(cancellationToken);
         foreach (var group in authorizedGroups)
             await client.JoinGroupAsync(group, cancellationToken: cancellationToken);
+        PublishConnected();
         events.Record("Success", "Push", "Canal suscrito a cambios del negocio");
     }
 
@@ -520,6 +536,8 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
         await terminalDisconnections.Reader.ReadAsync(cancellationToken);
 
     public Task StopAsync() => client.StopAsync();
+
+    internal bool IsConnected => pushState.IsConnected;
 
     public async ValueTask DisposeAsync() => await client.DisposeAsync();
 
@@ -558,7 +576,7 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
         return negotiation.ClientAccessUri;
     }
 
-    private Task OnConnectedAsync(WebPubSubConnectedEventArgs _)
+    private void PublishConnected()
     {
         connectionState.MarkConnected();
         pushState.MarkConnected();
@@ -570,7 +588,6 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
                 Interlocked.Increment(ref successfulConnections), signal.CatchUpStarted))
             signal.Signal(PosSynchronizationTrigger.All);
         commandPrintSignal.Wake();
-        return Task.CompletedTask;
     }
 
     private Task OnDisconnectedAsync(WebPubSubDisconnectedEventArgs _)
@@ -580,7 +597,6 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
         pushState.MarkDisconnected();
         events.Record("Warning", "Connection", "Canal de eventos desconectado; reconectando");
         uiState.Publish();
-        terminalDisconnections.Writer.TryWrite(true);
         return Task.CompletedTask;
     }
 
@@ -662,6 +678,7 @@ internal sealed class PosEventDrivenSynchronizationHostedService(
     PosSynchronizationState state,
     PosUiStateSignal uiState,
     PosCatalogStore catalog,
+    PosResumeSignal resume,
     PosSynchronizationEventLog events,
     ILogger<PosEventDrivenSynchronizationHostedService> logger)
     : BackgroundService
@@ -670,7 +687,32 @@ internal sealed class PosEventDrivenSynchronizationHostedService(
     {
         // Initial identity/catalog sync must not wait for the push channel.
         // A temporary Web PubSub outage must not leave the POS login empty.
-        _ = ConnectAsync(stoppingToken);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        using var network = PosNetworkRecovery.Observe(OnNetworkAvailable, logger);
+        resume.Resumed += OnNetworkAvailable;
+        var connection = ConnectAsync(lifetime.Token);
+        try
+        {
+            await SynchronizeAsync(stoppingToken);
+        }
+        finally
+        {
+            resume.Resumed -= OnNetworkAvailable;
+            lifetime.Cancel();
+            await connection;
+        }
+    }
+
+    private void OnNetworkAvailable()
+    {
+        if (push.IsConnected)
+            signal.Signal(PosSynchronizationTrigger.All);
+        else
+            signal.RequestPushReconnect();
+    }
+
+    private async Task SynchronizeAsync(CancellationToken stoppingToken)
+    {
         signal.Signal(PosSynchronizationTrigger.All);
         var automaticRetryAttempts = 0;
         while (!stoppingToken.IsCancellationRequested)
@@ -730,7 +772,7 @@ internal sealed class PosEventDrivenSynchronizationHostedService(
                     else
                     {
                         state.AutomaticRetriesExhausted();
-                        if (masterDataRequested)
+                        if (masterDataRequested && (await catalog.StatusAsync(stoppingToken)).Status != "Ready")
                             await catalog.SetPreparationPausedAsync(true, stoppingToken);
                         events.Record(
                             "Warning",
@@ -765,38 +807,44 @@ internal sealed class PosEventDrivenSynchronizationHostedService(
         }
     }
 
-    public override async Task StopAsync(CancellationToken cancellationToken)
-    {
-        await push.StopAsync();
-        await base.StopAsync(cancellationToken);
-    }
-
     private async Task ConnectAsync(CancellationToken cancellationToken)
     {
-        var failedAttempts = 0;
-        while (!cancellationToken.IsCancellationRequested)
+        var attempts = 0;
+        try
         {
-            try
+            while (!cancellationToken.IsCancellationRequested)
             {
-                await push.StartAsync(cancellationToken);
-                failedAttempts = 0;
-                await push.WaitForTerminalDisconnectionAsync(cancellationToken);
-                // WebPubSub reports a terminal disconnect before its client state is
-                // reusable. Complete the lifecycle explicitly; starting the same
-                // instance again while it is still Disconnected throws and leaves the
-                // enrolled checkout permanently without real-time synchronization.
-                await push.StopAsync();
+                try
+                {
+                    await push.StartAsync(cancellationToken);
+                    attempts = 0;
+                    signal.ClearPushReconnect();
+                    await push.WaitForTerminalDisconnectionAsync(cancellationToken);
+                }
+                catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+                {
+                    await push.StopAsync();
+                    logger.LogWarning(error, "No se pudo conectar el canal push del POS.");
+                }
+
+                if (PosSynchronizationRetryPolicy.NextDelay(attempts++) is { } delay)
+                {
+                    await Task.Delay(delay, cancellationToken);
+                }
+                else
+                {
+                    events.Record("Warning", "Push",
+                        "El canal de eventos espera una señal de red o el reintento del usuario");
+                    uiState.Publish();
+                    await signal.WaitForPushReconnectAsync(cancellationToken);
+                    attempts = 0;
+                }
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                failedAttempts++;
-                logger.LogInformation(
-                    exception,
-                    "The POS push channel is unavailable and will reconnect with backoff.");
-                var delay = TimeSpan.FromSeconds(
-                    Math.Min(60, Math.Pow(2, Math.Min(failedAttempts, 6))));
-                await Task.Delay(delay, cancellationToken);
-            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        finally
+        {
+            await push.StopAsync();
         }
     }
 }

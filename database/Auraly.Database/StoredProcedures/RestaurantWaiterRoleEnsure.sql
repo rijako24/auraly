@@ -1,5 +1,5 @@
 CREATE PROCEDURE [dbo].[RestaurantWaiterRoleEnsure]
-    @TenantId UNIQUEIDENTIFIER = NULL
+    @TenantId UNIQUEIDENTIFIER
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -18,17 +18,15 @@ BEGIN
            N'Atención de mesas y toma de consumos, sin facturación ni operaciones de caja.',
            1,0,SYSUTCDATETIME()
     FROM dbo.Tenants tenant
-    WHERE (@TenantId IS NULL OR tenant.TenantId=@TenantId)
+    WHERE tenant.TenantId=@TenantId
       AND EXISTS (SELECT 1 FROM dbo.Businesses business
           WHERE business.TenantId=tenant.TenantId AND business.IsActive=1
             AND business.PointOfSaleMode=N'RestaurantBar')
       AND NOT EXISTS (
           SELECT 1 FROM dbo.AppRoles existing WITH (UPDLOCK,HOLDLOCK)
-          WHERE existing.TenantId=tenant.TenantId AND existing.NormalizedName=N'WAITER')
-    OPTION (RECOMPILE);
+          WHERE existing.TenantId=tenant.TenantId AND existing.NormalizedName=N'WAITER');
 
-    -- Only initialize roles created by this invocation. Never restore removed
-    -- permissions or touch another role/user when the deployment is repeated.
+    -- Grant initial access only to the role created in the tenant transaction.
     INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
     SELECT NEWID(),created.RoleId,permission.PermissionId,SYSUTCDATETIME()
     FROM @CreatedRoles created

@@ -162,7 +162,13 @@ public sealed class ReleasePackagingTests
         var installer = File.ReadAllText(Path.Combine(
             repositoryRoot, "scripts", "Build-AuralyPosInstaller.ps1"));
 
-        Assert.Contains("MajorUpgrade Schedule=\"afterInstallExecute\"", package,
+        // The upgrade transfers ownership of the Edge executable from the
+        // harvested files to the service component inside the MSI transaction.
+        Assert.Contains("MajorUpgrade Schedule=\"afterInstallInitialize\"", package,
+            StringComparison.Ordinal);
+        Assert.Contains("<Exclude Files=\"$(var.PayloadDir)\\edge\\Auraly.Pos.Edge.Host.exe\" />", package,
+            StringComparison.Ordinal);
+        Assert.Contains("Start=\"install\" Stop=\"both\" Remove=\"uninstall\" Wait=\"yes\"", package,
             StringComparison.Ordinal);
         Assert.Contains("'hostfxr.dll'", installer, StringComparison.Ordinal);
         Assert.Contains("'hostpolicy.dll'", installer, StringComparison.Ordinal);

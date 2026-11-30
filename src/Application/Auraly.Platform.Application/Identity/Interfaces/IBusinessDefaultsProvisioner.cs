@@ -9,7 +9,7 @@ public interface IBusinessDefaultsProvisioner
         string inventoryCostBasis,
         CancellationToken cancellationToken);
 
-    Task ReconcileRestaurantRolePermissionsAsync(Guid tenantId,
+    Task ProvisionRestaurantReasonsAsync(Guid tenantId, Guid businessId,
         CancellationToken cancellationToken);
 
 }

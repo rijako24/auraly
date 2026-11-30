@@ -20,18 +20,4 @@ FROM @ServiceInvoicePermissions value
 WHERE NOT EXISTS(
     SELECT 1 FROM dbo.Permissions currentValue
     WHERE currentValue.Resource=value.Resource);
-
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),roleValue.RoleId,permissionValue.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles roleValue
-JOIN dbo.Permissions permissionValue
-  ON permissionValue.Resource IN(
-    N'service-invoices.read',N'service-invoices.create',
-    N'service-invoices.price.override',N'service-invoices.discount',
-    N'service-invoices.issue',N'service-invoices.print')
-WHERE roleValue.IsActive=1 AND roleValue.NormalizedName=N'ADMINISTRATOR'
-  AND NOT EXISTS(
-    SELECT 1 FROM dbo.RolePermissions assigned
-    WHERE assigned.RoleId=roleValue.RoleId
-      AND assigned.PermissionId=permissionValue.PermissionId);
 GO

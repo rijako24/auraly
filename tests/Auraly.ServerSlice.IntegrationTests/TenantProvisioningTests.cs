@@ -341,73 +341,145 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
     }
 
     [Fact]
-    public async Task Payment_correction_permission_seed_upgrades_existing_roles_idempotently_without_granting_cashiers()
+    public async Task Publishing_dev_and_prod_preserves_edited_roles_and_revoked_user_assignments()
     {
-        await using var connection=new SqlConnection(fixture.ConnectionString);await connection.OpenAsync();
-        var script=await File.ReadAllTextAsync(Path.Combine(ServerSliceFixture.FindRepositoryRoot(),"database","Auraly.Database","Scripts","Seeds","SeedDefaultBusinessRoles.sql"));
-        for(var attempt=0;attempt<2;attempt++)
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        Assert.StartsWith("AuralyServerSlice_", connection.Database);
+        var tenantId = Guid.NewGuid();
+        await using var createSnapshot = new SqlCommand(
+            "SELECT TOP (0) * INTO #OriginalTechnicalAssignment FROM dbo.UserRoles;", connection);
+        await createSnapshot.ExecuteNonQueryAsync();
+
+        await using var prepare = new SqlCommand("""
+            DECLARE @TenantKey nvarchar(50)=CONCAT(N'@acl-',CONVERT(nvarchar(36),@TenantId));
+            DECLARE @UserId uniqueidentifier=NEWID(), @CashierRoleId uniqueidentifier=NEWID(),
+                    @SellerRoleId uniqueidentifier=NEWID();
+            INSERT dbo.Tenants(TenantId,TenantKey,Name,Email,IsActive,CreatedAt)
+            VALUES(@TenantId,@TenantKey,N'Preservación de acceso',N'access-replay@auraly.test',1,SYSUTCDATETIME());
+            INSERT dbo.AppUsers(UserId,TenantId,Username,NormalizedUsername,Email,NormalizedEmail,
+                               FirstName,LastName,IsActive,CreatedAt)
+            VALUES(@UserId,@TenantId,N'usuario',N'USUARIO',N'access-user@auraly.test',N'ACCESS-USER@AURALY.TEST',
+                   N'Usuario',N'Prueba',1,SYSUTCDATETIME());
+            INSERT dbo.AppRoles(RoleId,TenantId,Name,NormalizedName,Description,IsActive,IsSystemRole,CreatedAt)
+            VALUES(@CashierRoleId,@TenantId,N'Caja personalizada',N'CASHIER',N'Configurado en Usuarios',0,0,SYSUTCDATETIME()),
+                  (@SellerRoleId,@TenantId,N'Vendedor personalizado',N'SELLER',N'Permisos propios',1,0,SYSUTCDATETIME());
+
+            IF NOT EXISTS (SELECT 1 FROM dbo.Permissions WHERE Resource=N'sales.void')
+                INSERT dbo.Permissions(PermissionId,Module,Action,Resource)
+                VALUES(NEWID(),N'Sales',N'Void',N'sales.void');
+
+            INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId)
+            SELECT NEWID(),@SellerRoleId,PermissionId FROM dbo.Permissions
+            WHERE Resource IN (N'orders.read',N'sales.void',N'work-sessions.read');
+            INSERT dbo.UserRoles(UserRoleId,UserId,RoleId)
+            VALUES(NEWID(),@UserId,@SellerRoleId);
+
+            INSERT #OriginalTechnicalAssignment
+            SELECT assignment.*
+            FROM dbo.UserRoles assignment
+            JOIN dbo.AppUsers userValue ON userValue.UserId=assignment.UserId
+            JOIN dbo.Tenants tenant ON tenant.TenantId=userValue.TenantId
+            WHERE tenant.TenantKey=N'@auraly' AND userValue.NormalizedEmail=N'ADMIN@AURALY.AI';
+            DELETE assignment FROM dbo.UserRoles assignment
+            JOIN #OriginalTechnicalAssignment original ON original.UserRoleId=assignment.UserRoleId;
+            SELECT COUNT(*) FROM #OriginalTechnicalAssignment;
+            """, connection);
+        prepare.Parameters.AddWithValue("@TenantId", tenantId);
+        Assert.Equal(1, Convert.ToInt32(await prepare.ExecuteScalarAsync()));
+
+        try
         {
-            await using var seed=new SqlCommand(script,connection);await seed.ExecuteNonQueryAsync();
-            foreach(var role in new[]{"ADMINISTRATOR","ADMINISTRATIVE"})
-                Assert.True(await RoleHasPermissionAsync(fixture.TenantId,role,CommercePermissionCodes.SalesCorrectPaymentMethods));
-            foreach(var role in new[]{"CASHIER","SUPERVISOR","ACCOUNTANT"})
-                Assert.False(await RoleHasPermissionAsync(fixture.TenantId,role,CommercePermissionCodes.SalesCorrectPaymentMethods));
+            var original = await SnapshotAsync();
+            foreach (var environment in new[] { "dev", "prod" })
+            {
+                await fixture.ReapplySchemaAsync(environment);
+                Assert.Equal(original, await SnapshotAsync());
+            }
         }
-        await using var count=new SqlCommand("SELECT COUNT(*) FROM dbo.RolePermissions assigned JOIN dbo.Permissions permission ON permission.PermissionId=assigned.PermissionId JOIN dbo.AppRoles role ON role.RoleId=assigned.RoleId WHERE role.TenantId=@Tenant AND permission.Resource=@Permission",connection);
-        count.Parameters.AddWithValue("@Tenant",fixture.TenantId);count.Parameters.AddWithValue("@Permission",CommercePermissionCodes.SalesCorrectPaymentMethods);
-        Assert.Equal(2,Convert.ToInt32(await count.ExecuteScalarAsync()));
+        finally
+        {
+            await using var restore = new SqlCommand("""
+                INSERT dbo.UserRoles(UserRoleId,UserId,RoleId,BusinessId,AssignedAt,AssignedByUserId)
+                SELECT original.UserRoleId,original.UserId,original.RoleId,original.BusinessId,
+                       original.AssignedAt,original.AssignedByUserId
+                FROM #OriginalTechnicalAssignment original
+                WHERE NOT EXISTS (SELECT 1 FROM dbo.UserRoles existing
+                                  WHERE existing.UserId=original.UserId AND existing.RoleId=original.RoleId
+                                    AND existing.BusinessId IS NULL);
+                """, connection);
+            await restore.ExecuteNonQueryAsync();
+        }
+
+        async Task<string> SnapshotAsync()
+        {
+            await using var command = new SqlCommand("""
+                SELECT
+                  (SELECT role.* FROM dbo.AppRoles role
+                   JOIN dbo.Tenants tenant ON tenant.TenantId=role.TenantId
+                   WHERE tenant.TenantId=@TenantId OR tenant.TenantKey=N'@auraly'
+                   ORDER BY role.RoleId FOR JSON PATH, INCLUDE_NULL_VALUES) AS Roles,
+                  (SELECT assignment.* FROM dbo.RolePermissions assignment
+                   JOIN dbo.AppRoles role ON role.RoleId=assignment.RoleId
+                   JOIN dbo.Tenants tenant ON tenant.TenantId=role.TenantId
+                   WHERE tenant.TenantId=@TenantId OR tenant.TenantKey=N'@auraly'
+                   ORDER BY assignment.RolePermissionId FOR JSON PATH, INCLUDE_NULL_VALUES) AS Permissions,
+                  (SELECT assignment.* FROM dbo.UserRoles assignment
+                   JOIN dbo.AppUsers userValue ON userValue.UserId=assignment.UserId
+                   JOIN dbo.Tenants tenant ON tenant.TenantId=userValue.TenantId
+                   WHERE tenant.TenantId=@TenantId OR tenant.TenantKey=N'@auraly'
+                   ORDER BY assignment.UserRoleId FOR JSON PATH, INCLUDE_NULL_VALUES) AS Assignments
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER;
+                """, connection);
+            command.Parameters.AddWithValue("@TenantId", tenantId);
+            var result = new System.Text.StringBuilder();
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) result.Append(reader.GetString(0));
+            return result.ToString();
+        }
     }
 
     [Fact]
-    public async Task Administrative_seed_removes_platform_grants_and_preserves_operational_permissions_on_replay()
+    public async Task Platform_tenant_navigation_does_not_grant_permissions_removed_from_the_role()
     {
-        await using var connection=new SqlConnection(fixture.ConnectionString);await connection.OpenAsync();
-        var script=await File.ReadAllTextAsync(Path.Combine(ServerSliceFixture.FindRepositoryRoot(),"database","Auraly.Database","Scripts","Seeds","SeedDefaultBusinessRoles.sql"));
-        // The fixture creates its test tenant after post-deploy with only an Integration user role.
-        // Establish the canonical default-role baseline before injecting permission drift.
-        await using(var baseline=new SqlCommand(script,connection))await baseline.ExecuteNonQueryAsync();
-        // Reproduce existing drift across tenants, using real platform permissions.
-        await using(var drift=new SqlCommand("""
-            INSERT dbo.RolePermissions(RoleId,PermissionId)
-            SELECT role.RoleId,permission.PermissionId FROM dbo.AppRoles role CROSS JOIN dbo.Permissions permission
-            WHERE role.NormalizedName=N'ADMINISTRATIVE'
-              AND permission.Resource IN(N'platform.permissions.assign',N'platform.fiscal_certificates.expiry.read')
-              AND NOT EXISTS(SELECT 1 FROM dbo.RolePermissions present WHERE present.RoleId=role.RoleId AND present.PermissionId=permission.PermissionId);
-            SELECT COUNT(*) FROM dbo.RolePermissions assigned JOIN dbo.AppRoles role ON role.RoleId=assigned.RoleId
-            JOIN dbo.Permissions permission ON permission.PermissionId=assigned.PermissionId
-            WHERE role.NormalizedName=N'ADMINISTRATIVE' AND permission.Resource LIKE N'platform.%';
-            """,connection))Assert.True(Convert.ToInt32(await drift.ExecuteScalarAsync())>=2);
-        async Task<byte[]> Permissions(bool administrative)
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        await using var change = new SqlCommand("""
+            DECLARE @UserId uniqueidentifier;
+            SELECT @UserId=userValue.UserId FROM dbo.AppUsers userValue
+            JOIN dbo.Tenants tenant ON tenant.TenantId=userValue.TenantId
+            WHERE tenant.TenantKey=N'@auraly' AND userValue.NormalizedEmail=N'ADMIN@AURALY.AI';
+            DELETE grantValue FROM dbo.RolePermissions grantValue
+            JOIN dbo.UserRoles assignment ON assignment.RoleId=grantValue.RoleId AND assignment.UserId=@UserId
+            JOIN dbo.Permissions permission ON permission.PermissionId=grantValue.PermissionId
+            WHERE permission.Resource=N'businesses.update';
+            IF @@ROWCOUNT<>1 THROW 51123,'Expected the initial platform grant.',1;
+
+            DECLARE @ActualAccess TABLE(Kind nvarchar(50), Code nvarchar(200));
+            INSERT @ActualAccess EXEC dbo.ExecutionAccessResolve
+                @UserId=@UserId,@TenantId=@TenantId,@BusinessId=@BusinessId;
+            SELECT Kind,Code FROM @ActualAccess;
+
+            EXEC dbo.ExecutionBusinessesPermissionCheck
+                @UserId=@UserId,@TenantId=@TenantId,@BusinessIdsJson=@Businesses,
+                @Permission=N'businesses.update';
+            """, connection, transaction);
+        change.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        change.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+        change.Parameters.AddWithValue("@Businesses", JsonSerializer.Serialize(new[] { fixture.BusinessId }));
+        await using (var reader = await change.ExecuteReaderAsync())
         {
-            await using var command=new SqlCommand("""
-                SELECT HASHBYTES('SHA2_256',COALESCE(STRING_AGG(CONVERT(nvarchar(max),
-                    CONCAT(CONVERT(nvarchar(36),role.RoleId),N':',permission.Resource)),N'|')
-                    WITHIN GROUP(ORDER BY role.RoleId,permission.Resource),N''))
-                FROM dbo.RolePermissions assigned JOIN dbo.AppRoles role ON role.RoleId=assigned.RoleId JOIN dbo.Permissions permission ON permission.PermissionId=assigned.PermissionId
-                WHERE (@Administrative=1 AND role.NormalizedName=N'ADMINISTRATIVE' AND permission.Resource NOT LIKE N'platform.%')
-                   OR (@Administrative=0 AND role.NormalizedName<>N'ADMINISTRATIVE')
-                ;
-                """,connection);command.Parameters.AddWithValue("@Administrative",administrative);
-            return (byte[])(await command.ExecuteScalarAsync())!;
+            var permissions = new List<string>();
+            while (await reader.ReadAsync())
+                if (reader.GetString(0) == "Permission") permissions.Add(reader.GetString(1));
+            Assert.Contains("tenants.read", permissions);
+            Assert.DoesNotContain("businesses.update", permissions);
+            Assert.True(await reader.NextResultAsync());
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(0, reader.GetInt32(0));
         }
-        var operational=await Permissions(true);var otherRoles=await Permissions(false);
-        for(var attempt=0;attempt<2;attempt++)
-        {
-            await using(var seed=new SqlCommand(script,connection))await seed.ExecuteNonQueryAsync();
-            await using(var forbidden=new SqlCommand("""
-                SELECT COUNT(*) FROM dbo.RolePermissions assigned JOIN dbo.AppRoles role ON role.RoleId=assigned.RoleId
-                JOIN dbo.Permissions permission ON permission.PermissionId=assigned.PermissionId
-                WHERE role.NormalizedName=N'ADMINISTRATIVE' AND permission.Resource LIKE N'platform.%';
-                """,connection))Assert.Equal(0,Convert.ToInt32(await forbidden.ExecuteScalarAsync()));
-            Assert.Equal(operational,await Permissions(true));Assert.Equal(otherRoles,await Permissions(false));
-            await using var operationalCheck=new SqlCommand("""
-                SELECT COUNT(DISTINCT permission.Resource) FROM dbo.RolePermissions assigned
-                JOIN dbo.AppRoles role ON role.RoleId=assigned.RoleId JOIN dbo.Permissions permission ON permission.PermissionId=assigned.PermissionId
-                WHERE role.TenantId=@Tenant AND role.NormalizedName=N'ADMINISTRATIVE'
-                  AND permission.Resource IN(N'accounting.read',N'accounting.configure',N'catalog.update',N'payroll.configure',N'users.create');
-                """,connection);operationalCheck.Parameters.AddWithValue("@Tenant",fixture.TenantId);
-            Assert.Equal(5,Convert.ToInt32(await operationalCheck.ExecuteScalarAsync()));
-        }
+        await transaction.RollbackAsync();
     }
 
     [Fact]
@@ -989,7 +1061,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         new(request, new TenantQuoteRequest("business", "Annual", 0, 0, 0, 0));
 
     [Fact]
-    public async Task Adding_first_restaurant_business_creates_waiter_role_and_grants_restaurant_access()
+    public async Task Adding_first_restaurant_business_provisions_reasons_without_granting_role_permissions()
     {
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -1023,12 +1095,21 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
             $"Expected Created but received {response.StatusCode}: {body}");
         var created = (await response.Content.ReadFromJsonAsync<BusinessCreatedResponse>())!;
         Assert.NotEqual(Guid.Empty, created.BusinessId);
-        Assert.True(await RoleHasPermissionAsync(fixture.TenantId, "WAITER", "restaurant.attend"));
+        Assert.False(await RoleHasPermissionAsync(fixture.TenantId, "WAITER", "restaurant.attend"));
         foreach (var role in new[] { "ADMINISTRATOR", "ADMINISTRATIVE" })
             foreach (var permission in new[] {
                 "restaurant.attend", "restaurant.commands.read", "restaurant.commands.manage" })
-                Assert.True(await RoleHasPermissionAsync(fixture.TenantId, role, permission),
-                    $"{role} is missing {permission} after restaurant business creation.");
+                Assert.False(await RoleHasPermissionAsync(fixture.TenantId, role, permission),
+                    $"Creating the restaurant unexpectedly granted {permission} to {role}.");
+
+        await using var reasonConnection = new SqlConnection(fixture.ConnectionString);
+        await reasonConnection.OpenAsync();
+        await using var reasons = new SqlCommand("""
+            SELECT COUNT(*) FROM dbo.BusinessReasons
+            WHERE BusinessId=@BusinessId AND ReasonType=N'RestaurantCancellation' AND IsActive=1;
+            """, reasonConnection);
+        reasons.Parameters.AddWithValue("@BusinessId", created.BusinessId);
+        Assert.True(Convert.ToInt32(await reasons.ExecuteScalarAsync()) > 0);
     }
 
     [Fact]

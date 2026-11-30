@@ -25,29 +25,4 @@ SELECT NEWID(),p.Module,p.Action,p.Resource,p.Description,SYSUTCDATETIME()
 FROM @OrderPermissions p
 WHERE NOT EXISTS (
     SELECT 1 FROM dbo.Permissions existing WHERE existing.Resource=p.Resource);
-
-INSERT dbo.RolePermissions (RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),role.RoleId,permission.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles role
-JOIN dbo.Permissions permission
-  ON permission.Resource IN
-  (
-      N'orders.read',
-      N'orders.create',
-      N'orders.update',
-      N'orders.review',
-      N'orders.recover',
-      N'orders.invoice',
-      N'orders.cancel',
-      N'orders.override-pricing'
-  )
-WHERE role.IsActive=1
-  AND role.NormalizedName=N'ADMINISTRATOR'
-  AND NOT EXISTS
-  (
-      SELECT 1
-      FROM dbo.RolePermissions existing
-      WHERE existing.RoleId=role.RoleId
-        AND existing.PermissionId=permission.PermissionId
-  );
 GO

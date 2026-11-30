@@ -9,9 +9,9 @@ Esta decisión reemplaza cualquier documento anterior que proponga sondeo HTTP
 periódico, manifiestos consultados por intervalo o polling incremental desde las
 cajas. El cursor durable se conserva, pero solo se consulta por un evento:
 
-1. apertura o primer enrolamiento;
+1. arranque de POS Edge o primer enrolamiento;
 2. conexión o reconexión del canal push;
-3. regreso de la aplicación desde suspensión;
+3. regreso del equipo desde suspensión o una señal del sistema de conectividad recuperada;
 4. recepción de una notificación del servidor;
 5. recuperación manual ante un error diagnosticado.
 
@@ -128,10 +128,11 @@ Las conexiones se agrupan por `BusinessId` y stream. Una importación de mil
 productos produce una invalidación agregada por cursor, no mil llamadas a cada
 caja.
 
-Solo un POS instalado y enrolado abre esta conexión. El navegador y el escritorio
-instalado que decidió continuar sin enrolarse trabajan contra la API online y no
-registran el suscriptor push, no descargan deltas ni consumen una conexión de Azure
-Web PubSub.
+Solo Edge enrolado y habilitado abre esta conexión de dispositivo. El navegador y
+el escritorio sin enrolar trabajan contra la API online. Las suscripciones web
+de usuario conservan su autorización y alcance propios. El
+[ciclo de vida del servicio Windows](decision-aplicacion-escritorio-auraly.md#11-pos-edge-como-servicio-de-windows)
+determina cuándo Edge mantiene su conexión, con independencia de la ventana y el turno.
 
 ## 5. Garantía durable sin polling
 
