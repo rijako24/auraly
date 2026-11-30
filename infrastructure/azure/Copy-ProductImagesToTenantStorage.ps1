@@ -17,7 +17,8 @@ function Invoke-Storage {
     param([string[]]$Arguments)
     $output = & az storage @Arguments --account-name $configuration.Storage --auth-mode login --only-show-errors --output json
     if ($LASTEXITCODE -ne 0) { throw "Azure Storage command failed: $($Arguments[0..2] -join ' ')" }
-    if ($output) { return ($output | ConvertFrom-Json) }
+    # An empty inventory is a JSON array containing only the continuation marker.
+    if ($output) { return ,($output | ConvertFrom-Json -NoEnumerate) }
 }
 
 function Get-BlobInventory {
