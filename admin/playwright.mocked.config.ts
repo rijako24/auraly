@@ -12,6 +12,7 @@ export default defineConfig(base, {
     "accounting-cost-centers.spec.ts",
     "accounting-manual-idempotency.spec.ts",
     "accounting-opening-balances.spec.ts",
+    "approval-notification-bootstrap.spec.ts",
     "businesses-modal.spec.ts",
     "cash-closure-and-return-resolution.spec.ts",
     "cash-closure-inbox.spec.ts",
