@@ -93,21 +93,40 @@ public sealed class DatabaseUpgradeMigrationTests
     }
 
     [Fact]
-    public async Task Retired_account_freezers_are_removed_before_dacpac_planning()
+    public void Database_release_uses_only_its_archived_pre_and_post_scripts()
     {
         var pipeline = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
-        var start = pipeline.IndexOf("$reviewedMigrations = @(", StringComparison.Ordinal);
-        var end = pipeline.IndexOf("if (-not $ValidateOnly)", start, StringComparison.Ordinal);
+        var pre = pipeline.IndexOf("Phase = 'pre'", StringComparison.Ordinal);
         var plan = pipeline.IndexOf("'/Action:DeployReport'", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start && plan > end);
-        using var result = JsonDocument.Parse(await RunPowerShellAsync(
-            pipeline[start..end] + "\nConvertTo-Json -InputObject @($reviewedMigrations) -Compress"));
-        Assert.Contains(result.RootElement.EnumerateArray(), migration =>
-            migration.GetString() == "20261113_RetireAcceptedAccountConfiguration.sql");
-        Assert.Contains(result.RootElement.EnumerateArray(), migration =>
-            migration.GetString() == "20261121_BackfillReportingSourceReferences.sql");
-        Assert.Contains(result.RootElement.EnumerateArray(), migration =>
-            migration.GetString() == "20261121_ProjectReturnOfficialTotals.sql");
+        var publish = pipeline.IndexOf("'/Action:Publish'", plan, StringComparison.Ordinal);
+        var post = pipeline.IndexOf("Phase = 'post'", publish, StringComparison.Ordinal);
+        Assert.True(pre >= 0 && plan > pre && publish > plan && post > publish);
+        Assert.Contains("'/p:IgnorePreDeployScript=True'", pipeline, StringComparison.Ordinal);
+        Assert.Contains("'/p:IgnorePostDeployScript=True'", pipeline, StringComparison.Ordinal);
+        Assert.Contains("'/p:DropExtendedPropertiesNotInSource=False'", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("$reviewedMigrations", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("20261113_RetireAcceptedAccountConfiguration.sql", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("20261121_BackfillReportingSourceReferences.sql", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("20261121_ProjectReturnOfficialTotals.sql", pipeline, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Direct_local_publication_refuses_azure_and_cloud_bootstrap_checks_for_an_empty_database()
+    {
+        var root = FindRepositoryRoot();
+        var local = Path.Combine(root, "database", "Auraly.Database", "Scripts", "Publish.ps1");
+        var result = await RunPowerShellAsync("""
+            param([string]$Entry)
+            function dotnet { throw 'Attempted a direct publication.' }
+            try { & $Entry -ServerInstance 'tcp:auraly-dev.database.windows.net,1433' -DatabaseName 'auraly-dev' }
+            catch { $_.Exception.Message }
+            """, local);
+        Assert.Contains("publica el release", result, StringComparison.Ordinal);
+
+        var bootstrap = File.ReadAllText(Path.Combine(root, "infrastructure", "azure", "Publish-AuralyDatabase.ps1"));
+        var onlyEmpty = bootstrap.IndexOf("SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0", StringComparison.Ordinal);
+        var publish = bootstrap.IndexOf("'/Action:Publish'", StringComparison.Ordinal);
+        Assert.True(onlyEmpty >= 0 && publish > onlyEmpty);
     }
 
     [Theory]
@@ -161,6 +180,8 @@ public sealed class DatabaseUpgradeMigrationTests
 
     [Theory]
     [InlineData("dev", "database,api,function,admin", false, "Stopped", 2, 1, null)]
+    [InlineData("dev", "database,api,function,admin", false, "Stopped", 0, 0, "pre.sql o post.sql", null, false)]
+    [InlineData("prod", "database,api,function,admin", false, "Stopped", 0, 0, "pre.sql o post.sql", null, false)]
     [InlineData("prod", "database,api,function,admin", false, "Stopped", 2, 1, null)]
     [InlineData("dev", "database,api,function", false, "Stopped", 0, 0, "junto con Admin")]
     [InlineData("dev", "database,api", false, "Stopped", 0, 0, "API y Worker compatibles")]
@@ -174,7 +195,7 @@ public sealed class DatabaseUpgradeMigrationTests
     [InlineData("dev", "database,api,function,admin,engines-function", false, "Stopped", 3, 1, null, "Stopped")]
     public async Task Canonical_cutover_guards_execute_before_publication(
         string environment, string components, bool failStop, string observedState, int expectedStops, int expectedStarts,
-        string? expectedIssue, string? enginesState = null)
+        string? expectedIssue, string? enginesState = null, bool hasScript = true)
     {
         var pipeline = await File.ReadAllTextAsync(Path.Combine(FindRepositoryRoot(), "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
         var start = pipeline.IndexOf("$databaseCutover =", StringComparison.Ordinal);
@@ -201,6 +222,14 @@ public sealed class DatabaseUpgradeMigrationTests
             $manifest.enginesFunction=$selectedComponents -contains 'engines-function'
             $configuration=@{ResourceGroup='test';Api='api';Function='worker';EnginesFunction='engines'}
             $events=[Collections.Generic.List[string]]::new()
+            $releasePath='fixture'
+            function Get-AuralyReleaseDatabaseScripts {
+                param($Manifest)
+                if ({{(hasScript ? "$true" : "$false")}} -and $selectedComponents -contains 'database') {
+                    [pscustomobject]@{FileName='pre.sql';Phase='pre'}
+                }
+            }
+            function Read-AuralyReleaseSql { param([string]$Path) }
             function az {
               $events.Add(($args -join ' '))
               $global:LASTEXITCODE={{(failStop ? 1 : 0)}}
@@ -240,59 +269,38 @@ public sealed class DatabaseUpgradeMigrationTests
     }
 
     [Theory]
-    [InlineData("dev", false)]
-    [InlineData("DEV", false)]
-    [InlineData("prod", false)]
-    [InlineData("dev", true)]
-    public async Task Reviewed_migration_preparation_expands_the_environment_and_rejects_unknown_sqlcmd_variables(
-        string environment, bool unknownVariable)
+    [InlineData("SELECT N'GO\nGO';\nGO\nSELECT 2;", true)]
+    [InlineData("SELECT N'$(Unexpected)';\nGO\n", false)]
+    [InlineData("BEGIN TRANSACTION;\nSELECT 1;\nCOMMIT;", false)]
+    [InlineData("SELECT 1;\nGO 2\n", false)]
+    [InlineData("DELETE FROM dbo.UserRoles;", false)]
+    [InlineData("DELETE p FROM [dbo].[Permissions] AS p;", false)]
+    [InlineData("UPDATE p SET Resource=N'new' FROM dbo.Permissions AS p;", false)]
+    public async Task Release_sql_preserves_batches_and_rejects_commands_outside_its_contract(string contents, bool valid)
     {
-        var root = FindRepositoryRoot();
-        var pipeline = await File.ReadAllTextAsync(Path.Combine(root, "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
-        var function = pipeline.IndexOf("function Invoke-ReviewedPreDacpacMigration", StringComparison.Ordinal);
-        var start = pipeline.IndexOf("        $contents =", function, StringComparison.Ordinal);
-        var end = pipeline.IndexOf("        foreach ($batch in $batches)", start, StringComparison.Ordinal);
-        Assert.True(function >= 0 && start > function && end > start);
-        // Execute the preparation used by the real publisher, not the fixture's
-        // independent SQLCMD substitution. No Azure or SQL writes run here.
-        var prepare = pipeline[start..end];
-        var migration = Path.Combine(root, "database", "Auraly.Database", "Scripts", "Migrations",
-            "20261113_ShareAccountingCostCenters.sql");
-        var temporaryMigration = Path.Combine(Path.GetTempPath(), $"auraly-migration-{Guid.NewGuid():N}.sql");
+        var helper = Path.Combine(FindRepositoryRoot(), "infrastructure", "azure", "AuralyReleaseDatabaseScripts.ps1");
+        var path = Path.Combine(Path.GetTempPath(), $"auraly-release-{Guid.NewGuid():N}.sql");
         try
         {
-            if (unknownVariable)
-            {
-                await File.WriteAllTextAsync(temporaryMigration, "SELECT N'$(UnreviewedVariable)';\nGO\n");
-                migration = temporaryMigration;
-            }
-            var script = $$"""
-                $ErrorActionPreference='Stop'
-                $MigrationPath=$args[0]
-                $Environment=$args[1]
+            await File.WriteAllTextAsync(path, contents);
+            using var result = JsonDocument.Parse(await RunPowerShellAsync("""
+                param([string]$Entry,[string]$Path)
+                . $Entry
                 $issue=$null
-                try {
-                {{prepare}}
-                } catch {$issue=$_.Exception.Message}
-                [pscustomobject]@{batches=@($batches);issue=$issue}|ConvertTo-Json -Compress
-                """;
-            using var result = JsonDocument.Parse(await RunPowerShellAsync(script, migration, environment));
-            var issue = result.RootElement.GetProperty("issue");
-            if (unknownVariable)
+                try { $batches=@(Read-AuralyReleaseSql -Path $Path) }
+                catch { $issue=$_.Exception.Message }
+                @{batches=$batches;issue=$issue} | ConvertTo-Json -Compress
+                """, helper, path));
+            Assert.Equal(valid, result.RootElement.GetProperty("issue").ValueKind == JsonValueKind.Null);
+            if (valid)
             {
-                Assert.Contains("SQLCMD", issue.GetString(), StringComparison.Ordinal);
-                Assert.All(result.RootElement.GetProperty("batches").EnumerateArray(), item => Assert.Equal(JsonValueKind.Null, item.ValueKind));
-            }
-            else
-            {
-                Assert.Equal(JsonValueKind.Null, issue.ValueKind);
-                var batches = string.Join("\n", result.RootElement.GetProperty("batches").EnumerateArray().Select(item => item.GetString()));
-                Assert.DoesNotContain("$(DeploymentEnvironment)", batches, StringComparison.Ordinal);
-                Assert.Contains($"IF N''{environment.ToLowerInvariant()}''=N''dev''", batches, StringComparison.Ordinal);
-                Assert.Contains("COMMIT TRANSACTION", batches, StringComparison.Ordinal);
+                var batches = result.RootElement.GetProperty("batches");
+                Assert.Equal(2, batches.GetArrayLength());
+                Assert.Contains("GO\nGO", batches[0].GetString(), StringComparison.Ordinal);
+                Assert.Equal("SELECT 2;", batches[1].GetString()!.Trim());
             }
         }
-        finally { if (File.Exists(temporaryMigration)) File.Delete(temporaryMigration); }
+        finally { if (File.Exists(path)) File.Delete(path); }
     }
 
     [Fact]
@@ -306,12 +314,8 @@ public sealed class DatabaseUpgradeMigrationTests
             root, "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
         var fastDevelopment = File.ReadAllText(Path.Combine(
             root, ".github", "workflows", "deploy-dev-fast.yml"));
-        var migrationIndex = pipeline.IndexOf(migrationName, StringComparison.Ordinal);
-        var reportIndex = pipeline.IndexOf("'/Action:DeployReport'", StringComparison.Ordinal);
-
-        Assert.True(migrationIndex >= 0 && migrationIndex < reportIndex,
-            "Legacy seller orders must receive their site before DACPAC adds the constraint.");
-        Assert.Contains(migrationName, fastDevelopment, StringComparison.Ordinal);
+        Assert.DoesNotContain(migrationName, pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain(migrationName, fastDevelopment, StringComparison.Ordinal);
         Assert.Contains("WHERE orders.CustomerId IS NOT NULL AND orders.PartySiteId IS NULL", migration,
             StringComparison.Ordinal);
         Assert.Contains("ORDER BY candidate.IsPrimary DESC", migration, StringComparison.Ordinal);
@@ -387,7 +391,7 @@ public sealed class DatabaseUpgradeMigrationTests
     }
 
     [Fact]
-    public void Receivables_accounting_cutover_runs_before_dacpac_and_never_retro_posts()
+    public void Historical_receivables_cutover_is_not_replayed_and_never_retro_posts()
     {
         var root = FindRepositoryRoot();
         var pipeline = File.ReadAllText(Path.Combine(root, "infrastructure", "azure",
@@ -395,12 +399,7 @@ public sealed class DatabaseUpgradeMigrationTests
         var migration = File.ReadAllText(Path.Combine(root, "database",
             "Auraly.Database", "Scripts", "Migrations",
             "20260907_AlignReceivablesWithAccountingSource.sql"));
-        var migrationIndex = pipeline.IndexOf(
-            "20260907_AlignReceivablesWithAccountingSource.sql", StringComparison.Ordinal);
-        var reportIndex = pipeline.IndexOf("'/Action:DeployReport'", StringComparison.Ordinal);
-
-        Assert.True(migrationIndex >= 0 && migrationIndex < reportIndex,
-            "The receivables FK cutover must finish before DACPAC planning.");
+        Assert.DoesNotContain("20260907_AlignReceivablesWithAccountingSource.sql", pipeline, StringComparison.Ordinal);
         Assert.Contains("AccountingEntryRequired,", migration, StringComparison.Ordinal);
         Assert.Contains("N'CommercialEffectsApplied'", migration, StringComparison.Ordinal);
         Assert.DoesNotContain("AccountingTenantSettings", migration, StringComparison.Ordinal);
@@ -426,12 +425,7 @@ public sealed class DatabaseUpgradeMigrationTests
         var pipeline = File.ReadAllText(Path.Combine(
             FindRepositoryRoot(), "infrastructure", "azure",
             "Publish-AuralyReleasePipeline.ps1"));
-        var migrationIndex = pipeline.IndexOf(
-            "20260730_CollapseOrganizationScope.sql", StringComparison.Ordinal);
-        var reportIndex = pipeline.IndexOf(
-            "'/Action:DeployReport'", StringComparison.Ordinal);
-        Assert.True(migrationIndex >= 0 && migrationIndex < reportIndex,
-            "The legacy organization cleanup must run before DACPAC planning.");
+        Assert.DoesNotContain("20260730_CollapseOrganizationScope.sql", pipeline, StringComparison.Ordinal);
 
         var preDeployment = File.ReadAllText(Path.Combine(
             FindRepositoryRoot(), "database", "Auraly.Database", "Scripts",
@@ -483,7 +477,7 @@ public sealed class DatabaseUpgradeMigrationTests
 
         Assert.DoesNotContain("20260904_MigratePromotionAndChannelPricing.sql", preDeployment,
             StringComparison.Ordinal);
-        Assert.Contains("20260904_MigratePromotionAndChannelPricing.sql", pipeline,
+        Assert.DoesNotContain("20260904_MigratePromotionAndChannelPricing.sql", pipeline,
             StringComparison.Ordinal);
         Assert.Contains("INSERT dbo.PriceChannelItemMigration", migration,
             StringComparison.Ordinal);
@@ -594,7 +588,7 @@ public sealed class DatabaseUpgradeMigrationTests
 
         var pipeline = File.ReadAllText(Path.Combine(
             root, "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
-        Assert.Contains("/v:DeploymentEnvironment=$Environment", pipeline,
+        Assert.Contains("/p:IgnorePostDeployScript=True", pipeline,
             StringComparison.Ordinal);
     }
 
@@ -612,27 +606,29 @@ public sealed class DatabaseUpgradeMigrationTests
         Assert.Contains("N'O-13'", options, StringComparison.Ordinal);
         Assert.Contains("platform.fiscal_certificates.expiry.read", platform,
             StringComparison.Ordinal);
-        Assert.Contains("IF LOWER(N'$(DeploymentEnvironment)')=N'dev'", platform,
-            StringComparison.Ordinal);
-        Assert.Contains("NULLIF(N'$(BootstrapAdminPasswordHash)',N'')", platform,
-            StringComparison.Ordinal);
-        Assert.Contains("requiere BootstrapAdminPasswordHash", platform,
-            StringComparison.Ordinal);
-        Assert.Contains("excepción temporal @auraly/admin habilitada en DEV", platform,
-            StringComparison.Ordinal);
-        Assert.Contains("NormalizedEmail=N'ADMIN@AURALY.AI'", platform,
-            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Database_deployment_does_not_reconcile_roles_or_assignments()
+    {
+        var root = FindRepositoryRoot();
+        var scripts = Path.Combine(root, "database", "Auraly.Database", "Scripts");
+        var deployment = File.ReadAllText(Path.Combine(scripts, "PostDeployment.sql"));
+        var includes = deployment.Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => line.StartsWith(@":r .\", StringComparison.Ordinal))
+            .Select(line => line[5..].Replace('\\', Path.DirectorySeparatorChar));
+        foreach (var include in includes)
+        {
+            var script = File.ReadAllText(Path.Combine(scripts, include));
+            Assert.DoesNotMatch(@"(?i)\bdbo\]?\s*\.\s*\[?(AppRoles|RolePermissions|UserRoles)\b", script);
+            Assert.DoesNotMatch(@"(?im)^\s*DELETE\s+(?:FROM\s+)?(?:\[?dbo\]?\.)?\[?Permissions\b", script);
+            Assert.DoesNotContain("EXEC dbo.RestaurantWaiterRoleEnsure", script, StringComparison.OrdinalIgnoreCase);
+        }
 
         var releasePipeline = File.ReadAllText(Path.Combine(root,
             "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
-        Assert.DoesNotContain("JOIN dbo.AppUsers userValue", releasePipeline,
-            StringComparison.Ordinal);
-        Assert.Contains("expectedTechnicalAdminUsers = if ($Environment -eq 'dev') { 1 } else { 0 }",
-            releasePipeline, StringComparison.Ordinal);
-        Assert.Contains("expectedTechnicalAdminAssignments = if ($Environment -eq 'dev') { 1 } else { 0 }",
-            releasePipeline, StringComparison.Ordinal);
-        Assert.Contains("segun politica de $Environment", releasePipeline,
-            StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?i)\bdbo\.(AppRoles|RolePermissions|UserRoles)\b", releasePipeline);
     }
 
     [Fact]
@@ -643,7 +639,8 @@ public sealed class DatabaseUpgradeMigrationTests
         var auraly = File.ReadAllText(Path.Combine(
             databaseRoot, "Scripts", "Seeds", "SeedAuraly.sql"));
         var roles = File.ReadAllText(Path.Combine(
-            databaseRoot, "Scripts", "Seeds", "SeedDefaultBusinessRoles.sql"));
+            root, "src", "Infrastructure", "Auraly.Platform.Infrastructure", "Identity",
+            "SqlTenantProvisioningStore.cs"));
         var accounting = File.ReadAllText(Path.Combine(
             databaseRoot, "StoredProcedures", "AccountingDefaultsProvision.sql"));
 
@@ -726,13 +723,7 @@ public sealed class DatabaseUpgradeMigrationTests
         var pipeline = File.ReadAllText(Path.Combine(
             FindRepositoryRoot(), "infrastructure", "azure",
             "Publish-AuralyReleasePipeline.ps1"));
-        var reviewedMigration = pipeline.IndexOf(
-            "Invoke-ReviewedPreDacpacMigration", StringComparison.Ordinal);
-        var deployReport = pipeline.IndexOf(
-            "'/Action:DeployReport'", StringComparison.Ordinal);
-        Assert.True(reviewedMigration >= 0 && reviewedMigration < deployReport,
-            "La migración revisada debe ejecutarse antes de generar el DeployReport.");
-        Assert.Contains("20260823_MoveBusinessLogoToTenant.sql", pipeline,
+        Assert.DoesNotContain("20260823_MoveBusinessLogoToTenant.sql", pipeline,
             StringComparison.Ordinal);
     }
 
@@ -761,11 +752,7 @@ public sealed class DatabaseUpgradeMigrationTests
 
         var pipeline = File.ReadAllText(Path.Combine(
             root, "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
-        var reviewedMigration = pipeline.IndexOf(
-            "20260824_MoveFiscalCredentialsToTenant.sql", StringComparison.Ordinal);
-        var deployReport = pipeline.IndexOf("'/Action:DeployReport'", StringComparison.Ordinal);
-        Assert.True(reviewedMigration >= 0 && reviewedMigration < deployReport,
-            "La migración fiscal revisada debe ejecutarse antes del DeployReport.");
+        Assert.DoesNotContain("20260824_MoveFiscalCredentialsToTenant.sql", pipeline, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -787,11 +774,7 @@ public sealed class DatabaseUpgradeMigrationTests
 
         var pipeline = File.ReadAllText(Path.Combine(
             root, "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
-        var reviewedMigration = pipeline.IndexOf(
-            "20260825_AddPurchaseEvidence.sql", StringComparison.Ordinal);
-        var deployReport = pipeline.IndexOf("'/Action:DeployReport'", StringComparison.Ordinal);
-        Assert.True(reviewedMigration >= 0 && reviewedMigration < deployReport,
-            "La migración de soportes debe ejecutarse antes del DeployReport.");
+        Assert.DoesNotContain("20260825_AddPurchaseEvidence.sql", pipeline, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -817,7 +800,7 @@ public sealed class DatabaseUpgradeMigrationTests
         Assert.DoesNotContain("\nGO", migration.Replace("\r\n", "\n"),
             StringComparison.Ordinal);
         Assert.DoesNotContain("RETURN", migration, StringComparison.Ordinal);
-        Assert.Contains("20260828_NormalizePriceChannelValues.sql", pipeline,
+        Assert.DoesNotContain("20260828_NormalizePriceChannelValues.sql", pipeline,
             StringComparison.Ordinal);
     }
 
@@ -838,7 +821,7 @@ public sealed class DatabaseUpgradeMigrationTests
         Assert.Contains("100 * Value / (100 + Value)", migration, StringComparison.Ordinal);
         Assert.Contains("WHERE Strategy = N''PercentageOverAverageCost''", migration, StringComparison.Ordinal);
         Assert.DoesNotContain("\nGO", migration.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        Assert.Contains(migrationName, pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain(migrationName, pipeline, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -980,7 +963,7 @@ public sealed class DatabaseUpgradeMigrationTests
             StringComparison.Ordinal);
         Assert.DoesNotContain("DROP INDEX [UX_AuthenticationSessions_User_Client_Active]", migration,
             StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("20260831_EnforceExclusiveUserSessions.sql", pipeline,
+        Assert.DoesNotContain("20260831_EnforceExclusiveUserSessions.sql", pipeline,
             StringComparison.Ordinal);
         Assert.DoesNotContain("DROP INDEX [UX_WorkSessions_User_Open]", migration,
             StringComparison.Ordinal);
@@ -1073,19 +1056,9 @@ public sealed class DatabaseUpgradeMigrationTests
             StringComparison.Ordinal);
         Assert.DoesNotContain("20260902_ScopeWorkSessionsByTenant.sql", preDeployment,
             StringComparison.Ordinal);
-        var reviewedMigration = pipeline.IndexOf(
-            "20260902_ScopeWorkSessionsByTenant.sql", StringComparison.Ordinal);
-        var deployReport = pipeline.IndexOf("'/Action:DeployReport'", StringComparison.Ordinal);
-        Assert.True(reviewedMigration >= 0 && reviewedMigration < deployReport,
-            "La migración de sesiones debe ejecutarse antes del DeployReport para preservar filas existentes.");
-        var dispatchMigration = pipeline.IndexOf(
-            "20260903_BackfillDispatchSettlementWorkSessions.sql", StringComparison.Ordinal);
-        var damageMigration = pipeline.IndexOf(
-            "20260903_BackfillLegacyDamageWarehouses.sql", StringComparison.Ordinal);
-        Assert.True(damageMigration >= 0 && damageMigration < reviewedMigration,
-            "Las averías históricas deben resolverse antes del DeployReport.");
-        Assert.True(dispatchMigration > reviewedMigration && dispatchMigration < deployReport,
-            "La migración de liquidaciones debe asociar sesiones antes del DeployReport.");
+        Assert.DoesNotContain("20260902_ScopeWorkSessionsByTenant.sql", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("20260903_BackfillDispatchSettlementWorkSessions.sql", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("20260903_BackfillLegacyDamageWarehouses.sql", pipeline, StringComparison.Ordinal);
         Assert.Contains("/p:IgnoreWithNocheckOnForeignKeys=True", pipeline,
             StringComparison.Ordinal);
         var releasePipeline = File.ReadAllText(Path.Combine(
@@ -1146,30 +1119,19 @@ public sealed class DatabaseUpgradeMigrationTests
         Assert.DoesNotContain("ADD DocumentUnitCost", align, StringComparison.Ordinal);
         Assert.DoesNotContain("ADD PublicUnitPrice", align, StringComparison.Ordinal);
 
-        var addPosition = pipeline.IndexOf(
-            "20260916_AddCommercialLineSnapshotColumns.sql", StringComparison.Ordinal);
-        var alignPosition = pipeline.IndexOf(
-            "20260916_AlignCommercialLineSnapshots.sql", StringComparison.Ordinal);
-        Assert.True(addPosition >= 0 && alignPosition > addPosition,
-            "Las columnas deben existir en un lote anterior al backfill que las referencia.");
+        Assert.DoesNotContain("20260916_AddCommercialLineSnapshotColumns.sql", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("20260916_AlignCommercialLineSnapshots.sql", pipeline, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Generic_product_and_reporting_cleanup_migrations_run_before_the_dacpac()
+    public void Historical_generic_product_and_reporting_migrations_are_not_republished()
     {
         var root = FindRepositoryRoot();
         var pipeline = File.ReadAllText(Path.Combine(
             root, "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
 
-        var genericPosition = pipeline.IndexOf(
-            "20260916_AddGenericProductMode.sql", StringComparison.Ordinal);
-        var reportingPosition = pipeline.IndexOf(
-            "20260916_RemoveNonOperationalReportingSources.sql", StringComparison.Ordinal);
-
-        Assert.True(genericPosition >= 0,
-            "La migración del producto genérico debe ejecutarse en el despliegue oficial.");
-        Assert.True(reportingPosition > genericPosition,
-            "La limpieza de fuentes de reporte debe ejecutarse después de crear los snapshots comerciales.");
+        Assert.DoesNotContain("20260916_AddGenericProductMode.sql", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("20260916_RemoveNonOperationalReportingSources.sql", pipeline, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1188,7 +1150,7 @@ public sealed class DatabaseUpgradeMigrationTests
             "ALTER TABLE dbo.OrderItems ALTER COLUMN Quantity decimal(19, 6) NOT NULL",
             migration,
             StringComparison.Ordinal);
-        Assert.Contains("20260921_PreserveOrderItemQuantityPrecision.sql", pipeline,
+        Assert.DoesNotContain("20260921_PreserveOrderItemQuantityPrecision.sql", pipeline,
             StringComparison.Ordinal);
     }
 

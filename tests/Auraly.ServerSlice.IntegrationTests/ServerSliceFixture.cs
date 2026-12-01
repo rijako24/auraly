@@ -1394,13 +1394,13 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
         await command.ExecuteNonQueryAsync();
     }
 
-    internal Task ReapplySchemaAsync()
+    internal Task ReapplySchemaAsync(string deploymentEnvironment = "dev")
     {
         Assert.StartsWith("AuralyServerSlice_", new SqlConnectionStringBuilder(ConnectionString).InitialCatalog);
-        return DeployDacpacAsync(createNewDatabase: false);
+        return DeployDacpacAsync(createNewDatabase: false, deploymentEnvironment);
     }
 
-    private async Task DeployDacpacAsync(bool createNewDatabase = true)
+    private async Task DeployDacpacAsync(bool createNewDatabase = true, string deploymentEnvironment = "dev")
     {
         var root = FindRepositoryRoot();
         var dacpac = Path.Combine(
@@ -1437,7 +1437,7 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
         process.StartInfo.ArgumentList.Add("/Action:Publish");
         process.StartInfo.ArgumentList.Add($"/SourceFile:{dacpac}");
         process.StartInfo.ArgumentList.Add($"/TargetConnectionString:{ConnectionString}");
-        process.StartInfo.ArgumentList.Add("/v:DeploymentEnvironment=dev");
+        process.StartInfo.ArgumentList.Add($"/v:DeploymentEnvironment={deploymentEnvironment}");
         process.StartInfo.ArgumentList.Add(
             "/v:BootstrapAdminPasswordHash=integration-test-placeholder-not-for-authentication");
         process.StartInfo.ArgumentList.Add($"/p:CreateNewDatabase={createNewDatabase}");

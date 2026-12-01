@@ -18,8 +18,17 @@ internal static class PosPeripheralModule
         services.AddSingleton<HalfLetterDocumentRenderer>();
         services.AddSingleton<CreditSaleAcknowledgementRenderer>();
         services.AddSingleton<IWindowsRawPrintJob>(SystemWindowsRawPrintJob.Instance);
-        services.AddSingleton<IWindowsRenderedPrintJob, SystemWindowsRenderedPrintJob>();
-        services.AddSingleton<IReceiptPreviewLauncher, ShellReceiptPreviewLauncher>();
+        if (services.Any(registration => registration.ServiceType == typeof(PosDesktopSessions)))
+        {
+            services.AddSingleton<PosInteractivePeripherals>();
+            services.AddSingleton<IWindowsRenderedPrintJob>(sp => sp.GetRequiredService<PosInteractivePeripherals>());
+            services.AddSingleton<IReceiptPreviewLauncher>(sp => sp.GetRequiredService<PosInteractivePeripherals>());
+        }
+        else
+        {
+            services.AddSingleton<IWindowsRenderedPrintJob, SystemWindowsRenderedPrintJob>();
+            services.AddSingleton<IReceiptPreviewLauncher, ShellReceiptPreviewLauncher>();
+        }
         var dataDirectory = Path.GetDirectoryName(Path.GetFullPath(databasePath))!;
         var enrollmentPrinterMode = configuration["PosEdge:PrinterMode"]?.Trim();
         var enrollmentPrinterDefault = PosPrinterConfiguration.Default with
@@ -53,8 +62,9 @@ internal static class PosPeripheralModule
     }
 
     public static RouteGroupBuilder MapPosPeripheralEndpoints(
-        this RouteGroupBuilder edge)
+        this RouteGroupBuilder edge, bool allowLegacyImport = false)
     {
+        edge.MapPost("/cash-drawer/open", OpenCashDrawerAsync);
         edge.MapGet("/configuration/printers", (
             PosPrinterConfigurationStore printers) =>
         {
@@ -84,10 +94,17 @@ internal static class PosPeripheralModule
 
         edge.MapPut("/configuration/printers", (
             PosPrinterConfiguration request,
-            PosPrinterConfigurationStore printers) =>
+            PosPrinterConfigurationStore printers,
+            bool? importLegacy) =>
         {
             try
             {
+                if (importLegacy is true)
+                {
+                    if (!allowLegacyImport) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                    printers.ImportLegacy(request);
+                    return Results.NoContent();
+                }
                 var view = printers.SaveView(request);
                 return Results.Ok(view);
             }
@@ -337,5 +354,54 @@ internal static class PosPeripheralModule
         });
 
         return edge;
+    }
+
+    private static async Task<IResult> OpenCashDrawerAsync(
+        HttpContext context, PosCashDrawer drawer, ILogger<PosCashDrawer> logger, CancellationToken ct)
+    {
+        if (context.RequestServices.GetService<PosLocalIdentityStore>() is { } identities)
+        {
+            var user = await identities.ResolveAsync(
+                context.Request.Headers["X-Auraly-User-Session"].ToString(), ct);
+            if (user is null)
+                return Results.Problem("Inicia sesión en este dispositivo para abrir el cajón.",
+                    statusCode: StatusCodes.Status401Unauthorized, title: "LocalLoginRequired");
+            if (!user.Permissions.Contains(WorkSessionPermissionCodes.OpenCashDrawer))
+                return Results.Problem("Tu usuario no tiene permiso para abrir el cajón de dinero.",
+                    statusCode: StatusCodes.Status403Forbidden, title: "PermissionDenied");
+            if (context.RequestServices.GetService<PosDesktopSessions>() is not null &&
+                user.WorkSessionId == Guid.Empty)
+                return Results.Problem("Abre una sesión de caja local para abrir el cajón.",
+                    statusCode: StatusCodes.Status409Conflict, title: "WorkSessionRequired");
+        }
+        else if (context.RequestServices.GetService<PosOnlineDrawerAuthorization>() is { } online)
+        {
+            using var verification = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            verification.CancelAfter(TimeSpan.FromSeconds(8));
+            try
+            {
+                if (!await online.AllowsAsync(context, verification.Token))
+                    return Results.Problem("Se requiere un turno activo y permiso para abrir el cajón.",
+                        statusCode: StatusCodes.Status403Forbidden, title: "PermissionDenied");
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
+                                          or System.Text.Json.JsonException ||
+                                          error is OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                logger.LogWarning("No se pudo validar la autorización online del cajón ({ErrorType}).",
+                    error.GetType().Name);
+                return Results.Problem("No se pudo verificar el permiso para abrir el cajón.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+        }
+        try
+        {
+            drawer.Open();
+            return Results.NoContent();
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException)
+        {
+            return Results.Problem(error.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
     }
 }

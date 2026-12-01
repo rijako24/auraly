@@ -3,6 +3,7 @@
 import { CheckCircle2, KeyRound, RefreshCw, ShieldCheck, Smartphone } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import type { PosApprovalRequest } from "@/services/pos/pos-approval-client";
+import { createApprovalRefresh } from "@/services/pos/pos-approval-synchronization";
 import { usePosModalBehavior } from "./use-pos-modal-behavior";
 
 export function PosSupervisorApprovalDialog({
@@ -48,14 +49,13 @@ export function PosSupervisorApprovalDialog({
     setExpired(false);
     let active = true;
     let resolved = false;
-    let refreshing = false;
     let dispose: (() => void) | undefined;
-    const refresh = async () => {
-      if (!active || resolved || refreshing) return;
-      refreshing = true;
+    const refresh = createApprovalRefresh(async () => {
+      if (!active || resolved) return;
       try {
         const current = await loadApproval(approval.approvalRequestId);
         if (!active || resolved) return;
+        setChannelError(null);
         if (current.status === "Approved") {
           resolved = true;
           await onRemoteApprovedRef.current(current.approvalRequestId);
@@ -70,21 +70,19 @@ export function PosSupervisorApprovalDialog({
         if (active) setChannelError(caught instanceof Error
           ? caught.message
           : "No fue posible confirmar la respuesta del usuario autorizador.");
-      } finally {
-        refreshing = false;
       }
-    };
-    void subscribeApprovals(() => void refresh())
+    });
+    void subscribeApprovals(() => void refresh.notify())
       .then((stop) => {
         if (!active) { stop(); return; }
         dispose = stop;
-        return refresh();
+        return refresh.notify();
       })
       .catch((caught) => {
         if (!active) return;
         setChannelError(caught instanceof Error ? caught.message : "Falló el canal de aprobación.");
       });
-    return () => { active = false; dispose?.(); };
+    return () => { active = false; refresh.dispose(); dispose?.(); };
   }, [allowRemote, approval, loadApproval, subscribeApprovals]);
 
   async function submit(event: FormEvent) {

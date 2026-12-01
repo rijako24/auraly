@@ -112,13 +112,18 @@ La plantilla `ADMINISTRATIVE` sí incluye la gestión operativa de cuentas y rol
 del tenant: consultar, crear, actualizar, activar o desactivar usuarios; asignar y
 retirar roles; consultar, crear, editar o desactivar roles; configurar sus permisos;
 y vincular la cuenta con su tercero. No recibe `tenant.profile.*`, `tenants.*` ni
-permisos de plataforma por defecto. El alta canónica de tenants aplica la misma
-exclusión. El seed reconcilia también las asignaciones
-existentes: retira `platform.*` de Administrativo al volver a publicarse, conserva
-sus permisos operativos y no cambia los de otros perfiles (corrección aprobada
-el 26-11-2026). La delegación de roles conserva la validación
+permisos de plataforma por defecto. El alta canónica construye la matriz inicial
+una vez en la transacción de creación del tenant. La aceptación de la invitación
+asigna el rol inicial a la cuenta que crea. Desde ese momento, Identidad administra
+los roles, sus permisos y las asignaciones por usuario y sede mediante acciones
+autorizadas. Un despliegue actualiza el catálogo global y preserva las tres tablas
+de acceso de los tenants existentes. Las cuentas de arranque de los tenants
+históricos de DEV se crean únicamente en la transacción que da de alta su tenant.
+La delegación de roles conserva la validación
 autoritativa del backend y no permite escalar más allá de los permisos efectivos
-del actor.
+del actor. `tenants.read` permite navegar los tenants desde un rol de plataforma
+asignado a un usuario de plataforma. El permiso efectivo de cada operación se
+resuelve con las asignaciones de ese usuario, incluso en ese contexto.
 
 Los cupos pertenecen al tenant y cubren todas sus sedes. El tenant solo puede ver su uso e iniciar una compra. No escribe límites ni precios. Plataforma con `tenants.capacity.update` puede ajustar cualquier tenant con motivo y auditoría.
 

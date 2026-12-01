@@ -1,7 +1,7 @@
 CREATE PROCEDURE [dbo].[ExecutionBusinessesList] @UserId UNIQUEIDENTIFIER,@TenantId UNIQUEIDENTIFIER AS
 BEGIN
  SET NOCOUNT ON;
- DECLARE @CanReadAll bit=CASE WHEN EXISTS(SELECT 1 FROM dbo.AppUsers u JOIN dbo.Tenants identityTenant ON identityTenant.TenantId=u.TenantId AND identityTenant.TenantKey=N'@auraly' JOIN dbo.UserRoles ur ON ur.UserId=u.UserId JOIN dbo.AppRoles r ON r.RoleId=ur.RoleId AND r.IsActive=1 JOIN dbo.RolePermissions rp ON rp.RoleId=r.RoleId JOIN dbo.Permissions p ON p.PermissionId=rp.PermissionId WHERE u.UserId=@UserId AND p.Resource=N'tenants.read') THEN 1 ELSE 0 END;
+ DECLARE @CanReadAll bit=CASE WHEN EXISTS(SELECT 1 FROM dbo.AppUsers u JOIN dbo.Tenants identityTenant ON identityTenant.TenantId=u.TenantId AND identityTenant.TenantKey=N'@auraly' AND identityTenant.IsActive=1 JOIN dbo.UserRoles ur ON ur.UserId=u.UserId AND ur.BusinessId IS NULL JOIN dbo.AppRoles r ON r.RoleId=ur.RoleId AND r.IsActive=1 AND r.TenantId=identityTenant.TenantId JOIN dbo.RolePermissions rp ON rp.RoleId=r.RoleId JOIN dbo.Permissions p ON p.PermissionId=rp.PermissionId WHERE u.UserId=@UserId AND u.IsActive=1 AND p.Resource=N'tenants.read') THEN 1 ELSE 0 END;
  SELECT b.BusinessId,b.TenantId,b.Name,b.SharesProductPrices,b.TimeZone,
         w.WarehouseId,w.Code,w.Name,w.AllowNegativeStockSales
  FROM dbo.Businesses b

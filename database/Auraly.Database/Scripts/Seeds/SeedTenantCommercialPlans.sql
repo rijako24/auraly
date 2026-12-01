@@ -10,11 +10,6 @@ DECLARE @SalesTaxProfileId UNIQUEIDENTIFIER=(
 IF @SalesTaxProfileId IS NULL
     THROW 51000,'SeedTenantCommercialPlans requiere el IVA de venta de Auraly.',1;
 
-IF NOT EXISTS(SELECT 1 FROM dbo.Permissions WHERE Resource=N'subscription.manage')
-    INSERT dbo.Permissions(PermissionId,Module,Action,Resource,Description,CreatedAt)
-    VALUES(NEWID(),N'Subscription',N'Manage',N'subscription.manage',
-           N'Consultar y modificar la renovación de la suscripción',SYSUTCDATETIME());
-
 DECLARE @Services TABLE
 (
     Id UNIQUEIDENTIFIER NOT NULL, Code NVARCHAR(48) NOT NULL, Name NVARCHAR(120) NOT NULL,

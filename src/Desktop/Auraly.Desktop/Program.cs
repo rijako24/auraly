@@ -148,40 +148,11 @@ internal static class Program
         return destination;
     }
 
-    internal static Process StartEdge(
-        string root,
-        DesktopConfiguration configuration,
-        string data,
-        string sessionToken,
-        string webOrigin,
-        string edgeOrigin)
-    {
-        var info = new ProcessStartInfo(
-            Path.Combine(root, "edge", "Auraly.Pos.Edge.Host.exe"))
-        {
-            WorkingDirectory = Path.Combine(root, "edge"),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        info.Environment["PosEdge__Url"] = edgeOrigin;
-        info.Environment["PosEdge__SessionToken"] = sessionToken;
-        info.Environment["PosEdge__AllowedOrigin"] = webOrigin;
-        info.Environment["PosEdge__ServerUrl"] = configuration.ApiUrl.TrimEnd('/');
-        info.Environment["PosEdge__DatabasePath"] = Path.Combine(data, "auraly-pos.db");
-        info.Environment["PosEdge__SecretKeyDirectory"] = Path.Combine(data, "keys");
-        info.Environment["PosEdge__EnrollmentPackagePath"] =
-            Path.Combine(data, "enrollment.protected");
-        return StartLogged(info, "edge", edgeOrigin);
-    }
-
     internal static void StopStaleLocalComponents(string root)
     {
         var expectedPaths = new[]
         {
-            Path.Combine(root, "runtime", "node.exe"),
-            Path.Combine(root, "edge", "Auraly.Pos.Edge.Host.exe")
+            Path.Combine(root, "runtime", "node.exe")
         };
 
         foreach (var expectedPath in expectedPaths)
@@ -308,12 +279,6 @@ internal static class Program
             }
             throw;
         }
-    }
-
-    internal static void RemoveChild(Process process)
-    {
-        Children.Remove(process);
-        process.Dispose();
     }
 
     internal static void StopChildren()

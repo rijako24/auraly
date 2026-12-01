@@ -184,3 +184,37 @@ Post-update SQL Server evidence:
 The central APIs used for this local demonstration are test services and are
 not embedded into each register installer. The installer contains the local
 POS runtime and POS Edge, while business processing remains in Auraly Server.
+
+## Servicio de Windows para POS Edge
+
+La implementación registra `AuralyPosEdge` en el MSI junto con Desktop. Windows
+inicia el motor existente con su propia cuenta. El servicio es el propietario de
+SQLite y de la sincronización del puesto. Desktop mantiene la interfaz y recibe
+los avisos por el canal local. [Decisión de escritorio](../decision-aplicacion-escritorio-auraly.md#11-pos-edge-como-servicio-de-windows)
+
+La regresión local pasó 240 casos de Edge, 22 de Desktop y 281 del POS web.
+También se verificaron dos escenarios de autorizaciones en navegador y el
+arranque de la web empaquetada con respuesta 200 para el inicio de sesión y
+sus estilos. Las pruebas del canal local ejercen una tubería de Windows con
+permisos reducidos, el retiro de credenciales al desconectar, la entrega de
+eventos y el cierre ordenado al solicitar la reconstrucción del host. El
+ejecutable Edge empaquetado respondió en 3,2 s en un arranque local aislado,
+con estado pendiente de enrolamiento y el canal push apagado. La llamada sin
+credencial recibió 401. La validación online del cajón usa
+dos lecturas en el caso autorizado y una si falta el permiso.
+
+Se inspeccionó el MSI completo con las tablas de Windows Installer. Contiene
+un registro de servicio de inicio automático con la cuenta virtual
+`NT SERVICE\AuralyPosEdge`, control de inicio, parada y retiro, una ACL privada
+para los datos y el origen `AuralyPosEdge` del registro de Aplicación. WiX
+emitió seis avisos ICE60 de metadatos de fuente en los recursos web. La
+compilación del MSI terminó con cero errores.
+También se ensambló el instalador completo de prueba local, sin firma.
+
+Para consultar el estado en un equipo instalado se usa Servicios de Windows.
+El registro de Aplicación recibe eventos con origen `AuralyPosEdge`.
+
+Sigue pendiente la validación con privilegios de instalación en una caja de
+DEV. Incluye actualización y reversión del instalador, arranque sin sesión de
+Windows, Web PubSub y autorización desde un teléfono, impresión de comandas
+con Desktop cerrado y apertura del cajón físico.

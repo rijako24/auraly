@@ -23,11 +23,11 @@ Se actualiza de forma transaccional:
 - Sede/bodega seleccionadas en el paquete protegido.
 - Usuario inicial y permisos que se sincronizarán al reiniciar.
 
-No se crean otra fila de dispositivo ni otra serie para el mismo equipo. La aplicación reinicia después de recibir el paquete y la sincronización de identidad/catálogo se ejecuta con la nueva configuración.
+Se conservan la fila de dispositivo y la serie del equipo. El servicio reconstruye el host POS Edge después de enviar la respuesta del canje. La sincronización de identidad y catálogo usa la nueva configuración.
 
 ## Aplicación instalada
 
-`Auraly.Desktop` y `Auraly.Pos.Edge.Host` se publican como aplicaciones Windows GUI (`WinExe`). El launcher inicia Node y POS Edge con `CreateNoWindow=true`, captura sus logs en `%LOCALAPPDATA%\\Auraly\\PosEdge\\logs` y abre la interfaz como ventana de aplicación. Una consola visible al ejecutar manualmente `dotnet run` pertenece al modo de desarrollo y no al instalador.
+El instalador registra `Auraly.Pos.Edge.Host` como servicio automático y guarda sus datos en `%ProgramData%\Auraly\PosEdge`. `Auraly.Desktop` inicia la interfaz y Node. Mantiene las cookies y los registros de la ventana en el perfil del usuario. El ejecutable Edge conserva su modo explícito de desarrollo para `dotnet run`.
 
 ## Evidencia local
 
@@ -36,9 +36,11 @@ No se crean otra fila de dispositivo ni otra serie para el mismo equipo. La apli
 - Pruebas POS Edge: 16 correctas.
 - TypeScript y build de `admin`: correctos.
 - Login real local: segundo login `200`; token anterior `401`; token nuevo `200`.
-- La prueba SQL Server de re-enrolamiento queda incorporada en `PosEnrollmentApiTests`; en este entorno el fixture de despliegue se quedó esperando y no se marca como aprobada hasta ejecutarla con el SQL Server libre.## Reset local para probar desde cero
+- La prueba SQL Server de re-enrolamiento queda incorporada en `PosEnrollmentApiTests`. La ejecución del fixture histórico quedó pendiente.
 
-Para validar re-enrolado desde cero sin ruido de estado anterior, usa el script:
+## Restablecimiento del host de desarrollo
+
+`scripts/Reset-AuralyPosLocal.ps1` actúa sobre el host de desarrollo y sus datos de usuario. Una caja instalada se desenrola desde Auraly y conserva la carpeta del servicio.
 
 - `scripts/Reset-AuralyPosLocal.ps1` desde PowerShell admin o consola del desarrollador.
 - Opcional: `-KeepServerProfile` conserva `auraly-pos.db` (no borra historial local).

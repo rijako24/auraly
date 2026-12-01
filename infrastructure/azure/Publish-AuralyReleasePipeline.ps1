@@ -22,6 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'AuralyReleaseDatabaseScripts.ps1')
 $resolvedSqlPackagePath = $SqlPackagePath
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($ReleaseRoot)) {
@@ -278,55 +279,6 @@ function Assert-OfflineLeaseSigningConfiguration {
     }
 }
 
-function Invoke-ReviewedPreDacpacMigration {
-    param(
-        [Parameter(Mandatory)][string]$MigrationPath,
-        [Parameter(Mandatory)][string]$AccessToken
-    )
-    if (-not (Test-Path -LiteralPath $MigrationPath)) {
-        throw "No existe la migracion previa al DACPAC: $MigrationPath"
-    }
-    $connection = [System.Data.SqlClient.SqlConnection]::new(
-        "Server=tcp:$($configuration.SqlServer).database.windows.net,1433;" +
-        "Initial Catalog=$($configuration.Database);Encrypt=True;TrustServerCertificate=False;Connection Timeout=60;")
-    $connection.AccessToken = $AccessToken
-    try {
-        $connection.Open()
-        if ((Split-Path $MigrationPath -Leaf) -eq '20260914_BackfillSellerOrderSites.sql') {
-            # This historical backfill references Customers.BusinessId in static SQL.
-            # A previous release attempt can finish the tenant cutover before
-            # SQLPackage fails; do not compile the retired business-scoped batch.
-            $guard = $connection.CreateCommand()
-            $guard.CommandText = "SELECT COL_LENGTH(N'dbo.Customers',N'BusinessId')"
-            if ($guard.ExecuteScalar() -is [DBNull]) {
-                Write-Information 'Migracion de sedes de cliente ya aplicada; se omite en esquema tenant.' -InformationAction Continue
-                return
-            }
-        }
-        $contents = Get-Content -LiteralPath $MigrationPath -Raw
-        # ADO executes these batches before SQLPackage can expand SQLCMD values.
-        # Use the validated target environment, never PowerShell interpolation.
-        $contents = $contents.Replace('$(DeploymentEnvironment)', $Environment.ToLowerInvariant())
-        if ($contents -match '\$\([A-Za-z_][A-Za-z0-9_]*\)') {
-            throw "La migracion contiene una variable SQLCMD no resuelta: $($Matches[0])."
-        }
-        $batches = [Text.RegularExpressions.Regex]::Split(
-            $contents,
-            '(?im)^\s*GO\s*(?:--.*)?$')
-        foreach ($batch in $batches) {
-            if ([string]::IsNullOrWhiteSpace($batch)) { continue }
-            $command = $connection.CreateCommand()
-            $command.CommandTimeout = 120
-            $command.CommandText = $batch
-            [void]$command.ExecuteNonQuery()
-        }
-        Write-Information "Migracion previa al DACPAC aplicada: $(Split-Path $MigrationPath -Leaf)." -InformationAction Continue
-    }
-    finally {
-        $connection.Dispose()
-    }
-}
-
 function Complete-ReportingReleaseUpgrade {
     param([Parameter(Mandatory)][string]$AccessToken)
     # The release runner invokes the existing Console before restarting writers.
@@ -434,6 +386,7 @@ function Publish-Database {
     $firewallRule = "github-$Environment-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
     $reportPath = Join-Path ([IO.Path]::GetTempPath()) "auraly-$Environment-$ReleaseVersion-deploy-report.xml"
     $accessToken = $null
+    $scriptConnection = $null
     try {
         $publicIp = (Invoke-RestMethod -Uri 'https://api.ipify.org').Trim()
         $parsedIp = $null
@@ -457,79 +410,22 @@ function Publish-Database {
         if ([string]::IsNullOrWhiteSpace($accessToken)) { throw 'Azure no devolvio token para SQL.' }
 
         if (-not $ValidateOnly) {
-            & (Join-Path $repoRoot 'infrastructure/azure/Copy-ProductImagesToTenantStorage.ps1') `
-                -Environment $Environment -AccessToken $accessToken
-        }
-
-        # Toda transformación del esquema existente se ejecuta antes de calcular
-        # el plan. El predeployment del DACPAC queda mecánico y no vuelve a enlazar
-        # columnas legacy mientras SQLPackage aplica un plan ya calculado.
-        $reviewedMigrations = @(
-            '20261123_PreflightRetirePendingCollection.sql',
-            '20261116_PreflightRestaurantNativePayments.sql',
-            '20260730_CollapseOrganizationScope.sql',
-            '20260802_RemoveCashRegisterContext.sql',
-            '20260811_NormalizeGoodsReceiptPresentations.sql',
-            '20260811_ExpandAuditAction.sql',
-            '20260817_NormalizeAuralyPlatformTenantKey.sql',
-            '20260823_MoveBusinessLogoToTenant.sql',
-            '20260824_MoveFiscalCredentialsToTenant.sql',
-            '20260825_AddPurchaseEvidence.sql',
-            '20260828_RemoveProductsUnitPrice.sql',
-            '20260828_NormalizePriceChannelValues.sql',
-            '20260828_ReplaceAverageCostMarkupWithLatestCostMargin.sql',
-            '20260829_BackfillProductTenant.sql',
-            '20260829_RemoveFiscalSeriesAllocationState.sql',
-            '20260831_EnforceExclusiveUserSessions.sql',
-            '20260903_BackfillLegacyDamageWarehouses.sql',
-            '20260902_ScopeWorkSessionsByTenant.sql',
-            'MoveDispatchReasonsToOwnedSchema.sql',
-            '20260903_AlignWorkSessionOperationalScope.sql',
-            '20260903_BackfillDispatchSettlementWorkSessions.sql',
-            '20260904_MigratePromotionAndChannelPricing.sql',
-            '20261116_RetireObsoleteCustomerPriceResolver.sql',
-            '20260907_EnableCommercialReceivablesWithoutAccounting.sql',
-            '20260907_FreezeAccountingRequirementOnSource.sql',
-            '20260907_AddAccountingCostCenterAssignments.sql',
-            '20260907_AddSupportDocumentAdjustment.sql',
-            '20260914_BackfillSellerOrderSites.sql',
-            '20260916_AddCommercialLineSnapshotColumns.sql',
-            '20260916_AlignCommercialLineSnapshots.sql',
-            '20260916_AddGenericProductMode.sql',
-            '20260916_RemoveNonOperationalReportingSources.sql',
-            '20261121_BackfillReportingSourceReferences.sql',
-            '20261121_ProjectReturnOfficialTotals.sql',
-            '20260921_PreserveOrderItemQuantityPrecision.sql',
-            '20260907_AlignReceivablesWithAccountingSource.sql',
-            '20260922_MigratePortfolioPaymentTenders.sql',
-            '20260929_MoveCommerceMastersToTenant.sql',
-            '20260930_ReconcileTenantCustomerCopies.sql',
-            '20260930_ReconcileTenantTaxProfileCopies.sql',
-            '20261113_PreflightSharedPucAccounts.sql',
-            '20261113_ShareAccountingCostCenters.sql',
-            '20261113_RetireAcceptedAccountConfiguration.sql',
-            '20261116_RetireTenantPaymentContractSwitch.sql',
-            '20261118_UnifyDispatchWorkSessionClosures.sql',
-            '20261125_FreezeInvoiceRecognizedCosts.sql')
-        if (-not $ValidateOnly) {
-            foreach ($migration in $reviewedMigrations) {
-                Invoke-ReviewedPreDacpacMigration `
-                    -MigrationPath (Join-Path $repoRoot "database/Auraly.Database/Scripts/Migrations/$migration") `
-                    -AccessToken $accessToken
+            $scriptConnection = [System.Data.SqlClient.SqlConnection]::new(
+                "Server=tcp:$($configuration.SqlServer).database.windows.net,1433;" +
+                "Initial Catalog=$($configuration.Database);Encrypt=True;TrustServerCertificate=False;Connection Timeout=60;")
+            $scriptConnection.AccessToken = $accessToken
+            $scriptConnection.Open()
+            foreach ($phaseScript in $databaseScripts | Where-Object Phase -EQ 'pre') {
+                $sqlArguments = @{
+                    Connection = $scriptConnection
+                    Phase = 'pre'
+                    ReleaseVersion = $ReleaseVersion
+                    Path = Join-Path $releasePath $phaseScript.FileName
+                    Sha256 = $phaseScript.Sha256
+                }
+                $applied = Invoke-AuralyReleaseSqlOnce @sqlArguments
+                Write-Information "SQL $($phaseScript.FileName) aplicado en esta ejecución: $applied." -InformationAction Continue
             }
-        }
-
-        $whatsAppAccessTokenArgument = if ([string]::IsNullOrWhiteSpace($env:CJ_WHATSAPP_ACCESS_TOKEN)) {
-            '/v:CJWhatsAppAccessToken=""'
-        }
-        else {
-            "/v:CJWhatsAppAccessToken=$($env:CJ_WHATSAPP_ACCESS_TOKEN)"
-        }
-        $bootstrapAdminPasswordHashArgument = if ([string]::IsNullOrWhiteSpace($env:AURALY_BOOTSTRAP_ADMIN_PASSWORD_HASH)) {
-            '/v:BootstrapAdminPasswordHash=""'
-        }
-        else {
-            "/v:BootstrapAdminPasswordHash=$($env:AURALY_BOOTSTRAP_ADMIN_PASSWORD_HASH)"
         }
 
         $commonArguments = @(
@@ -537,9 +433,11 @@ function Publish-Database {
             "/TargetServerName:tcp:$($configuration.SqlServer).database.windows.net,1433",
             "/TargetDatabaseName:$($configuration.Database)",
             "/AccessToken:$accessToken",
-            "/v:DeploymentEnvironment=$Environment",
-            $bootstrapAdminPasswordHashArgument,
-            $whatsAppAccessTokenArgument,
+            '/p:IgnorePreDeployScript=True',
+            '/p:IgnorePostDeployScript=True',
+            '/p:DropExtendedPropertiesNotInSource=False',
+            '/p:IgnorePermissions=True',
+            '/p:IgnoreRoleMembership=True',
             '/p:BlockOnPossibleDataLoss=True',
             '/p:DropObjectsNotInSource=False',
             '/p:IgnoreColumnOrder=True',
@@ -590,122 +488,20 @@ function Publish-Database {
 
         & $resolvedSqlPackagePath '/Action:Publish' @commonArguments
         Assert-LastExitCode 'La publicacion del DACPAC fallo'
-        Complete-ReportingReleaseUpgrade -AccessToken $accessToken
-
-        $verificationConnection = [System.Data.SqlClient.SqlConnection]::new(
-            "Server=tcp:$($configuration.SqlServer).database.windows.net,1433;" +
-            "Initial Catalog=$($configuration.Database);Encrypt=True;TrustServerCertificate=False;Connection Timeout=60;")
-        $verificationConnection.AccessToken = $accessToken
-        try {
-            $verificationConnection.Open()
-            if ($selectedComponents -contains 'engines-function') {
-                $runtimeIdentity = Invoke-AzJson -Arguments @('identity','show','--resource-group',$configuration.ResourceGroup,
-                    '--name',"id-auraly-engines-$Environment",'--output','json')
-                $clientGuid = [guid]$runtimeIdentity.clientId
-                if ($clientGuid -eq [guid]::Empty) { throw 'La Function de motores no tiene identidad SQL.' }
-                $sid = '0x' + [Convert]::ToHexString($clientGuid.ToByteArray())
-                $principal = "id-auraly-engines-$Environment"
-                $grant = $verificationConnection.CreateCommand()
-                try {
-                    $grant.CommandText = @"
-IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name=N'$principal')
-    CREATE USER [$principal] WITH SID=$sid, TYPE=E;
-IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name=N'$principal' AND sid=$sid AND type='E')
-    THROW 51000,N'La identidad SQL de motores no coincide con el principal esperado.',1;
-IF IS_ROLEMEMBER(N'db_datareader',N'$principal')<>1
-    ALTER ROLE db_datareader ADD MEMBER [$principal];
-IF IS_ROLEMEMBER(N'db_datawriter',N'$principal')<>1
-    ALTER ROLE db_datawriter ADD MEMBER [$principal];
-GRANT EXECUTE TO [$principal];
-"@
-                    [void]$grant.ExecuteNonQuery()
-                }
-                finally { $grant.Dispose() }
-
-                $adoption = $verificationConnection.CreateCommand()
-                try {
-                    $adoption.CommandText = @'
-SET NOCOUNT ON;
-UPDATE message SET RecoveryAvailableAt=SYSUTCDATETIME()
-FROM dbo.ServerOutboxMessages message
-JOIN dbo.DocumentProcessingJobs job ON job.DocumentId=message.DocumentId AND job.DocumentType=message.DocumentType
-WHERE job.Status=N'Completed' AND message.ProcessedAt IS NULL AND message.Type<>N'FiscalDocument.DianAccepted'
-  AND message.Type NOT LIKE N'doc.send.%' AND message.RecoveryAvailableAt IS NULL AND message.RecoveryPublicationCount=0;
-DECLARE @Publications int=@@ROWCOUNT;
-
-UPDATE operation
-SET ActivationVersion=0,ActivationAvailableAt=SYSUTCDATETIME(),NextAttemptAt=SYSUTCDATETIME(),
-    Attempts=0,Status=N'Pending'
-FROM dbo.DispatchSettlementOperations operation
-JOIN dispatch.Closures closure ON closure.DispatchId=operation.DispatchId AND closure.BusinessId=operation.BusinessId
-WHERE operation.ActivationVersion IS NULL AND operation.Status IN(N'Pending',N'Processing')
-  AND NOT EXISTS(SELECT 1 FROM dbo.DocumentProcessingJobs job WHERE job.DocumentId=closure.DispatchSettlementId
-      AND job.DocumentType=N'DispatchCashDifference' AND job.BusinessId=operation.BusinessId);
-SELECT CONCAT(N'publicaciones documentales ',@Publications,N', conciliaciones ',@@ROWCOUNT);
-'@
-                    Write-Information "Trabajo anterior incorporado: $($adoption.ExecuteScalar())." -InformationAction Continue
-                }
-                finally { $adoption.Dispose() }
+        foreach ($phaseScript in $databaseScripts | Where-Object Phase -EQ 'post') {
+            $sqlArguments = @{
+                Connection = $scriptConnection
+                Phase = 'post'
+                ReleaseVersion = $ReleaseVersion
+                Path = Join-Path $releasePath $phaseScript.FileName
+                Sha256 = $phaseScript.Sha256
             }
-            $verificationCommand = $verificationConnection.CreateCommand()
-            $verificationCommand.CommandTimeout = 60
-            $verificationCommand.CommandText = @'
-SELECT
-  CASE WHEN tenantValue.IsActive=1 THEN 1 ELSE 0 END,
-  CASE WHEN roleValue.IsActive=1 AND roleValue.IsSystemRole=1 THEN 1 ELSE 0 END,
-  (SELECT COUNT(*) FROM dbo.Permissions),
-  (SELECT COUNT(*) FROM dbo.RolePermissions assignment WHERE assignment.RoleId=roleValue.RoleId),
-  (SELECT COUNT(*) FROM dbo.Permissions permissionValue
-   WHERE permissionValue.Resource NOT LIKE N'agents.%'
-     AND permissionValue.Resource NOT LIKE N'conversations.%'
-     AND permissionValue.Resource NOT LIKE N'leads.%'
-     AND permissionValue.Resource NOT LIKE N'campaigns.%'
-     AND permissionValue.Resource NOT LIKE N'reservations.%'
-     AND NOT EXISTS (
-       SELECT 1 FROM dbo.RolePermissions assignment
-       WHERE assignment.RoleId=roleValue.RoleId
-         AND assignment.PermissionId=permissionValue.PermissionId)),
-  (SELECT COUNT(*) FROM dbo.AppUsers obsoleteUser
-   WHERE obsoleteUser.IsActive=1
-     AND (obsoleteUser.NormalizedUsername=N'ADMIN2222'
-       OR (obsoleteUser.TenantId=tenantValue.TenantId
-         AND obsoleteUser.NormalizedUsername=N'ADMIN'
-         AND obsoleteUser.NormalizedEmail=N'ADMIN@AURALY.AI'))),
-  (SELECT COUNT(*) FROM dbo.UserRoles obsoleteAssignment
-   JOIN dbo.AppUsers obsoleteUser ON obsoleteUser.UserId=obsoleteAssignment.UserId
-   WHERE obsoleteUser.NormalizedUsername=N'ADMIN2222'
-      OR (obsoleteUser.TenantId=tenantValue.TenantId
-        AND obsoleteUser.NormalizedUsername=N'ADMIN'
-        AND obsoleteUser.NormalizedEmail=N'ADMIN@AURALY.AI'))
-FROM dbo.Tenants tenantValue
-JOIN dbo.AppRoles roleValue ON roleValue.TenantId=tenantValue.TenantId AND roleValue.NormalizedName=N'ADMINISTRATOR'
-WHERE tenantValue.TenantKey=N'@auraly';
-'@
-            $reader = $verificationCommand.ExecuteReader()
-            try {
-                if (-not $reader.Read()) { throw 'No existe el tenant canonico @auraly con su rol administrador de plataforma.' }
-                $tenantActive = $reader.GetInt32(0) -eq 1
-                $roleActive = $reader.GetInt32(1) -eq 1
-                $permissionCount = $reader.GetInt32(2)
-                $assignedPermissionCount = $reader.GetInt32(3)
-                $missingPlatformPermissions = $reader.GetInt32(4)
-                $activeTechnicalAdminUsers = $reader.GetInt32(5)
-                $technicalAdminAssignments = $reader.GetInt32(6)
-                $expectedTechnicalAdminUsers = if ($Environment -eq 'dev') { 1 } else { 0 }
-                $expectedTechnicalAdminAssignments = if ($Environment -eq 'dev') { 1 } else { 0 }
-                if (-not $tenantActive -or -not $roleActive -or
-                    $missingPlatformPermissions -ne 0 -or
-                    $activeTechnicalAdminUsers -ne $expectedTechnicalAdminUsers -or
-                    $technicalAdminAssignments -ne $expectedTechnicalAdminAssignments) {
-                    throw "El rol administrador @auraly no quedo aprovisionado correctamente. Tenant=$tenantActive Role=$roleActive Permissions=$assignedPermissionCount/$permissionCount MissingPlatformPermissions=$missingPlatformPermissions ActiveTechnicalAdminUsers=$activeTechnicalAdminUsers/$expectedTechnicalAdminUsers TechnicalAdminAssignments=$technicalAdminAssignments/$expectedTechnicalAdminAssignments."
-                }
-                Write-Information "Rol administrador @auraly verificado con $assignedPermissionCount permisos y $activeTechnicalAdminUsers identidad(es) tecnica(s) activa(s), segun politica de $Environment." -InformationAction Continue
-            }
-            finally { $reader.Dispose() }
+            $applied = Invoke-AuralyReleaseSqlOnce @sqlArguments
+            Write-Information "SQL $($phaseScript.FileName) aplicado en esta ejecución: $applied." -InformationAction Continue
         }
-        finally { $verificationConnection.Dispose() }
     }
     finally {
+        if ($null -ne $scriptConnection) { $scriptConnection.Dispose() }
         $accessToken = $null
         if (Test-Path -LiteralPath $reportPath) {
             Remove-Item -LiteralPath $reportPath -Force
@@ -917,6 +713,15 @@ if ($recordedComponents.Count -gt 0) {
 }
 
 $databaseCutover = $selectedComponents -contains 'database'
+$databaseScripts = @(Get-AuralyReleaseDatabaseScripts -Manifest $manifest)
+if ($databaseCutover -and $databaseScripts.Count -eq 0) {
+    throw 'El release requiere un pre.sql o post.sql archivado antes de modificar la base de datos.'
+}
+if ($databaseCutover) {
+    foreach ($phaseScript in $databaseScripts) {
+        $null = Read-AuralyReleaseSql -Path (Join-Path $releasePath $phaseScript.FileName)
+    }
+}
 if ($selectedComponents -contains 'engines-function' -and -not $manifest.enginesFunction) {
     throw 'El manifiesto no declara el paquete compatible de la Function de motores.'
 }

@@ -65,46 +65,12 @@ public sealed class SystemWindowsRenderedPrintJob(
         int? paperWidthMillimeters,
         CancellationToken cancellationToken)
     {
-        if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException(
-                "La impresión local renderizada requiere Windows.");
-        Directory.CreateDirectory(outputDirectory);
-        var target = Path.Combine(
-            outputDirectory,
-            $"{string.Concat(documentName.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '-' : character))}-{Guid.NewGuid():N}.html");
-        await File.WriteAllTextAsync(
-            target, html, new System.Text.UTF8Encoding(false), cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
         var desktop = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "Auraly.Desktop.exe"));
-        if (!File.Exists(desktop))
-            throw new InvalidOperationException(
-                "No se encontró el adaptador local de impresión de Auraly.");
-        using var process = new System.Diagnostics.Process
-        {
-            StartInfo = new System.Diagnostics.ProcessStartInfo(desktop)
-            {
-                WorkingDirectory = Path.GetDirectoryName(desktop)!,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            }
-        };
-        process.StartInfo.ArgumentList.Add("--print-html");
-        process.StartInfo.ArgumentList.Add(Path.GetFullPath(target));
-        process.StartInfo.ArgumentList.Add("--printer");
-        process.StartInfo.ArgumentList.Add(printerName);
-        if (paperWidthMillimeters is int paperWidth)
-        {
-            process.StartInfo.ArgumentList.Add("--paper-width-mm");
-            process.StartInfo.ArgumentList.Add(paperWidth.ToString(
-                System.Globalization.CultureInfo.InvariantCulture));
-        }
-        if (!process.Start())
-            throw new IOException("No fue posible iniciar la impresión local.");
-        await WaitForExitAsync(process, cancellationToken, lifetime.ApplicationStopping);
-        if (process.ExitCode != 0)
-            throw new IOException(
-                $"La impresora '{printerName}' no pudo completar el trabajo.");
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, lifetime.ApplicationStopping);
+        await PosRenderedPrintProcess.PrintAsync(desktop, printerName, documentName, html,
+            outputDirectory, paperWidthMillimeters, stopping.Token);
     }
 
     internal static async Task WaitForExitAsync(
@@ -114,24 +80,7 @@ public sealed class SystemWindowsRenderedPrintJob(
     {
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(
             requestCancelled, applicationStopping);
-        try
-        {
-            await process.WaitForExitAsync(stopping.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // A printer dialog can outlive its request. It must not hold Edge's
-            // shutdown open when enrollment replaces the local host.
-            if (!process.HasExited)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) when (process.HasExited)
-                {
-                    // The print helper exited between the check and Kill.
-                }
-            }
-            throw;
-        }
+        await PosRenderedPrintProcess.WaitForExitAsync(process, stopping.Token);
     }
 }
 
@@ -268,10 +217,11 @@ public sealed class PosPrinterConfigurationStore(
             PosPrinterName = RequireInstalledPrinter(
                 requested.PosPrinterName, installedPrinters, "facturas"),
             OrderPrinterName = RequireInstalledPrinter(
-                requested.OrderPrinterName, installedPrinters, "pedidos"),
-            RestaurantCommandProfiles = Load().RestaurantCommandProfiles
+                requested.OrderPrinterName, installedPrinters, "pedidos")
         };
-        return View(Save(normalized), installedPrinters, [], []);
+        lock (gate)
+            return View(Save(normalized with { RestaurantCommandProfiles = Load().RestaurantCommandProfiles }),
+                installedPrinters, [], []);
     }
 
     public PosPrinterConfiguration LoadForPosPrinting(string? outputFormat = null)
@@ -334,7 +284,33 @@ public sealed class PosPrinterConfigurationStore(
         }
     }
 
-    public PosPrinterConfiguration Save(PosPrinterConfiguration requested)
+    public PosPrinterConfiguration Save(PosPrinterConfiguration requested) =>
+        Save(requested, allowMissingPrinters: false);
+
+    internal void ImportLegacy(PosPrinterConfiguration requested)
+    {
+        lock (gate)
+        {
+            if (File.Exists(settingsPath)) return;
+            var profiles = (requested.RestaurantCommandProfiles ?? [])
+                .Select(profile => ValidateCommandProfile(profile, null)).ToArray();
+            if (profiles.Select(profile => profile.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                profiles.Length)
+                throw new ArgumentException("La configuración anterior repite perfiles de comanda.");
+            Save(requested with
+            {
+                ReceiptMode = PosPrinterModes.WindowsRaw,
+                OrderMode = OrderPrinterModes.WindowsPrint,
+                PosPrinterName = Clean(requested.PosPrinterName) ??
+                    LegacyPrinterFor(requested, "SalesInvoice", requested.PosOutputFormat),
+                OrderPrinterName = Clean(requested.OrderPrinterName) ??
+                    LegacyPrinterFor(requested, "Order", requested.OrderOutputFormat),
+                RestaurantCommandProfiles = profiles
+            }, allowMissingPrinters: true);
+        }
+    }
+
+    private PosPrinterConfiguration Save(PosPrinterConfiguration requested, bool allowMissingPrinters)
     {
         var mode = requested.ReceiptMode?.Trim() ?? string.Empty;
         if (!PosPrinterModes.IsValid(mode))
@@ -363,8 +339,10 @@ public sealed class PosPrinterConfigurationStore(
         var scale = ValidateScale(requested.Scale);
         var posPrinter = Clean(requested.PosPrinterName);
         var orderPrinter = Clean(requested.OrderPrinterName);
-        if (posPrinter is null) throw new ArgumentException("Selecciona la impresora de facturas.");
-        if (orderPrinter is null) throw new ArgumentException("Selecciona la impresora de pedidos.");
+        if (!allowMissingPrinters && posPrinter is null)
+            throw new ArgumentException("Selecciona la impresora de facturas.");
+        if (!allowMissingPrinters && orderPrinter is null)
+            throw new ArgumentException("Selecciona la impresora de pedidos.");
 
         var value = requested with
         {
@@ -392,29 +370,33 @@ public sealed class PosPrinterConfigurationStore(
     public RestaurantCommandPrinterProfile SaveCommandProfile(
         RestaurantCommandPrinterProfile requested)
     {
-        var key = requested.Key?.Trim() ?? string.Empty;
-        if (key.Length is < 1 or > 64 ||
-            !key.All(character => char.IsAsciiLetterOrDigit(character) ||
-                character is '-' or '_'))
-            throw new ArgumentException("La clave del perfil de comanda no es válida.");
-        if (requested.PaperWidthMillimeters is not (58 or 80) ||
-            requested.Copies is < 1 or > 3)
-            throw new ArgumentException("El papel o las copias de comanda no son válidos.");
-        var printer = RequireInstalledPrinter(
-            requested.PrinterName, InstalledPrinters(), "comandas") ??
-            throw new ArgumentException("Selecciona una impresora de comandas.");
-        var profile = requested with { Key = key, PrinterName = printer };
+        var profile = ValidateCommandProfile(requested, InstalledPrinters());
         lock (gate)
         {
             var current = Load();
             var profiles = (current.RestaurantCommandProfiles ?? [])
-                .Where(item => !string.Equals(item.Key, key,
+                .Where(item => !string.Equals(item.Key, profile.Key,
                     StringComparison.OrdinalIgnoreCase))
                 .Append(profile).OrderBy(item => item.Key,
                     StringComparer.OrdinalIgnoreCase).ToArray();
             Persist(current with { RestaurantCommandProfiles = profiles });
         }
         return profile;
+    }
+
+    private static RestaurantCommandPrinterProfile ValidateCommandProfile(
+        RestaurantCommandPrinterProfile requested, IReadOnlyList<string>? installedPrinters)
+    {
+        var key = requested.Key?.Trim() ?? string.Empty;
+        if (key.Length is < 1 or > 64 ||
+            !key.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'))
+            throw new ArgumentException("La clave del perfil de comanda no es válida.");
+        if (requested.PaperWidthMillimeters is not (58 or 80) || requested.Copies is < 1 or > 3)
+            throw new ArgumentException("El papel o las copias de comanda no son válidos.");
+        var printer = installedPrinters is null
+            ? Clean(requested.PrinterName) ?? throw new ArgumentException("Selecciona una impresora de comandas.")
+            : RequireInstalledPrinter(requested.PrinterName, installedPrinters, "comandas");
+        return requested with { Key = key, PrinterName = printer };
     }
 
     public bool DeleteCommandProfile(string key)
@@ -636,7 +618,8 @@ public static class PosPrinterConfigurationExtensions
 public sealed class ConfigurableOrderDocumentPrinter(
     PosPrinterConfigurationStore settings,
     HalfLetterDocumentRenderer renderer,
-    IWindowsRenderedPrintJob renderedPrintJob)
+    IWindowsRenderedPrintJob renderedPrintJob,
+    IReceiptPreviewLauncher? preview = null)
 {
     public async Task PrintAsync(
         IReadOnlyCollection<Auraly.Contracts.Sales.OnlineSalesReceipt> receipts,
@@ -687,15 +670,7 @@ public sealed class ConfigurableOrderDocumentPrinter(
             var target = Path.Combine(directory, $"{format}-{Guid.NewGuid():N}.html");
             await File.WriteAllTextAsync(
                 target, rendered, new System.Text.UTF8Encoding(false), cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!OperatingSystem.IsWindows())
-                throw new PlatformNotSupportedException(
-                    "La vista previa local de documentos requiere Windows.");
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = Path.GetFullPath(target),
-                UseShellExecute = true
-            });
+            await (preview ?? new ShellReceiptPreviewLauncher()).OpenAsync(target, cancellationToken);
         }
     }
 
@@ -1015,14 +990,7 @@ public sealed class ConfigurablePosReceiptPrinter(
         if (format == PrintTemplateFormats.Receipt &&
             configuration.ReceiptMode == PosPrinterModes.File)
             return;
-        if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException(
-                "La vista previa local de la constancia de crédito requiere Windows.");
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = Path.GetFullPath(target),
-            UseShellExecute = true
-        });
+        await preview.OpenAsync(target, cancellationToken);
     }
 
     private static PosReceipt ToPosReceipt(

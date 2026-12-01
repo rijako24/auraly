@@ -11,11 +11,15 @@ param(
     [Parameter(Mandatory)][string]$ManagedIdentityName,
     [Parameter(Mandatory)][guid]$ManagedIdentityClientId,
     [Parameter(Mandatory)][string]$DacpacPath,
+    [ValidateSet('dev', 'prod')][string]$DeploymentEnvironment = 'dev',
     [string]$BootstrapAdminPasswordHash,
     [string]$SqlPackagePath = "$env:USERPROFILE\.dotnet\tools\sqlpackage.exe"
 )
 
 $ErrorActionPreference = 'Stop'
+if ($DeploymentEnvironment -eq 'dev' -and [string]::IsNullOrWhiteSpace($BootstrapAdminPasswordHash)) {
+    throw 'El aprovisionamiento inicial de DEV requiere BootstrapAdminPasswordHash.'
+}
 $resolvedDacpac = (Resolve-Path -LiteralPath $DacpacPath).Path
 if (-not (Test-Path -LiteralPath $SqlPackagePath)) {
     throw "No se encontr? SqlPackage en $SqlPackagePath."
@@ -51,15 +55,30 @@ try {
     $connectionStringBuilder['Connect Timeout'] = 30
     $connectionString = $connectionStringBuilder.ConnectionString
 
+    $connection = [Data.SqlClient.SqlConnection]::new($connectionString)
+    try {
+        $connection.Open()
+        $command = $connection.CreateCommand()
+        try {
+            $command.CommandText = 'SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0;'
+            if ([int]$command.ExecuteScalar() -ne 0) {
+                throw 'Este script solo aprovisiona bases nuevas. Para actualizar DEV o PROD, publica el release con su pre.sql o post.sql.'
+            }
+        }
+        finally { $command.Dispose() }
+    }
+    finally { $connection.Dispose() }
+
     $publishArguments = @(
         '/Action:Publish'
         "/SourceFile:$resolvedDacpac"
         "/TargetConnectionString:$connectionString"
+        "/v:DeploymentEnvironment=$DeploymentEnvironment"
         '/p:BlockOnPossibleDataLoss=True'
         '/p:DropObjectsNotInSource=False'
         '/p:ScriptDatabaseOptions=True'
     )
-    if (-not [string]::IsNullOrWhiteSpace($BootstrapAdminPasswordHash)) {
+    if ($DeploymentEnvironment -eq 'dev') {
         $publishArguments += "/v:BootstrapAdminPasswordHash=$BootstrapAdminPasswordHash"
     }
     & $SqlPackagePath $publishArguments

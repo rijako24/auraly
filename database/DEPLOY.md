@@ -1,6 +1,9 @@
 # Guía de Despliegue - Base de Datos Auraly
 
-Esta guía te ayudará a desplegar la base de datos en diferentes entornos.
+Esta guía cubre SQL Server local. En DEV y PROD se usa el
+[flujo de publicación de Auraly](../infrastructure/azure/README.md). Una
+publicación modifica la base cuando el release incluye el componente `database`
+y archiva su `pre.sql` o `post.sql`.
 
 ## Requisitos Previos
 

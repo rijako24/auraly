@@ -23,6 +23,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ($ServerInstance -match '(?i)\.database\.windows\.net\b') {
+    throw 'Para Azure SQL, publica el release con su pre.sql o post.sql.'
+}
+
 Write-Host "Publicando base de datos..." -ForegroundColor Green
 Write-Host "Servidor: $ServerInstance" -ForegroundColor Cyan
 Write-Host "Base de datos: $DatabaseName" -ForegroundColor Cyan

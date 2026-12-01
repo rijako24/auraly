@@ -91,7 +91,7 @@ import {
   posWorkspaceOptionsCacheKey,
   posWorkspaceStorageKey,
 } from "./pos-operational-context";
-import { fetchWithSessionRetry } from "@/services/api/client";
+import { fetchWithSessionRetry, getSelectedTenantId } from "@/services/api/client";
 import { tenantsApi } from "@/services/api/tenants";
 import { localPrintLogoSource } from "./pos-local-print-logo";
 import { referenceOptionsApi } from "@/services/api/reference-options";
@@ -308,7 +308,7 @@ function currentPosStorageScope(): { tenantId: string | null; userId: string | n
     userId = null;
   }
   return {
-    tenantId: window.localStorage.getItem("selected_tenant_id"),
+    tenantId: getSelectedTenantId(),
     userId,
   };
 }
@@ -572,7 +572,11 @@ export class OnlinePosClient implements PosClient {
   private localEdge() {
     if (!this.edgeSessionToken)
       throw new PosEdgeError("Esta operación requiere configurar este equipo como caja Auraly.", 409);
-    return new PosEdgeClient(this.edgeSessionToken, readEdgeUserSession());
+    return new PosEdgeClient(this.edgeSessionToken, readEdgeUserSession(), {
+      tenantId: getSelectedTenantId(),
+      businessId: this.context.businessId,
+      workSessionId: this.context.workSessionId ?? null,
+    });
   }
 
   private async printDirect(
@@ -1743,10 +1747,7 @@ async function request<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
-  const tenantId =
-    typeof window === "undefined"
-      ? null
-      : window.localStorage.getItem("selected_tenant_id");
+  const tenantId = getSelectedTenantId();
   const businessId =
     typeof window === "undefined"
       ? null

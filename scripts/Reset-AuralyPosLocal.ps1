@@ -5,6 +5,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if (Get-Service -Name "AuralyPosEdge" -ErrorAction SilentlyContinue) {
+  throw "Este script solo restablece el host de desarrollo. Para una caja instalada, usa el desenrolamiento de Auraly y conserva ProgramData."
+}
+
 function Stop-AuralyProcesses {
   param([string]$Name)
   Get-Process -Name $Name -ErrorAction SilentlyContinue |
@@ -18,7 +22,6 @@ function Stop-AuralyProcesses {
 }
 
 $localDataRoot = Join-Path $env:LOCALAPPDATA "Auraly\PosEdge"
-$programData = Join-Path $env:PROGRAMDATA "Auraly"
 $databasePath = Join-Path $localDataRoot "auraly-pos.db"
 $startupModePath = Join-Path $localDataRoot "startup-mode"
 $enrollmentPath = Join-Path $localDataRoot "enrollment.protected"
@@ -65,18 +68,6 @@ if (-not $KeepCatalogCache -and (Test-Path -LiteralPath $keysDirectory)) {
   Get-ChildItem -Path $keysDirectory -File | ForEach-Object {
     Remove-Item -LiteralPath $_.FullName -Force
   }
-}
-
-if (Test-Path -LiteralPath $programData) {
-  Get-ChildItem -Path $programData -File -Recurse -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -like "*\\PosEdge*" -or $_.FullName -like "*\\Edge*" } |
-    ForEach-Object {
-      try {
-        Remove-Item -LiteralPath $_.FullName -Force
-      } catch {
-        Write-Warning "No se pudo limpiar $($_.FullName): $($_.Exception.Message)"
-      }
-    }
 }
 
 Write-Host "La app web guarda sesión por navegador. Ejecuta esto en la consola de la pestaña /pos para limpiar auth local:"

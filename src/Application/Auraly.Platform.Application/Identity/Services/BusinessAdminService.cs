@@ -133,8 +133,6 @@ public class BusinessAdminService : IBusinessAdminService
                 request.PriceSourceBusinessId,
                 await ReadTenantCostBasisAsync(tenantId, ct),
                 ct);
-            if (mode == PointOfSaleModes.RestaurantBar)
-                await _defaultsProvisioner.ReconcileRestaurantRolePermissionsAsync(tenantId, ct);
         }, ct);
 
         _logger.LogInformation("Business '{Name}' created for tenant {TenantId} [CorrelationId: {CorrelationId}]",
@@ -210,8 +208,8 @@ public class BusinessAdminService : IBusinessAdminService
             await _unitOfWork.SaveChangesAsync(ct);
             if (modeChanged)
                 await _pricingSynchronization.EnqueueBusinessesAsync([businessId], ct);
-            if (request.PointOfSaleMode is not null)
-                await _defaultsProvisioner.ReconcileRestaurantRolePermissionsAsync(business.TenantId, ct);
+            if (request.PointOfSaleMode == PointOfSaleModes.RestaurantBar)
+                await _defaultsProvisioner.ProvisionRestaurantReasonsAsync(business.TenantId, businessId, ct);
         }, ct);
 
         if (modeChanged)
@@ -233,8 +231,6 @@ public class BusinessAdminService : IBusinessAdminService
         {
             await _unitOfWork.Businesses.UpdateAsync(business);
             await _unitOfWork.SaveChangesAsync(ct);
-            if (business.PointOfSaleMode == PointOfSaleModes.RestaurantBar)
-                await _defaultsProvisioner.ReconcileRestaurantRolePermissionsAsync(business.TenantId, ct);
         }, ct);
     }
 

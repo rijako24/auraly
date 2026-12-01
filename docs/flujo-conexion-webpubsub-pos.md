@@ -158,17 +158,17 @@ Sí existen 10.000 conexiones administradas por Web PubSub.
 
 ## 6. Activación de la conexión
 
-Para controlar conexiones:
+La [decisión de ciclo de vida de POS Edge](decision-aplicacion-escritorio-auraly.md#11-pos-edge-como-servicio-de-windows)
+define una conexión por equipo enrolado y habilitado.
 
 ### Caja con turno abierto
 
 - permanece conectada.
 
-### Caja sin turno
+### Caja sin turno o con la ventana cerrada
 
-- puede desconectarse después de un tiempo;
-- se conecta al abrir turno;
-- recupera deltas por checkpoint.
+- el servicio conserva la conexión y aplica los deltas autorizados;
+- al abrir la interfaz, se muestra el estado vigente del servicio.
 
 ### Caja revocada
 

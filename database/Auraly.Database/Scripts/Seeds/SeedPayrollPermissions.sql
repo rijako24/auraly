@@ -11,9 +11,4 @@ INSERT @PayrollPermissions VALUES
 INSERT dbo.Permissions(PermissionId,Module,Action,Resource,Description,CreatedAt)
 SELECT NEWID(),N'Payroll',p.Action,p.Resource,p.Description,SYSUTCDATETIME()
 FROM @PayrollPermissions p WHERE NOT EXISTS(SELECT 1 FROM dbo.Permissions x WHERE x.Resource=p.Resource);
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),r.RoleId,p.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles r CROSS JOIN dbo.Permissions p
-WHERE r.IsActive=1 AND r.NormalizedName IN(N'ADMINISTRATOR',N'SUPERADMIN')
- AND p.Resource IN(N'payroll.read',N'payroll.manage',N'payroll.calculate',N'payroll.approve',N'payroll.pay',N'payroll.configure',N'payroll.fiscal')
- AND NOT EXISTS(SELECT 1 FROM dbo.RolePermissions rp WHERE rp.RoleId=r.RoleId AND rp.PermissionId=p.PermissionId);
+GO

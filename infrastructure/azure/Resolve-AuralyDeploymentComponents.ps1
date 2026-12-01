@@ -15,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'AuralyReleaseDatabaseScripts.ps1')
 $allowedComponents = @('database', 'function', 'engines-function', 'api', 'admin', 'pos-installer')
 
 function ConvertTo-NormalizedComponentList {
@@ -54,6 +55,14 @@ else {
         throw "$context. Indique al menos un componente modificado."
     }
     $selected = $requested
+}
+
+$databaseScripts = @(Get-AuralyReleaseDatabaseScripts -Manifest $manifest)
+if ($selected -contains 'database' -and $databaseScripts.Count -eq 0) {
+    throw 'El release solicita cambios de base de datos y requiere un pre.sql o post.sql explícito.'
+}
+if ($selected -notcontains 'database' -and $databaseScripts.Count -gt 0) {
+    throw 'El release declara scripts SQL y debe incluir el componente database.'
 }
 
 if ($Persist) {

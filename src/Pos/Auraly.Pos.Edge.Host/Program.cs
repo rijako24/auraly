@@ -104,13 +104,20 @@ public sealed record DirectPrintReceiptRequest(
 
 public static class PosEdgeHostApplication
 {
-    public static WebApplication Build(string[] args)
+    public static WebApplication Build(string[] args) => Build(args, null);
+
+    internal static WebApplication Build(string[] args, PosDesktopSessions? desktopSessions,
+        PosResumeSignal? resume = null)
     {
-        var builder = WebApplication.CreateBuilder(args);
-        builder.Host.UseWindowsService(options =>
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            options.ServiceName = "Auraly POS Edge";
+            Args = args,
+            ContentRootPath = desktopSessions is null ? null : AppContext.BaseDirectory
         });
+        if (desktopSessions is not null && OperatingSystem.IsWindows())
+            PosWindowsService.ConfigureLogging(builder.Logging);
+        builder.Services.AddSingleton(resume ?? new PosResumeSignal());
+        builder.Services.AddSingleton<PosEdgeHostRestart>();
         builder.WebHost.UseUrls(
             builder.Configuration["PosEdge:Url"] ?? "http://127.0.0.1:47831");
 
@@ -125,9 +132,21 @@ public static class PosEdgeHostApplication
         if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
         var connectionString = $"Data Source={databasePath}";
 
-        var sessionToken = Required(builder.Configuration, "PosEdge:SessionToken");
-        if (Encoding.UTF8.GetByteCount(sessionToken) < 32)
-            throw new InvalidOperationException("PosEdge:SessionToken must contain at least 32 bytes.");
+        Func<string, bool> authorizeDesktop;
+        if (desktopSessions is null)
+        {
+            var sessionToken = Required(builder.Configuration, "PosEdge:SessionToken");
+            if (Encoding.UTF8.GetByteCount(sessionToken) < 32)
+                throw new InvalidOperationException("PosEdge:SessionToken must contain at least 32 bytes.");
+            authorizeDesktop = presented => FixedEquals(sessionToken, presented);
+        }
+        else
+        {
+            authorizeDesktop = desktopSessions.IsActive;
+            builder.Services.AddSingleton(desktopSessions);
+            builder.Services.AddHttpContextAccessor();
+            builder.Services.AddSingleton<PosOnlineDrawerAuthorization>();
+        }
         var allowedOrigin = Required(builder.Configuration, "PosEdge:AllowedOrigin");
         var serverUrl = Required(builder.Configuration, "PosEdge:ServerUrl");
         var keyDirectory = builder.Configuration["PosEdge:SecretKeyDirectory"];
@@ -147,7 +166,7 @@ public static class PosEdgeHostApplication
             string.IsNullOrWhiteSpace(builder.Configuration["PosEdge:DeviceId"]))
             return BuildEnrollmentRequired(
                 builder,
-                sessionToken,
+                authorizeDesktop,
                 allowedOrigin,
                 serverUrl,
                 enrollmentStore,
@@ -358,7 +377,7 @@ public static class PosEdgeHostApplication
                 return;
             }
             var presented = context.Request.Headers["X-Auraly-Edge-Session"].ToString();
-            if (!FixedEquals(sessionToken, presented))
+            if (!authorizeDesktop(presented))
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return;
@@ -442,110 +461,15 @@ public static class PosEdgeHostApplication
 
         var edge = app.MapGroup("/edge/v1");
         edge.MapPosPeripheralEndpoints();
-        edge.MapPost("/cash-drawer/open", async (
-            HttpContext http,
-            PosCashDrawer cashDrawer,
-            PosLocalIdentityStore identities,
-            CancellationToken ct) =>
-        {
-            // In enrolled/offline operation the local identity is authoritative.
-            // In online operation the web application only exposes this call after
-            // the authenticated server permission has been resolved.
-            var user = await identities.ResolveAsync(
-                http.Request.Headers["X-Auraly-User-Session"].ToString(), ct);
-            if (user is null)
-                return Results.Problem(
-                    "Inicia sesión en este dispositivo para abrir el cajón.",
-                    statusCode: StatusCodes.Status401Unauthorized,
-                    title: "LocalLoginRequired");
-            if (user is not null &&
-                !user.Permissions.Contains(WorkSessionPermissionCodes.OpenCashDrawer))
-                return Results.Problem(
-                    "Tu usuario no tiene permiso para abrir el cajón de dinero.",
-                    statusCode: StatusCodes.Status403Forbidden,
-                    title: "PermissionDenied");
-            try
-            {
-                cashDrawer.Open();
-                return Results.NoContent();
-            }
-            catch (Exception exception) when (exception is IOException or InvalidOperationException)
-            {
-                return Results.Problem(
-                    exception.Message,
-                    statusCode: StatusCodes.Status503ServiceUnavailable);
-            }
-        });
-        edge.MapPost("/enrollment/redeem", async (
-            LocalPosEnrollmentRequest request,
-            PosEdgeEnrollmentClient client,
-            IHostApplicationLifetime lifetime,
-            CancellationToken ct) =>
-        {
-            try
-            {
-                var result = await client.RedeemAsync(request, ct);
-                if (result.RestartRequired) _ = Task.Run(async () =>
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(1));
-                    lifetime.StopApplication();
-                });
-                return Results.Ok(result);
-            }
-            catch (PosEnrollmentServerException exception)
-            {
-                return Results.Problem(
-                    exception.Message,
-                    statusCode: exception.StatusCode,
-                    title: exception.Title);
-            }
-            catch (HttpRequestException exception)
-            {
-                app.Logger.LogWarning(exception, "POS enrollment server is unavailable.");
-                return Results.Problem(
-                    "No fue posible conectar con Auraly para completar el enrolamiento. Comprueba la red y vuelve a intentarlo.",
-                    statusCode: StatusCodes.Status502BadGateway,
-                    title: "EnrollmentServerUnavailable");
-            }
-        });
+        MapEnrollmentAndEvents(edge, app.Logger);
         edge.MapPost("/enrollment/restart", (
+            HttpContext context,
             PosEdgeEnrollmentStore enrollments,
-            IHostApplicationLifetime lifetime) =>
+            PosEdgeHostRestart restart) =>
         {
             enrollments.Clear();
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(TimeSpan.FromSeconds(1));
-                lifetime.StopApplication();
-            });
+            RestartAfterResponse(context, restart);
             return Results.Accepted();
-        });
-        edge.MapGet("/events", async (
-            HttpContext context,
-            PosUiStateSignal uiState,
-            CancellationToken ct) =>
-        {
-            context.Response.Headers.ContentType = "text/event-stream";
-            context.Response.Headers.CacheControl = "no-cache";
-            context.Response.Headers.Connection = "keep-alive";
-            var (subscriptionId, reader) = uiState.Subscribe();
-            try
-            {
-                await context.Response.WriteAsync("event: state\ndata: ready\n\n", ct);
-                await context.Response.Body.FlushAsync(ct);
-                await foreach (var _ in reader.ReadAllAsync(ct))
-                {
-                    await context.Response.WriteAsync("event: state\ndata: changed\n\n", ct);
-                    await context.Response.Body.FlushAsync(ct);
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-            }
-            finally
-            {
-                uiState.Unsubscribe(subscriptionId);
-            }
         });
         edge.MapPost("/auth/login", async (
             PosLocalLoginRequest request,
@@ -1866,7 +1790,7 @@ public static class PosEdgeHostApplication
 
     private static WebApplication BuildEnrollmentRequired(
         WebApplicationBuilder builder,
-        string sessionToken,
+        Func<string, bool> authorizeDesktop,
         string allowedOrigin,
         string serverUrl,
         PosEdgeEnrollmentStore store,
@@ -1912,9 +1836,7 @@ public static class PosEdgeHostApplication
                 context.Response.StatusCode = StatusCodes.Status204NoContent;
                 return;
             }
-            if (!FixedEquals(
-                    sessionToken,
-                    context.Request.Headers["X-Auraly-Edge-Session"].ToString()))
+            if (!authorizeDesktop(context.Request.Headers["X-Auraly-Edge-Session"].ToString()))
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return;
@@ -1923,31 +1845,39 @@ public static class PosEdgeHostApplication
             await next(context);
         });
         var edge = app.MapGroup("/edge/v1");
-        edge.MapPosPeripheralEndpoints();
-        edge.MapPost("/cash-drawer/open", (
-            PosCashDrawer cashDrawer) =>
+        var onlineDrawerAuthorization = app.Services.GetService<PosOnlineDrawerAuthorization>();
+        edge.MapPosPeripheralEndpoints(allowLegacyImport: onlineDrawerAuthorization is not null);
+        MapEnrollmentAndEvents(edge, app.Logger);
+        edge.MapGet("/health", () => Results.Ok(new
         {
-            try
-            {
-                cashDrawer.Open();
-                return Results.NoContent();
-            }
-            catch (Exception exception) when (
-                exception is IOException or InvalidOperationException)
-            {
-                return Results.Problem(
-                    exception.Message,
-                    statusCode: StatusCodes.Status503ServiceUnavailable);
-            }
-        });
+            status = "EnrollmentRequired",
+            recoverableLocalNumbering = identityRecovery.ReadActiveDeviceIds().Count > 0,
+            serverConnected = false,
+            pushConnected = false,
+            deviceSeriesCode = "",
+            businessId = "",
+            businessName = "",
+            warehouseName = "",
+            warehouseAllowsNegativeStockSales = false,
+            userDisplayName = "",
+            fiscalReady = false
+        }));
+        return app;
+    }
+
+    private static void MapEnrollmentAndEvents(RouteGroupBuilder edge, ILogger logger)
+    {
         edge.MapGet("/events", async (
             HttpContext context,
             PosUiStateSignal uiState,
-            CancellationToken ct) =>
+            IHostApplicationLifetime lifetime,
+            CancellationToken requestAborted) =>
         {
+            using var stream = CancellationTokenSource.CreateLinkedTokenSource(
+                requestAborted, lifetime.ApplicationStopping);
+            var ct = stream.Token;
             context.Response.Headers.ContentType = "text/event-stream";
             context.Response.Headers.CacheControl = "no-cache";
-            context.Response.Headers.Connection = "keep-alive";
             var (subscriptionId, reader) = uiState.Subscribe();
             try
             {
@@ -1967,34 +1897,17 @@ public static class PosEdgeHostApplication
                 uiState.Unsubscribe(subscriptionId);
             }
         });
-        edge.MapGet("/health", () => Results.Ok(new
-        {
-            status = "EnrollmentRequired",
-            recoverableLocalNumbering = identityRecovery.ReadActiveDeviceIds().Count > 0,
-            serverConnected = false,
-            pushConnected = false,
-            deviceSeriesCode = "",
-            businessId = "",
-            businessName = "",
-            warehouseName = "",
-            warehouseAllowsNegativeStockSales = false,
-            userDisplayName = "",
-            fiscalReady = false
-        }));
         edge.MapPost("/enrollment/redeem", async (
+            HttpContext context,
             LocalPosEnrollmentRequest request,
             PosEdgeEnrollmentClient client,
-            IHostApplicationLifetime lifetime,
+            PosEdgeHostRestart restart,
             CancellationToken ct) =>
         {
             try
             {
                 var result = await client.RedeemAsync(request, ct);
-                if (result.RestartRequired) _ = Task.Run(async () =>
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(1));
-                    lifetime.StopApplication();
-                });
+                if (result.RestartRequired) RestartAfterResponse(context, restart);
                 return Results.Ok(result);
             }
             catch (PosEnrollmentServerException exception)
@@ -2006,15 +1919,21 @@ public static class PosEdgeHostApplication
             }
             catch (HttpRequestException exception)
             {
-                app.Logger.LogWarning(exception, "POS enrollment server is unavailable.");
+                logger.LogWarning(exception, "POS enrollment server is unavailable.");
                 return Results.Problem(
                     "No fue posible conectar con Auraly para completar el enrolamiento. Comprueba la red y vuelve a intentarlo.",
                     statusCode: StatusCodes.Status502BadGateway,
                     title: "EnrollmentServerUnavailable");
             }
         });
-        return app;
     }
+
+    private static void RestartAfterResponse(HttpContext context, PosEdgeHostRestart restart) =>
+        context.Response.OnCompleted(() =>
+        {
+            restart.Request();
+            return Task.CompletedTask;
+        });
 
     private static string OptionalLabel(IConfiguration configuration, string key, string fallback)
     {
@@ -2092,6 +2011,14 @@ public sealed class Program
 {
     public static async Task Main(string[] args)
     {
+        if (args.Contains("--windows-service", StringComparer.Ordinal))
+        {
+            if (!OperatingSystem.IsWindows())
+                throw new PlatformNotSupportedException("El servicio POS requiere Windows.");
+            await PosWindowsService.RunAsync();
+            return;
+        }
+
         if (args.Contains("--initialize-storage", StringComparer.Ordinal))
         {
             var databasePath = ReadArgument(args, "--database-path") ??

@@ -10,7 +10,7 @@
            Codepage="65001"
            Compressed="yes">
     <SummaryInformation Description="Instalador de Auraly" />
-    <MajorUpgrade Schedule="afterInstallExecute"
+    <MajorUpgrade Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="Ya hay una versión más reciente de Auraly instalada." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -28,7 +28,7 @@
     <util:RestartResource ProcessName="Auraly.Desktop" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Auraly">
+      <Directory Id="AuralyProgramDirectory" Name="Auraly">
         <Component Id="AuralyDesktopComponent" Guid="93F46322-A42D-43CD-899B-A16DA1C6140A">
           <File Id="AuralyDesktopExe"
                 Source="$(var.PayloadDir)\Auraly.Desktop.exe"
@@ -40,7 +40,7 @@
                       Advertise="yes"
                       Icon="AuralyIcon.ico"
                       IconIndex="0"
-                      WorkingDirectory="INSTALLFOLDER" />
+                      WorkingDirectory="AuralyProgramDirectory" />
             <Shortcut Id="AuralyPosStartMenuShortcut"
                       Directory="AuralyStartMenuFolder"
                       Name="Auraly"
@@ -48,15 +48,55 @@
                       Advertise="yes"
                       Icon="AuralyIcon.ico"
                       IconIndex="0"
-                      WorkingDirectory="INSTALLFOLDER" />
+                      WorkingDirectory="AuralyProgramDirectory" />
           </File>
           <RemoveFolder Id="RemoveAuralyStartMenuFolder"
                         Directory="AuralyStartMenuFolder"
                         On="uninstall" />
         </Component>
-        <Files Include="$(var.PayloadDir)\**" Directory="INSTALLFOLDER">
+        <Files Include="$(var.PayloadDir)\**" Directory="AuralyProgramDirectory">
           <Exclude Files="$(var.PayloadDir)\Auraly.Desktop.exe" />
+          <Exclude Files="$(var.PayloadDir)\edge\Auraly.Pos.Edge.Host.exe" />
         </Files>
+        <Directory Id="AuralyEdgeDirectory" Name="edge">
+          <Component Id="AuralyEdgeServiceComponent" Guid="0A22B32A-C60C-4656-A32D-FAB6A6541282">
+            <File Source="$(var.PayloadDir)\edge\Auraly.Pos.Edge.Host.exe" KeyPath="yes" />
+            <ServiceInstall Id="InstallAuralyPosEdge"
+                            Name="AuralyPosEdge"
+                            DisplayName="Auraly POS Edge"
+                            Description="Sincronización y periféricos del punto de venta Auraly."
+                            Type="ownProcess"
+                            Start="auto"
+                            ErrorControl="normal"
+                            Account="NT SERVICE\AuralyPosEdge"
+                            Arguments="--windows-service"
+                            Vital="yes">
+              <util:ServiceConfig FirstFailureActionType="restart"
+                                  SecondFailureActionType="restart"
+                                  ThirdFailureActionType="none"
+                                  ResetPeriodInDays="1"
+                                  RestartServiceDelayInSeconds="5" />
+            </ServiceInstall>
+            <ServiceControl Id="ControlAuralyPosEdge" Name="AuralyPosEdge"
+                            Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+            <util:EventSource Log="Application" Name="AuralyPosEdge"
+                              EventMessageFile="%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll"
+                              SupportsErrors="yes" SupportsWarnings="yes" SupportsInformationals="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="AuralyMachineDataDirectory" Name="Auraly">
+        <Directory Id="AuralyEdgeDataDirectory" Name="PosEdge">
+          <Component Id="AuralyEdgeDataComponent" Guid="D6032155-6300-4F9B-B766-DAD36246F28A" KeyPath="yes">
+            <CreateFolder>
+              <!-- This SID is the Windows service identity of AuralyPosEdge. -->
+              <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-3247644796-1400797272-165973756-2166511733-1393622654)" />
+            </CreateFolder>
+          </Component>
+        </Directory>
       </Directory>
     </StandardDirectory>
 
@@ -79,7 +119,7 @@
               Condition="AURALY_RELAUNCH = 1 AND NOT REMOVE" />
     </InstallExecuteSequence>
 
-    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <ui:WixUI Id="WixUI_Minimal" />
     <UIRef Id="WixUI_ErrorProgressText" />
   </Package>
 </Wix>

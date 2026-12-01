@@ -17,11 +17,4 @@ INSERT dbo.Permissions(PermissionId,Module,Action,Resource,Description,CreatedAt
 SELECT NEWID(),permission.Module,permission.Action,permission.Resource,permission.Description,SYSUTCDATETIME()
 FROM @RoutePermissions permission
 WHERE NOT EXISTS(SELECT 1 FROM dbo.Permissions existing WHERE existing.Resource=permission.Resource);
-
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),role.RoleId,permission.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles role
-INNER JOIN dbo.Permissions permission ON permission.Resource IN (SELECT Resource FROM @RoutePermissions)
-WHERE role.IsActive=1 AND role.NormalizedName=N'ADMINISTRATOR'
-  AND NOT EXISTS(SELECT 1 FROM dbo.RolePermissions assignment WHERE assignment.RoleId=role.RoleId AND assignment.PermissionId=permission.PermissionId);
 GO

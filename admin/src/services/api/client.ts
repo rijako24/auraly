@@ -36,7 +36,7 @@ class ApiClientError extends Error implements ApiError {
     this.errors = errors;
   }
 }
-function getSelectedTenantId(): string | null {
+export function getSelectedTenantId(): string | null {
   if (typeof window === "undefined") return null;
   try {
     return localStorage.getItem(SELECTED_TENANT_STORAGE_KEY);

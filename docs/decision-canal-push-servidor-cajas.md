@@ -97,17 +97,12 @@ La PWA se comunica con Edge por `localhost`. Edge mantiene el único canal con A
 - reporta checkpoint;
 - sube ventas.
 
-### Sin turno
+### Sin turno o con la ventana cerrada
 
-Opciones configurables:
-
-- mantener conexión con baja actividad;
-- desconectar después de un periodo;
-- conectarse al abrir turno y recuperar cambios.
-
-### Aplicación cerrada
-
-Si POS Edge es servicio de Windows, puede permanecer conectado aunque la ventana esté cerrada. Para controlar costos, Auraly puede desconectarlo cuando la caja no está habilitada o activa.
+El equipo enrolado y habilitado conserva la conexión para recibir deltas y comandas.
+La decisión de conexión pertenece al
+[servicio de Windows de POS Edge](decision-aplicacion-escritorio-auraly.md#11-pos-edge-como-servicio-de-windows)
+y usa el estado del dispositivo.
 
 ---
 

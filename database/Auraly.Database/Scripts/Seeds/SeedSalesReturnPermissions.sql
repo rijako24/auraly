@@ -17,15 +17,4 @@ INSERT dbo.Permissions(PermissionId,Module,Action,Resource,Description,CreatedAt
 SELECT NEWID(),N'Returns',p.Action,p.Resource,p.Description,SYSUTCDATETIME()
 FROM @Permissions p
 WHERE NOT EXISTS (SELECT 1 FROM dbo.Permissions x WHERE x.Resource=p.Resource);
-INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
-SELECT NEWID(),r.RoleId,p.PermissionId,SYSUTCDATETIME()
-FROM dbo.AppRoles r
-JOIN dbo.Permissions p ON p.Resource IN
-  (N'sales.returns.read',N'sales.returns.create',N'sales.returns.confirm',
-   N'sales.debit-notes.read',N'sales.debit-notes.create',N'sales.reports.read',N'sales.reports.read-all')
-WHERE r.IsActive=1 AND r.NormalizedName=N'ADMINISTRATOR'
-AND NOT EXISTS
-(
-    SELECT 1 FROM dbo.RolePermissions rp
-    WHERE rp.RoleId=r.RoleId AND rp.PermissionId=p.PermissionId
-);
+GO

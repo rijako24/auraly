@@ -114,7 +114,9 @@ public static class PosEdgeProtectedSecret
             directory,
             configuration => configuration
                 .SetApplicationName(ApplicationName)
-                .ProtectKeysWithDpapi());
+                .ProtectKeysWithDpapi(protectToLocalMachine: string.Equals(
+                    directory.FullName, Path.Combine(PosWindowsServiceStorage.DirectoryPath, "keys"),
+                    StringComparison.OrdinalIgnoreCase)));
         return provider.CreateProtector(purpose);
     }
 }

@@ -281,7 +281,7 @@ az storage blob upload --account-name 'stauralydevw5usmo6w' `
 `Deploy-Auraly.ps1` toma el SHA-256 del manifiesto y configura `PosInstaller__Version` y `PosInstaller__Sha256`. El preflight rechaza un release sin metadatos íntegros.
 
 
-### 1. Base de datos DEV
+### 1. Aprovisionamiento inicial de la base de datos DEV
 
 Obtener el `ClientId` de la identidad y solicitar la contraseña SQL:
 
@@ -298,10 +298,12 @@ $identity = Get-AzUserAssignedIdentity -ResourceGroupName 'RG-AURALY-DEV' -Name 
   -SqlAdministratorPassword $sqlPassword `
   -ManagedIdentityName 'id-auraly-dev' `
   -ManagedIdentityClientId $identity.ClientId `
+  -DeploymentEnvironment dev `
+  -BootstrapAdminPasswordHash $env:AURALY_BOOTSTRAP_ADMIN_PASSWORD_HASH `
   -DacpacPath ".\artifacts\releases\$version\auraly-database-$version.dacpac"
 ```
 
-El script crea una regla de firewall temporal para la IP del operador, publica con `BlockOnPossibleDataLoss=True` y `DropObjectsNotInSource=False`, autoriza la Managed Identity con lectura, escritura y ejecución, y elimina la regla temporal en `finally`.
+El script crea una regla de firewall temporal para la IP del operador, verifica que la base esté vacía, publica el DACPAC, autoriza la identidad administrada y elimina la regla temporal al finalizar. Para actualizar una base existente, usa el flujo de release con el componente `database` y un `pre.sql` o `post.sql` archivado en el manifiesto.
 
 ### 2. Function DEV (Flex Consumption)
 
@@ -502,7 +504,7 @@ HTTP de salud constituye una garantía de ausencia absoluta de fallos.
 - `main.bicep`: recursos aislados por ambiente y RBAC.
 - `shared-ai.bicep`: Azure AI Foundry compartido.
 - `New-AuralyRelease.ps1`: release reproducible y manifiesto.
-- `Publish-AuralyDatabase.ps1`: DACPAC, permisos de identidad y firewall temporal.
+- `Publish-AuralyDatabase.ps1` aprovisiona una base vacía y autoriza la identidad administrada.
 - `Publish-AuralyReleasePipeline.ps1`: publicación idempotente de DB, Function, API e instalador opcional desde GitHub Actions.
 - `Initialize-AuralyGitHubOidc.ps1`: bootstrap único de identidad federada, RBAC, SQL y variables de GitHub.
 - `function-onedeploy-v2.bicep`: publicación de Function Flex mediante OneDeploy.

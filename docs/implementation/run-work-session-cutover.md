@@ -36,12 +36,10 @@ Hacer respaldo verificado antes de cualquier despliegue productivo. Publicar el 
 DACPAC con `CreateNewDatabase=False`, `DropObjectsNotInSource=True` y
 `BlockOnPossibleDataLoss=True`.
 
-En el primer intento DacFx puede detenerse después de que el predespliegue haya
-transformado correctamente el modelo histórico. `Publish.ps1` y `Publish-Both.ps1`
-realizan automáticamente un único segundo intento. La migración detecta que el corte
-ya fue aplicado, no vuelve a transformar datos y DacFx completa el modelo al recalcular
-el plan sobre el esquema nuevo. Si se usa `SqlPackage` directamente, se debe repetir
-exactamente el mismo comando; nunca editar datos entre ambos intentos.
+En SQL Server local, `Publish.ps1` reintenta una vez si el predespliegue ya
+transformó el modelo y DacFx necesita recalcular el plan. Para DEV y PROD, el
+release debe declarar el predespliegue y ejecutarlo antes de calcular el plan.
+Consultar la política de publicación en [estándares de ingeniería](../estandares-de-ingenieria.md#15-estrategia-de-pruebas).
 
 Después se debe comprobar:
 
