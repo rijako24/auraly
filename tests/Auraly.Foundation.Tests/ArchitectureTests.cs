@@ -203,7 +203,7 @@ public sealed class ArchitectureTests
 
         Assert.DoesNotContain("[UnitPrice]", productsSchema, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("@InitialPrice", catalogWriter, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("20260828_RemoveProductsUnitPrice.sql", releasePublisher, StringComparison.Ordinal);
+        Assert.DoesNotContain("20260828_RemoveProductsUnitPrice.sql", releasePublisher, StringComparison.Ordinal);
         Assert.DoesNotContain("MigrateProductsToCanonicalPrices", postDeployment, StringComparison.OrdinalIgnoreCase);
     }
 
