@@ -1438,8 +1438,21 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
         process.StartInfo.ArgumentList.Add($"/SourceFile:{dacpac}");
         process.StartInfo.ArgumentList.Add($"/TargetConnectionString:{ConnectionString}");
         process.StartInfo.ArgumentList.Add($"/v:DeploymentEnvironment={deploymentEnvironment}");
-        process.StartInfo.ArgumentList.Add(
-            "/v:BootstrapAdminPasswordHash=integration-test-placeholder-not-for-authentication");
+        if (createNewDatabase)
+        {
+            process.StartInfo.ArgumentList.Add(
+                "/v:BootstrapAdminPasswordHash=integration-test-placeholder-not-for-authentication");
+        }
+        else
+        {
+            // Republish using the same schema-only options as a regular release.
+            process.StartInfo.ArgumentList.Add("/p:IgnorePreDeployScript=True");
+            process.StartInfo.ArgumentList.Add("/p:IgnorePostDeployScript=True");
+            process.StartInfo.ArgumentList.Add("/p:IgnorePermissions=True");
+            process.StartInfo.ArgumentList.Add("/p:IgnoreRoleMembership=True");
+            process.StartInfo.ArgumentList.Add("/p:DropExtendedPropertiesNotInSource=False");
+            process.StartInfo.ArgumentList.Add("/p:IgnoreWithNocheckOnForeignKeys=True");
+        }
         process.StartInfo.ArgumentList.Add($"/p:CreateNewDatabase={createNewDatabase}");
         process.StartInfo.ArgumentList.Add("/p:DropObjectsNotInSource=False");
         process.StartInfo.ArgumentList.Add("/p:BlockOnPossibleDataLoss=True");
