@@ -1061,7 +1061,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         new(request, new TenantQuoteRequest("business", "Annual", 0, 0, 0, 0));
 
     [Fact]
-    public async Task Adding_first_restaurant_business_provisions_reasons_without_granting_role_permissions()
+    public async Task Adding_restaurant_business_provisions_reasons_and_preserves_existing_role_permissions()
     {
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -1082,6 +1082,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
             roles.Parameters.AddWithValue("@TenantId", fixture.TenantId);
             await roles.ExecuteNonQueryAsync();
         }
+        var roleState = await ReadRoleStateAsync();
         var suffix = Guid.NewGuid().ToString("N")[..8];
         using var admin = fixture.CreateAdminClient("businesses.create");
         using var response = await admin.PostAsJsonAsync(
@@ -1095,12 +1096,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
             $"Expected Created but received {response.StatusCode}: {body}");
         var created = (await response.Content.ReadFromJsonAsync<BusinessCreatedResponse>())!;
         Assert.NotEqual(Guid.Empty, created.BusinessId);
-        Assert.False(await RoleHasPermissionAsync(fixture.TenantId, "WAITER", "restaurant.attend"));
-        foreach (var role in new[] { "ADMINISTRATOR", "ADMINISTRATIVE" })
-            foreach (var permission in new[] {
-                "restaurant.attend", "restaurant.commands.read", "restaurant.commands.manage" })
-                Assert.False(await RoleHasPermissionAsync(fixture.TenantId, role, permission),
-                    $"Creating the restaurant unexpectedly granted {permission} to {role}.");
+        Assert.Equal(roleState, await ReadRoleStateAsync());
 
         await using var reasonConnection = new SqlConnection(fixture.ConnectionString);
         await reasonConnection.OpenAsync();
@@ -1110,6 +1106,22 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
             """, reasonConnection);
         reasons.Parameters.AddWithValue("@BusinessId", created.BusinessId);
         Assert.True(Convert.ToInt32(await reasons.ExecuteScalarAsync()) > 0);
+
+        async Task<string> ReadRoleStateAsync()
+        {
+            await using var connection = new SqlConnection(fixture.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new SqlCommand("""
+                SELECT CONVERT(varchar(64), HASHBYTES('SHA2_256', CONCAT(
+                    (SELECT role.* FROM dbo.AppRoles role WHERE role.TenantId=@TenantId
+                     ORDER BY role.RoleId FOR JSON PATH, INCLUDE_NULL_VALUES),
+                    (SELECT grantValue.* FROM dbo.RolePermissions grantValue
+                     JOIN dbo.AppRoles role ON role.RoleId=grantValue.RoleId AND role.TenantId=@TenantId
+                     ORDER BY grantValue.RolePermissionId FOR JSON PATH, INCLUDE_NULL_VALUES))), 2);
+                """, connection);
+            command.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            return (string)(await command.ExecuteScalarAsync())!;
+        }
     }
 
     [Fact]
