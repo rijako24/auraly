@@ -64,16 +64,16 @@ public sealed class CommerceCompositionArchitectureTests
     }
 
     [Fact]
-    public void Dev_release_injects_cj_whatsapp_secrets_without_committing_values()
+    public void Dev_release_configures_the_cj_webhook_without_seeding_its_access_token()
     {
         var root = FindSolutionRoot();
         var workflow = Read(root, ".github/workflows/deploy-auraly-release.yml");
         var publisher = Read(root, "infrastructure/azure/Publish-AuralyReleasePipeline.ps1");
 
-        workflow.Should().Contain("secrets.CJ_WHATSAPP_ACCESS_TOKEN")
+        workflow.Should().NotContain("secrets.CJ_WHATSAPP_ACCESS_TOKEN")
             .And.Contain("secrets.CJ_WHATSAPP_FUNCTION_KEY")
             .And.Contain("secrets.CJ_WHATSAPP_VERIFY_TOKEN");
-        publisher.Should().Contain("/v:CJWhatsAppAccessToken=$($env:CJ_WHATSAPP_ACCESS_TOKEN)")
+        publisher.Should().NotContain("/v:CJWhatsAppAccessToken=")
             .And.Contain("function Set-FunctionKeyWithRetry")
             .And.Contain("-KeyName 'meta-cj'")
             .And.Contain("WhatsApp__Webhook__VerifyToken")
