@@ -50,6 +50,41 @@ public sealed class PosWindowsServiceTests
         Assert.True(sessions.IsActive(reopened.Token));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Received_desktop_token_is_active_while_commands_wait_for_the_handshake_to_finish(bool reconnect)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var sessions = new PosDesktopSessions();
+        string? previousToken = null;
+        if (reconnect)
+        {
+            await using var previous = await OpenPipeAsync(sessions, ct);
+            previousToken = previous.Token;
+        }
+        PausedHandshakeStream? paused = null;
+        await using var desktop = await OpenPipeAsync(sessions, ct, previousToken,
+            wrapServer: stream => paused = new PausedHandshakeStream(stream));
+        var handshake = Assert.IsType<PausedHandshakeStream>(paused);
+        try
+        {
+            await handshake.Flushing.WaitAsync(ct);
+            Assert.True(sessions.IsActive(desktop.Token));
+            var command = new PosDesktopRequest(PosDesktopAction.OnlineUserSession);
+            var pending = sessions.RequestAsync(desktop.Token, command, ct);
+            Assert.False(pending.IsCompleted);
+            Assert.False(handshake.WroteDuringHandshake);
+
+            handshake.Resume();
+            Assert.Equal(command, await PosDesktopChannel.ReadAsync<PosDesktopRequest>(desktop.Client, ct));
+            await PosDesktopChannel.WriteAsync(desktop.Client, new PosDesktopReply(true), ct);
+            Assert.True((await pending).Succeeded);
+        }
+        finally { handshake.Resume(); }
+    }
+
     [Fact]
     public async Task Invalid_frame_is_rejected_without_reading_an_unbounded_payload()
     {
@@ -208,7 +243,8 @@ public sealed class PosWindowsServiceTests
     }
 
     private static async Task<TestDesktop> OpenPipeAsync(
-        PosDesktopSessions sessions, CancellationToken ct, string? oldToken = null)
+        PosDesktopSessions sessions, CancellationToken ct, string? oldToken = null,
+        Func<Stream, Stream>? wrapServer = null)
     {
         var name = $"auraly-pos-test-{Guid.NewGuid():N}";
         var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
@@ -217,7 +253,7 @@ public sealed class PosWindowsServiceTests
         var connected = server.WaitForConnectionAsync(ct);
         await client.ConnectAsync(ct);
         await connected;
-        var lifetime = sessions.AttachAsync(server, new PosDesktopAttach("test", oldToken), ct);
+        var lifetime = sessions.AttachAsync(wrapServer?.Invoke(server) ?? server, new PosDesktopAttach("test", oldToken), ct);
         var attached = await PosDesktopChannel.ReadAsync<PosDesktopAttached>(client, ct);
         Assert.NotNull(attached.Token);
         return new TestDesktop(client, server, attached.Token, lifetime);
@@ -233,6 +269,46 @@ public sealed class PosWindowsServiceTests
             try { await Lifetime; }
             catch (EndOfStreamException) { }
             finally { await Server.DisposeAsync(); }
+        }
+    }
+
+    private sealed class PausedHandshakeStream(Stream pipe) : Stream
+    {
+        private readonly TaskCompletionSource flushing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int writesDuringHandshake;
+        public Task Flushing => flushing.Task;
+        public bool WroteDuringHandshake => Volatile.Read(ref writesDuringHandshake) != 0;
+        public void Resume() => resume.TrySetResult();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => flushing.TrySetResult()
+            ? resume.Task.WaitAsync(cancellationToken)
+            : pipe.FlushAsync(cancellationToken);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Flushing.IsCompleted && !resume.Task.IsCompleted)
+                Interlocked.Increment(ref writesDuringHandshake);
+            return pipe.WriteAsync(buffer, cancellationToken);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            pipe.ReadAsync(buffer, cancellationToken);
+        public override bool CanRead => pipe.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => pipe.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Flush() => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) pipe.Dispose();
+            base.Dispose(disposing);
         }
     }
 

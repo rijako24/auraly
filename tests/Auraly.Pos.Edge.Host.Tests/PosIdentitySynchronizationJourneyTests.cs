@@ -314,6 +314,74 @@ public sealed class PosIdentitySynchronizationJourneyTests
     }
 
     [Fact]
+    public async Task Reconnecting_applies_permission_changes_and_ends_the_session_when_access_is_revoked()
+    {
+        var databasePath = Path.Combine(
+            Path.GetTempPath(), $"auraly-pos-revocation-{Guid.NewGuid():N}.db");
+        var keyDirectory = Path.Combine(
+            Path.GetTempPath(), $"auraly-pos-revocation-keys-{Guid.NewGuid():N}");
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            const string password = "Cashier-Password-1";
+            var cashier = new PosOfflineUserProjection(
+                Guid.NewGuid(), "cashier", "Cajera de prueba",
+                [CommercePermissionCodes.SalesCreate, CommercePermissionCodes.SalesChangePrice],
+                PosOfflinePasswordHasher.Hash(password, now));
+            var handler = new MutableIdentityServerHandler(new PosOfflineIdentitySnapshot(
+                "initial", now, now.AddDays(1), [cashier], Cursor: 41));
+            using var http = new HttpClient(handler) { BaseAddress = new Uri("https://auraly.test") };
+            var identities = new PosLocalIdentityStore(
+                $"Data Source={databasePath}", keyDirectory,
+                new Uuid7AuralyIdGenerator(TimeProvider.System), TimeProvider.System);
+            await identities.InitializeAsync();
+            var synchronizer = new PosIdentitySynchronizer(
+                http, new PosDeviceCredentials(Guid.NewGuid(), "device-secret"),
+                new PosOperationalScope(Guid.NewGuid(), Guid.NewGuid()), identities,
+                new PosSynchronizationEventLog(TimeProvider.System));
+            await synchronizer.SynchronizeAsync();
+            var login = await identities.LoginAsync(new PosLocalLoginRequest(cashier.Username, password));
+            var token = Assert.IsType<string>(login.Token);
+
+            handler.Delta = new PosOfflineIdentityDeltaPage(41, 42, false,
+                [new(42, "Upsert", cashier.UserId, cashier with { Permissions = [CommercePermissionCodes.SalesCreate] })]);
+            handler.IsOnline = false;
+            await Assert.ThrowsAsync<HttpRequestException>(() => synchronizer.SynchronizeAsync());
+            var offline = Assert.IsType<PosLocalUserSession>(await identities.ResolveAsync(token));
+            Assert.Contains(CommercePermissionCodes.SalesChangePrice, offline.Permissions);
+            Assert.Equal(41L, await identities.SecurityCursorAsync());
+
+            handler.IsOnline = true;
+            await synchronizer.SynchronizeAsync();
+            var updated = Assert.IsType<PosLocalUserSession>(await identities.ResolveAsync(token));
+            Assert.Equal(login.SessionId, updated.SessionId);
+            Assert.Equal([CommercePermissionCodes.SalesCreate], updated.Permissions);
+            var approval = await Assert.ThrowsAsync<PosLocalApprovalException>(() => identities.AuthorizeSensitiveAsync(
+                updated, CommercePermissionCodes.SalesChangePrice, Guid.NewGuid(), Guid.NewGuid(), null));
+            Assert.Equal("ApprovalRequired", approval.Code);
+
+            handler.Delta = new PosOfflineIdentityDeltaPage(42, 43, false,
+                [new(43, "Tombstone", cashier.UserId, null)]);
+            await synchronizer.SynchronizeAsync();
+            handler.IsOnline = false;
+            Assert.Null(await identities.ResolveAsync(token));
+            Assert.Equal("AccessRevoked", await identities.SessionEndReasonAsync(token));
+            Assert.Equal(43L, await identities.SecurityCursorAsync());
+            var rejected = await Assert.ThrowsAsync<PosLocalLoginException>(() => identities.LoginAsync(
+                new PosLocalLoginRequest(cashier.Username, password)));
+            Assert.Equal("InvalidCredentials", rejected.Code);
+            Assert.Equal(3, handler.RequestCount);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            foreach (var path in new[] { databasePath, databasePath + "-wal", databasePath + "-shm" })
+                if (File.Exists(path)) File.Delete(path);
+            if (Directory.Exists(keyDirectory)) Directory.Delete(keyDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task User_without_local_pos_access_is_rejected_without_cloud_fallback()
     {
         var databasePath = Path.Combine(
@@ -417,6 +485,7 @@ public sealed class PosIdentitySynchronizationJourneyTests
     {
         public bool IsOnline { get; set; } = true;
         public PosOfflineIdentitySnapshot Snapshot { get; set; } = snapshot;
+        public PosOfflineIdentityDeltaPage? Delta { get; set; }
         public int RequestCount { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(
@@ -427,12 +496,19 @@ public sealed class PosIdentitySynchronizationJourneyTests
                 throw new HttpRequestException("Auraly Server is unavailable.");
             RequestCount++;
             Assert.Equal(HttpMethod.Get, request.Method);
-            Assert.StartsWith(
-                "/api/pos/v1/identity/snapshot?businessId=",
-                request.RequestUri!.PathAndQuery,
-                StringComparison.Ordinal);
             Assert.True(request.Headers.Contains("X-Auraly-Device-Id"));
             Assert.True(request.Headers.Contains("X-Auraly-Device-Secret"));
+            var path = request.RequestUri!.PathAndQuery;
+            if (Delta is { } delta)
+            {
+                Assert.StartsWith("/api/pos/v1/identity/changes?businessId=", path, StringComparison.Ordinal);
+                Assert.EndsWith($"&cursor={delta.FromCursor}&pageSize=250", path, StringComparison.Ordinal);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(delta)
+                });
+            }
+            Assert.StartsWith("/api/pos/v1/identity/snapshot?businessId=", path, StringComparison.Ordinal);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(Snapshot)

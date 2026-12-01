@@ -42,8 +42,7 @@ internal sealed class PosDesktopSessions
 
         try
         {
-            await PosDesktopChannel.WriteAsync(pipe, new PosDesktopAttached(token, null), stoppingToken);
-            session.Activate();
+            await session.ConfirmAttachmentAsync(token, stoppingToken);
             await session.ReadRepliesAsync(stoppingToken);
         }
         finally
@@ -59,7 +58,24 @@ internal sealed class PosDesktopSessions
         private TaskCompletionSource<PosDesktopReply>? reply;
         private int state;
         public bool IsConnected => Volatile.Read(ref state) == 1;
-        public void Activate() => Interlocked.CompareExchange(ref state, 1, 0);
+
+        public async Task ConfirmAttachmentAsync(string token, CancellationToken cancellationToken)
+        {
+            await commands.WaitAsync(cancellationToken);
+            try
+            {
+                // Desktop can use the token as soon as it reads the response.
+                // Hold the command gate until the response has left the pipe.
+                Interlocked.CompareExchange(ref state, 1, 0);
+                await PosDesktopChannel.WriteAsync(pipe, new PosDesktopAttached(token, null), cancellationToken);
+            }
+            catch
+            {
+                Disconnect();
+                throw;
+            }
+            finally { commands.Release(); }
+        }
 
         public async Task<PosDesktopReply> RequestAsync(
             PosDesktopRequest request, CancellationToken cancellationToken)

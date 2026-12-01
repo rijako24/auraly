@@ -152,13 +152,8 @@ public sealed partial class InventoryOperationsVerticalSliceTests
             seed.Parameters.AddWithValue("@Tenant", fixture.TenantId);
             seed.Parameters.AddWithValue("@Name", $"QA-READER-{roleId:N}");
             await seed.ExecuteNonQueryAsync();
-            var script = await File.ReadAllTextAsync(Path.Combine(ServerSliceFixture.FindRepositoryRoot(),
-                "database", "Auraly.Database", "Scripts", "Seeds", "SeedInventoryPermissions.sql"));
             for (var attempt = 0; attempt < 2; attempt++)
-            {
-                await using var apply = new SqlCommand(script, connection, transaction);
-                await apply.ExecuteNonQueryAsync();
-            }
+                await fixture.ApplySeedAsync("SeedInventoryPermissions.sql", connection, transaction);
             await using var read = new SqlCommand("""
                 SELECT permission.Resource FROM dbo.RolePermissions assignment
                 JOIN dbo.Permissions permission ON permission.PermissionId=assignment.PermissionId WHERE assignment.RoleId=@Role;

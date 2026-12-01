@@ -1522,13 +1522,20 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
                 "SqlPackage was not found. Set SQLPACKAGE_PATH before running SQL integration tests.");
     }
 
-    internal async Task ApplyMigrationAsync(string fileName, SqlConnection connection, SqlTransaction? transaction = null,
+    internal Task ApplyMigrationAsync(string fileName, SqlConnection connection, SqlTransaction? transaction = null,
+        IReadOnlyDictionary<string,object>? parameters = null, IReadOnlyDictionary<string,string>? sqlcmdVariables = null) =>
+        ApplyDatabaseScriptAsync("Migrations", fileName, connection, transaction, parameters, sqlcmdVariables);
+
+    internal Task ApplySeedAsync(string fileName, SqlConnection connection, SqlTransaction transaction) =>
+        ApplyDatabaseScriptAsync("Seeds", fileName, connection, transaction);
+
+    private async Task ApplyDatabaseScriptAsync(string directory, string fileName, SqlConnection connection, SqlTransaction? transaction,
         IReadOnlyDictionary<string,object>? parameters = null, IReadOnlyDictionary<string,string>? sqlcmdVariables = null)
     {
         if (Path.GetFileName(fileName) != fileName ||
             connection.Database != new SqlConnectionStringBuilder(ConnectionString).InitialCatalog)
-            throw new InvalidOperationException("Migration tests require this fixture's isolated database.");
-        var script = await File.ReadAllTextAsync(Path.Combine(FindRepositoryRoot(), "database", "Auraly.Database", "Scripts", "Migrations", fileName));
+            throw new InvalidOperationException("Database script tests require this fixture's isolated database.");
+        var script = await File.ReadAllTextAsync(Path.Combine(FindRepositoryRoot(), "database", "Auraly.Database", "Scripts", directory, fileName));
         if (sqlcmdVariables is not null)
             foreach (var variable in sqlcmdVariables)
                 script = script.Replace("$(" + variable.Key + ")", variable.Value, StringComparison.Ordinal);
