@@ -485,6 +485,8 @@ public sealed class HistoricalSalesReportingTests(ServerSliceFixture fixture)
             await fixture.ApplyMigrationAsync("20261121_BackfillReportingSourceReferences.sql",connection);
             Assert.True(elapsed.Elapsed<TimeSpan.FromSeconds(5),$"Source migration exceeded its local budget: {elapsed.Elapsed}.");
             await fixture.ReapplySchemaAsync();
+            // Request the historical queue backfill explicitly after publishing the schema.
+            await fixture.ApplyMigrationAsync("BackfillEngineOwnedSourcesAndReportingJobs.sql", connection);
             command.CommandText="SELECT CONVERT(varchar(36),SourceDocumentProcessingJobId)+'|'+CONVERT(varchar(18),RowVersion,1) FROM reporting.SalesReportingJobs WHERE SourceDocumentId=@Id;";
             var reference=Assert.IsType<string>(await command.ExecuteScalarAsync());
             Assert.NotEmpty(reference.Split('|')[0]);
@@ -508,6 +510,7 @@ public sealed class HistoricalSalesReportingTests(ServerSliceFixture fixture)
         {
             await fixture.ApplyMigrationAsync("20261121_BackfillReportingSourceReferences.sql",connection);
             await fixture.ReapplySchemaAsync();
+            await fixture.ApplyMigrationAsync("BackfillEngineOwnedSourcesAndReportingJobs.sql", connection);
         }
     }
 
