@@ -1,5 +1,60 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { login } from "./support/auth";
+import type { PriceRevisionListItem } from "../src/services/api/pricing";
+
+test("muestra el tipo de costo base y solo las referencias diferentes", async ({ page, baseURL }) => {
+  const tenantId = "10000000-0000-0000-0000-000000000001";
+  const businessId = "10000000-0000-0000-0000-000000000002";
+  const user = {
+    tenantId, userId: "10000000-0000-0000-0000-000000000003", username: "pricing-test",
+    firstName: "Prueba", lastName: "Precios", tenantKey: "@auraly", roles: [],
+    permissions: ["pricing.read"],
+  };
+  const items: PriceRevisionListItem[] = ["WeightedAverageCost", "LatestReceiptCost"].map((basis, index) => ({
+    proposalId: `proposal-${index}`, productId: `product-${index}`, productCode: `PR-COSTO-${index}`,
+    productName: index === 0 ? "Producto costo promedio" : "Producto último costo",
+    sourceDocumentId: "receipt-fixture", sourceLineNumber: index + 1, supplierName: "Proveedor de prueba",
+    previousObservedUnitCost: null, observedUnitCost: index === 0 ? 9300.25 : 9600.50,
+    currentSalePrice: 12500, currentPricePublishedAt: null, currentMarginPercent: null,
+    salesTaxRate: 0, targetMarginPercent: 20, suggestedSalePrice: 12500,
+    effectiveMarginAfterRounding: 20, status: "PendingReview", createdAt: "2026-11-27T23:38:00Z",
+    concurrencyToken: `revision-${index}`, origin: index === 0 ? "Product" : "GoodsReceipt", costBasisType: basis,
+    averageUnitCost: 9300.25, latestLandedUnitCost: 9600.50, latestUnitCost: 9000.75,
+  }));
+
+  await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL!, httpOnly: true }]);
+  await page.addInitScript(({ businessId, user }) => {
+    localStorage.setItem("selected_tenant_id", user.tenantId);
+    localStorage.setItem("selected_business_id", businessId);
+    localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
+  }, { businessId, user });
+  await page.route("**/api/**", (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/auth/me") return route.fulfill({ json: user });
+    if (pathname.endsWith("/execution-context/tenants")) return route.fulfill({ json: [{ tenantId, name: "Prueba" }] });
+    if (pathname.endsWith("/execution-context/businesses")) return route.fulfill({ json: [{ businessId, tenantId, name: "Sede de prueba" }] });
+    if (pathname.endsWith("/execution-context/access")) return route.fulfill({ json: { tenantId, businessId, roles: [], permissions: user.permissions } });
+    if (pathname.endsWith("/pricing/proposals")) return route.fulfill({ json: { items, page: 1, pageSize: 25, totalCount: items.length, totalPages: 1 } });
+    return route.fulfill({ json: [] });
+  });
+
+  await page.goto("/dashboard/products/pricing");
+  const average = page.getByRole("row").filter({ hasText: items[0].productName });
+  await expect(average.getByText(/Preparado desde producto/)).toBeVisible();
+  await expect(average.getByTitle("Costo promedio", { exact: true })).toHaveText("CP");
+  await expect(average.getByText("Base usada para preparar", { exact: true })).toBeVisible();
+  await expect(average.locator("dl abbr")).toHaveText(["UC", "UP"]);
+  await expect(average.locator("dl dd").nth(1)).toHaveText(/9\.000,75/);
+  const latest = page.getByRole("row").filter({ hasText: items[1].productName });
+  await expect(latest.getByTitle("Último costo", { exact: true })).toHaveText("UC");
+  await expect(latest.getByText("Base usada para preparar", { exact: true })).toBeVisible();
+  await expect(latest.locator("dl abbr")).toHaveText(["CP", "UP"]);
+  await expect(latest.locator("dl dd").first()).toHaveText(/9\.300,25/);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(average.getByTitle("Costo promedio", { exact: true })).toBeVisible();
+  await expect(latest.locator("dl abbr")).toHaveText(["CP", "UP"]);
+});
 
 function field(scope: Locator, label: RegExp | string) {
   return scope.getByText(label, { exact: typeof label === "string" }).locator("..");

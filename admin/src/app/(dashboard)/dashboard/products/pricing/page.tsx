@@ -40,6 +40,38 @@ const statuses: Record<PriceProposalStatus, string> = {
   Superseded: "Reemplazada",
 };
 
+const costBasisLabels = new Map([
+  ["WeightedAverageCost", "Costo promedio"],
+  ["LatestReceiptCost", "Último costo"],
+  ["Manual", "Costo manual"],
+  ["Composition", "Costo de componentes"],
+  ["LinkedProduct", "Costo vinculado"],
+  ["ObservedSupplierCost", "Costo observado"],
+]);
+
+function CostAbbreviation({ code, label }: { code: string; label: string }) {
+  return <>
+    <abbr className="no-underline" title={label} aria-hidden="true">{code}</abbr>
+    <span className="sr-only">{label}</span>
+  </>;
+}
+
+function CostReference({ code, label, amount, secondary = false }: {
+  code: string;
+  label: string;
+  amount: number | null | undefined;
+  secondary?: boolean;
+}) {
+  return <div className={`flex items-baseline gap-2 tabular-nums ${secondary ? "text-xs text-muted-foreground" : "text-sm"}`}>
+    <dt className={secondary ? "font-medium" : "order-last text-xs font-medium text-muted-foreground"}>
+      <CostAbbreviation code={code} label={label} />
+    </dt>
+    <dd className={secondary ? undefined : "font-semibold"}>
+      {amount == null ? <span className="font-normal text-muted-foreground">Sin dato</span> : formatCurrency(amount, "COP", 2)}
+    </dd>
+  </div>;
+}
+
 export default function PricingPage() {
   const searchParams = useSearchParams();
   const sourceDocumentId = searchParams.get("sourceDocumentId") ?? undefined;
@@ -371,21 +403,33 @@ export default function PricingPage() {
     {
       accessorKey: "observedUnitCost",
       header: "Costo base",
-      cell: ({ row }) => <div className="grid min-h-20 min-w-28 grid-rows-[2.5rem_1rem] content-center">
-        <p className="flex items-center font-medium">{formatCurrency(row.original.observedUnitCost)}</p>
-        <p className="text-xs text-muted-foreground">
-          Base usada para preparar
-        </p>
-      </div>,
+      cell: ({ row }) => {
+        const type = row.original.costBasisType ?? "";
+        const label = costBasisLabels.get(type) ?? "Origen no registrado";
+        const code = type === "WeightedAverageCost" ? "CP" : type === "LatestReceiptCost" ? "UC" : null;
+        return <div className="grid min-w-28 gap-1">
+          <p className="flex flex-wrap items-baseline gap-x-2 font-semibold tabular-nums">
+            {formatCurrency(row.original.observedUnitCost, "COP", 2)}
+            <span className="text-xs font-medium text-muted-foreground">
+              {code ? <CostAbbreviation code={code} label={label} /> : label}
+            </span>
+          </p>
+          <p className="text-xs text-muted-foreground">Base usada para preparar</p>
+        </div>;
+      },
     },
     {
       id: "costReferences",
-      header: "Costos de referencia",
-      cell: ({ row }) => <div className="min-w-40 space-y-1 text-sm">
-        <p>Promedio: <span className="font-medium">{row.original.averageUnitCost == null ? "Sin movimientos" : formatCurrency(row.original.averageUnitCost)}</span></p>
-        <p>Último proveedor: <span className="font-medium">{row.original.latestUnitCost == null ? "Sin recepciones" : formatCurrency(row.original.latestUnitCost)}</span></p>
-        <p>Último costo total: <span className="font-medium">{row.original.latestLandedUnitCost == null ? "Sin recepciones" : formatCurrency(row.original.latestLandedUnitCost)}</span></p>
-      </div>,
+      header: "Costo de referencia",
+      cell: ({ row }) => <dl className="grid min-w-28 gap-1">
+        {row.original.costBasisType !== "WeightedAverageCost" && (
+          <CostReference code="CP" label="Costo promedio" amount={row.original.averageUnitCost} />
+        )}
+        {row.original.costBasisType !== "LatestReceiptCost" && (
+          <CostReference code="UC" label="Último costo total de recepción" amount={row.original.latestLandedUnitCost} />
+        )}
+        <CostReference code="UP" label="Último costo del proveedor" amount={row.original.latestUnitCost} secondary />
+      </dl>,
     },
     {
       accessorKey: "currentSalePrice",

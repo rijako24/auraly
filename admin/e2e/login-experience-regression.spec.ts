@@ -63,3 +63,98 @@ test.describe("enterprise login experience", () => {
     await expect.poll(() => page.evaluate(() => localStorage.getItem("auraly:last-tenant-key"))).toBe("@auraly");
   });
 });
+
+test.describe("login on a prepared register", () => {
+  test("keeps the company hidden while identifying the register after returning to login", async ({ page }) => {
+    let finishHealth!: () => void;
+    const healthResponse = new Promise<void>((resolve) => { finishHealth = resolve; });
+    await page.route("**/edge/v1/health", async (route) => {
+      const headers = {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "content-type,x-auraly-edge-session,x-auraly-user-session",
+      };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      await healthResponse;
+      return route.fulfill({ headers, json: {
+        status: "LoginRequired", identityReady: true, pointOfSaleMode: "DirectSale",
+        businessName: "Caja de prueba", serverConnected: false,
+      } });
+    });
+    const healthRequest = page.waitForRequest((request) =>
+      request.url().endsWith("/edge/v1/health") && request.method() === "GET");
+    const company = page.locator("#tenantKey");
+    try {
+      await page.goto("/login?redirect=%2Fpos#edgeToken=synthetic-launch-token");
+      await healthRequest;
+      await expect(company).toHaveCount(0);
+      finishHealth();
+      await expect(page.getByText("Equipo preparado")).toBeVisible();
+      await expect(company).toHaveCount(0);
+      await page.goto("/login?cloud=1&redirect=%2Fdashboard");
+      await expect(company).toBeVisible();
+    } finally {
+      finishHealth();
+    }
+  });
+
+  for (const scenario of ["offline", "cloud failure", "invalid credentials"] as const) {
+    test(`handles ${scenario} without offering local access prematurely`, async ({ page }) => {
+      let finishCloud!: () => void;
+      const cloudResponse = new Promise<void>((resolve) => { finishCloud = resolve; });
+      await page.route("**/edge/v1/**", async (route) => {
+        const headers = {
+          "access-control-allow-origin": "*",
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type,x-auraly-edge-session,x-auraly-user-session",
+        };
+        const request = route.request();
+        if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        const path = new URL(request.url()).pathname;
+        if (path === "/edge/v1/health") return route.fulfill({ headers, json: {
+          status: "LoginRequired", identityReady: true, pointOfSaleMode: "DirectSale",
+          businessName: "Caja de prueba", serverConnected: scenario !== "offline",
+        } });
+        if (path !== "/edge/v1/auth/login") return route.abort();
+        if (scenario === "invalid credentials") return route.fulfill({
+          status: 401, headers, json: { code: "InvalidCredentials", detail: "Credenciales incorrectas" },
+        });
+        return route.fulfill({ headers, json: {
+          token: "synthetic-local-session", userId: "test-cashier",
+          permissions: ["sales.create", "sales.reports.read"],
+        } });
+      });
+      await page.route("**/api/auth/login", async (route) => {
+        await cloudResponse;
+        await route.fulfill({ status: 503, json: { message: "Auraly Cloud no está disponible" } });
+      });
+      await page.route("**/pos", (route) => route.fulfill({ body: "Punto de venta" }));
+      const localEntry = page.getByRole("button", { name: /facturación local|Punto de venta local/i });
+
+      try {
+        await page.goto("/login?tenant=%40auraly#edgeToken=synthetic-launch-token");
+        await expect(page.getByText("Equipo preparado")).toBeVisible();
+        await expect(localEntry).toHaveCount(0);
+        await page.getByLabel("Usuario", { exact: true }).fill("test-cashier");
+        await page.getByLabel("Contraseña", { exact: true }).fill("test-password");
+
+        if (scenario === "cloud failure") {
+          const cloudRequest = page.waitForRequest("**/api/auth/login");
+          await page.getByRole("button", { name: "Iniciar sesión", exact: true }).click();
+          await cloudRequest;
+          await expect(page.getByRole("button", { name: "Iniciando sesión..." })).toBeDisabled();
+          await expect(localEntry).toHaveCount(0);
+          finishCloud();
+          await page.getByRole("button", { name: "Entrar a Punto de venta local", exact: true }).click();
+          await expect(page).toHaveURL(/\/pos$/);
+        } else {
+          await page.getByRole("button", { name: "Iniciar sesión", exact: true }).click();
+          if (scenario === "offline") await expect(page).toHaveURL(/\/pos$/);
+          else await expect(page.getByText("Credenciales incorrectas")).toBeVisible();
+          await expect(localEntry).toHaveCount(0);
+        }
+      } finally {
+        finishCloud();
+      }
+    });
+  }
+});

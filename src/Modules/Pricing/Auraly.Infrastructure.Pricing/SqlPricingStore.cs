@@ -25,7 +25,8 @@ public sealed class SqlPricingStore(
                 p.PreviousObservedUnitCost,p.ObservedUnitCost,p.CurrentSalePrice,currentPrice.CurrentPricePublishedAt,p.CurrentMarginPercent,
                 p.TargetMarginPercent,p.SuggestedSalePrice,COALESCE(tax.Rate,0) AS SalesTaxRate,
                 p.EffectiveMarginAfterRounding,p.Status,p.CreatedAt,p.RowVersion,
-                CAST(0 AS bit) AS IsManual,N'GoodsReceipt' AS Origin
+                CAST(0 AS bit) AS IsManual,N'GoodsReceipt' AS Origin,
+                CAST(NULL AS nvarchar(32)) AS CostBasisType
               FROM dbo.PriceRevisionProposals p
               INNER JOIN dbo.Products x ON x.ProductId=p.ProductId
               LEFT JOIN dbo.TaxProfiles tax ON tax.TaxProfileId=x.TaxProfileId
@@ -55,7 +56,8 @@ public sealed class SqlPricingStore(
                 NULL,COALESCE(prepared.CostBasisAmount,0),price.Amount,COALESCE(price.PublishedAt,price.ValidFrom,price.CreatedAt),price.EffectiveMarginPercent,
                 prepared.TargetMarginPercent,prepared.PreparedAmount,COALESCE(tax.Rate,0),
                 prepared.EffectiveMarginPercent,N'Approved',prepared.PreparedAt,prepared.RowVersion,
-                CAST(1 AS bit),CASE WHEN x.HasIngredients=1 OR x.IsCombo=1 THEN N'Composition' ELSE N'Product' END
+                CAST(1 AS bit),CASE WHEN x.HasIngredients=1 OR x.IsCombo=1 THEN N'Composition' ELSE N'Product' END,
+                prepared.CostBasisType
               FROM dbo.ProductPricePreparations prepared
               INNER JOIN dbo.ProductPrices price ON price.BusinessId=prepared.BusinessId
                 AND price.ProductId=prepared.ProductId AND price.IsActive=1
@@ -72,44 +74,6 @@ public sealed class SqlPricingStore(
                 AND prepared.PreparationOrigin IN(N'Product',N'LinkedProduct',N'Migration',N'Composition')
             ) candidate
             INNER JOIN dbo.Businesses b ON b.BusinessId=@BusinessId
-            OUTER APPLY (
-              SELECT TOP(1) observation.UnitCost AS LatestUnitCost
-              FROM dbo.SupplierCostObservations observation
-              INNER JOIN dbo.Businesses sourceBusiness ON sourceBusiness.BusinessId=observation.BusinessId
-              WHERE observation.ProductId=candidate.ProductId
-                AND sourceBusiness.TenantId=@TenantId
-                AND (b.SharesProductPrices=1 AND sourceBusiness.SharesProductPrices=1
-                     OR observation.BusinessId=@BusinessId)
-              ORDER BY observation.ObservedAt DESC,observation.SupplierCostObservationId DESC
-            ) latestCost
-            OUTER APPLY (
-              SELECT COALESCE(
-                SUM(CASE WHEN balance.QuantityOnHand>0 THEN balance.InventoryValue ELSE 0 END)
-                  / NULLIF(SUM(CASE WHEN balance.QuantityOnHand>0 THEN balance.QuantityOnHand ELSE 0 END),0),
-                MAX(balance.AverageUnitCost)) AS AverageUnitCost
-              FROM dbo.InventoryBalances balance
-              INNER JOIN dbo.Businesses balanceBusiness ON balanceBusiness.BusinessId=balance.BusinessId
-              WHERE balance.ProductId=candidate.ProductId AND balanceBusiness.TenantId=@TenantId
-                AND (b.SharesProductPrices=1 AND balanceBusiness.SharesProductPrices=1
-                     OR balance.BusinessId=@BusinessId)
-            ) averageCost
-            OUTER APPLY (
-              SELECT TOP(1)
-                receiptLine.RecognizedInventoryCostAmount / NULLIF(receiptLine.Quantity,0)
-                  AS LatestLandedUnitCost
-              FROM dbo.GoodsReceiptLines receiptLine
-              INNER JOIN dbo.GoodsReceipts receipt
-                ON receipt.GoodsReceiptId=receiptLine.GoodsReceiptId
-              INNER JOIN dbo.Businesses receiptBusiness
-                ON receiptBusiness.BusinessId=receipt.BusinessId
-              WHERE receiptLine.ProductId=candidate.ProductId
-                AND receipt.Status=N'Processed'
-                AND receiptBusiness.TenantId=@TenantId
-                AND (b.SharesProductPrices=1 AND receiptBusiness.SharesProductPrices=1
-                     OR receipt.BusinessId=@BusinessId)
-                AND receiptLine.Quantity>0
-              ORDER BY receipt.ReceivedAt DESC,receipt.GoodsReceiptId DESC,receiptLine.LineNumber DESC
-            ) latestLandedCost
             WHERE b.TenantId=@TenantId
               AND (@Status IS NULL OR candidate.Status=@Status
                    OR (@Status=N'Pending' AND candidate.Status IN(N'PendingReview',N'Approved')))
@@ -131,10 +95,62 @@ public sealed class SqlPricingStore(
               TargetMarginPercent,SuggestedSalePrice,SalesTaxRate,EffectiveMarginAfterRounding,
               candidate.Status,candidate.CreatedAt,candidate.RowVersion,candidate.Origin,
               averageCost.AverageUnitCost,latestCost.LatestUnitCost,
-              latestLandedCost.LatestLandedUnitCost
+              latestLandedCost.LatestLandedUnitCost,
+              COALESCE(candidate.CostBasisType,receiptPreparation.CostBasisType)
+            FROM (
+              SELECT candidate.*,b.SharesProductPrices
             """ + Environment.NewLine + rows + Environment.NewLine + """
-            ORDER BY candidate.CreatedAt DESC,candidate.CandidateId
-            OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY;
+              ORDER BY candidate.CreatedAt DESC,candidate.CandidateId
+              OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY
+            ) candidate
+            OUTER APPLY (
+              SELECT TOP(1) preparation.CostBasisType
+              FROM dbo.ProductPricePreparations preparation
+              WHERE candidate.IsManual=0 AND preparation.BusinessId=@BusinessId
+                AND preparation.ProductId=candidate.ProductId
+                AND preparation.SourceProposalId=candidate.CandidateId
+                AND preparation.PreparationOrigin=N'GoodsReceipt'
+              ORDER BY preparation.PreparedAt,preparation.ProductPricePreparationId
+            ) receiptPreparation
+            OUTER APPLY (
+              SELECT TOP(1) observation.UnitCost AS LatestUnitCost
+              FROM dbo.SupplierCostObservations observation
+              INNER JOIN dbo.Businesses sourceBusiness ON sourceBusiness.BusinessId=observation.BusinessId
+              WHERE observation.ProductId=candidate.ProductId
+                AND sourceBusiness.TenantId=@TenantId
+                AND (candidate.SharesProductPrices=1 AND sourceBusiness.SharesProductPrices=1
+                     OR observation.BusinessId=@BusinessId)
+              ORDER BY observation.ObservedAt DESC,observation.SupplierCostObservationId DESC
+            ) latestCost
+            OUTER APPLY (
+              SELECT COALESCE(
+                SUM(CASE WHEN balance.QuantityOnHand>0 THEN balance.InventoryValue ELSE 0 END)
+                  / NULLIF(SUM(CASE WHEN balance.QuantityOnHand>0 THEN balance.QuantityOnHand ELSE 0 END),0),
+                MAX(balance.AverageUnitCost)) AS AverageUnitCost
+              FROM dbo.InventoryBalances balance
+              INNER JOIN dbo.Businesses balanceBusiness ON balanceBusiness.BusinessId=balance.BusinessId
+              WHERE balance.ProductId=candidate.ProductId AND balanceBusiness.TenantId=@TenantId
+                AND (candidate.SharesProductPrices=1 AND balanceBusiness.SharesProductPrices=1
+                     OR balance.BusinessId=@BusinessId)
+            ) averageCost
+            OUTER APPLY (
+              SELECT TOP(1)
+                receiptLine.RecognizedInventoryCostAmount / NULLIF(receiptLine.Quantity,0)
+                  AS LatestLandedUnitCost
+              FROM dbo.GoodsReceiptLines receiptLine
+              INNER JOIN dbo.GoodsReceipts receipt
+                ON receipt.GoodsReceiptId=receiptLine.GoodsReceiptId
+              INNER JOIN dbo.Businesses receiptBusiness
+                ON receiptBusiness.BusinessId=receipt.BusinessId
+              WHERE receiptLine.ProductId=candidate.ProductId
+                AND receipt.Status=N'Processed'
+                AND receiptBusiness.TenantId=@TenantId
+                AND (candidate.SharesProductPrices=1 AND receiptBusiness.SharesProductPrices=1
+                     OR receipt.BusinessId=@BusinessId)
+                AND receiptLine.Quantity>0
+              ORDER BY receipt.ReceivedAt DESC,receipt.GoodsReceiptId DESC,receiptLine.LineNumber DESC
+            ) latestLandedCost
+            ORDER BY candidate.CreatedAt DESC,candidate.CandidateId;
             """, connection);
         AddQuery(command, user, query);
         command.Parameters.AddWithValue("@Skip", (query.Page - 1) * query.PageSize);
@@ -152,7 +168,8 @@ public sealed class SqlPricingStore(
                 reader.IsDBNull(15) ? null : reader.GetDecimal(15),reader.GetString(16),
                 reader.GetDateTimeOffset(17),Convert.ToBase64String(reader.GetFieldValue<byte[]>(18)),reader.GetString(19),
                 reader.IsDBNull(20) ? null : reader.GetDecimal(20),reader.IsDBNull(21) ? null : reader.GetDecimal(21),
-                reader.IsDBNull(22) ? null : reader.GetDecimal(22)));
+                reader.IsDBNull(22) ? null : reader.GetDecimal(22),
+                reader.IsDBNull(23) ? null : reader.GetString(23)));
         return new(items, query.Page, query.PageSize, total);
     }
     public async Task<PriceProposalSource?> GetProposalAsync(

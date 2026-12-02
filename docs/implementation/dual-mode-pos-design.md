@@ -58,6 +58,14 @@ entrar primero como cajero ni se añade un segundo enlace de login. Si el servid
 no está disponible, el acceso local conserva Facturación y nunca inventa acceso a
 módulos administrativos.
 
+Si la caja detecta que está sin conexión, el acceso local autorizado abre
+Punto de venta de inmediato. Si el acceso a la nube falla después de validar
+la clave en la caja, el formulario muestra **Entrar a Punto de venta local**
+junto con el error.
+La detección del equipo se completa antes de mostrar **Empresa**. El campo
+permanece oculto en el acceso local a una caja preparada y se muestra al
+solicitar acceso administrativo o si falta la clave para iniciar en la nube.
+
 La proyección de seguridad es la única propietaria de los permisos locales. El
 lease offline prueba y limita el traspaso usuario-dispositivo y puede refrescar el
 verificador de contraseña, pero no reemplaza ni reduce los permisos descargados

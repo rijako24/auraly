@@ -103,7 +103,8 @@ public sealed record PriceRevisionListItem(
     string Origin,
     decimal? AverageUnitCost,
     decimal? LatestUnitCost,
-    decimal? LatestLandedUnitCost);
+    decimal? LatestLandedUnitCost,
+    string? CostBasisType = null);
 
 public sealed record PriceRevisionPage(
     IReadOnlyList<PriceRevisionListItem> Items,
