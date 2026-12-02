@@ -65,40 +65,7 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
         var request = CreateRequest();
         var productIds = Enumerable.Range(1, 20).Select(_ => distinctProducts ? Guid.NewGuid() : fixture.ProductId).ToArray();
         if (distinctProducts)
-        {
-            await using var connection = new SqlConnection(fixture.ConnectionString);
-            await connection.OpenAsync();
-            await using var seed = new SqlCommand("""
-                DECLARE @Products TABLE(ProductId uniqueidentifier PRIMARY KEY);
-                DECLARE @TaxId uniqueidentifier=NEWID();
-                INSERT dbo.TaxProfiles(TaxProfileId,TenantId,Code,DianTaxCode,Name,Rate,IsActive,CreatedAt)
-                VALUES(@TaxId,@TenantId,LEFT(CONVERT(nvarchar(36),@TaxId),32),N'01',N'IVA prueba lote',19,1,SYSDATETIMEOFFSET());
-                INSERT @Products SELECT ProductId FROM OPENJSON(@Json) WITH(ProductId uniqueidentifier '$');
-                INSERT dbo.Products(ProductId,TenantId,ProductCode,Reference,Sku,Name,Description,BaseUnitCode,
-                  TaxProfileId,PurchaseTaxProfileId,ManageStock,IsWeighable,IsActive,Source,Currency,CreatedAt)
-                SELECT input.ProductId,source.TenantId,CONVERT(nvarchar(36),input.ProductId),
-                  CONVERT(nvarchar(36),input.ProductId),CONVERT(nvarchar(36),input.ProductId),
-                  N'Lote recepción',source.Description,COALESCE(source.BaseUnitCode,N'EA'),COALESCE(source.TaxProfileId,@TaxId),source.PurchaseTaxProfileId,
-                  1,source.IsWeighable,1,source.Source,source.Currency,SYSDATETIMEOFFSET()
-                FROM @Products input CROSS JOIN dbo.Products source WHERE source.ProductId=@Parent;
-                INSERT dbo.ProductPrices(ProductPriceId,BusinessId,ProductId,Amount,PreparedAmount,CurrencyCode,
-                  CostBasisType,CostBasisAmount,TargetMarginPercent,EffectiveMarginPercent,InputMode,
-                  RoundingIncrement,RoundingMode,ValidFrom,IsActive,CreatedAt)
-                SELECT NEWID(),source.BusinessId,input.ProductId,source.Amount,source.PreparedAmount,source.CurrencyCode,
-                  source.CostBasisType,source.CostBasisAmount,source.TargetMarginPercent,source.EffectiveMarginPercent,
-                  source.InputMode,source.RoundingIncrement,source.RoundingMode,SYSDATETIMEOFFSET(),1,SYSDATETIMEOFFSET()
-                FROM @Products input CROSS JOIN dbo.ProductPrices source
-                WHERE source.ProductId=@Parent AND source.BusinessId=@BusinessId AND source.IsActive=1;
-                INSERT dbo.SupplierProducts(SupplierProductId,ProductId,SupplierId,TenantId,IsPrimary,IsActive,CreatedAt)
-                SELECT NEWID(),ProductId,@SupplierId,@TenantId,1,1,SYSDATETIMEOFFSET() FROM @Products;
-                """, connection);
-            seed.Parameters.AddWithValue("@Json", JsonSerializer.Serialize(productIds));
-            seed.Parameters.AddWithValue("@Parent", fixture.ProductId);
-            seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
-            seed.Parameters.AddWithValue("@TenantId", fixture.TenantId);
-            seed.Parameters.AddWithValue("@SupplierId", fixture.SupplierId);
-            await seed.ExecuteNonQueryAsync();
-        }
+            await SeedIndependentReceiptProductsAsync(productIds);
         request = request with { Lines = Enumerable.Range(1, 20).Select(number => request.Lines.Single() with
             { LineNumber = number, ProductId = productIds[number - 1], UnitCost = 6_000m + number, DiscountAmount = 0m }).ToArray() };
         var many = await ConfirmAsync(request);
@@ -728,8 +695,14 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
     [Fact]
     public async Task Anticipated_financial_discount_reduces_current_cost_and_payable_without_rewriting_the_invoice()
     {
-        var request = CreateRequest() with
+        var productId = Guid.NewGuid();
+        // The exact acquisition value applies to an empty pool. Other receipt
+        // scenarios use a shared product and can leave weighted-average rounding.
+        await SeedIndependentReceiptProductsAsync([productId]);
+        var template = CreateRequest();
+        var request = template with
         {
+            Lines = [template.Lines.Single() with { ProductId = productId }],
             FinancialDiscount = new(10m, new DateOnly(2026, 8, 15), true)
         };
         using var client = fixture.CreateAdminClient(
@@ -2249,6 +2222,42 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
             [new GoodsReceiptLineRequest(
                 1, fixture.ProductId, "Producto E2E", 10m, 6_000m,
                 10_000m, "01", 19m, PurchasingTaxTreatments.DeductibleInputVat)]);
+    }
+
+    private async Task SeedIndependentReceiptProductsAsync(IReadOnlyList<Guid> productIds)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var seed = new SqlCommand("""
+            DECLARE @Products TABLE(ProductId uniqueidentifier PRIMARY KEY);
+            DECLARE @TaxId uniqueidentifier=NEWID();
+            INSERT dbo.TaxProfiles(TaxProfileId,TenantId,Code,DianTaxCode,Name,Rate,IsActive,CreatedAt)
+            VALUES(@TaxId,@TenantId,LEFT(CONVERT(nvarchar(36),@TaxId),32),N'01',N'IVA prueba lote',19,1,SYSDATETIMEOFFSET());
+            INSERT @Products SELECT ProductId FROM OPENJSON(@Json) WITH(ProductId uniqueidentifier '$');
+            INSERT dbo.Products(ProductId,TenantId,ProductCode,Reference,Sku,Name,Description,BaseUnitCode,
+              TaxProfileId,PurchaseTaxProfileId,ManageStock,IsWeighable,IsActive,Source,Currency,CreatedAt)
+            SELECT input.ProductId,source.TenantId,CONVERT(nvarchar(36),input.ProductId),
+              CONVERT(nvarchar(36),input.ProductId),CONVERT(nvarchar(36),input.ProductId),
+              N'Lote recepción',source.Description,COALESCE(source.BaseUnitCode,N'EA'),COALESCE(source.TaxProfileId,@TaxId),source.PurchaseTaxProfileId,
+              1,source.IsWeighable,1,source.Source,source.Currency,SYSDATETIMEOFFSET()
+            FROM @Products input CROSS JOIN dbo.Products source WHERE source.ProductId=@Parent;
+            INSERT dbo.ProductPrices(ProductPriceId,BusinessId,ProductId,Amount,PreparedAmount,CurrencyCode,
+              CostBasisType,CostBasisAmount,TargetMarginPercent,EffectiveMarginPercent,InputMode,
+              RoundingIncrement,RoundingMode,ValidFrom,IsActive,CreatedAt)
+            SELECT NEWID(),source.BusinessId,input.ProductId,source.Amount,source.PreparedAmount,source.CurrencyCode,
+              source.CostBasisType,source.CostBasisAmount,source.TargetMarginPercent,source.EffectiveMarginPercent,
+              source.InputMode,source.RoundingIncrement,source.RoundingMode,SYSDATETIMEOFFSET(),1,SYSDATETIMEOFFSET()
+            FROM @Products input CROSS JOIN dbo.ProductPrices source
+            WHERE source.ProductId=@Parent AND source.BusinessId=@BusinessId AND source.IsActive=1;
+            INSERT dbo.SupplierProducts(SupplierProductId,ProductId,SupplierId,TenantId,IsPrimary,IsActive,CreatedAt)
+            SELECT NEWID(),ProductId,@SupplierId,@TenantId,1,1,SYSDATETIMEOFFSET() FROM @Products;
+            """, connection);
+        seed.Parameters.AddWithValue("@Json", JsonSerializer.Serialize(productIds));
+        seed.Parameters.AddWithValue("@Parent", fixture.ProductId);
+        seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+        seed.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        seed.Parameters.AddWithValue("@SupplierId", fixture.SupplierId);
+        await seed.ExecuteNonQueryAsync();
     }
 
     private async Task ConfigureSupportDocumentAsync()
