@@ -461,7 +461,7 @@ CREATE TABLE [dbo].[AccountingPostingJobs]
     [AttemptCount] INT NOT NULL CONSTRAINT [DF_AccountingPostingJobs_Attempts] DEFAULT (0),
     [ExplicitRetryAttempt] INT NULL,
     [IsExplicitRetryQueued] AS CONVERT(BIT, CASE WHEN [ExplicitRetryAttempt]=[AttemptCount]
-      AND [Status] IN (N'Pending',N'AccountingPendingConfiguration') THEN 1 ELSE 0 END),
+      AND ([Status]=N'AccountingPendingConfiguration' OR [Status]=N'Pending') THEN 1 ELSE 0 END),
     [LastErrorCode] NVARCHAR(80) NULL,
     [LastErrorMessage] NVARCHAR(1000) NULL,
     [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
