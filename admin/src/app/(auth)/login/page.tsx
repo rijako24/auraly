@@ -149,11 +149,13 @@ function LoginForm() {
 
       if (edgeClient && !forceCloud) {
         const localSession = await edgeClient.login(username, password);
-        setLocalPosAvailable(true);
         if (requiresCloudWorkspace(localSession.permissions)) {
           const health = await edgeClient.health();
           if (health.serverConnected) {
-            const verifiedUser = await loginToCloud(localSession.userId);
+            const verifiedUser = await loginToCloud(localSession.userId).catch((error: unknown) => {
+              setLocalPosAvailable(true);
+              throw error;
+            });
             window.location.replace(defaultStartRoute(verifiedUser.roles, verifiedUser.permissions));
             return;
           }
@@ -210,8 +212,8 @@ function LoginForm() {
         {localPosAvailable && <Button type="button" variant="outline" className="w-full" onClick={() => {
           useAuthStore.getState().clearAuth();
           window.location.replace("/pos");
-        }}>Continuar en facturación local</Button>}
-        {(!edgeClient || forceCloud || tenantKeyRequired) && <div className="space-y-2">
+        }}>Entrar a Punto de venta local</Button>}
+        {(forceCloud || tenantKeyRequired || (isHydrated && !edgeClient)) && <div className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="tenantKey" className="font-medium text-[#17383c]">
               Empresa

@@ -15,6 +15,66 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
 {
     [Theory]
+    [InlineData("WeightedAverageCost", "LatestReceiptCost")]
+    [InlineData("LatestReceiptCost", "WeightedAverageCost")]
+    public async Task Receipt_proposal_lists_the_basis_used_to_prepare_its_cost(string basis, string newBasis)
+    {
+        var productId = Guid.NewGuid();
+        await SeedProductAsync(productId, $"BASIS-{productId:N}"[..26], 20_000m, 20m);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        using var read = new SqlCommand(
+            "SELECT InventoryCostBasis FROM dbo.Tenants WHERE TenantId=@TenantId", connection);
+        read.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        var originalBasis = (string)(await read.ExecuteScalarAsync())!;
+        using var change = new SqlCommand(
+            "UPDATE dbo.Tenants SET InventoryCostBasis=@Basis WHERE TenantId=@TenantId", connection);
+        change.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        var costBasis = change.Parameters.AddWithValue("@Basis", basis);
+
+        try
+        {
+            await change.ExecuteNonQueryAsync();
+            var receiptId = await ConfirmReceiptAsync(productId, 9_300.25m);
+            var processing = await ScalarAsync<string>("""
+                SELECT CONCAT(Status, COALESCE(N': '+LastError, N''))
+                FROM dbo.DocumentProcessingJobs
+                WHERE DocumentId=@Product AND DocumentType=N'GoodsReceipt'
+                """, receiptId);
+            Assert.Equal("Completed", processing);
+            costBasis.Value = newBasis;
+            await change.ExecuteNonQueryAsync();
+
+            using var pricing = fixture.CreateAdminClient(PricingPermissionCodes.Read,
+                PricingPermissionCodes.ReadCostBasis, PricingPermissionCodes.ReviewProposals);
+            var query = $"/api/commerce/v1/pricing/proposals?sourceDocumentId={receiptId:D}&pageSize=1";
+            var first = (await pricing.GetFromJsonAsync<PriceRevisionPage>($"{query}&page=1"))!;
+            var candidate = Assert.Single(first.Items);
+            Assert.Equal(1, first.TotalCount);
+            Assert.Equal(basis, candidate.CostBasisType);
+            Assert.Equal(9_300.25m, candidate.ObservedUnitCost);
+            Assert.Equal(9_300.25m, candidate.LatestUnitCost);
+            Assert.Equal(9_300.25m, candidate.LatestLandedUnitCost);
+
+            using var review = await pricing.PutAsJsonAsync(
+                $"/api/commerce/v1/pricing/proposals/{candidate.ProposalId:D}",
+                new ReviewPriceProposalRequest(PriceInputModes.Margin, 25m, null, 1m,
+                    PricingRoundingModes.Nearest, candidate.ConcurrencyToken));
+            review.EnsureSuccessStatusCode();
+            var reviewed = (await pricing.GetFromJsonAsync<PriceRevisionPage>($"{query}&page=1"))!;
+            Assert.Equal(basis, Assert.Single(reviewed.Items).CostBasisType);
+            var next = (await pricing.GetFromJsonAsync<PriceRevisionPage>($"{query}&page=2"))!;
+            Assert.Equal(1, next.TotalCount);
+            Assert.Empty(next.Items);
+        }
+        finally
+        {
+            costBasis.Value = originalBasis;
+            await change.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task VAT_changed_between_calculation_and_save_rolls_back_the_preparation(bool review)
@@ -1562,7 +1622,7 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         await command.ExecuteNonQueryAsync();
     }
 
-    private async Task ConfirmReceiptAsync(Guid productId, decimal unitCost)
+    private async Task<Guid> ConfirmReceiptAsync(Guid productId, decimal unitCost)
     {
         var documentId = Guid.NewGuid();
         var receivedAt = new DateTimeOffset(2026, 9, 11, 9, 0, 0, TimeSpan.FromHours(-5));
@@ -1582,6 +1642,7 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         message.Headers.Add("Idempotency-Key", $"pricing-sequence-{documentId:N}");
         using var response = await purchasing.SendAsync(message);
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        return documentId;
     }
 
     private static async Task PrepareAndPublishAsync(

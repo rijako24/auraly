@@ -29,6 +29,7 @@ export interface PriceRevisionListItem {
   averageUnitCost?: number | null;
   latestUnitCost?: number | null;
   latestLandedUnitCost?: number | null;
+  costBasisType?: string | null;
 }
 
 export interface PriceRevisionPage {

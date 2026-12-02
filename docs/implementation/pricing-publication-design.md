@@ -27,6 +27,14 @@ Conectar el costo observado por una entrada de mercanc?a con una propuesta revis
 
 No existe sondeo peri?dico. Al abrir o reconectar, la puesta al d?a por cursor recupera se?ales que se hubieran perdido.
 
+La lista identifica el tipo de costo guardado en la preparación. Las propuestas
+de recepción conservan el tipo de su preparación original, incluso tras una
+revisión o un cambio en la configuración del tenant. La referencia omite el
+tipo que ya aparece como base y mantiene el último costo del proveedor (UP).
+El último costo total de recepción (UC) incluye los cargos reconocidos en el
+inventario. El costo promedio (CP) y las demás referencias se leen para la
+página solicitada.
+
 ## Responsabilidades
 
 - ProductPrices es el precio base publicado por BusinessId y ProductId.
