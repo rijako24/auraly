@@ -211,11 +211,11 @@ try {
             -c Release --no-build --filter 'Isolation!=FreshProcess' --logger 'console;verbosity=minimal'
         if ($LASTEXITCODE) { throw 'Las regresiones reales de API, pedidos y facturación fallaron.' }
 
-        # Release the regression test host before measuring the large receipt. All
-        # tests still run once; the benchmark retains its memory and latency gates.
+        # Measure portfolio workloads after the general test host exits, using
+        # the same memory and latency gates as the isolated quality run.
         & dotnet test (Join-Path $repoRoot 'tests\Auraly.ServerSlice.IntegrationTests\Auraly.ServerSlice.IntegrationTests.csproj') `
             -c Release --no-build --filter 'Isolation=FreshProcess' --logger 'console;verbosity=minimal'
-        if ($LASTEXITCODE) { throw 'El presupuesto de rendimiento de recibos no se cumplió.' }
+        if ($LASTEXITCODE) { throw 'El presupuesto de rendimiento de cartera no se cumplió.' }
     }
 
     $functionPublish = Join-Path $publishPath 'function'
