@@ -139,7 +139,7 @@ Capacidad efectiva = incluida en plan + ampliaciones pagadas + ajustes vigentes.
 - `PayrollEmployee`: se reserva al activar un empleo, no al crear una Party.
 - `DianDocument`: bolsa mensual compartida por facturas electrónicas, documentos soporte y documentos electrónicos de nómina emitidos.
 
-`DianDocument` se renueva en cada fecha de corte dentro de un término pagado de la suscripción: el consumo del nuevo periodo empieza en cero y la capacidad contratada se conserva; el saldo no usado no se acumula. Cada emisión reserva una unidad antes de numerar o enviar a DIAN y confirma el consumo con el resultado autoritativo. Borradores, consultas, reintentos técnicos y reenvíos del mismo documento conservan la misma reserva y no consumen otra unidad. Cuando no hay saldo, factura electrónica, documento soporte y nómina electrónica quedan bloqueados antes de emitir.
+`DianDocument` se renueva en cada corte mensual de una empresa activa, incluso si existen cobros pendientes. Cada ciclo usa el límite configurado y comienza con consumo cero. El saldo se vence con el ciclo. Cada emisión reserva una unidad antes de numerar o enviar a DIAN. Reintentos y reenvíos del mismo documento reutilizan su reserva.
 
 Durante el corte incremental, el tenant facturador de plataforma Auraly y los tenants
 creados antes del modelo comercial pueden no tener todavía una fila en
@@ -188,7 +188,7 @@ El pago inicial cubre el periodo elegido desde el instante de aprovisionamiento:
 
 La facturación recurrente se agrega al ciclo de pagos existente; no se reutiliza el auto-renovado silencioso de `UsageBillingService`. La única `TenantSubscription` consolida las líneas recurrentes del tenant —plan empresarial, usuarios, vendedores, cajas, paquetes DIAN, empleados y planes de agentes activos—. Para `Monthly` crea una orden de renovación cada mes; para `Annual`, una vez pagado el año, no crea órdenes mensuales y genera la siguiente únicamente al acercarse el aniversario. Cada revisión conserva snapshot del catálogo, periodicidad, cantidades, impuestos, descuentos, ahorro, moneda y periodo; cambios posteriores no la reescriben.
 
-Pagar anual modifica el calendario de cobro, no la semántica operativa de los cupos mensuales. Los documentos DIAN y cualquier capacidad expresada “por mes” abren doce subperiodos mensuales dentro del término anual prepagado, reinician su consumo en cada subancla y no acumulan saldo. Esa apertura mensual no genera una cuenta por cobrar ni otra factura fiscal. Usuarios, vendedores, cajas y empleados permanecen contratados durante todo el término, sujetos a las ampliaciones o disminuciones programadas.
+Pagar anual modifica el calendario de cobro. El cupo DIAN mantiene su calendario mensual propio, con el día de ancla de la suscripción. Si existe una ampliación, el nuevo límite se aplica al confirmar el pago correspondiente. La apertura de un ciclo mensual no crea una cuenta por cobrar ni otra factura fiscal.
 
 La orden se genera idempotentemente algunos días antes de la siguiente ancla (configurable; recomendado 5), vence en la ancla e identifica el siguiente periodo mensual o anual. Es una preliquidación comercial: no es factura, no se transmite a la DIAN, no consume numeración, no crea cartera y no produce contabilidad. La página Suscripción muestra periodicidad, estado, periodo, detalle, total, descuento, ahorro, factura electrónica posterior al pago y botón “Pagar con Wompi”. El Widget usa una referencia única de la revisión vigente. La verificación inmediata, webhook y conciliador aplican el pago a esa revisión una sola vez. Pagos parciales no renuevan ni reactivan; un excedente no se aplica silenciosamente a otra orden.
 
@@ -206,7 +206,7 @@ Decisión aprobada el 20 de octubre de 2026: la mora nunca desactiva el tenant n
 
 Las órdenes continúan generándose aunque las anteriores estén pendientes: una por periodo contractual, mensual o anual. `CurrentPeriodStart/End` conserva el término pagado; el calendario de cobro avanza sobre las órdenes existentes sin otorgar capacidad. Una orden anulada conserva su lugar en el calendario. El scheduler procesa como máximo 200 suscripciones por lote y una transacción independiente por candidato; recupera cortes atrasados en sucesivas ejecuciones. Consulta el catálogo una vez por lote. La orden pendiente más antigua es la selección predeterminada; la tabla permite consultar/pagar las demás. No se cambia el plan ni la duración de un cobro si ya existen periodos posteriores, para evitar superposiciones.
 
-**Cupos nuevos solo al pagar.** Los cupos todavía vigentes se consumen aun con deuda. No se abre crédito documental por gracia ni se acumulan cupos vencidos. La reserva abre atómicamente un subperiodo mensual faltante solo dentro del término pagado; un plan anual pagado conserva sus subperiodos mensuales. Pagar un cobro antiguo no desplaza fechas, ancla ni límites de un término más reciente; tampoco convierte un periodo vencido en cupo vigente. La deuda se conserva aunque se pague otro cobro.
+**Renovación mensual del cupo DIAN.** El cupo configurado se renueva mientras `Tenant.IsActive=1`, aunque el término pagado haya vencido. El calendario de cobranza conserva sus fechas, deuda y liquidación canónica. Activar o desactivar el tenant requiere una acción administrativa explícita.
 
 Si una renovación pagada anticipadamente va a reemplazar las fechas del término
 pagado actual, su settlement conserva primero los subperiodos mensuales faltantes
@@ -215,7 +215,7 @@ de hasta doce meses dentro del mismo comando y transacción; reutiliza
 `TenantSubscriptionPeriodBoundary`, sin cambiar consumos ni identidades ya
 existentes. Así un mes anual todavía no consumido conserva su cupo aunque el
 puntero de la suscripción pase al próximo término. Los meses vencidos siguen sin
-acumularse y una orden impagada no crea estos periodos. El replay del cobro sigue
+acumularse. La reserva abre el corte mensual faltante sin depender de una orden pagada. El replay del cobro sigue
 siendo una lectura; no reconstruye periodos perdidos por un binario anterior.
 
 Preflight, Suscripción y reserva reutilizan `billing.TenantDianQuotaSnapshot`: mismo periodo vigente, consumo y disponibilidad, sin inferir acceso desde el estado comercial. La reserva conserva el bloqueo por suscripción, lote de hasta 100 documentos e idempotencia por documento; el preflight no sustituye esa reserva. La función `billing.TenantSubscriptionPeriodBoundary` conserva el día de ancla al atravesar meses cortos. Un cupo agotado se comunica como falta de documentos DIAN; una desactivación administrativa se informa separadamente. La interfaz permite volver al comprobante conservando lo digitado y exige escoger explícitamente cualquier documento no electrónico.

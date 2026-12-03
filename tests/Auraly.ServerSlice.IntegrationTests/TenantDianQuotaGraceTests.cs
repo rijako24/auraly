@@ -131,17 +131,18 @@ public sealed class TenantDianQuotaGraceTests(ServerSliceFixture fixture)
     [InlineData("Invoice")]
     [InlineData("SupportDocument")]
     [InlineData("ElectronicPayroll")]
-    public async Task Unpaid_renewal_does_not_grant_capacity_or_deactivate_the_tenant(string kind)
+    public async Task Monthly_capacity_and_manual_tenant_activation_are_independent_of_unpaid_renewal(string kind)
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-        var now = DateTimeOffset.UtcNow;
+        var now = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.FromHours(-5));
         try
         {
             await using var arrange = new SqlCommand("""
                 UPDATE billing.TenantSubscriptions SET Status=N'Suspended',
-                  CurrentPeriodStart=DATEADD(month,-3,@Now),CurrentPeriodEnd=DATEADD(month,-2,@Now)
+                  CurrentPeriodStart=DATEADD(month,-3,@Now),CurrentPeriodEnd=DATEADD(month,-2,@Now),
+                  DianDocumentMonthlyLimit=1,CreatedAt=DATEADD(month,-3,@Now),BillingAnchorDay=DAY(@Now)
                 WHERE TenantId=@TenantId;
                 UPDATE periodValue SET PeriodStart=DATEADD(month,-3,@Now),PeriodEnd=DATEADD(month,-2,@Now)
                 FROM billing.TenantSubscriptionUsagePeriods periodValue
@@ -151,24 +152,45 @@ public sealed class TenantDianQuotaGraceTests(ServerSliceFixture fixture)
             arrange.Parameters.AddWithValue("@TenantId", fixture.TenantId);
             arrange.Parameters.AddWithValue("@Now", now);
             await arrange.ExecuteNonQueryAsync();
+
+            var original = Guid.NewGuid();
+            Assert.Equal((true, (string?)null), await ReserveAsync(original, now));
+            Assert.Equal((true, (string?)null), await ReserveAsync(original, now));
+            Assert.Equal((false, "QuotaExhausted"), await ReserveAsync(Guid.NewGuid(), now));
+            var next = now.AddMonths(1);
+            Assert.Equal((true, (string?)null), await ReserveAsync(Guid.NewGuid(), next));
+            Assert.Equal((false, "QuotaExhausted"), await ReserveAsync(Guid.NewGuid(), next));
+            using var check = new SqlCommand("dbo.TenantSubscriptionSuspensionGet", connection, transaction)
+            { CommandType = System.Data.CommandType.StoredProcedure };
+            check.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            Assert.False(Convert.ToBoolean(await check.ExecuteScalarAsync()));
+
+            await using var setActive = new SqlCommand("UPDATE dbo.Tenants SET IsActive=@IsActive WHERE TenantId=@TenantId;", connection, transaction);
+            setActive.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            var isActive = setActive.Parameters.Add("@IsActive", System.Data.SqlDbType.Bit);
+            isActive.Value = false;
+            await setActive.ExecuteNonQueryAsync();
+            Assert.Equal((false, "TenantInactive"), await ReserveAsync(Guid.NewGuid(), next.AddMonths(1)));
+            isActive.Value = true;
+            await setActive.ExecuteNonQueryAsync();
+            Assert.Equal((true, (string?)null), await ReserveAsync(Guid.NewGuid(), next.AddMonths(1)));
+        }
+        finally { await transaction.RollbackAsync(); }
+
+        async Task<(bool, string?)> ReserveAsync(Guid documentId, DateTimeOffset at)
+        {
             await using var reserve = new SqlCommand("dbo.TenantDianDocumentQuotaReserve", connection, transaction)
             { CommandType = System.Data.CommandType.StoredProcedure };
             reserve.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
-            reserve.Parameters.AddWithValue("@DocumentId", Guid.NewGuid());
+            reserve.Parameters.AddWithValue("@DocumentId", documentId);
             reserve.Parameters.AddWithValue("@DocumentKind", kind);
-            reserve.Parameters.AddWithValue("@Now", now);
+            reserve.Parameters.AddWithValue("@Now", at);
             var reserved = reserve.Parameters.Add("@Reserved", System.Data.SqlDbType.Bit);
             reserved.Direction = System.Data.ParameterDirection.Output;
             var reason = reserve.Parameters.Add("@FailureReason", System.Data.SqlDbType.NVarChar, 32);
             reason.Direction = System.Data.ParameterDirection.Output;
             await reserve.ExecuteNonQueryAsync();
-            Assert.Equal(false, reserved.Value);
-            Assert.Equal("QuotaExhausted", reason.Value);
-            await using var check = new SqlCommand("dbo.TenantSubscriptionSuspensionGet", connection, transaction)
-            { CommandType = System.Data.CommandType.StoredProcedure };
-            check.Parameters.AddWithValue("@TenantId", fixture.TenantId);
-            Assert.False(Convert.ToBoolean(await check.ExecuteScalarAsync()));
+            return (reserved.Value is true, reason.Value as string);
         }
-        finally { await transaction.RollbackAsync(); }
     }
 }

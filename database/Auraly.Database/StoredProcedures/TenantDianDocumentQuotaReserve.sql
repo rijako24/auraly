@@ -42,9 +42,7 @@ BEGIN
 
     DECLARE @TenantId UNIQUEIDENTIFIER,@SubscriptionId UNIQUEIDENTIFIER,
             @PeriodId UNIQUEIDENTIFIER,@Limit INT,@Used INT,
-            @CurrentStart DATETIMEOFFSET(7),@CurrentEnd DATETIMEOFFSET(7),
-            @PeriodStart DATETIMEOFFSET(7),@PeriodEnd DATETIMEOFFSET(7),
-            @MonthOffset INT,@AnchorDay INT;
+            @PeriodStart DATETIMEOFFSET(7),@PeriodEnd DATETIMEOFFSET(7);
     SELECT @TenantId=business.TenantId
     FROM dbo.Businesses business WITH (UPDLOCK,HOLDLOCK)
     JOIN dbo.Tenants tenant ON tenant.TenantId=business.TenantId AND tenant.IsActive=1
@@ -67,48 +65,31 @@ BEGIN
     DECLARE @Count int=(SELECT COUNT(*) FROM @Pending);
     IF @Count=0 BEGIN SET @Reserved=1; RETURN; END;
 
-    SELECT @SubscriptionId=TenantSubscriptionId,@Limit=DianDocumentMonthlyLimit,
-           @CurrentStart=CurrentPeriodStart,
-           @CurrentEnd=CurrentPeriodEnd,@AnchorDay=BillingAnchorDay
+    SELECT @SubscriptionId=TenantSubscriptionId,@Limit=DianDocumentMonthlyLimit
     FROM billing.TenantSubscriptions WITH (UPDLOCK,HOLDLOCK)
     WHERE TenantId=@TenantId;
     IF @SubscriptionId IS NULL
     BEGIN
         -- Compatibilidad transitoria para Auraly y tenants anteriores al modelo comercial.
-        -- Una suscripción existente siempre se valida de forma estricta.
+        -- Una suscripción existente conserva su límite mensual configurado.
         SET @Reserved=1;
         RETURN;
     END;
     -- La suscripción ya está bloqueada: lectores y reserva comparten el snapshot.
-    SELECT @PeriodId=TenantSubscriptionUsagePeriodId,@Used=DocumentsUsed
+    SELECT @PeriodId=TenantSubscriptionUsagePeriodId,@Used=DocumentsUsed,
+        @PeriodStart=QuotaPeriodStart,@PeriodEnd=QuotaPeriodEnd
     FROM billing.TenantDianQuotaSnapshot(@TenantId,@Now);
+    IF @Used>@Limit-@Count BEGIN SET @FailureReason=N'QuotaExhausted'; RETURN; END;
     IF @PeriodId IS NULL
     BEGIN
-        -- Solo un término pagado habilita nuevos subperiodos; la mora no regala cupo.
-        IF @Now<@CurrentStart OR @Now>=@CurrentEnd
-        BEGIN SET @FailureReason=N'QuotaExhausted'; RETURN; END;
-        BEGIN
-            SET @MonthOffset=DATEDIFF(month,@CurrentStart,@Now);
-            SET @PeriodStart=billing.TenantSubscriptionPeriodBoundary(@CurrentStart,@MonthOffset,@AnchorDay);
-            IF @PeriodStart>@Now
-            BEGIN
-                SET @MonthOffset=@MonthOffset-1;
-                SET @PeriodStart=billing.TenantSubscriptionPeriodBoundary(@CurrentStart,@MonthOffset,@AnchorDay);
-            END;
-            SET @PeriodEnd=billing.TenantSubscriptionPeriodBoundary(@CurrentStart,@MonthOffset+1,@AnchorDay);
-            IF @PeriodEnd>@CurrentEnd SET @PeriodEnd=@CurrentEnd;
-        END;
-        IF @PeriodEnd<=@Now
+        IF @PeriodStart IS NULL OR @PeriodEnd<=@Now
         BEGIN SET @FailureReason=N'PeriodUnavailable'; RETURN; END;
+        SET @PeriodId=NEWID();
         INSERT billing.TenantSubscriptionUsagePeriods
           (TenantSubscriptionUsagePeriodId,TenantSubscriptionId,PeriodStart,PeriodEnd,
            DianDocumentsUsed,CreatedAt,UpdatedAt)
-        VALUES(NEWID(),@SubscriptionId,@PeriodStart,@PeriodEnd,0,@Now,@Now);
-        SELECT @PeriodId=TenantSubscriptionUsagePeriodId,@Used=DianDocumentsUsed
-        FROM billing.TenantSubscriptionUsagePeriods WITH (UPDLOCK,HOLDLOCK)
-        WHERE TenantSubscriptionId=@SubscriptionId AND PeriodStart=@PeriodStart;
+        VALUES(@PeriodId,@SubscriptionId,@PeriodStart,@PeriodEnd,0,@Now,@Now);
     END;
-    IF @Used>@Limit-@Count BEGIN SET @FailureReason=N'QuotaExhausted'; RETURN; END;
 
     UPDATE billing.TenantSubscriptionUsagePeriods
     SET DianDocumentsUsed=DianDocumentsUsed+@Count,UpdatedAt=@Now

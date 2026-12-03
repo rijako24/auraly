@@ -33,7 +33,10 @@ public sealed partial class SqlRestaurantDigitalMenuStore
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        var scope = await ReadPublicOrderScopeAsync(connection, transaction, publicCode, key, ct);
+        PublicOrderScope scope;
+        try { scope = await ReadPublicOrderScopeAsync(connection, transaction, publicCode, key, ct); }
+        catch (SqlException error) when (error.Number == 51304)
+        { throw new RestaurantAccountConflictException(error.Message); }
         if (scope.Receipt is { } receipt)
         {
             if (scope.RequestHash is null || !CryptographicOperations.FixedTimeEquals(scope.RequestHash, payloadHash))
@@ -108,12 +111,10 @@ public sealed partial class SqlRestaurantDigitalMenuStore
             WHERE menu.PublicCode=@Code;
 
             IF @Key IS NOT NULL
-              SELECT orders.OrderId,orders.ExternalDocumentNumber,orders.PublicOrderWhatsAppNumber,
-                     orders.Currency,orders.Total,orders.PublicOrderRequestHash
-              FROM sales.RestaurantDigitalMenus menu
-              JOIN dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
-                ON orders.BusinessId=menu.BusinessId AND orders.IdempotencyKey=@Key AND orders.Source=3
-              WHERE menu.PublicCode=@Code;
+            BEGIN
+              DECLARE @BusinessId uniqueidentifier=(SELECT BusinessId FROM sales.RestaurantDigitalMenus WHERE PublicCode=@Code);
+              IF @BusinessId IS NOT NULL EXEC dbo.SellerOrderReplay @BusinessId,@Key,@PublicOrder=1;
+            END;
             """, connection, transaction);
         command.Parameters.Add("@Code", SqlDbType.Char, 32).Value = publicCode;
         command.Parameters.Add("@Key", SqlDbType.NVarChar, 200).Value = (object?)key ?? DBNull.Value;
@@ -128,8 +129,8 @@ public sealed partial class SqlRestaurantDigitalMenuStore
             return scope with
             {
                 Receipt = new(reader.GetGuid(0), scope.TenantId, scope.BusinessId, reader.GetString(1),
-                    reader.GetString(2), reader.GetString(3), reader.GetDecimal(4)),
-                RequestHash = reader.GetFieldValue<byte[]>(5)
+                    reader.GetString(5), reader.GetString(6), reader.GetDecimal(3)),
+                RequestHash = reader.GetFieldValue<byte[]>(7)
             };
         return scope;
     }

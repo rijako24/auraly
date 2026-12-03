@@ -32,7 +32,8 @@ public static class CommerceProcessingComposition
         services.AddSingleton<SqlProtectedFiscalTechnicalKeyStore>();
         services.AddSingleton<IFiscalTechnicalKeyProvider, CompositeFiscalTechnicalKeyProvider>();
         services.AddSingleton<SqlProtectedFiscalCredentialVault>();
-        services.AddScoped<IFiscalGenerationWorkStore, SqlFiscalGenerationWorkStore>();
+        services.AddScoped<SqlFiscalGenerationWorkStore>();
+        services.AddScoped<IFiscalGenerationWorkStore>(services => services.GetRequiredService<SqlFiscalGenerationWorkStore>());
         services.AddScoped<IFiscalSubmissionWorkStore, SqlFiscalSubmissionWorkStore>();
         services.AddScoped<IDianHabilitationConfigurationProvider, SqlDianHabilitationConfigurationProvider>();
         services.AddScoped<IDianProductionConfigurationProvider, SqlDianProductionConfigurationProvider>();

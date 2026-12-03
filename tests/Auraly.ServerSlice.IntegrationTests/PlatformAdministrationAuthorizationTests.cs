@@ -277,7 +277,7 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
             Assert.Equal(HttpStatusCode.BadRequest, underUse.StatusCode);
             var attempt = Guid.NewGuid().ToString("N");
             var posts = await Task.WhenAll(Enumerable.Range(1, 2).Select(i =>
-                operatorClient.PostAsJsonAsync(businessesPath, new { name = $"Cupo {attempt} {i}" })));
+                operatorClient.PostAsJsonAsync(businessesPath, new { name = $"Cupo {attempt} {i}", priceSourceBusinessId = fixture.BusinessId })));
             try
             {
                 var created = Assert.Single(posts, response => response.StatusCode == HttpStatusCode.Created);

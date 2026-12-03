@@ -27,13 +27,44 @@ public sealed class SqlFiscalGenerationWorkStore(
               WHERE cost.CostDocumentId=p.DocumentId AND cost.SourceEntryId IS NULL AND receipt.Status=N'Processed'))
         """;
 
+    public async Task<IReadOnlyList<(Guid BusinessId, Guid DocumentId)>> ClaimQuotaRecoverySignalsAsync(
+        DateTimeOffset now, CancellationToken ct)
+    {
+        await using var connection = connections.Create();
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand($"""
+            ;WITH due AS
+            (
+                SELECT TOP (32) p.DocumentId
+                FROM dbo.FiscalDocumentProcesses p WITH(UPDLOCK,READPAST,READCOMMITTEDLOCK)
+                JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=p.DocumentId AND fiscal.BusinessId=p.BusinessId
+                JOIN dbo.Businesses business ON business.BusinessId=p.BusinessId AND business.IsActive=1
+                CROSS APPLY billing.TenantDianQuotaSnapshot(business.TenantId,@Now) quota
+                LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=p.DocumentId AND sale.BusinessId=p.BusinessId
+                WHERE p.Status=N'BlockedByQuota' AND quota.HasQuota=1
+                  AND p.FiscalIssuerConfigurationId IS NOT NULL AND {SourceReadyPredicate}
+                  AND (p.NextAttemptAt IS NULL OR p.NextAttemptAt<=@Now)
+                  AND (p.LockedAt IS NULL OR p.LockedAt<DATEADD(minute,-2,@Now))
+                ORDER BY p.QuotaBlockedAt,p.DocumentId
+            )
+            UPDATE p SET NextAttemptAt=DATEADD(minute,2,@Now)
+            OUTPUT inserted.BusinessId,inserted.DocumentId
+            FROM dbo.FiscalDocumentProcesses p JOIN due ON due.DocumentId=p.DocumentId;
+            """, connection);
+        command.Parameters.AddWithValue("@Now", now);
+        var result = new List<(Guid BusinessId, Guid DocumentId)>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) result.Add((reader.GetGuid(0), reader.GetGuid(1)));
+        return result;
+    }
+
     public async Task<FiscalGenerationWorkItem?> AcquireAsync(
         Guid businessId, Guid requestedDocumentId, string workerId,
         DateTimeOffset acquiredAt, TimeSpan lease,
         CancellationToken cancellationToken)
     {
         var acquireSql = $"""
-            DECLARE @Document TABLE(DocumentId uniqueidentifier NOT NULL);
+            DECLARE @Document TABLE(DocumentId uniqueidentifier NOT NULL,Status nvarchar(48) NOT NULL);
             ;WITH candidate AS
             (
                 SELECT p.DocumentId
@@ -43,35 +74,67 @@ public sealed class SqlFiscalGenerationWorkStore(
                 LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=p.DocumentId
                   AND sale.BusinessId=p.BusinessId
                 WHERE p.DocumentId=@DocumentId AND p.BusinessId=@BusinessId
-                  AND p.Status = @PendingGeneration
+                  AND p.Status IN (@PendingGeneration, @BlockedByQuota)
+                  AND (p.Status=@PendingGeneration OR EXISTS (
+                      SELECT 1 FROM dbo.Businesses business
+                      CROSS APPLY billing.TenantDianQuotaSnapshot(business.TenantId,@AcquiredAt) quota
+                      WHERE business.BusinessId=p.BusinessId AND business.IsActive=1 AND quota.HasQuota=1))
                   AND p.FiscalIssuerConfigurationId IS NOT NULL
                   AND {SourceReadyPredicate}
-                  AND (p.NextAttemptAt IS NULL OR p.NextAttemptAt <= @AcquiredAt)
+                  AND (p.Status=@BlockedByQuota OR p.NextAttemptAt IS NULL OR p.NextAttemptAt <= @AcquiredAt)
                   AND (p.LockedAt IS NULL OR p.LockedAt < @LeaseExpiredAt)
             )
             UPDATE p
             SET LockedAt=@AcquiredAt, LockedBy=@WorkerId,
                 AttemptCount=AttemptCount+1, UpdatedAt=@AcquiredAt
-            OUTPUT inserted.DocumentId INTO @Document
+            OUTPUT inserted.DocumentId,inserted.Status INTO @Document
             FROM dbo.FiscalDocumentProcesses p
             INNER JOIN candidate c ON c.DocumentId=p.DocumentId;
-            SELECT DocumentId FROM @Document;
+            SELECT claimed.DocumentId,claimed.Status,fiscal.FiscalDocumentType
+            FROM @Document claimed JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=claimed.DocumentId;
             """;
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted, cancellationToken);
-        Guid? documentId;
+        Guid? documentId = null;
+        string? blockedDocumentKind = null;
         await using (var command = new SqlCommand(acquireSql, connection, transaction))
         {
             command.Parameters.AddWithValue("@DocumentId", requestedDocumentId);
             command.Parameters.AddWithValue("@BusinessId", businessId);
             command.Parameters.AddWithValue("@PendingGeneration", FiscalDocumentStatusCodes.PendingGeneration);
+            command.Parameters.AddWithValue("@BlockedByQuota", FiscalDocumentStatusCodes.BlockedByQuota);
             command.Parameters.AddWithValue("@AcquiredAt", acquiredAt);
             command.Parameters.AddWithValue("@LeaseExpiredAt", acquiredAt - lease);
             command.Parameters.AddWithValue("@WorkerId", workerId);
-            var value = await command.ExecuteScalarAsync(cancellationToken);
-            documentId = value is null or DBNull ? null : (Guid)value;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                documentId = reader.GetGuid(0);
+                if (reader.GetString(1) == FiscalDocumentStatusCodes.BlockedByQuota)
+                    blockedDocumentKind = reader.GetString(2);
+            }
+        }
+
+        if (blockedDocumentKind is not null)
+        {
+            if (!await SqlDianDocumentQuota.TryReserveAsync(connection, transaction, businessId,
+                documentId.Value, blockedDocumentKind, acquiredAt, cancellationToken, returnFalseWhenInactive: true))
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return null;
+            }
+            await using var resume = new SqlCommand("""
+                UPDATE dbo.FiscalDocumentProcesses SET Status=@PendingGeneration,NextAttemptAt=NULL
+                WHERE DocumentId=@DocumentId AND BusinessId=@BusinessId AND LockedBy=@WorkerId;
+                """, connection, transaction);
+            resume.Parameters.AddWithValue("@DocumentId", documentId.Value);
+            resume.Parameters.AddWithValue("@BusinessId", businessId);
+            resume.Parameters.AddWithValue("@WorkerId", workerId);
+            resume.Parameters.AddWithValue("@PendingGeneration", FiscalDocumentStatusCodes.PendingGeneration);
+            if (await resume.ExecuteNonQueryAsync(cancellationToken) != 1)
+                throw new DBConcurrencyException("No se pudo reanudar el documento con cupo DIAN reservado.");
         }
         if (documentId is null)
         {
