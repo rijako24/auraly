@@ -153,7 +153,8 @@ public sealed class TenantService(
                 throw new ConflictException($"El cupo no puede ser menor que los {tenant.ActiveUserCount} usuarios activos actuales.");
             if (maximumEnrolledDevices < tenant.ActiveEnrolledDeviceCount)
                 throw new ConflictException($"El cupo no puede ser menor que las {tenant.ActiveEnrolledDeviceCount} cajas enroladas actuales.");
-            if (maximumBusinesses is < 1) throw new ArgumentException("El límite de sedes debe ser al menos 1.");
+            if (maximumBusinesses is < 1)
+                throw new DomainValidationException(nameof(request.MaximumBusinesses), "El límite de sedes debe ser al menos 1.");
             if (maximumBusinesses < tenant.ActiveBusinessCount)
                 throw new ConflictException($"El cupo no puede ser menor que las {tenant.ActiveBusinessCount} sedes activas actuales.");
             if (maximumBusinesses is { } siteLimit && siteLimit != tenant.MaximumBusinesses)

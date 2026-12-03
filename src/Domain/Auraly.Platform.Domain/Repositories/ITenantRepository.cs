@@ -22,7 +22,10 @@ public interface ITenantRepository
         IReadOnlyCollection<Guid>? tenantIds = null);
 }
 
-public sealed record TenantPageItem(Tenant Tenant, int BusinessCount, int ActiveBusinessCount, int ActiveUserCount);
+public sealed record TenantPageItem(Tenant Tenant, int BusinessCount, int ActiveBusinessCount, int ActiveUserCount)
+{
+    public Guid TenantId => Tenant.TenantId;
+}
 
 public sealed record TenantFiscalCertificateExpiry(
     Guid TenantId, string TenantName, DateTimeOffset ValidTo);
