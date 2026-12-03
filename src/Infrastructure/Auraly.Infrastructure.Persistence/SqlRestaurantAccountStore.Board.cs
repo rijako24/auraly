@@ -87,7 +87,8 @@ public sealed partial class SqlRestaurantAccountStore
                    printJob.LastError,
                    cancellation.CancellationId,cancellation.Quantity,
                    cancellation.Status,cancellation.PreparationState,
-                   cancellation.RowVersion,orderRow.RestaurantOrderMode
+                   cancellation.RowVersion,orderRow.RestaurantOrderMode,
+                   orderRow.CustomerNameSnapshot,orderRow.CustomerPhoneSnapshot,orderRow.DeliveryAddressSnapshot
             FROM (
                 SELECT CardId,StationId,StationName,TableCode,State,ReceivedAt,RowVersion,OrderId
                 FROM sales.RestaurantCommandCards
@@ -149,7 +150,10 @@ public sealed partial class SqlRestaurantAccountStore
                     Convert.ToBase64String((byte[])reader.GetValue(6)), lines,
                     reader.IsDBNull(13) ? null : reader.GetString(13),
                     reader.IsDBNull(14) ? null : reader.GetString(14),
-                    reader.IsDBNull(20) ? null : reader.GetString(20)));
+                    RestaurantOrderMode: reader.IsDBNull(20) ? null : reader.GetString(20),
+                    OrderCustomerName: reader.IsDBNull(21) ? null : reader.GetString(21),
+                    OrderCustomerPhone: reader.IsDBNull(22) ? null : reader.GetString(22),
+                    OrderDeliveryAddress: reader.IsDBNull(23) ? null : reader.GetString(23)));
                 lastCardId = cardId;
             }
             lines!.Add(new(reader.GetGuid(7), reader.GetDecimal(8),

@@ -1,0 +1,89 @@
+import { expect, test } from "@playwright/test";
+import { expectNoHorizontalOverflow } from "./support/layout-bounds";
+
+test.use({ serviceWorkers: "block", timezoneId: "Asia/Tokyo" });
+
+test("comandas y pedidos muestran la entrega pública en móvil, tablet y escritorio", async ({ page, baseURL }) => {
+  test.setTimeout(120_000);
+  const tenantId = "11111111-1111-1111-1111-111111111111";
+  const businessId = "22222222-2222-2222-2222-222222222222";
+  const createdAt = "2026-12-03T22:07:00Z";
+  const orderNumber = "PED01-00000003";
+  const address = "Carrera 4 # 12-31 Torre 2, apartamento 104, entrada por la calle principal";
+  const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId,
+    username: "pruebas", roles: ["ADMINISTRATOR"], permissions: ["dashboard.read", "orders.read", "restaurant.commands.read"] };
+  const order = { orderId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", orderNumber, source: 3,
+    status: "RestaurantPreparing", restaurantOrderMode: "Delivery", createdAt, customerName: "Ana de prueba",
+    customerPhone: "3005551941", deliveryAddress: address, currency: "COP", total: 18000, lineCount: 1,
+    lines: [], canInvoice: true, acceptanceVersion: null, customerId: null, customerIdentification: null,
+    partySiteId: null, partySiteName: null, invoiceDocumentId: null, claim: null, subtotal: 18000, discountTotal: 0 };
+  const card = { stationName: "Cocina", receivedAt: createdAt, state: "Pending", lines: [] };
+  const cards = [
+    { ...card, cardId: "7e54ce86-0000-0000-0000-000000000001", commandNumber: "7E54CE86", tableCode: orderNumber,
+      restaurantOrderMode: "Delivery", orderCustomerName: order.customerName, orderCustomerPhone: order.customerPhone, orderDeliveryAddress: address },
+    { ...card, cardId: "3f12f5a7-0000-0000-0000-000000000001", commandNumber: "3F12F5A7", tableCode: "PED01-00000004",
+      restaurantOrderMode: "Pickup", orderCustomerName: "Luis de prueba", orderCustomerPhone: "3205550101" },
+    { ...card, cardId: "4f12f5a7-0000-0000-0000-000000000001", commandNumber: "4F12F5A7", tableCode: "M-4" },
+  ];
+  const emptyPage = { items: [], page: 1, pageSize: 20, totalCount: 0, hasMore: false };
+  const workspace = { businessId, tenantId, name: "Restaurante", businessName: "Restaurante", timeZone: "America/Bogota" };
+
+  await page.context().addCookies([{ name: "auth_token", value: "qa", url: baseURL!, httpOnly: true }]);
+  await page.addInitScript(({ tenant, business, authUser }) => {
+    localStorage.setItem("selected_tenant_id", tenant);
+    localStorage.setItem("selected_business_id", business);
+    localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user: authUser }, version: 0 }));
+  }, { tenant: tenantId, business: businessId, authUser: user });
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    let body: unknown = emptyPage;
+    if (path === "/api/auth/me") body = user;
+    if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Pruebas" }];
+    if (path.endsWith("/execution-context/businesses") || path.endsWith("/pos/workspace/options")) body = [workspace];
+    if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions: user.permissions };
+    if (path.endsWith("/command-cards")) body = { ...emptyPage, items: cards };
+    if (path.endsWith("/commerce/v1/orders")) body = { ...emptyPage, items: [order], totalCount: 1 };
+    if (path.endsWith(`/orders/${order.orderId}`)) body = order;
+    if (path.endsWith("/synchronization/negotiate")) return route.fulfill({ status: 503, json: { title: "Desconectado en la prueba" } });
+    return route.fulfill({ json: body });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/restaurant/commands");
+  const delivery = page.getByRole("article").filter({ hasText: "7E54CE86" });
+  await expect(delivery.getByRole("heading", { name: "Domicilio" })).toBeVisible();
+  await expect(delivery.getByText(orderNumber)).toBeVisible();
+  await expect(delivery.getByText("N.º de comanda")).toBeVisible();
+  await expect(delivery.locator("time")).toHaveAttribute("datetime", createdAt);
+  await expect(delivery.locator("time")).toContainText(/05:07|17:07/);
+  await expect(delivery.getByText("Ana de prueba")).toBeVisible();
+  await expect(delivery.getByRole("link", { name: order.customerPhone })).toHaveAttribute("href", `tel:${order.customerPhone}`);
+  await expect(delivery.getByText(address)).toBeVisible();
+  const pickup = page.getByRole("article").filter({ hasText: "3F12F5A7" });
+  await expect(pickup.getByRole("heading", { name: "Recogida" })).toBeVisible();
+  await expect(pickup.getByText("Luis de prueba")).toBeVisible();
+  await expect(pickup.getByText("Dirección", { exact: true })).toHaveCount(0);
+  const table = page.getByRole("article").filter({ hasText: "4F12F5A7" });
+  await expect(table.getByRole("button", { name: "Mesa M-4" })).toBeVisible();
+  await expect(table.locator("dl")).toHaveCount(0);
+
+  for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await expect(delivery.getByText(address)).toBeVisible();
+    await expectNoHorizontalOverflow(delivery);
+    await expectNoHorizontalOverflow(pickup);
+  }
+
+  await page.goto("/dashboard/orders");
+  await expect(page.getByText("1 producto · Domicilio")).toBeVisible();
+  await expect(page.getByText(address)).toBeVisible();
+  await page.getByRole("button", { name: new RegExp(orderNumber) }).first().click();
+  const detail = page.getByRole("dialog", { name: `Pedido ${orderNumber}` });
+  await expect(detail.getByText("Domicilio", { exact: true })).toBeVisible();
+  await expect(detail.getByText(address)).toBeVisible();
+  for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await expect(detail.getByText(address)).toBeVisible();
+    await expectNoHorizontalOverflow(detail);
+  }
+});

@@ -33,6 +33,8 @@ export type CommerceOrderListItem = {
   partySiteName: string | null;
   warehouseId?: string | null;
   acceptanceVersion?: string | null;
+  restaurantOrderMode?: "Pickup" | "Delivery" | null;
+  deliveryAddress?: string | null;
 };
 
 export type CommerceOrderPage = {
@@ -75,7 +77,6 @@ export type CommerceOrderDetail = CommerceOrderListItem & {
   warehouseId: string | null;
   sellerId?: string | null;
   sellerName?: string | null;
-  restaurantOrderMode?: "Pickup" | "Delivery" | null;
 };
 
 export type RestaurantOrderAcceptance = {

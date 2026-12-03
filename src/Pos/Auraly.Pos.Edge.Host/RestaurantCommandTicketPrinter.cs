@@ -72,24 +72,26 @@ public static class RestaurantCommandTicketRenderer
         Line(output, card.StationName);
         output.Write([0x1B, 0x45, 0x00, 0x1B, 0x61, 0x00]);
         var isPublicOrder = card.RestaurantOrderMode is "Pickup" or "Delivery";
-        var receivedAt = card.ReceivedAt.ToLocalTime();
+        Line(output, $"Nro. de comanda: {card.CommandNumber}");
+        var receivedAt = card.ReceivedAt.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
+        Line(output, $"Fecha y hora: {receivedAt}");
         if (isPublicOrder)
         {
             var mode = card.RestaurantOrderMode == "Delivery" ? "Domicilio" : "Recogida";
-            Wrap(output, $"{mode} {card.TableCode}", columns);
-            Line(output, $"{receivedAt:dd/MM HH:mm}");
+            Line(output, new string('-', columns));
+            Line(output, mode);
+            Wrap(output, $"Pedido: {card.TableCode}", columns);
             if (!string.IsNullOrWhiteSpace(card.OrderCustomerName))
-                Wrap(output, $"Cliente: {card.OrderCustomerName}", columns);
+                Wrap(output, $"Nombre: {card.OrderCustomerName}", columns);
             if (!string.IsNullOrWhiteSpace(card.OrderCustomerPhone))
-                Wrap(output, $"Tel: {card.OrderCustomerPhone}", columns);
-            if (card.RestaurantOrderMode == "Delivery" && !string.IsNullOrWhiteSpace(card.OrderDeliveryAddress))
+                Wrap(output, $"Telefono: {card.OrderCustomerPhone}", columns);
+            if (!string.IsNullOrWhiteSpace(card.OrderDeliveryAddress))
                 Wrap(output, $"Direccion: {card.OrderDeliveryAddress}", columns);
         }
         else
         {
-            Line(output, $"Mesa {card.TableCode}  {receivedAt:dd/MM HH:mm}");
+            Wrap(output, $"Mesa {card.TableCode}", columns);
         }
-        Line(output, $"Ronda {card.CardId.ToString("N")[..8].ToUpperInvariant()}");
         Line(output, new string('-', columns));
         if (printKind == "Correction" && removedQuantity is > 0 &&
             !string.IsNullOrWhiteSpace(removedProductName))
@@ -121,9 +123,14 @@ public static class RestaurantCommandTicketRenderer
     private static void Wrap(Stream output, string value, int columns)
     {
         var normalized = Normalize(value);
-        for (var offset = 0; offset < normalized.Length; offset += columns)
-            Line(output, normalized.Substring(offset,
-                Math.Min(columns, normalized.Length - offset)));
+        while (normalized.Length > columns)
+        {
+            var space = normalized.LastIndexOf(' ', columns);
+            var length = space > 1 ? space : columns;
+            Line(output, normalized[..length]);
+            normalized = normalized[length..].TrimStart(' ');
+        }
+        if (normalized.Length > 0) Line(output, normalized);
     }
 
     private static void Line(Stream output, string value)

@@ -31,8 +31,10 @@ public sealed class PosConfigurationTests
                 installedPrinterProvider: () => ["Cocina"]);
             configuration.SaveCommandProfile(new("COCINA", "Cocina", 80));
             var card = new RestaurantCommandCardView(Guid.NewGuid(), Guid.NewGuid(),
-                "Cocina", "M-1", "Pending", DateTimeOffset.UtcNow, "version",
-                [new(Guid.NewGuid(), 1, "Hamburguesa", "Ana", DateTimeOffset.UtcNow)]);
+                "Cocina", "PED01-00000003", "Pending", DateTimeOffset.UtcNow, "version",
+                [new(Guid.NewGuid(), 1.375m, "Hamburguesa", "Ana", DateTimeOffset.UtcNow)],
+                RestaurantOrderMode: "Delivery", OrderCustomerName: "Ana de prueba",
+                OrderCustomerPhone: "3005551941", OrderDeliveryAddress: "Carrera 4 # 12-31");
             var raw = new RecordingRawPrintJob();
             var handler = new RestaurantPrintHandler(card);
             using var http = new HttpClient(handler) { BaseAddress = new Uri("https://auraly.test") };
@@ -49,6 +51,9 @@ public sealed class PosConfigurationTests
                 signal.Wake();
                 await handler.SecondClaim.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(["Cocina"], raw.PrinterNames);
+                var ticket = System.Text.Encoding.ASCII.GetString(Assert.Single(raw.Jobs));
+                Assert.Contains("Domicilio\nPedido: PED01-00000003\nNombre: Ana de prueba\nTelefono: 3005551941\nDireccion: Carrera 4 # 12-31", ticket);
+                Assert.Contains("1.375 x Hamburguesa", ticket);
                 Assert.Equal(1, handler.AcknowledgementCount);
             }
             finally { await receiver.StopAsync(CancellationToken.None); receiver.Dispose(); }
@@ -62,37 +67,49 @@ public sealed class PosConfigurationTests
     }
 
     [Theory]
-    [InlineData(null, "Mesa M-4")]
-    [InlineData("Pickup", "Recogida M-4")]
-    [InlineData("Delivery", "Domicilio M-4")]
+    [InlineData(58, null, "Mesa M-4")]
+    [InlineData(80, null, "Mesa M-4")]
+    [InlineData(58, "Pickup", "Recogida")]
+    [InlineData(80, "Pickup", "Recogida")]
+    [InlineData(58, "Delivery", "Domicilio")]
+    [InlineData(80, "Delivery", "Domicilio")]
     public void Restaurant_ticket_keeps_station_order_source_and_per_item_notes_without_prices(
-        string? orderMode, string expectedSource)
+        int width, string? orderMode, string expectedSource)
     {
-        var card = new RestaurantCommandCardView(Guid.NewGuid(), Guid.NewGuid(),
-            "Cocina", "M-4", "Pending", DateTimeOffset.UtcNow,
+        var receivedAt = new DateTimeOffset(2026, 12, 3, 17, 7, 0, TimeSpan.Zero);
+        var card = new RestaurantCommandCardView(Guid.Parse("7e54ce86-0000-0000-0000-000000000001"), Guid.NewGuid(),
+            "Cocina", orderMode is null ? "M-4" : "PED01-00000003", "Pending", receivedAt,
             "version", [new(Guid.NewGuid(), 2, "Hamburguesa", "Ana",
                 DateTimeOffset.UtcNow, "Sin cebolla")], RestaurantOrderMode: orderMode,
-            OrderCustomerName: orderMode is null ? null : "Ana de prueba",
-            OrderCustomerPhone: orderMode is null ? null : "3005551941",
-            OrderDeliveryAddress: orderMode is null ? null : "Carrera 4 # 12-31");
-        var bytes = RestaurantCommandTicketRenderer.Render(card, 80);
+            OrderCustomerName: "Ana de prueba", OrderCustomerPhone: "3005551941",
+            OrderDeliveryAddress: orderMode == "Pickup" ? null : "Carrera 4 # 12-31 Torre 2, apartamento 104");
+        var bytes = RestaurantCommandTicketRenderer.Render(card, width);
         var text = System.Text.Encoding.ASCII.GetString(bytes);
         Assert.Contains("Cocina", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"Nro. de comanda: 7E54CE86\nFecha y hora: {receivedAt.ToLocalTime():dd/MM/yyyy HH:mm}\n", text);
+        Assert.DoesNotContain("Ronda", text);
         Assert.Contains(expectedSource, text);
         Assert.Contains("2 x Hamburguesa", text);
         Assert.Contains("Sin cebolla", text);
         if (orderMode is null)
         {
             Assert.Contains("  Ana\n", text);
-            Assert.DoesNotContain("Cliente:", text);
-            Assert.DoesNotContain("Tel:", text);
+            Assert.DoesNotContain("Pedido:", text);
+            Assert.DoesNotContain("Nombre:", text);
+            Assert.DoesNotContain("Telefono:", text);
         }
         else
         {
-            Assert.Contains("Cliente: Ana de prueba\nTel: 3005551941\n", text);
+            Assert.Contains($"{expectedSource}\nPedido: PED01-00000003\nNombre: Ana de prueba\nTelefono: 3005551941\n", text);
             Assert.DoesNotContain("  Ana\n", text);
         }
-        if (orderMode == "Delivery") Assert.Contains("Direccion: Carrera 4 # 12-31", text);
+        if (orderMode == "Delivery")
+        {
+            Assert.Contains("Direccion: Carrera 4 # 12-31", text);
+            Assert.Contains("apartamento 104", text);
+            Assert.All(text.Split('\n').Where(line => !line.Contains('\x1b')),
+                line => Assert.True(line.Length <= (width == 58 ? 32 : 42), line));
+        }
         else Assert.DoesNotContain("Direccion:", text);
         Assert.DoesNotContain("$", text);
         Assert.Equal(new byte[] { 0x1B, 0x64, 0x01, 0x1D, 0x56, 0x41, 0x03 },
@@ -1716,9 +1733,13 @@ public sealed class PosConfigurationTests
     private sealed class RecordingRawPrintJob : IWindowsRawPrintJob
     {
         public List<string> PrinterNames { get; } = [];
+        public List<byte[]> Jobs { get; } = [];
 
-        public void Print(string printerName, string documentName, byte[] bytes) =>
+        public void Print(string printerName, string documentName, byte[] bytes)
+        {
             PrinterNames.Add(printerName);
+            Jobs.Add(bytes);
+        }
     }
 
     private sealed class RestaurantPrintHandler(RestaurantCommandCardView card)
