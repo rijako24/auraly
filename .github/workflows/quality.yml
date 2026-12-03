@@ -124,7 +124,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas seleccionadas.' }
           [xml]$report = Get-Content (Join-Path $results 'targeted.trx') -Raw
           if ([int]$report.TestRun.ResultSummary.Counters.executed -eq 0) { throw 'El filtro no ejecutó ninguna prueba.' }
-      - name: Run receipt latency in a fresh test process
+      - name: Measure portfolio performance in a fresh test process
         if: github.event_name != 'workflow_dispatch'
         run: dotnet test tests/Auraly.ServerSlice.IntegrationTests/Auraly.ServerSlice.IntegrationTests.csproj --no-build --configuration Release --filter "Isolation=FreshProcess"
       - name: Collect failed SQL query plans

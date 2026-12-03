@@ -20,7 +20,7 @@ public sealed class ReleasePackagingTests
     }
 
     [Fact]
-    public void Ci_and_release_run_the_receipt_benchmark_separately_without_omitting_tests()
+    public void Ci_and_release_run_portfolio_benchmarks_separately_without_omitting_tests()
     {
         var root = FindRepositoryRoot();
         foreach (var path in new[] { Path.Combine(root, ".github", "workflows", "quality.yml"),
@@ -34,6 +34,10 @@ public sealed class ReleasePackagingTests
         var benchmark = File.ReadAllText(Path.Combine(root, "tests", "Auraly.ServerSlice.IntegrationTests",
             "PortfolioManualPaymentPerformanceTests.cs"));
         Assert.Contains("[Trait(\"Isolation\", \"FreshProcess\")]", benchmark, StringComparison.Ordinal);
+        var paymentHistory = File.ReadAllText(Path.Combine(root, "tests", "Auraly.ServerSlice.IntegrationTests",
+            "PortfolioPaymentHistoryPerformanceTests.cs"));
+        Assert.Contains("[Trait(\"Isolation\", \"FreshProcess\")]\npublic sealed class PortfolioPaymentHistoryPerformanceTests",
+            paymentHistory.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -14,6 +14,7 @@ namespace Auraly.ServerSlice.IntegrationTests;
 
 [Collection(PortfolioManualPaymentPerformanceCollection.Name)]
 [Trait("Performance", "PortfolioPaymentHistory")]
+[Trait("Isolation", "FreshProcess")]
 public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture fixture, ITestOutputHelper output)
 {
     // A bounded fixture does not sort the cross product of the database's
