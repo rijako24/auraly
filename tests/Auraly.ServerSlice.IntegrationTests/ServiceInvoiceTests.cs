@@ -447,8 +447,12 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
               (SELECT COUNT(*) FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@DocumentId),
               (SELECT COUNT(*) FROM reporting.SalesReportingJobs WHERE SourceDocumentId=@DocumentId),
               (SELECT COUNT(*) FROM dbo.FiscalDocumentProcesses WHERE DocumentId=@DocumentId),
-              (SELECT DianDocumentsUsed FROM billing.TenantSubscriptionUsagePeriods
-               WHERE TenantSubscriptionId=@SubscriptionId);
+              (SELECT COUNT(*) FROM billing.TenantDianDocumentUsages usage
+               JOIN billing.TenantSubscriptionUsagePeriods periodValue
+                 ON periodValue.TenantSubscriptionUsagePeriodId=usage.TenantSubscriptionUsagePeriodId
+               WHERE periodValue.TenantSubscriptionId=@SubscriptionId
+                 AND usage.SourceDocumentId=@DocumentId AND usage.DocumentKind=N'Invoice'
+                 AND usage.Status=N'Reserved');
             """, connection);
         command.Parameters.AddWithValue("@DocumentId", first.DocumentId);
         command.Parameters.AddWithValue("@SubscriptionId", context.SubscriptionId);
