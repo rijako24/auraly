@@ -7,6 +7,15 @@ namespace Auraly.Infrastructure.Persistence;
 
 public sealed class SqlOperationalDocumentAllocator : IOperationalDocumentNumberAllocator
 {
+    // Public checkout holds this before reading its serializable quote so different
+    // captures cannot carry competing shared locks into the same series allocation.
+    internal const string LockOrderSeriesScopeSql = """
+        DECLARE @OrderScopeResult int, @OrderScopeResource nvarchar(255)=CONCAT(N'Auraly:OrderSeriesScope:',@BusinessId);
+        EXEC @OrderScopeResult=sys.sp_getapplock @Resource=@OrderScopeResource,@LockMode=N'Exclusive',
+          @LockOwner=N'Transaction',@LockTimeout=5000;
+        IF @OrderScopeResult<0 THROW 51730,N'No se pudo asignar la serie de pedidos de la sede. Inténtalo de nuevo.',1;
+        """;
+
     Task<AuralyDocumentNumberAssignment> IOperationalDocumentNumberAllocator.AllocateAsync(
         DbConnection connection, DbTransaction transaction, Guid businessId, string documentType,
         DateTimeOffset now, CancellationToken cancellationToken) =>
@@ -42,10 +51,11 @@ public sealed class SqlOperationalDocumentAllocator : IOperationalDocumentNumber
         string documentType, int count, bool provisionSeries, DateTimeOffset now, CancellationToken ct)
     {
         if (count is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(count));
-        await using var command = new SqlCommand("""
+        await using var command = new SqlCommand($"""
             IF @IsSalesOrder=1
             BEGIN
               IF @TenantId IS NULL THROW 51730,N'La serie de pedidos requiere la sede y su empresa.',1;
+              {LockOrderSeriesScopeSql}
               IF @ProvisionSeries=1 AND NOT EXISTS(SELECT 1 FROM dbo.DocumentSeries WITH(READCOMMITTEDLOCK)
                 WHERE BusinessId=@BusinessId AND OrderSeriesTenantId=@TenantId)
               BEGIN

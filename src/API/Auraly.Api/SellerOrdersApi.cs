@@ -430,7 +430,15 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
     }
 
     private static async Task<SellerOrdersApi.SellerOrderResult?> ReplayAsync(SqlConnection connection,SqlTransaction transaction,Guid businessId,string key,CancellationToken token)
-    {await using var command=Procedure("dbo.SellerOrderReplay",connection,transaction);command.Parameters.AddRange([P("@BusinessId",businessId),P("@IdempotencyKey",key.Trim())]);await using var reader=await command.ExecuteReaderAsync(token);if(!await reader.ReadAsync(token))return null;var review=reader.GetInt32(2)==5;return new(reader.GetGuid(0),reader.GetString(1),review?"InReview":"Confirmed",reader.GetDecimal(3),review,review?[reader.IsDBNull(4)?"Requiere revisión.":reader.GetString(4)]:[]);}
+    {
+        await using var command = new SqlCommand(SqlOrderStore.CaptureReplaySql, connection, transaction);
+        command.Parameters.AddRange([P("@BusinessId", businessId), P("@IdempotencyKey", key.Trim()), P("@PublicOrder", false)]);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) return null;
+        var review = reader.GetInt32(2) == 5;
+        return new(reader.GetGuid(0), reader.GetString(1), review ? "InReview" : "Confirmed",
+            reader.GetDecimal(3), review, review ? [reader.IsDBNull(4) ? "Requiere revisión." : reader.GetString(4)] : []);
+    }
 
     private static Task<CustomerContext> LoadContextAsync(SqlConnection connection,SqlTransaction transaction,SellerOrderActor actor,SellerOrdersApi.CreateSellerOrderRequest request,CancellationToken token)
         =>LoadContextAsync(connection,transaction,actor,request.BusinessId,request.WarehouseId,request.CustomerId,request.PartySiteId,token);

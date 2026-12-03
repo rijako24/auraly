@@ -33,6 +33,7 @@ public sealed class SqlFiscalGenerationWorkStore(
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand($"""
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
             ;WITH due AS
             (
                 SELECT TOP (32) p.DocumentId
@@ -68,7 +69,7 @@ public sealed class SqlFiscalGenerationWorkStore(
             ;WITH candidate AS
             (
                 SELECT p.DocumentId
-                FROM dbo.FiscalDocumentProcesses p WITH (UPDLOCK, READPAST, ROWLOCK)
+                FROM dbo.FiscalDocumentProcesses p WITH (UPDLOCK, READPAST, READCOMMITTEDLOCK)
                 JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=p.DocumentId
                   AND fiscal.BusinessId=p.BusinessId
                 LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=p.DocumentId
@@ -117,6 +118,12 @@ public sealed class SqlFiscalGenerationWorkStore(
             }
         }
 
+        if (documentId is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return null;
+        }
+
         if (blockedDocumentKind is not null)
         {
             if (!await SqlDianDocumentQuota.TryReserveAsync(connection, transaction, businessId,
@@ -136,12 +143,6 @@ public sealed class SqlFiscalGenerationWorkStore(
             if (await resume.ExecuteNonQueryAsync(cancellationToken) != 1)
                 throw new DBConcurrencyException("No se pudo reanudar el documento con cupo DIAN reservado.");
         }
-        if (documentId is null)
-        {
-            await transaction.CommitAsync(cancellationToken);
-            return null;
-        }
-
         var work = await LoadAsync(connection, transaction, documentId.Value, workerId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return work;

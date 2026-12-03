@@ -21,6 +21,17 @@ public sealed partial class SqlOrderStore(
     private const string CreatorSql = "COALESCE(o.CapturedByUserId,TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(o.CustomAttributesJson)=1 THEN o.CustomAttributesJson END,'$.createdBy')))";
     private const string DisplayStatusSql = "CASE WHEN o.Source=3 AND o.Status IN(2,4) AND link.OrderId IS NULL THEN sales.RestaurantOrderKitchenStatus(o.BusinessId,o.OrderId) ELSE o.Status END";
 
+    // Separate retry keys must not share the same serializable gap in the orders index.
+    public const string CaptureReplaySql = """
+        DECLARE @KeyHash varchar(64)=CONVERT(varchar(64),HASHBYTES('SHA2_256',UPPER(TRIM(@IdempotencyKey))),2);
+        DECLARE @CaptureResource nvarchar(255)=CONCAT(N'Auraly:OrderCapture:',@BusinessId,N':',@KeyHash);
+        DECLARE @CaptureLockResult int;
+        EXEC @CaptureLockResult=sys.sp_getapplock @Resource=@CaptureResource,@LockMode=N'Exclusive',
+          @LockOwner=N'Transaction',@LockTimeout=5000;
+        IF @CaptureLockResult<0 THROW 51304,N'El pedido aún se está registrando. Inténtalo de nuevo.',1;
+        EXEC dbo.SellerOrderReplay @BusinessId,@IdempotencyKey,@PublicOrder;
+        """;
+
     public async Task<OrderPage> PageAsync(
         OrderActor actor,
         OrderPageRequest request,
