@@ -1336,6 +1336,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             Assert.Equal(receipt.OrderNumber.Split('-')[0], nextReceipt.OrderNumber.Split('-')[0]);
             Assert.Equal(int.Parse(receipt.OrderNumber[^8..]) + 1, int.Parse(nextReceipt.OrderNumber[^8..]));
             Assert.Equal(secondQuote.Total, nextReceipt.Total);
+            await VerifyConcurrentPublicCapturesAsync();
 
             using var pause = await admin.PutAsJsonAsync(configurationPath, new SaveRestaurantDigitalMenuRequest(
                 config.Title, config.Introduction, false, config.RowVersion));
@@ -1544,6 +1545,45 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 var active = (await staff.GetFromJsonAsync<OrderPage>(
                     $"/api/commerce/v1/orders?orderNumber={number}&statuses={Uri.EscapeDataString(statuses)}&page=1&pageSize=20"))!;
                 return active.Items.SingleOrDefault();
+            }
+
+            async Task VerifyConcurrentPublicCapturesAsync()
+            {
+                var submissions = Enumerable.Range(0, 20).Select(_ => draft with
+                {
+                    Lines = twoExtras, QuoteVersion = secondQuote.Version, IdempotencyKey = Guid.NewGuid()
+                }).ToArray();
+                try
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var capturedOrders = await Task.WhenAll(submissions.Append(submissions[0]).Select(async submission =>
+                    {
+                        using var response = await visitor.PostAsJsonAsync(path, submission);
+                        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+                        return (await response.Content.ReadFromJsonAsync<PublicRestaurantOrderReceipt>())!;
+                    }));
+                    Assert.Equal(capturedOrders[0], capturedOrders[^1]);
+                    Assert.All(capturedOrders, order => Assert.StartsWith(nextReceipt.OrderNumber[..^8], order.OrderNumber));
+                    Assert.Equal(Enumerable.Range(int.Parse(nextReceipt.OrderNumber[^8..]) + 1, 20),
+                        capturedOrders[..^1].Select(order => int.Parse(order.OrderNumber[^8..])).Order());
+                    output.WriteLine("Veinte pedidos del enlace y un reintento: {0:F0} ms.",
+                        Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                }
+                finally
+                {
+                    await using var cleanup = new SqlCommand("""
+                        DECLARE @Orders TABLE(OrderId uniqueidentifier PRIMARY KEY);
+                        INSERT @Orders SELECT orders.OrderId FROM dbo.Orders orders
+                        JOIN OPENJSON(@Keys) keys ON keys.value=orders.IdempotencyKey
+                        WHERE orders.BusinessId=@BusinessId AND orders.Source=3;
+                        DELETE item FROM dbo.OrderItems item JOIN @Orders captured ON captured.OrderId=item.OrderId;
+                        DELETE orders FROM dbo.Orders orders JOIN @Orders captured ON captured.OrderId=orders.OrderId;
+                        """, connection);
+                    cleanup.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+                    cleanup.Parameters.AddWithValue("@Keys", JsonSerializer.Serialize(
+                        submissions.Select(submission => $"restaurant-menu:{submission.IdempotencyKey:N}")));
+                    await cleanup.ExecuteNonQueryAsync();
+                }
             }
 
             async Task<OnlineSalesDraft> OpenDraftAsync()
