@@ -205,6 +205,10 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
                 Assert.Equal(3, cards.Count);
                 current = cards.Single(value => value.CardId == card.CardId);
                 Assert.Equal("Pending", current.State);
+                Assert.Null(current.RestaurantOrderMode);
+                Assert.Null(current.OrderCustomerName);
+                Assert.Null(current.OrderCustomerPhone);
+                Assert.Null(current.OrderDeliveryAddress);
                 Assert.Equal("Hamburguesa", Assert.Single(current.Lines).ProductName);
             }
             using (var filtered = await kitchen.GetAsync(

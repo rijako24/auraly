@@ -1307,9 +1307,21 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             var pending = (await staff.GetFromJsonAsync<OrderDetail>(orderPath))!;
             Assert.False(pending.CanInvoice);
             Assert.Equal("PendingRestaurantAcceptance", pending.Status);
-            var list = await staff.GetFromJsonAsync<OrderPage>(
-                $"/api/commerce/v1/orders?orderNumber={receipt.OrderNumber}&status=PendingRestaurantAcceptance&page=1&pageSize=20");
-            Assert.Equal(pending.AcceptanceVersion, Assert.Single(list!.Items).AcceptanceVersion);
+            OrderPage? list;
+            using (var orderListReads = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+                commandFilter: command => command.CommandText.Contains("WITH Page AS", StringComparison.Ordinal) ||
+                    command.CommandText.Contains("o.DeliveryAddressSnapshot", StringComparison.Ordinal)))
+            {
+                list = await staff.GetFromJsonAsync<OrderPage>(
+                    $"/api/commerce/v1/orders?orderNumber={receipt.OrderNumber}&status=PendingRestaurantAcceptance&page=1&pageSize=20");
+                Assert.Equal(1, orderListReads.Count);
+            }
+            var listedOrder = Assert.Single(list!.Items);
+            Assert.Equal(pending.AcceptanceVersion, listedOrder.AcceptanceVersion);
+            Assert.Equal("Delivery", listedOrder.RestaurantOrderMode);
+            Assert.Equal(draft.Name, listedOrder.CustomerName);
+            Assert.Equal(draft.Phone, listedOrder.CustomerPhone);
+            Assert.Equal(address, listedOrder.DeliveryAddress);
             Assert.Equal("PendingRestaurantAcceptance", (await ListActiveAsync(receipt.OrderNumber))!.Status);
             Assert.Equal(fixture.WarehouseId, pending.WarehouseId);
             Assert.Null(pending.CustomerId);
@@ -1425,11 +1437,23 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             repeated.EnsureSuccessStatusCode();
             Assert.Equal(result.Reservations, (await repeated.Content.ReadFromJsonAsync<RestaurantOrderAcceptance>())!.Reservations);
 
-            var board = await kitchen.GetFromJsonAsync<RestaurantCommandBoardPage>(commandPath);
+            RestaurantCommandBoardPage? board;
+            using (var boardReads = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+                commandFilter: command => command.CommandText.Contains("ORDER BY card.ReceivedAt,card.CardId,line.AddedAt", StringComparison.Ordinal) ||
+                    command.CommandText.Contains("orderRow.DeliveryAddressSnapshot", StringComparison.Ordinal)))
+            {
+                board = await kitchen.GetFromJsonAsync<RestaurantCommandBoardPage>(commandPath);
+                Assert.Equal(1, boardReads.Count);
+            }
             var card = Assert.Single(board!.Items);
             Assert.Equal("Pending", card.State);
             Assert.Equal("Delivery", card.RestaurantOrderMode);
             Assert.Equal(receipt.OrderNumber, card.TableCode);
+            Assert.Equal(draft.Name, card.OrderCustomerName);
+            Assert.Equal(draft.Phone, card.OrderCustomerPhone);
+            Assert.Equal(address, card.OrderDeliveryAddress);
+            using (var blockedBoard = await readOnly.GetAsync(commandPath))
+                Assert.Equal(HttpStatusCode.Forbidden, blockedBoard.StatusCode);
             var preparation = Assert.Single(card.Lines);
             Assert.Equal(line.OrderItemId, preparation.AdditionId);
             Assert.Equal("Sin cebolla", preparation.PreparationNote);

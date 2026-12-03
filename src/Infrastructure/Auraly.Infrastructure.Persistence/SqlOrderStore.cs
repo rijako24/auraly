@@ -195,7 +195,8 @@ public sealed partial class SqlOrderStore(
               o.CustomerId,o.PartySiteId,site.Name,
               {CreatorSql} CreatedByUserId,
               COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(creator.FirstName,N' ',creator.LastName))),N''),creator.Username) CreatedByName,
-              o.WarehouseId,{DisplayStatusSql},CASE WHEN o.Source=3 AND o.Status IN(5,8) THEN o.RowVersion END
+              o.WarehouseId,{DisplayStatusSql},CASE WHEN o.Source=3 AND o.Status IN(5,8) THEN o.RowVersion END,
+              o.RestaurantOrderMode,CASE WHEN o.RestaurantOrderMode IS NOT NULL THEN o.DeliveryAddressSnapshot END
             {fromSql}
             INNER JOIN Page selected ON selected.OrderId=o.OrderId
             LEFT JOIN dbo.AppUsers creator ON creator.UserId={CreatorSql} AND creator.TenantId=b.TenantId
@@ -239,7 +240,9 @@ public sealed partial class SqlOrderStore(
                 reader.IsDBNull(23) ? null : reader.GetGuid(23),
                 NullableString(reader, 24),
                 reader.IsDBNull(25) ? null : reader.GetGuid(25),
-                reader.IsDBNull(27) ? null : Convert.ToBase64String(reader.GetFieldValue<byte[]>(27))));
+                reader.IsDBNull(27) ? null : Convert.ToBase64String(reader.GetFieldValue<byte[]>(27)),
+                RestaurantOrderMode: NullableString(reader, 28),
+                DeliveryAddress: NullableString(reader, 29)));
         }
 
         return new OrderPage(

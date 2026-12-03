@@ -7,6 +7,7 @@ import { ArrowLeft, Ban, BellRing, CheckCheck, ChefHat, Clock3, Flame, LayoutGri
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { OrderFulfillmentDetails, restaurantOrderModeLabels } from "@/components/orders/order-fulfillment-details";
 import { SearchableSelect } from "@/components/forms/searchable-select";
 import { apiClient } from "@/services/api/client";
 import { restaurantAccountApi, type RestaurantCancellation,
@@ -16,6 +17,7 @@ import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { realtimeReconnectDelay, wasRealtimeConnectionStable } from "@/lib/realtime-reconnect-policy";
 import { hasNewRestaurantCommandArrival, isRestaurantCommandNotice } from "@/lib/restaurant-command-notice";
+import { formatDateTime } from "@/lib/utils";
 
 type ActiveCommandState = Exclude<RestaurantCommandCard["state"], "Delivered">;
 
@@ -59,6 +61,8 @@ function playArrival(context: AudioContext) {
 
 export default function RestaurantCommandsPage() {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
+  const timeZone = useBusinessContextStore((state) => state.businesses.find(
+    (business) => business.businessId === state.selectedBusinessId)?.timeZone);
   const canManage = useAuthStore((state) => state.user?.permissions.includes("restaurant.commands.manage") ?? false);
   const canApprove = useAuthStore((state) => state.user?.permissions.includes("restaurant.cancellations.approve") ?? false);
   const [stationId, setStationId] = useState<string | undefined>();
@@ -407,21 +411,29 @@ export default function RestaurantCommandsPage() {
     {!businessId ? <Empty text="Selecciona una sede para consultar las comandas."/> :
       cards.isError ? <Empty text="No fue posible cargar las comandas. Comprueba la conexión y vuelve a intentarlo."/> :
       cards.isLoading ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map((item) => <div key={item} className="h-64 animate-pulse rounded-3xl bg-muted"/>)}</div> :
-      cards.data?.items.length ? <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards.data.items.map((card, index) => {
+      cards.data?.items.length ? <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards.data.items.map((card) => {
         const style = appearance[card.state as ActiveCommandState];
+        const orderMode = card.restaurantOrderMode;
         return <article key={card.cardId} className={`overflow-hidden rounded-[1.75rem] border bg-card shadow-sm ${style.card}`}>
-          <div className={`flex items-start justify-between gap-3 border-b p-5 ${style.header}`}>
-            <div className="min-w-0">
-              <p className="text-xs font-bold uppercase tracking-wider text-primary">{card.stationName} · llegada {String((page - 1) * 60 + index + 1).padStart(2, "0")}</p>
-              {card.restaurantOrderMode ? (
-                <h2 className="mt-1 break-words text-xl font-bold">{card.restaurantOrderMode === "Delivery" ? "Domicilio" : "Recogida"} {card.tableCode}</h2>
-              ) : (
-                <button className="mt-1 text-left text-2xl font-bold underline-offset-4 hover:underline" onClick={() => selectTable(card.tableCode)}>Mesa {card.tableCode}</button>
-              )}
-              <p className="mt-1 text-sm text-muted-foreground">{new Date(card.receivedAt).toLocaleString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</p>
+          <header className={`space-y-3 border-b p-5 ${style.header}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 break-words text-xs font-bold uppercase tracking-wider text-primary">{card.stationName}</p>
+              <span className={`rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${style.badge}`}>{style.label}</span>
             </div>
-            <span className={`rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${style.badge}`}>{style.label}</span>
-          </div>
+            <div>
+              {orderMode ? <>
+                <h2 className="break-words text-xl font-bold">{restaurantOrderModeLabels[orderMode]}</h2>
+                <p className="mt-1 break-words text-sm font-semibold">Pedido <span className="font-mono">{card.tableCode}</span></p>
+              </> : (
+                <button type="button" className="break-words text-left text-2xl font-bold underline-offset-4 hover:underline" onClick={() => selectTable(card.tableCode)}>Mesa {card.tableCode}</button>
+              )}
+              <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>N.º de comanda <strong className="font-mono text-foreground">{card.commandNumber}</strong></span>
+                <time dateTime={card.receivedAt}>{formatDateTime(card.receivedAt, timeZone)}</time>
+              </div>
+            </div>
+            {orderMode && <OrderFulfillmentDetails name={card.orderCustomerName} phone={card.orderCustomerPhone} address={card.orderDeliveryAddress} />}
+          </header>
           {card.printState && <div className={`mx-5 mt-4 rounded-xl px-3 py-2 text-xs font-semibold ${card.printState === "Failed" || card.printState === "Uncertain" ? "bg-red-100 text-red-900 dark:bg-red-900/40 dark:text-red-100" : "bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100"}`} role={card.printState === "Failed" || card.printState === "Uncertain" ? "alert" : undefined}>
             {({ Pending: "Tirilla pendiente de envío", Claimed: "Tirilla aceptada por el equipo", Submitted: "Tirilla entregada a Windows", Failed: "No se pudo imprimir la tirilla", Uncertain: "Resultado de impresión incierto" } as Record<string, string>)[card.printState]}
             {card.printError && <span className="block font-normal">{card.printError}</span>}

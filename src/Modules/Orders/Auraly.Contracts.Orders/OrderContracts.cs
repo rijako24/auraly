@@ -63,7 +63,9 @@ public sealed record OrderListItem(
     Guid? CreatedByUserId = null,
     string? CreatedByName = null,
     Guid? WarehouseId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AcceptanceVersion = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AcceptanceVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RestaurantOrderMode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeliveryAddress = null);
 
 public sealed record OrderPage(
     IReadOnlyList<OrderListItem> Items,

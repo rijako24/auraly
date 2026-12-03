@@ -150,7 +150,10 @@ public sealed record RestaurantCommandCardView(
     string State, DateTimeOffset ReceivedAt, string RowVersion,
     IReadOnlyList<RestaurantCommandLineView> Lines,
     string? PrintState = null, string? PrintError = null, string? RestaurantOrderMode = null,
-    string? OrderCustomerName = null, string? OrderCustomerPhone = null, string? OrderDeliveryAddress = null);
+    string? OrderCustomerName = null, string? OrderCustomerPhone = null, string? OrderDeliveryAddress = null)
+{
+    public string CommandNumber => CardId.ToString("N")[..8].ToUpperInvariant();
+}
 
 public sealed record RestaurantCommandBoardPage(
     IReadOnlyList<RestaurantCommandCardView> Items, int Page, bool HasMore,

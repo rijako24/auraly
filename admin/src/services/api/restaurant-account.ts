@@ -182,11 +182,15 @@ export type RestaurantCommandSendResult = {
 
 export type RestaurantCommandCard = {
   cardId: string;
+  commandNumber: string;
   stationId: string;
   stationName: string;
   tableCode: string;
   state: "Pending" | "Preparing" | "Ready" | "ToDeliver" | "Delivered" | "Cancelled";
   restaurantOrderMode?: "Pickup" | "Delivery" | null;
+  orderCustomerName?: string | null;
+  orderCustomerPhone?: string | null;
+  orderDeliveryAddress?: string | null;
   receivedAt: string;
   rowVersion: string;
   printState?: "Pending" | "Claimed" | "Submitted" | "Failed" | "Uncertain" | null;

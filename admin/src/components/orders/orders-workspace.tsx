@@ -76,6 +76,7 @@ import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { formatDateTime } from "@/lib/utils";
 import { OrderInvoiceChargeDialog } from "./order-invoice-charge-dialog";
+import { OrderFulfillmentDetails, restaurantOrderModeLabels } from "./order-fulfillment-details";
 
 const money = new Intl.NumberFormat("es-CO", {
   style: "currency",
@@ -1014,7 +1015,7 @@ export function OrdersWorkspace({
                       </div>
                       <p className="mt-1 truncate text-xs text-slate-500">
                         {order.lineCount} {order.lineCount === 1 ? "producto" : "productos"} ·{" "}
-                        {sourceLabel(order.source)}
+                        {order.restaurantOrderMode ? restaurantOrderModeLabels[order.restaurantOrderMode] : sourceLabel(order.source)}
                       </p>
                       <p className="mt-1 truncate text-xs text-slate-600" title={`Creado por: ${order.createdByName || "Usuario no registrado"}`}>
                         Creado por: {order.createdByName || "Usuario no registrado"}
@@ -1027,9 +1028,12 @@ export function OrdersWorkspace({
                           {order.customerName || "Consumidor final"}
                         </p>
                         <p className="truncate text-xs text-slate-500">
-                          {[order.partySiteName, order.customerIdentification || order.customerPhone]
+                          {[order.partySiteName, order.restaurantOrderMode ? order.customerPhone : order.customerIdentification || order.customerPhone]
                             .filter(Boolean).join(" · ") || "Sin identificación"}
                         </p>
+                        {order.restaurantOrderMode && order.deliveryAddress && (
+                          <p className="mt-0.5 break-words text-xs text-slate-600">{order.deliveryAddress}</p>
+                        )}
                       </div>
                     )}
                     {!compact && (
@@ -1145,12 +1149,12 @@ export function OrdersWorkspace({
             role="dialog"
             aria-modal="true"
             aria-label={`Pedido ${detail.orderNumber}`}
-            className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="max-h-[88dvh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
           >
             <header className="relative shrink-0 border-b border-slate-200 px-4 py-4 sm:px-5">
               <div className="pr-10">
                 <p className="text-xs font-bold uppercase tracking-[0.16em] text-teal-700">
-                  {detail.restaurantOrderMode === "Delivery" ? "Domicilio" : detail.restaurantOrderMode === "Pickup" ? "Recogida" : "Pedido comercial"}
+                  {detail.restaurantOrderMode ? restaurantOrderModeLabels[detail.restaurantOrderMode] : "Pedido comercial"}
                 </p>
                 <h3 className="mt-1 font-mono text-xl font-black text-slate-950">
                   {detail.orderNumber}
@@ -1159,21 +1163,22 @@ export function OrdersWorkspace({
                   {getOrderAvailability({ ...detail, claim: null }).label}
                 </p>}
                 <p className="mt-1 text-sm text-slate-500">
+                  <time dateTime={detail.createdAt}>{formatDateTime(detail.createdAt, timeZone)}</time>
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
                   El IVA se determinará únicamente al facturar.
                 </p>
               </div>
               <Button type="button" variant="ghost" size="icon" className="absolute right-3 top-3" aria-label="Cerrar detalle" onClick={() => setDetail(null)}>
                 <X className="h-5 w-5" />
               </Button>
-              {detail.restaurantOrderMode && (detail.customerName || detail.customerPhone || detail.deliveryAddress) && (
-                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 rounded-xl bg-teal-50/80 px-3 py-2.5 text-sm text-slate-900" aria-label="Datos de entrega">
-                  {detail.customerName && <div className="min-w-0"><dt className="text-xs font-medium text-slate-600">Nombre</dt><dd className="break-words font-semibold">{detail.customerName}</dd></div>}
-                  {detail.customerPhone && <div className="min-w-0"><dt className="text-xs font-medium text-slate-600">Teléfono</dt><dd className="break-words"><a className="font-semibold text-teal-800 hover:underline" href={`tel:${detail.customerPhone.replace(/[^+\d]/g, "")}`}>{detail.customerPhone}</a></dd></div>}
-                  {detail.deliveryAddress && <div className="col-span-2 min-w-0"><dt className="text-xs font-medium text-slate-600">Dirección de entrega</dt><dd className="break-words">{detail.deliveryAddress}</dd></div>}
-                </dl>
+              {detail.restaurantOrderMode && (
+                <div className="mt-3">
+                  <OrderFulfillmentDetails name={detail.customerName} phone={detail.customerPhone} address={detail.deliveryAddress} />
+                </div>
               )}
             </header>
-            <div className="grid gap-4 overflow-auto p-5 md:grid-cols-[1fr_280px]">
+            <div className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_280px]">
               <div className="space-y-2">
                 {detail.lines.map((line) => (
                   <article key={line.orderItemId} className="rounded-xl border border-slate-200 p-3">
