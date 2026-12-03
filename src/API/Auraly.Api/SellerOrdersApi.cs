@@ -431,13 +431,11 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
 
     private static async Task<SellerOrdersApi.SellerOrderResult?> ReplayAsync(SqlConnection connection,SqlTransaction transaction,Guid businessId,string key,CancellationToken token)
     {
-        await using var command = new SqlCommand(SqlOrderStore.CaptureReplaySql, connection, transaction);
-        command.Parameters.AddRange([P("@BusinessId", businessId), P("@IdempotencyKey", key.Trim()), P("@PublicOrder", false)]);
-        await using var reader = await command.ExecuteReaderAsync(token);
-        if (!await reader.ReadAsync(token)) return null;
-        var review = reader.GetInt32(2) == 5;
-        return new(reader.GetGuid(0), reader.GetString(1), review ? "InReview" : "Confirmed",
-            reader.GetDecimal(3), review, review ? [reader.IsDBNull(4) ? "Requiere revisión." : reader.GetString(4)] : []);
+        var replay = await SqlOrderStore.ReadSellerCaptureReplayAsync(connection, transaction, businessId, key, token);
+        if (replay is not { } saved) return null;
+        var review = saved.Status == 5;
+        return new(saved.OrderId, saved.OrderNumber, review ? "InReview" : "Confirmed",
+            saved.Total, review, review ? [saved.ExternalStatus ?? "Requiere revisión."] : []);
     }
 
     private static Task<CustomerContext> LoadContextAsync(SqlConnection connection,SqlTransaction transaction,SellerOrderActor actor,SellerOrdersApi.CreateSellerOrderRequest request,CancellationToken token)

@@ -335,7 +335,7 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
                 ProcessedAt = @ProcessedAt
             WHERE DocumentId = @DocumentId
               AND BusinessId = @BusinessId
-              AND ((DocumentType = 'SalesInvoice' AND FiscalStatus IN ('FiscalVerified','DianAccepted'))
+              AND ((DocumentType = 'SalesInvoice' AND FiscalStatus IN ('FiscalVerified','DianAccepted','BlockedByQuota'))
                    OR (DocumentType = 'SalesReceipt' AND FiscalStatus IS NULL))
               AND ProcessingStatus IN ('Received', 'Failed');
             IF @@ROWCOUNT<>1

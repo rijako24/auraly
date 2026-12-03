@@ -29,14 +29,29 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
         var request = WithUblSnapshot(fixture.CreateValidRequest(9172));
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
-        await using var changeLimit = new SqlCommand("""
-            UPDATE billing.TenantSubscriptions SET DianDocumentMonthlyLimit=@Limit
-            OUTPUT deleted.DianDocumentMonthlyLimit WHERE TenantId=@TenantId;
-            """, connection);
-        changeLimit.Parameters.AddWithValue("@TenantId", fixture.TenantId);
-        var limit = changeLimit.Parameters.Add("@Limit", System.Data.SqlDbType.Int);
-        limit.Value = 0;
-        var originalLimit = (int)(await changeLimit.ExecuteScalarAsync())!;
+        var now = DateTimeOffset.UtcNow;
+        var priorUsage = Guid.NewGuid();
+        int originalLimit;
+        await using (var exhaust = new SqlCommand("""
+            SET XACT_ABORT ON;
+            BEGIN TRANSACTION;
+            UPDATE subscription SET DianDocumentMonthlyLimit=quota.DocumentsUsed+1
+            OUTPUT deleted.DianDocumentMonthlyLimit
+            FROM billing.TenantSubscriptions subscription
+            CROSS APPLY billing.TenantDianQuotaSnapshot(subscription.TenantId,@Now) quota
+            WHERE subscription.TenantId=@TenantId;
+            DECLARE @Reserved bit;
+            EXEC dbo.TenantDianDocumentQuotaReserve @BusinessId,@PriorUsage,N'Invoice',@Now,@Reserved OUTPUT;
+            IF @Reserved<>1 THROW 51099,N'No se pudo agotar el cupo vigente para la prueba.',1;
+            COMMIT TRANSACTION;
+            """, connection))
+        {
+            exhaust.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            exhaust.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+            exhaust.Parameters.AddWithValue("@PriorUsage", priorUsage);
+            exhaust.Parameters.AddWithValue("@Now", now);
+            originalLimit = (int)(await exhaust.ExecuteScalarAsync())!;
+        }
         try
         {
             using var client = fixture.CreateClient();
@@ -44,15 +59,14 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
             Assert.True(upload.IsSuccessStatusCode, await upload.Content.ReadAsStringAsync());
             Assert.Equal(FiscalDocumentStatusCodes.BlockedByQuota, await ScalarStringAsync(
                 "SELECT Status FROM dbo.FiscalDocumentProcesses WHERE DocumentId=@DocumentId", request.DocumentId));
+            Assert.Equal("Completed", await ScalarStringAsync(
+                "SELECT ProcessingStatus FROM dbo.SalesDocuments WHERE DocumentId=@DocumentId", request.DocumentId));
             var store = new SqlFiscalGenerationWorkStore(
                 new SqlServerConnectionFactory(new AuralySqlConnectionSource(fixture.ConnectionString)), new TestIds());
-            var now = DateTimeOffset.UtcNow;
             Assert.DoesNotContain(await store.ClaimQuotaRecoverySignalsAsync(now, default),
                 signal => signal.DocumentId == request.DocumentId);
 
-            // Leave the commercial term and payments intact. Only advance the clock to the next cut.
-            limit.Value = originalLimit;
-            await changeLimit.ExecuteNonQueryAsync();
+            // The contracted quota, commercial term and payments remain untouched during the rollover.
             await using var boundary = new SqlCommand(
                 "SELECT QuotaPeriodEnd FROM billing.TenantDianQuotaSnapshot(@TenantId,@Now)", connection);
             boundary.Parameters.AddWithValue("@TenantId", fixture.TenantId);
@@ -76,8 +90,20 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
         }
         finally
         {
-            limit.Value = originalLimit;
-            await changeLimit.ExecuteNonQueryAsync();
+            await using var restore = new SqlCommand("""
+                SET XACT_ABORT ON;
+                BEGIN TRANSACTION;
+                DECLARE @Released bit;
+                EXEC dbo.TenantDianDocumentQuotaReserve @BusinessId,@PriorUsage,N'Invoice',@Now,@Released OUTPUT,@Release=1;
+                UPDATE billing.TenantSubscriptions SET DianDocumentMonthlyLimit=@Limit WHERE TenantId=@TenantId;
+                COMMIT TRANSACTION;
+                """, connection);
+            restore.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+            restore.Parameters.AddWithValue("@PriorUsage", priorUsage);
+            restore.Parameters.AddWithValue("@Now", now);
+            restore.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            restore.Parameters.AddWithValue("@Limit", originalLimit);
+            await restore.ExecuteNonQueryAsync();
         }
     }
 

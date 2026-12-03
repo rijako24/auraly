@@ -22,7 +22,7 @@ public sealed partial class SqlOrderStore(
     private const string DisplayStatusSql = "CASE WHEN o.Source=3 AND o.Status IN(2,4) AND link.OrderId IS NULL THEN sales.RestaurantOrderKitchenStatus(o.BusinessId,o.OrderId) ELSE o.Status END";
 
     // Separate retry keys must not share the same serializable gap in the orders index.
-    public const string CaptureReplaySql = """
+    internal const string CaptureReplaySql = """
         DECLARE @KeyHash varchar(64)=CONVERT(varchar(64),HASHBYTES('SHA2_256',UPPER(TRIM(@IdempotencyKey))),2);
         DECLARE @CaptureResource nvarchar(255)=CONCAT(N'Auraly:OrderCapture:',@BusinessId,N':',@KeyHash);
         DECLARE @CaptureLockResult int;
@@ -31,6 +31,20 @@ public sealed partial class SqlOrderStore(
         IF @CaptureLockResult<0 THROW 51304,N'El pedido aún se está registrando. Inténtalo de nuevo.',1;
         EXEC dbo.SellerOrderReplay @BusinessId,@IdempotencyKey,@PublicOrder;
         """;
+
+    public static async Task<(Guid OrderId, string OrderNumber, int Status, decimal Total, string? ExternalStatus)?>
+        ReadSellerCaptureReplayAsync(SqlConnection connection, SqlTransaction transaction, Guid businessId,
+            string idempotencyKey, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(CaptureReplaySql, connection, transaction);
+        command.Parameters.AddWithValue("@BusinessId", businessId);
+        command.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value = idempotencyKey.Trim();
+        command.Parameters.AddWithValue("@PublicOrder", false);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        return (reader.GetGuid(0), reader.GetString(1), reader.GetInt32(2), reader.GetDecimal(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4));
+    }
 
     public async Task<OrderPage> PageAsync(
         OrderActor actor,

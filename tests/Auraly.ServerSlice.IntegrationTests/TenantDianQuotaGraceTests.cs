@@ -22,11 +22,9 @@ public sealed class TenantDianQuotaGraceTests(ServerSliceFixture fixture)
                 UPDATE billing.TenantSubscriptions
                 SET BillingPeriod=@BillingPeriod,Status=N'PastDue',
                     CurrentPeriodStart=DATEADD(month,-@Months,@End),CurrentPeriodEnd=@End,
-                    DianDocumentMonthlyLimit=1,BillingAnchorDay=DAY(@End)
+                    DianDocumentMonthlyLimit=1,CreatedAt=DATEADD(month,-@Months,@End),BillingAnchorDay=DAY(@End)
                 WHERE TenantId=@TenantId;
-                UPDATE billing.TenantSubscriptionUsagePeriods
-                SET PeriodStart=DATEADD(month,-@Months-1,@End),PeriodEnd=DATEADD(month,-@Months,@End),
-                    DianDocumentsUsed=0
+                UPDATE billing.TenantSubscriptionUsagePeriods SET DianDocumentsUsed=0
                 WHERE TenantSubscriptionId=(SELECT TenantSubscriptionId
                     FROM billing.TenantSubscriptions WHERE TenantId=@TenantId);
                 """, connection, transaction))
@@ -50,10 +48,7 @@ public sealed class TenantDianQuotaGraceTests(ServerSliceFixture fixture)
             Assert.False(await HasQuotaAsync());
 
             await using (var verify = new SqlCommand("""
-                SELECT DianDocumentsUsed FROM billing.TenantSubscriptionUsagePeriods
-                WHERE TenantSubscriptionId=(SELECT TenantSubscriptionId
-                    FROM billing.TenantSubscriptions WHERE TenantId=@TenantId)
-                  AND PeriodStart<=@Now AND PeriodEnd>@Now;
+                SELECT DocumentsUsed FROM billing.TenantDianQuotaSnapshot(@TenantId,@Now);
                 """, connection, transaction))
             {
                 verify.Parameters.AddWithValue("@TenantId", fixture.TenantId);
@@ -144,10 +139,6 @@ public sealed class TenantDianQuotaGraceTests(ServerSliceFixture fixture)
                   CurrentPeriodStart=DATEADD(month,-3,@Now),CurrentPeriodEnd=DATEADD(month,-2,@Now),
                   DianDocumentMonthlyLimit=1,CreatedAt=DATEADD(month,-3,@Now),BillingAnchorDay=DAY(@Now)
                 WHERE TenantId=@TenantId;
-                UPDATE periodValue SET PeriodStart=DATEADD(month,-3,@Now),PeriodEnd=DATEADD(month,-2,@Now)
-                FROM billing.TenantSubscriptionUsagePeriods periodValue
-                JOIN billing.TenantSubscriptions subscription ON subscription.TenantSubscriptionId=periodValue.TenantSubscriptionId
-                WHERE subscription.TenantId=@TenantId;
                 """, connection, transaction);
             arrange.Parameters.AddWithValue("@TenantId", fixture.TenantId);
             arrange.Parameters.AddWithValue("@Now", now);
