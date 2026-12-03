@@ -69,10 +69,10 @@ public sealed partial class SqlReceivablesStore
             BEGIN TRANSACTION;
               DECLARE @RequestedPartyId uniqueidentifier=(SELECT PartyId FROM dbo.Customers
                 WHERE CustomerId=@CustomerId AND TenantId=@TenantId);
-              -- Resolve role-backed party identities before joining dimensions.
-              -- A COALESCE in the party join produced a cartesian candidate plan
-              -- and thousands of repeated site/role lookups for one customer.
-              SELECT r.ReceivableId,r.CustomerId,COALESCE(customer.PartyId,r.PartyId) PartyId,
+              -- A tenant has one customer per party, and positions are owned
+              -- by either that customer or the party directly. Use the selected
+              -- identity once instead of seeking the same customer for every row.
+              SELECT r.ReceivableId,r.CustomerId,COALESCE(@RequestedPartyId,customer.PartyId,r.PartyId) PartyId,
                 r.PartySiteId,CASE WHEN @TemplateVersion>=4 AND r.InvoiceIssuedAt IS NULL THEN COALESCE(fiscal.FiscalNumber,entry.EntryNumber,r.DocumentNumber)
                   ELSE r.DocumentNumber END DocumentNumber,r.DocumentNumber InternalDocumentNumber,
                 r.CurrencyCode,r.OriginalAmount,r.DueDate,r.Status,
@@ -80,7 +80,8 @@ public sealed partial class SqlReceivablesStore
               INTO #DocumentCandidates
               FROM dbo.Receivables r
               JOIN dbo.Businesses business ON business.BusinessId=r.BusinessId AND business.TenantId=@TenantId
-              LEFT JOIN dbo.Customers customer ON customer.CustomerId=r.CustomerId AND customer.TenantId=@TenantId
+              LEFT JOIN dbo.Customers customer ON @CustomerId IS NULL
+                AND customer.CustomerId=r.CustomerId AND customer.TenantId=@TenantId
               LEFT JOIN dbo.FiscalDocuments fiscal ON @TemplateVersion>=4 AND fiscal.DocumentId=r.SourceDocumentId
                 AND fiscal.BusinessId=r.BusinessId AND fiscal.SourceDocumentType=r.SourceDocumentType AND fiscal.FiscalDocumentType=N'Invoice'
               -- Seek the complete unique source identity. A tenant-only index
@@ -91,8 +92,8 @@ public sealed partial class SqlReceivablesStore
                 AND entry.SourceDocumentId=r.SourceDocumentId AND entry.SourceDocumentType=r.SourceDocumentType
                 AND entry.BusinessId=r.BusinessId AND entry.TenantId=@TenantId
               WHERE r.BusinessId=@BusinessId AND r.CreatedAt<@Cutoff
-                AND (@CustomerId IS NULL OR @WithCredits=1 AND COALESCE(customer.PartyId,r.PartyId)=@RequestedPartyId
-                  OR @WithCredits=0 AND r.CustomerId=@CustomerId)
+                AND (@CustomerId IS NULL OR @RequestedPartyId IS NOT NULL AND r.CustomerId=@CustomerId
+                  OR @WithCredits=1 AND r.PartyId=@RequestedPartyId)
                 AND (@PartySiteId IS NULL OR r.PartySiteId=@PartySiteId)
                 AND (@DocumentNumber IS NULL OR r.DocumentNumber=@DocumentNumber OR
                   @TemplateVersion>=4 AND COALESCE(fiscal.FiscalNumber,entry.EntryNumber)=@DocumentNumber)
@@ -102,13 +103,15 @@ public sealed partial class SqlReceivablesStore
                 AND (@To IS NULL OR r.CreatedAt<@To);
               IF @WithCredits=1
                 INSERT #CreditCandidates
-                SELECT credit.CustomerCreditId,COALESCE(credit.PartyId,customer.PartyId),credit.PartySiteId,
+                SELECT credit.CustomerCreditId,COALESCE(@RequestedPartyId,credit.PartyId,customer.PartyId),credit.PartySiteId,
                   credit.CurrencyCode,credit.CreditNature,credit.OriginalAmount
                 FROM dbo.CustomerCredits credit
                 JOIN dbo.Businesses business ON business.BusinessId=credit.BusinessId AND business.TenantId=@TenantId
-                LEFT JOIN dbo.Customers customer ON customer.CustomerId=credit.CustomerId AND customer.TenantId=@TenantId
+                LEFT JOIN dbo.Customers customer ON @CustomerId IS NULL
+                  AND customer.CustomerId=credit.CustomerId AND customer.TenantId=@TenantId
                 WHERE credit.BusinessId=@BusinessId AND credit.CreatedAt<@Cutoff
-                  AND (@CustomerId IS NULL OR COALESCE(credit.PartyId,customer.PartyId)=@RequestedPartyId)
+                  AND (@CustomerId IS NULL OR @RequestedPartyId IS NOT NULL AND credit.CustomerId=@CustomerId
+                    OR credit.PartyId=@RequestedPartyId)
                   AND NOT EXISTS(SELECT 1 FROM dbo.CustomerCreditTransactions opening
                     WHERE opening.CustomerCreditId=credit.CustomerCreditId AND opening.TransactionType=N'Opening'
                       AND (opening.OccurredAt>=@Cutoff OR opening.CreatedAt>=@Cutoff))
