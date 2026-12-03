@@ -87,7 +87,11 @@ Los documentos que no nacen en una caja usan una serie administrada por el servi
 | Recaudo de cuenta por cobrar | `ReceivablePayment` | `RCC` |
 | Pago de cuenta por pagar | `PayablePayment` | `PGP` |
 
-Los borradores y facturas temporales no consumen número. Apartados, cotizaciones, remisiones, domicilios, puntos, bonos, cheques posfechados, producción, lotes, seriales y otros tipos excluidos del MVP no reciben una serie por adelantado.
+El primer pedido de venta asigna a su sede un código de serie estable y único dentro del tenant, comenzando en `01`. Por ejemplo, dos sedes de la misma empresa inician en `PED01-00000001` y `PED02-00000001`. El menú digital, Mis rutas y Punto de venta comparten la serie `SalesOrder` de la sede. El asignador operativo guarda el código en `DocumentSeries` y el consecutivo independiente en su cursor. Una sede conserva su serie aunque comparta una carta con otras sedes o cambie de nombre. Las demás series de servidor activas conservan `00`.
+
+La asignación inicial serializa el alta de series de pedidos del mismo tenant e inicializa su cursor. Cada captura actualiza atómicamente el cursor de su sede al final de la transacción, después de validar la cotización pública o de registrar el inventario requerido por Mis rutas y Punto de venta. La reserva queda vinculada por el identificador del pedido. Los reintentos conservan el número y las capturas pendientes de conexión lo reciben al sincronizar. Los pedidos anteriores conservan su referencia.
+
+Los borradores y facturas temporales no consumen número. Apartados, cotizaciones, remisiones, domicilios como documento independiente, puntos, bonos, cheques posfechados, producción, lotes, seriales y otros tipos excluidos del MVP no reciben una serie por adelantado.
 
 ## 6. Persistencia y restricciones
 

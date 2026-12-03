@@ -94,9 +94,12 @@ public class BusinessRepository : IBusinessRepository
         _context.InventoryWarehouseScopes.AsNoTracking().Where(warehouse =>
             warehouse.BusinessId == businessId && warehouse.IsActive && warehouse.UseForSales && !warehouse.IsSystem);
 
-    public Task<int> CountActiveForTenantAsync(Guid tenantId, IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
-        _context.Businesses.CountAsync(business =>
-            business.TenantId == tenantId && business.IsActive && ids.Contains(business.BusinessId), ct);
+    public Task<int> CountActiveForTenantAsync(Guid tenantId, IReadOnlyCollection<Guid>? ids, CancellationToken ct)
+    {
+        var active = _context.Businesses.Where(business => business.TenantId == tenantId && business.IsActive);
+        if (ids is not null) active = active.Where(business => ids.Contains(business.BusinessId));
+        return active.CountAsync(ct);
+    }
 
     public Task<BusinessOrderWarehouse?> FindOrderSalesWarehouseAsync(Guid businessId, Guid warehouseId, CancellationToken ct) =>
         ProjectOrderSalesWarehouses(OrderSalesWarehouses(businessId).Where(warehouse => warehouse.WarehouseId == warehouseId))

@@ -71,13 +71,29 @@ public sealed class PosConfigurationTests
         var card = new RestaurantCommandCardView(Guid.NewGuid(), Guid.NewGuid(),
             "Cocina", "M-4", "Pending", DateTimeOffset.UtcNow,
             "version", [new(Guid.NewGuid(), 2, "Hamburguesa", "Ana",
-                DateTimeOffset.UtcNow, "Sin cebolla")], RestaurantOrderMode: orderMode);
+                DateTimeOffset.UtcNow, "Sin cebolla")], RestaurantOrderMode: orderMode,
+            OrderCustomerName: orderMode is null ? null : "Ana de prueba",
+            OrderCustomerPhone: orderMode is null ? null : "3005551941",
+            OrderDeliveryAddress: orderMode is null ? null : "Carrera 4 # 12-31");
         var bytes = RestaurantCommandTicketRenderer.Render(card, 80);
         var text = System.Text.Encoding.ASCII.GetString(bytes);
         Assert.Contains("Cocina", text, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(expectedSource, text);
         Assert.Contains("2 x Hamburguesa", text);
         Assert.Contains("Sin cebolla", text);
+        if (orderMode is null)
+        {
+            Assert.Contains("  Ana\n", text);
+            Assert.DoesNotContain("Cliente:", text);
+            Assert.DoesNotContain("Tel:", text);
+        }
+        else
+        {
+            Assert.Contains("Cliente: Ana de prueba\nTel: 3005551941\n", text);
+            Assert.DoesNotContain("  Ana\n", text);
+        }
+        if (orderMode == "Delivery") Assert.Contains("Direccion: Carrera 4 # 12-31", text);
+        else Assert.DoesNotContain("Direccion:", text);
         Assert.DoesNotContain("$", text);
         Assert.Equal(new byte[] { 0x1B, 0x64, 0x01, 0x1D, 0x56, 0x41, 0x03 },
             bytes[^7..]);

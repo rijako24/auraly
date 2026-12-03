@@ -40,3 +40,9 @@ GO
 CREATE UNIQUE INDEX [UX_FiscalDocumentProcesses_TrackId]
     ON [dbo].[FiscalDocumentProcesses] ([TrackId])
     WHERE [TrackId] IS NOT NULL;
+GO
+
+CREATE INDEX [IX_FiscalDocumentProcesses_QuotaRecovery]
+    ON [dbo].[FiscalDocumentProcesses] ([QuotaBlockedAt], [DocumentId])
+    INCLUDE ([BusinessId], [NextAttemptAt], [LockedAt], [FiscalIssuerConfigurationId])
+    WHERE [Status]=N'BlockedByQuota';

@@ -24,6 +24,90 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
 {
     [Fact]
+    public async Task Quota_blocked_invoice_is_recovered_once_at_the_monthly_cutoff_without_a_payment()
+    {
+        var request = WithUblSnapshot(fixture.CreateValidRequest(9172));
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        var now = DateTimeOffset.UtcNow;
+        var priorUsage = Guid.NewGuid();
+        int originalLimit;
+        await using (var exhaust = new SqlCommand("""
+            SET XACT_ABORT ON;
+            BEGIN TRANSACTION;
+            UPDATE subscription SET DianDocumentMonthlyLimit=quota.DocumentsUsed+1
+            OUTPUT deleted.DianDocumentMonthlyLimit
+            FROM billing.TenantSubscriptions subscription
+            CROSS APPLY billing.TenantDianQuotaSnapshot(subscription.TenantId,@Now) quota
+            WHERE subscription.TenantId=@TenantId;
+            DECLARE @Reserved bit;
+            EXEC dbo.TenantDianDocumentQuotaReserve @BusinessId,@PriorUsage,N'Invoice',@Now,@Reserved OUTPUT;
+            IF @Reserved<>1 THROW 51099,N'No se pudo agotar el cupo vigente para la prueba.',1;
+            COMMIT TRANSACTION;
+            """, connection))
+        {
+            exhaust.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            exhaust.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+            exhaust.Parameters.AddWithValue("@PriorUsage", priorUsage);
+            exhaust.Parameters.AddWithValue("@Now", now);
+            originalLimit = (int)(await exhaust.ExecuteScalarAsync())!;
+        }
+        try
+        {
+            using var client = fixture.CreateClient();
+            using var upload = await client.SendAsync(fixture.CreateUploadMessage(request));
+            Assert.True(upload.IsSuccessStatusCode, await upload.Content.ReadAsStringAsync());
+            Assert.Equal(FiscalDocumentStatusCodes.BlockedByQuota, await ScalarStringAsync(
+                "SELECT Status FROM dbo.FiscalDocumentProcesses WHERE DocumentId=@DocumentId", request.DocumentId));
+            Assert.Equal("Completed", await ScalarStringAsync(
+                "SELECT ProcessingStatus FROM dbo.SalesDocuments WHERE DocumentId=@DocumentId", request.DocumentId));
+            var store = new SqlFiscalGenerationWorkStore(
+                new SqlServerConnectionFactory(new AuralySqlConnectionSource(fixture.ConnectionString)), new TestIds());
+            Assert.DoesNotContain(await store.ClaimQuotaRecoverySignalsAsync(now, default),
+                signal => signal.DocumentId == request.DocumentId);
+
+            // The contracted quota, commercial term and payments remain untouched during the rollover.
+            await using var boundary = new SqlCommand(
+                "SELECT QuotaPeriodEnd FROM billing.TenantDianQuotaSnapshot(@TenantId,@Now)", connection);
+            boundary.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            boundary.Parameters.AddWithValue("@Now", now);
+            var next = (DateTimeOffset)(await boundary.ExecuteScalarAsync())!;
+            Assert.Contains(await store.ClaimQuotaRecoverySignalsAsync(next, default),
+                signal => signal.DocumentId == request.DocumentId);
+            Assert.DoesNotContain(await store.ClaimQuotaRecoverySignalsAsync(next, default),
+                signal => signal.DocumentId == request.DocumentId);
+            var worker = CreateWorker(store, new FixedTimeProvider(next));
+            Assert.True(await worker.ProcessAsync(fixture.BusinessId, request.DocumentId, "quota-recovery"),
+                await FiscalProcessStateAsync(request.DocumentId));
+            Assert.False(await worker.ProcessAsync(fixture.BusinessId, request.DocumentId, "quota-replay"));
+            Assert.Equal(1, await ScalarIntAsync("""
+                SELECT COUNT(*) FROM billing.TenantDianDocumentUsages
+                WHERE SourceDocumentId=@DocumentId AND Status=N'Reserved';
+                """, request.DocumentId));
+            Assert.Equal(1, await ScalarIntAsync("""
+                SELECT COUNT(*) FROM dbo.FiscalArtifacts WHERE DocumentId=@DocumentId AND ArtifactType=N'SignedXml';
+                """, request.DocumentId));
+        }
+        finally
+        {
+            await using var restore = new SqlCommand("""
+                SET XACT_ABORT ON;
+                BEGIN TRANSACTION;
+                DECLARE @Released bit;
+                EXEC dbo.TenantDianDocumentQuotaReserve @BusinessId,@PriorUsage,N'Invoice',@Now,@Released OUTPUT,@Release=1;
+                UPDATE billing.TenantSubscriptions SET DianDocumentMonthlyLimit=@Limit WHERE TenantId=@TenantId;
+                COMMIT TRANSACTION;
+                """, connection);
+            restore.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+            restore.Parameters.AddWithValue("@PriorUsage", priorUsage);
+            restore.Parameters.AddWithValue("@Now", now);
+            restore.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+            restore.Parameters.AddWithValue("@Limit", originalLimit);
+            await restore.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
     public async Task Historical_final_consumer_metadata_generates_valid_xml_without_mutating_the_accepted_snapshot()
     {
         var request = WithUblSnapshot(fixture.CreateValidRequest(9171));

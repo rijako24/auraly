@@ -85,7 +85,7 @@ public sealed class TenantSubscriptionLifecycleProcess(
                 * value.OverdueReminderIntervalDays;
             return reminderDay > 0
                 ? new("PastDue", $"Overdue:{reminderDay}", "Pago de suscripción vencido",
-                    $"Tu renovación lleva {daysOverdue} días vencida. Puedes seguir operando. Los nuevos cupos DIAN se habilitan al confirmar el pago.",
+                    $"Tu renovación lleva {daysOverdue} días vencida. Puedes seguir operando. Tu cupo DIAN mensual sigue renovándose mientras la empresa esté activa.",
                     value.EmailRemindersEnabled,
                     Next(dueAt.AddDays(reminderDay + value.OverdueReminderIntervalDays)))
                 : new("PastDue", null, null, null, false,

@@ -71,13 +71,24 @@ public static class RestaurantCommandTicketRenderer
         Line(output, isCopy ? $"{heading} - COPIA" : heading);
         Line(output, card.StationName);
         output.Write([0x1B, 0x45, 0x00, 0x1B, 0x61, 0x00]);
-        var source = card.RestaurantOrderMode switch
+        var isPublicOrder = card.RestaurantOrderMode is "Pickup" or "Delivery";
+        var receivedAt = card.ReceivedAt.ToLocalTime();
+        if (isPublicOrder)
         {
-            "Delivery" => $"Domicilio {card.TableCode}",
-            "Pickup" => $"Recogida {card.TableCode}",
-            _ => $"Mesa {card.TableCode}"
-        };
-        Line(output, $"{source}  {card.ReceivedAt.ToLocalTime():dd/MM HH:mm}");
+            var mode = card.RestaurantOrderMode == "Delivery" ? "Domicilio" : "Recogida";
+            Wrap(output, $"{mode} {card.TableCode}", columns);
+            Line(output, $"{receivedAt:dd/MM HH:mm}");
+            if (!string.IsNullOrWhiteSpace(card.OrderCustomerName))
+                Wrap(output, $"Cliente: {card.OrderCustomerName}", columns);
+            if (!string.IsNullOrWhiteSpace(card.OrderCustomerPhone))
+                Wrap(output, $"Tel: {card.OrderCustomerPhone}", columns);
+            if (card.RestaurantOrderMode == "Delivery" && !string.IsNullOrWhiteSpace(card.OrderDeliveryAddress))
+                Wrap(output, $"Direccion: {card.OrderDeliveryAddress}", columns);
+        }
+        else
+        {
+            Line(output, $"Mesa {card.TableCode}  {receivedAt:dd/MM HH:mm}");
+        }
         Line(output, $"Ronda {card.CardId.ToString("N")[..8].ToUpperInvariant()}");
         Line(output, new string('-', columns));
         if (printKind == "Correction" && removedQuantity is > 0 &&
@@ -97,7 +108,8 @@ public static class RestaurantCommandTicketRenderer
             output.Write([0x1B, 0x45, 0x00]);
             if (!string.IsNullOrWhiteSpace(item.PreparationNote))
                 Wrap(output, $"  * {item.PreparationNote}", columns);
-            Wrap(output, $"  {item.AddedByName}", columns);
+            if (!isPublicOrder || string.IsNullOrWhiteSpace(card.OrderCustomerName))
+                Wrap(output, $"  {item.AddedByName}", columns);
         }
         Line(output, new string('-', columns));
         Line(output, "Auraly - Estacion de preparacion");

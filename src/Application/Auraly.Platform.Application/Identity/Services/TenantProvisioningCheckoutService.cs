@@ -25,7 +25,8 @@ public sealed class TenantProvisioningCheckoutService(
         var tenant = request.Tenant with
         {
             MaximumUsers = checked(quote.FullUserLimit + quote.SellerUserLimit),
-            MaximumEnrolledDevices = quote.PosDeviceLimit
+            MaximumEnrolledDevices = quote.PosDeviceLimit,
+            MaximumBusinesses = null
         };
         TenantProvisioningRequestValidator.Validate(tenant);
         var identityCatalog = await catalog.GetLegalIdentityCatalogAsync(cancellationToken);

@@ -111,6 +111,8 @@ public sealed class OrderRecoveryTests(
             $"Guardar el pedido tardó {stopwatch.Elapsed.TotalMilliseconds:N0} ms.");
         var body = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
         var orderId = body.GetProperty("orderId").GetGuid();
+        var firstNumber = body.GetProperty("orderNumber").GetString()!;
+        Assert.Matches("^PED[0-9]{2,8}-[0-9]{8}$", firstNumber);
 
         var configuredRequest = new
         {
@@ -162,6 +164,27 @@ public sealed class OrderRecoveryTests(
                 $"Guardar el pedido de la sede alterna tardó {secondStopwatch.Elapsed.TotalMilliseconds:N0} ms.");
             var secondBody = await secondResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
             secondOrderId = secondBody.GetProperty("orderId").GetGuid();
+            var secondNumber = secondBody.GetProperty("orderNumber").GetString()!;
+            Assert.Equal(firstNumber[..^8], secondNumber[..^8]);
+            Assert.Equal(int.Parse(firstNumber[^8..]) + 1, int.Parse(secondNumber[^8..]));
+
+            var orderRequests = Enumerable.Range(0, 20).Select(index => new SellerOrdersApi.CreateSellerOrderRequest(
+                fixture.BusinessId, fixture.WarehouseId, customerId, partySiteId,
+                null, null, index % 2 == 0, null, $"concurrent-order:{Guid.NewGuid():N}",
+                [new(productId, 1m, 12500m, PriceSource: "Public")])).ToArray();
+            var concurrent = Stopwatch.StartNew();
+            var results = await Task.WhenAll(orderRequests.Append(orderRequests[0]).Select(async request =>
+            {
+                using var created = await client.PostAsJsonAsync("/api/commerce/v1/seller-orders", request);
+                Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+                return (await created.Content.ReadFromJsonAsync<SellerOrdersApi.SellerOrderResult>())!;
+            }));
+            Assert.Equal(results[0].OrderId, results[^1].OrderId);
+            Assert.Equal(results[0].OrderNumber, results[^1].OrderNumber);
+            Assert.All(results, order => Assert.StartsWith(secondNumber[..^8], order.OrderNumber));
+            Assert.Equal(Enumerable.Range(int.Parse(secondNumber[^8..]) + 1, 20),
+                results[..^1].Select(order => int.Parse(order.OrderNumber[^8..])).Order());
+            output.WriteLine("Veinte capturas concurrentes y un reintento: {0:N0} ms.", concurrent.Elapsed.TotalMilliseconds);
 
             warehouseParameter.Value = DBNull.Value;
             await configure.ExecuteScalarAsync();

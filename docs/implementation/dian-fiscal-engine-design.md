@@ -296,6 +296,8 @@ El 2026-08-21 se generó con el motor de Auraly la nota crédito `NC260821113748
 
 ## Impuestos y pagos
 
+La reserva DIAN renueva el cupo configurado en cada corte mensual de una empresa activa. El saldo se calcula desde la fecha de alta de la suscripción y su día de ancla, sin depender del período pagado. El motor fiscal retoma documentos `BlockedByQuota` con la función de recuperación existente, en lotes de hasta 32. El consumidor bloquea el trabajo y reserva cupo antes de generar. Los documentos ya procesados conservan su instantánea, numeración y efectos operativos.
+
 `SalesDocumentLines` conserva el impuesto de cada línea. Reporting agrupa la instantánea comercial por código y tarifa en `reporting.SalesReportTaxFacts`; DIAN y contabilidad consumen sus snapshots o documentos fuente inmutables. No existe una segunda tabla tributaria operacional y esa proyección no se replica en SQLite.
 
 `SalesPayments` conserva los recaudos operativos de la venta; su clave `(DocumentId, PaymentNumber)` impide duplicados. El importe financiado original y su vencimiento pertenecen a `SalesDocuments.CreditAmount/CreditDueDate`. La representación de un documento ya emitido no reconstruye esos datos desde tablas operativas: `SalesInvoicePresentationMapper` los proyecta desde el snapshot inmutable de aceptación guardado en `DocumentProcessingPayloads`. Los cobros posteriores de cartera no alteran la distribución original de la factura.

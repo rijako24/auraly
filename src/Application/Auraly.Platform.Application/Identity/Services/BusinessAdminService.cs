@@ -125,13 +125,18 @@ public class BusinessAdminService : IBusinessAdminService
 
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
+            var tenant = await _unitOfWork.Tenants.GetByIdForCapacityUpdateAsync(tenantId, ct)
+                ?? throw new NotFoundException(nameof(Tenant), tenantId);
+            var activeBusinesses = await _unitOfWork.Businesses.CountActiveForTenantAsync(tenantId, null, ct);
+            if (activeBusinesses >= tenant.MaximumBusinesses)
+                throw new ConflictException($"La empresa alcanzó su límite de {tenant.MaximumBusinesses} sedes activas.");
             await _unitOfWork.Businesses.CreateAsync(business);
             await _unitOfWork.SaveChangesAsync(ct);
             await _defaultsProvisioner.ProvisionWarehousesAsync(
                 tenantId,
                 business.BusinessId,
                 request.PriceSourceBusinessId,
-                await ReadTenantCostBasisAsync(tenantId, ct),
+                tenant.InventoryCostBasis,
                 ct);
         }, ct);
 
@@ -298,13 +303,6 @@ public class BusinessAdminService : IBusinessAdminService
                 .Any(option => option.Code == mode))
             throw new DomainValidationException(nameof(CreateBusinessRequest.PointOfSaleMode),
                 "Selecciona un modo de punto de venta vigente.");
-    }
-
-    private async Task<string> ReadTenantCostBasisAsync(Guid tenantId, CancellationToken ct)
-    {
-        var tenant = await _unitOfWork.Tenants.GetByIdAsync(tenantId, ct)
-            ?? throw new NotFoundException(nameof(Tenant), tenantId);
-        return tenant.InventoryCostBasis;
     }
 
     private static BusinessDto MapToDto(Business b) => new(

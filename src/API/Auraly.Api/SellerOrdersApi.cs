@@ -391,22 +391,32 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
                     warnings.Add($"{line.Name} ({line.Code}): solicitadas {input.Quantity:N3}, disponibles {InventoryDemandResolver.InProductUnits(allocation.AvailableInventoryQuantity,line.InventoryFactor):N3}.");
                 lines.Add(line with{Quantity=input.Quantity,UnitPrice=unitPrice,PriceSource=priceSource,DiscountAmount=discountAmount,Position=++position,CanReserve=canReserve,Name=string.IsNullOrWhiteSpace(input.Description)?line.Name:input.Description.Trim(),DocumentUnitCost=input.DocumentUnitCost??line.DocumentUnitCost});
             }
-            var review=warnings.Count>0;var number=$"PED-{DateTime.UtcNow:yyyyMMdd}-{orderId.ToString("N")[..8].ToUpperInvariant()}";
+            var review=warnings.Count>0;
             var total=lines.Sum(line=>line.LineTotal);
             var reservationTransferId=DeterministicGuid($"seller-order-transfer:{orderId:N}");
             var reservableLines=lines.Where(line=>line.ManageStock&&line.CanReserve).ToArray();
             var confirmedExternalStatus=reservableLines.Length>0?"InventoryTransferProcessed":"Confirmed";
             var persistedLines=lines.Select(line=>{var lineTotal=line.LineTotal;var reservedQuantity=line.ManageStock&&line.CanReserve?line.Quantity:0m;return new{productId=line.ProductId,code=line.Code,name=line.Name,unitCode=line.UnitCode,quantity=line.Quantity,unitPrice=line.UnitPrice,documentUnitCost=line.DocumentUnitCost,isGenericProductSnapshot=line.IsGenericProductSnapshot,discountAmount=line.DiscountAmount,taxAmount=line.TaxAmount,lineTotal,rawPayloadJson=JsonSerializer.Serialize(new{line.PriceSource,line.TaxCode,line.TaxRate,Available=InventoryDemandResolver.InProductUnits(line.Available,line.InventoryFactor),ReservedQuantity=reservedQuantity,LinePosition=line.Position})};});
-            await using(var insert=Procedure("dbo.SellerOrderCreate",connection,transaction))
-            {insert.Parameters.AddRange([P("@OrderId",orderId),P("@BusinessId",request.BusinessId),P("@CustomerId",request.CustomerId),P("@WarehouseId",request.WarehouseId),P("@OrdersWarehouseId",context.OrdersWarehouseId),P("@ReservationTransferId",reservationTransferId),P("@RouteId",request.RouteId),P("@RouteStopId",request.RouteStopId),P("@PartySiteId",context.PartySiteId),P("@CapturedByUserId",actor.UserId),P("@RequestedSellerId",request.SellerId),P("@CapturedOffline",request.CapturedOffline),P("@RequiresStockReview",review),P("@Status",review?5:2),P("@CustomerName",context.Name),P("@Email",context.Email),P("@Phone",context.Phone),P("@Identification",context.Identification),P("@Address",context.Address),P("@Notes",request.Notes),Money("@Total",total),P("@Number",number),P("@ExternalStatus",review?"StockReview":confirmedExternalStatus),P("@IdempotencyKey",request.IdempotencyKey.Trim()),P("@LinesJson",JsonSerializer.Serialize(persistedLines))]);await insert.ExecuteNonQueryAsync(token);}
             var stockLines=reservableLines.GroupBy(line=>line.ProductId).Select((group,index)=>new WarehouseTransferLineRequest(index+1,group.Key,group.Sum(line=>line.Quantity))).ToArray();
             if(stockLines.Length>0)
             {
                 var identity=new InventoryUserIdentity(actor.UserId,actor.TenantId,actor.BusinessId,new HashSet<string>{InventoryPermissionCodes.DispatchTransfer,"inventory.system-warehouses.use"});
                 await inventory.ConfirmSystemTransferAtomicallyAsync(identity,$"seller-order-reservation:{orderId:N}",new DispatchWarehouseTransferRequest(
                     reservationTransferId,request.BusinessId,request.WarehouseId,context.OrdersWarehouseId,
-                    DateTimeOffset.UtcNow,"WAREHOUSE_TRANSFER",$"Reserva del pedido {number}",stockLines),connection,transaction,token);
+                    DateTimeOffset.UtcNow,"WAREHOUSE_TRANSFER",$"Reserva del pedido {orderId:D}",stockLines),connection,transaction,token);
             }
+            string number;
+            try
+            {
+                number = (await SqlOperationalDocumentAllocator.AllocateOrderNumberAsync(connection, transaction,
+                    actor.TenantId, actor.BusinessId, DateTimeOffset.UtcNow, token)).FullNumber;
+            }
+            catch (SqlException error) when (error.Number is 51730 or 51731)
+            {
+                throw new SellerOrderConflictException(error.Message);
+            }
+            await using(var insert=Procedure("dbo.SellerOrderCreate",connection,transaction))
+            {insert.Parameters.AddRange([P("@OrderId",orderId),P("@BusinessId",request.BusinessId),P("@CustomerId",request.CustomerId),P("@WarehouseId",request.WarehouseId),P("@OrdersWarehouseId",context.OrdersWarehouseId),P("@ReservationTransferId",reservationTransferId),P("@RouteId",request.RouteId),P("@RouteStopId",request.RouteStopId),P("@PartySiteId",context.PartySiteId),P("@CapturedByUserId",actor.UserId),P("@RequestedSellerId",request.SellerId),P("@CapturedOffline",request.CapturedOffline),P("@RequiresStockReview",review),P("@Status",review?5:2),P("@CustomerName",context.Name),P("@Email",context.Email),P("@Phone",context.Phone),P("@Identification",context.Identification),P("@Address",context.Address),P("@Notes",request.Notes),Money("@Total",total),P("@Number",number),P("@ExternalStatus",review?"StockReview":confirmedExternalStatus),P("@IdempotencyKey",request.IdempotencyKey.Trim()),P("@LinesJson",JsonSerializer.Serialize(persistedLines))]);await insert.ExecuteNonQueryAsync(token);}
             if(review)
             {
                 await transaction.CommitAsync(token);
@@ -420,7 +430,13 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
     }
 
     private static async Task<SellerOrdersApi.SellerOrderResult?> ReplayAsync(SqlConnection connection,SqlTransaction transaction,Guid businessId,string key,CancellationToken token)
-    {await using var command=Procedure("dbo.SellerOrderReplay",connection,transaction);command.Parameters.AddRange([P("@BusinessId",businessId),P("@IdempotencyKey",key.Trim())]);await using var reader=await command.ExecuteReaderAsync(token);if(!await reader.ReadAsync(token))return null;var review=reader.GetInt32(2)==5;return new(reader.GetGuid(0),reader.GetString(1),review?"InReview":"Confirmed",reader.GetDecimal(3),review,review?[reader.IsDBNull(4)?"Requiere revisión.":reader.GetString(4)]:[]);}
+    {
+        var replay = await SqlOrderStore.ReadSellerCaptureReplayAsync(connection, transaction, businessId, key, token);
+        if (replay is not { } saved) return null;
+        var review = saved.Status == 5;
+        return new(saved.OrderId, saved.OrderNumber, review ? "InReview" : "Confirmed",
+            saved.Total, review, review ? [saved.ExternalStatus ?? "Requiere revisión."] : []);
+    }
 
     private static Task<CustomerContext> LoadContextAsync(SqlConnection connection,SqlTransaction transaction,SellerOrderActor actor,SellerOrdersApi.CreateSellerOrderRequest request,CancellationToken token)
         =>LoadContextAsync(connection,transaction,actor,request.BusinessId,request.WarehouseId,request.CustomerId,request.PartySiteId,token);

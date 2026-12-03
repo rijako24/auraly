@@ -4,4 +4,4 @@ public record UpdateTenantRequest(string? Name, string? Email, int? MaximumUsers
     string? LegalName = null, string? Nit = null, string? VerificationDigit = null,
     string? EntityType = null, string? IdentificationTypeCode = null,
     string? InventoryCostBasis = null,
-    bool? AllowPromotionChannelCombination = null);
+    bool? AllowPromotionChannelCombination = null, int? MaximumBusinesses = null);

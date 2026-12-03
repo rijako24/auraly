@@ -8,7 +8,8 @@ public sealed record RestaurantDigitalMenuConfiguration(
     IReadOnlyList<RestaurantDigitalMenuSelectedProduct> Products,
     bool AcceptPickupOrders = false, bool AcceptDeliveryOrders = false,
     string? CoverMediaRef = null, Guid? ContentBusinessId = null,
-    IReadOnlyList<Guid>? SiteBusinessIds = null);
+    IReadOnlyList<Guid>? SiteBusinessIds = null,
+    IReadOnlyList<PublicRestaurantMenuOption>? OptionProducts = null);
 
 public sealed record RestaurantDigitalMenuSelectedProduct(
     Guid ProductId, string ProductName, string ProductCode,

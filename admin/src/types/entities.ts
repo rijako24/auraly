@@ -26,10 +26,12 @@ export interface Tenant {
   updatedAt: string | null;
   maximumUsers: number;
   maximumEnrolledDevices: number;
+  maximumBusinesses: number;
   inventoryCostBasis: "LatestReceiptCost" | "WeightedAverageCost";
   allowPromotionChannelCombination: boolean;
   businessCount: number;
   activeUserCount: number;
+  activeBusinessCount: number;
     activeEnrolledDeviceCount: number;
     legalName: string | null;
     nit: string | null;

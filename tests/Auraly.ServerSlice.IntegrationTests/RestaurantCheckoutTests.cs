@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -10,13 +11,66 @@ using Auraly.Contracts.Catalog;
 using Auraly.Contracts.Orders;
 using Auraly.Contracts.Dispatching;
 using Auraly.Contracts.Sales;
+using Auraly.Infrastructure.Persistence;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Data.SqlClient;
+using Xunit.Abstractions;
 
 namespace Auraly.ServerSlice.IntegrationTests;
 
 [Collection(ServerSliceCollection.Name)]
-public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
+public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOutputHelper output)
 {
+    [Fact]
+    public async Task Order_series_are_stable_per_site_and_unique_within_the_tenant()
+    {
+        var tenant = Guid.NewGuid();
+        var neighborTenant = Guid.NewGuid();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var neighbor = Guid.NewGuid();
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var seed = new SqlCommand("""
+                INSERT dbo.Tenants(TenantId,Name,Email,IsActive)
+                VALUES(@Tenant,N'Series',CONCAT(@Tenant,N'@test.invalid'),0),
+                      (@NeighborTenant,N'Series Neighbor',CONCAT(@NeighborTenant,N'@test.invalid'),0);
+                INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website,IsActive)
+                VALUES(@First,@Tenant,N'Centro',N'',N'',N'',N'',N'',0),
+                      (@Second,@Tenant,N'Norte',N'',N'',N'',N'',N'',0),
+                      (@Neighbor,@NeighborTenant,N'Centro',N'',N'',N'',N'',N'',0);
+                """, connection);
+            seed.Parameters.AddWithValue("@Tenant", tenant);
+            seed.Parameters.AddWithValue("@NeighborTenant", neighborTenant);
+            seed.Parameters.AddWithValue("@First", first);
+            seed.Parameters.AddWithValue("@Second", second);
+            seed.Parameters.AddWithValue("@Neighbor", neighbor);
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        async Task<string> AllocateAsync(Guid tenantId, Guid businessId, bool commit = true)
+        {
+            await using var connection = new SqlConnection(fixture.ConnectionString);
+            await connection.OpenAsync();
+            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            var number = await SqlOperationalDocumentAllocator.AllocateOrderNumberAsync(connection, transaction,
+                tenantId, businessId, DateTimeOffset.UtcNow, CancellationToken.None);
+            if (commit) await transaction.CommitAsync();
+            else await transaction.RollbackAsync();
+            return number.FullNumber;
+        }
+
+        var startingNumbers = await Task.WhenAll(AllocateAsync(tenant, first), AllocateAsync(tenant, second));
+        Assert.Equal(new[] { "PED01-00000001", "PED02-00000001" }, startingNumbers.Order());
+        Assert.Equal("PED01-00000001", await AllocateAsync(neighborTenant, neighbor));
+        Assert.Equal(51730, (await Assert.ThrowsAsync<SqlException>(() => AllocateAsync(neighborTenant, first))).Number);
+        var next = startingNumbers[0][..^8] + "00000002";
+        Assert.Equal(next, await AllocateAsync(tenant, first, commit: false));
+        Assert.Equal(next, await AllocateAsync(tenant, first));
+        Assert.Equal(startingNumbers[1][..^8] + "00000002", await AllocateAsync(tenant, second));
+    }
+
     [Fact]
     public async Task Paid_units_are_protected_while_unpaid_units_remain_editable()
     {
@@ -971,12 +1025,13 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
                     publishedProduct.Description);
                 Assert.DoesNotContain(page.Items,
                     product => product.ProductId == excludedProductId);
-                using var qr = await visitor.GetAsync(
-                    $"/api/public/v1/restaurant-menus/{config.PublicCode}/qr?url={Uri.EscapeDataString($"https://example.com/menu/{config.PublicCode}")}");
-                qr.EnsureSuccessStatusCode();
-                Assert.Contains("<svg", await qr.Content.ReadAsStringAsync());
+                var compactCode = WebEncoders.Base64UrlEncode(Convert.FromHexString(config.PublicCode));
+                using var compactQr = await visitor.GetAsync(
+                    $"/api/public/v1/restaurant-menus/{config.PublicCode}/qr?url={Uri.EscapeDataString($"https://example.com/m/{compactCode}")}");
+                compactQr.EnsureSuccessStatusCode();
+                Assert.Contains("<svg", await compactQr.Content.ReadAsStringAsync());
                 using var ordersQr = await visitor.GetAsync(
-                    $"/api/public/v1/restaurant-menus/{config.PublicCode}/qr?url={Uri.EscapeDataString($"https://example.com/menu/{config.PublicCode}?elegirSede=1")}");
+                    $"/api/public/v1/restaurant-menus/{config.PublicCode}/qr?url={Uri.EscapeDataString($"https://example.com/p/{compactCode}")}");
                 Assert.Equal(HttpStatusCode.BadRequest, ordersQr.StatusCode);
                 config = await VerifySharedMenuSitesAsync(admin, visitor, config, categoryId, productId);
                 await VerifyPublicOrderCaptureAsync(admin, visitor, config, categoryId, productId, excludedProductId);
@@ -1184,12 +1239,16 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
             var groupId = Guid.NewGuid();
             using (var publishMixed = await admin.PutAsJsonAsync(configurationPath, new SaveRestaurantDigitalMenuRequest(
                 config.Title, config.Introduction, true, config.RowVersion,
-                [new(productId, null, [new(groupId, "Acompañante", 1, 1, [excludedProductId])]),
-                 new(excludedProductId, null)], AcceptDeliveryOrders: true)))
+                [new(productId, null, [new(groupId, "Acompañante", 1, 1, [excludedProductId])])],
+                AcceptDeliveryOrders: true)))
             {
                 publishMixed.EnsureSuccessStatusCode();
                 config = (await publishMixed.Content.ReadFromJsonAsync<RestaurantDigitalMenuConfiguration>())!;
             }
+            Assert.Equal(productId, Assert.Single(config.Products).ProductId);
+            Assert.Equal(excludedProductId, Assert.Single(config.OptionProducts!).ProductId);
+            var configuredMenu = (await admin.GetFromJsonAsync<RestaurantDigitalMenuConfiguration>(configurationPath))!;
+            Assert.Equal(excludedProductId, Assert.Single(configuredMenu.OptionProducts!).ProductId);
             const string address = "Carrera 4 # 12-31, apartamento 2";
             request = request with { Mode = RestaurantOrderMode.Delivery };
             using var incomplete = await visitor.PostAsJsonAsync($"{path}/quote", request);
@@ -1235,6 +1294,8 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
             using var captured = await visitor.PostAsJsonAsync(path, draft);
             Assert.True(captured.IsSuccessStatusCode, await captured.Content.ReadAsStringAsync());
             var receipt = (await captured.Content.ReadFromJsonAsync<PublicRestaurantOrderReceipt>())!;
+            Assert.Matches("^PED[0-9]{2,8}-[0-9]{8}$", receipt.OrderNumber);
+            Assert.DoesNotContain("PED00-", receipt.OrderNumber);
             Assert.Equal(number, receipt.WhatsAppNumber);
             Assert.Equal(fixture.BusinessId, receipt.BusinessId);
             Assert.Equal(fixture.TenantId, receipt.TenantId);
@@ -1272,7 +1333,10 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
             });
             Assert.True(secondCapture.IsSuccessStatusCode, await secondCapture.Content.ReadAsStringAsync());
             var nextReceipt = (await secondCapture.Content.ReadFromJsonAsync<PublicRestaurantOrderReceipt>())!;
+            Assert.Equal(receipt.OrderNumber.Split('-')[0], nextReceipt.OrderNumber.Split('-')[0]);
+            Assert.Equal(int.Parse(receipt.OrderNumber[^8..]) + 1, int.Parse(nextReceipt.OrderNumber[^8..]));
             Assert.Equal(secondQuote.Total, nextReceipt.Total);
+            await VerifyConcurrentPublicCapturesAsync();
 
             using var pause = await admin.PutAsJsonAsync(configurationPath, new SaveRestaurantDigitalMenuRequest(
                 config.Title, config.Introduction, false, config.RowVersion));
@@ -1284,6 +1348,12 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
             Assert.Equal(HttpStatusCode.Conflict, mismatch.StatusCode);
 
             var acceptance = new AcceptRestaurantOrderRequest(Assert.Single(list.Items).AcceptanceVersion!);
+            var stationConfigurationPath = $"/api/commerce/v1/restaurant/stations/{stationId:D}/command-configuration";
+            var stationConfiguration = (await admin.GetFromJsonAsync<RestaurantCommandConfiguration>(stationConfigurationPath))!;
+            using (var updatedStation = await admin.PutAsJsonAsync(stationConfigurationPath,
+                new UpdateRestaurantCommandConfigurationRequest("Cocina del menú", "Both", fixture.DeviceId,
+                    "COCINA-MENU", stationConfiguration.RowVersion)))
+                updatedStation.EnsureSuccessStatusCode();
             using var readOnly = fixture.CreateAdminClient("orders.read");
             using var blocked = await readOnly.PostAsJsonAsync($"{orderPath}/accept-restaurant", acceptance);
             Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
@@ -1304,10 +1374,48 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
             }
             using var replayReview = await staff.PostAsJsonAsync($"{orderPath}/accept-restaurant", acceptance);
             Assert.Equal("InReview", (await replayReview.Content.ReadFromJsonAsync<RestaurantOrderAcceptance>())!.Status);
-            using var accepted = await staff.PostAsJsonAsync($"{orderPath}/accept-restaurant", new AcceptRestaurantOrderRequest(review.AcceptanceVersion!));
-            Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
-            var result = (await accepted.Content.ReadFromJsonAsync<RestaurantOrderAcceptance>())!;
+            RestaurantOrderAcceptance result;
+            var acceptanceStart = Stopwatch.GetTimestamp();
+            using (var acceptanceReads = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+                commandFilter: command => command.CommandText.Contains("orders.Source=3", StringComparison.Ordinal) ||
+                    command.CommandText.Contains("JSON_VALUE(item.RawPayloadJson,'$.ReservedQuantity')", StringComparison.Ordinal) ||
+                    command.CommandText.Contains("dbo.DocumentSeries", StringComparison.Ordinal) ||
+                    command.CommandText == "dbo.DocumentProcessingPayloadGet"))
+            using (var accepted = await staff.PostAsJsonAsync($"{orderPath}/accept-restaurant", new AcceptRestaurantOrderRequest(review.AcceptanceVersion!)))
+            {
+                Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
+                Assert.Equal(2, acceptanceReads.Count);
+                result = (await accepted.Content.ReadFromJsonAsync<RestaurantOrderAcceptance>())!;
+            }
+            output.WriteLine("Aceptación local de un pedido con adicional: {0:F0} ms.",
+                Stopwatch.GetElapsedTime(acceptanceStart).TotalMilliseconds);
             Assert.Equal("RestaurantPreparing", result.Status);
+            using (var device = fixture.CreateClient())
+            using (var claimRequest = new HttpRequestMessage(HttpMethod.Post, "/api/pos/v1/restaurant/print-jobs/claim"))
+            {
+                claimRequest.Headers.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
+                claimRequest.Headers.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);
+                using var claimed = await device.SendAsync(claimRequest);
+                claimed.EnsureSuccessStatusCode();
+                using var jobs = JsonDocument.Parse(await claimed.Content.ReadAsStringAsync());
+                var printed = Assert.Single(jobs.RootElement.EnumerateArray()
+                    .Where(job => job.GetProperty("profileKey").GetString() == "COCINA-MENU"));
+                var printedCard = printed.GetProperty("card").Deserialize<RestaurantCommandCardView>(
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+                Assert.Equal("Delivery", printedCard.RestaurantOrderMode);
+                Assert.Equal(receipt.OrderNumber, printedCard.TableCode);
+                Assert.Equal(draft.Name, printedCard.OrderCustomerName);
+                Assert.Equal(draft.Phone, printedCard.OrderCustomerPhone);
+                Assert.Equal(address, printedCard.OrderDeliveryAddress);
+                using var ack = new HttpRequestMessage(HttpMethod.Post, $"/api/pos/v1/restaurant/print-jobs/{printedCard.CardId:D}/ack")
+                {
+                    Content = JsonContent.Create(new { LeaseToken = printed.GetProperty("leaseToken").GetGuid(), State = "Submitted" })
+                };
+                ack.Headers.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
+                ack.Headers.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);
+                using var acknowledged = await device.SendAsync(ack);
+                Assert.Equal(HttpStatusCode.NoContent, acknowledged.StatusCode);
+            }
             Assert.True(result.CanInvoice);
             Assert.Equal("RestaurantPreparing", (await ListActiveAsync(receipt.OrderNumber))!.Status);
             Assert.Null(await ListActiveAsync(receipt.OrderNumber, "Available,RestaurantReadyForDelivery"));
@@ -1437,6 +1545,45 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture)
                 var active = (await staff.GetFromJsonAsync<OrderPage>(
                     $"/api/commerce/v1/orders?orderNumber={number}&statuses={Uri.EscapeDataString(statuses)}&page=1&pageSize=20"))!;
                 return active.Items.SingleOrDefault();
+            }
+
+            async Task VerifyConcurrentPublicCapturesAsync()
+            {
+                var submissions = Enumerable.Range(0, 20).Select(_ => draft with
+                {
+                    Lines = twoExtras, QuoteVersion = secondQuote.Version, IdempotencyKey = Guid.NewGuid()
+                }).ToArray();
+                try
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var capturedOrders = await Task.WhenAll(submissions.Append(submissions[0]).Select(async submission =>
+                    {
+                        using var response = await visitor.PostAsJsonAsync(path, submission);
+                        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+                        return (await response.Content.ReadFromJsonAsync<PublicRestaurantOrderReceipt>())!;
+                    }));
+                    Assert.Equal(capturedOrders[0], capturedOrders[^1]);
+                    Assert.All(capturedOrders, order => Assert.StartsWith(nextReceipt.OrderNumber[..^8], order.OrderNumber));
+                    Assert.Equal(Enumerable.Range(int.Parse(nextReceipt.OrderNumber[^8..]) + 1, 20),
+                        capturedOrders[..^1].Select(order => int.Parse(order.OrderNumber[^8..])).Order());
+                    output.WriteLine("Veinte pedidos del enlace y un reintento: {0:F0} ms.",
+                        Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                }
+                finally
+                {
+                    await using var cleanup = new SqlCommand("""
+                        DECLARE @Orders TABLE(OrderId uniqueidentifier PRIMARY KEY);
+                        INSERT @Orders SELECT orders.OrderId FROM dbo.Orders orders
+                        JOIN OPENJSON(@Keys) keys ON keys.value=orders.IdempotencyKey
+                        WHERE orders.BusinessId=@BusinessId AND orders.Source=3;
+                        DELETE item FROM dbo.OrderItems item JOIN @Orders captured ON captured.OrderId=item.OrderId;
+                        DELETE orders FROM dbo.Orders orders JOIN @Orders captured ON captured.OrderId=orders.OrderId;
+                        """, connection);
+                    cleanup.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+                    cleanup.Parameters.AddWithValue("@Keys", JsonSerializer.Serialize(
+                        submissions.Select(submission => $"restaurant-menu:{submission.IdempotencyKey:N}")));
+                    await cleanup.ExecuteNonQueryAsync();
+                }
             }
 
             async Task<OnlineSalesDraft> OpenDraftAsync()

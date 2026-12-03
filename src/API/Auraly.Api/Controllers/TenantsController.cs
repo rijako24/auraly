@@ -56,6 +56,7 @@ public sealed class TenantsController(
         CancellationToken ct)
     {
         EnsurePermission("tenants.provisioning.payment.waive");
+        if (request.Tenant.MaximumBusinesses.HasValue) EnsurePermission("tenants.capacity.update");
         var quote = await commercialQuotes.QuoteAsync(request.Quote, ct);
         var tenant = request.Tenant with
         {
@@ -76,24 +77,20 @@ public sealed class TenantsController(
         var changesPolicy = request.InventoryCostBasis is not null
             || request.AllowPromotionChannelCombination.HasValue;
         var changesCapacity = request.MaximumUsers.HasValue
-            || request.MaximumEnrolledDevices.HasValue;
+            || request.MaximumEnrolledDevices.HasValue || request.MaximumBusinesses.HasValue;
         if (!changesProfile && !changesPolicy && !changesCapacity)
             EnsureTenantProfileAccess(tenantId, "tenant.profile.update", "tenants.update");
         var isOwnProfileUpdate = tenantId == User.GetTenantId()
             && User.HasPermission("tenant.profile.update")
             && !User.HasPermission("tenants.update");
-        if (isOwnProfileUpdate && (request.MaximumUsers.HasValue || request.MaximumEnrolledDevices.HasValue
-            || request.InventoryCostBasis is not null || request.AllowPromotionChannelCombination.HasValue))
+        if (isOwnProfileUpdate && (changesCapacity || changesPolicy))
             throw new ForbiddenException("El administrador de la empresa solo puede actualizar su identidad empresarial.");
         if (changesProfile)
             EnsureTenantProfileAccess(tenantId, "tenant.profile.update", "tenants.update");
         if (changesPolicy)
             EnsurePermission("tenants.update");
         if (changesCapacity) EnsurePermission("tenants.capacity.update");
-        return Ok(await tenantService.UpdateAsync(tenantId, request.Name, request.Email,
-            request.MaximumUsers, request.MaximumEnrolledDevices, request.LegalName, request.Nit,
-            request.VerificationDigit, request.EntityType, request.IdentificationTypeCode,
-            request.InventoryCostBasis, request.AllowPromotionChannelCombination, ct));
+        return Ok(await tenantService.UpdateAsync(tenantId, request, User.GetUserId(), ct));
     }
 
     [HttpPost("{tenantId:guid}/logo")]

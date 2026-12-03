@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, ChefHat, ChevronDown, ChevronRight, MapPin, Minus, Plus, Search, ShoppingBag } from "lucide-react";
@@ -10,6 +10,7 @@ import { restaurantDigitalMenuApi, type RestaurantDigitalMenuProduct, type Resta
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatCurrency } from "@/lib/utils";
+import { compactRestaurantMenuCode } from "@/lib/restaurant-links";
 import { PublicRestaurantOrderCart, type RestaurantCartLine } from "./public-restaurant-order-cart";
 import loadingStyles from "./public-restaurant-menu-loading.module.css";
 
@@ -30,11 +31,8 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
   access?: "menu" | "orders" | "choose-order-site";
   preview?: boolean; previewBusinessId?: string; previewTitle?: string; previewIntroduction?: string;
   previewPhone?: boolean; previewCoverUrl?: string | null }) {
-  const [menu, setMenu] = useState<RestaurantDigitalMenuView | null>(null);
   const [siteChosen, setSiteChosen] = useState(false);
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
-  const [loadingMenu, setLoadingMenu] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [cart, setCart] = useState<RestaurantCartLine[]>([]);
@@ -45,8 +43,26 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
   const menuHeading = useRef<HTMLHeadingElement>(null);
   const nextPageButton = useRef<HTMLButtonElement>(null);
   const cartQuantity = cart.reduce((sum, item) => sum + item.quantity, 0);
-  const sites = menu?.sites ?? [];
   const chooseSite = access === "choose-order-site";
+  const menuQuery = useQuery({
+    queryKey: ["restaurant-menu-header", preview, preview ? previewBusinessId : code, chooseSite],
+    queryFn: async (): Promise<RestaurantDigitalMenuView> => {
+      if (preview) return restaurantDigitalMenuApi.preview();
+      const response = await fetch(`/api/public/v1/restaurant-menus/${encodeURIComponent(code ?? "")}${chooseSite ? "?includeSites=true" : ""}`,
+        { cache: "no-store" });
+      if (!response.ok) throw new Error("Este menú no está disponible.");
+      return response.json();
+    },
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const menu = menuQuery.data;
+  const error = menuQuery.error && (preview && (menuQuery.error as { statusCode?: number }).statusCode === 404
+    ? "El menú no está disponible para la sede seleccionada. Elige una sede Restaurante y Bar."
+    : menuQuery.error.message || "No pudimos abrir el menú.");
+  const sites = menu?.sites ?? [];
   const selectingSite = chooseSite && sites.length > 1 && !siteChosen;
   const ordering = Boolean(!preview && access !== "menu" && code && (menu?.acceptPickupOrders || menu?.acceptDeliveryOrders));
   const cartFull = cart.length >= 40 || cartQuantity >= 200;
@@ -91,31 +107,6 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
         : [...current, { id: crypto.randomUUID(), product, quantity: 1, note: "", options: selections }];
     });
   }
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoadingMenu(true);
-    const request = preview ? restaurantDigitalMenuApi.preview() :
-      fetch(`/api/public/v1/restaurant-menus/${encodeURIComponent(code ?? "")}${chooseSite ? "?includeSites=true" : ""}`,
-        { signal: controller.signal, cache: "no-store" })
-        .then(async (response) => {
-          if (!response.ok) throw new Error("Este menú no está disponible.");
-          return response.json() as Promise<RestaurantDigitalMenuView>;
-        });
-    void request.then((value) => {
-        if (controller.signal.aborted) return;
-        setMenu(value);
-        setError("");
-      }).catch((cause) => {
-        if (!controller.signal.aborted)
-          setError(preview && (cause as { statusCode?: number })?.statusCode === 404
-            ? "El menú no está disponible para la sede seleccionada. Elige una sede Restaurante y Bar."
-            : cause instanceof Error ? cause.message : "No pudimos abrir el menú.");
-      }).finally(() => {
-        if (!controller.signal.aborted) setLoadingMenu(false);
-      });
-    return () => controller.abort();
-  }, [chooseSite, code, preview]);
 
   useEffect(() => {
     const timeout = window.setTimeout(() => setSearchTerm(search.trim()), 250);
@@ -163,7 +154,7 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
   const description = preview ? previewIntroduction : menu?.introduction;
   const detailImage = safeImageUrl(detail?.product.imageUrl ?? null);
   const canEditOptions = Boolean(detail && ordering && (detail.lineId || detail.product.canOrder));
-  if (loadingMenu && !menu) return <main className={`${loadingStyles.stage} ${preview ? "min-h-[55dvh]" : "min-h-dvh"}`}>
+  if (menuQuery.isPending) return <main className={`${loadingStyles.stage} ${preview ? "min-h-[55dvh]" : "min-h-dvh"}`}>
     <div role="status">
       <span className="sr-only">Cargando</span>
       <div className={loadingStyles.book} aria-hidden="true">
@@ -195,9 +186,11 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
               <span className="grid size-8 shrink-0 place-items-center rounded-full text-[#315e4d] transition-colors group-hover:bg-[#e8f1eb]" aria-hidden="true"><ChevronRight size={18} /></span>
             </>;
             const rowClass = "group flex min-h-[4.75rem] w-full items-center gap-3 rounded-2xl border border-[#dce6dd] bg-white px-3 py-3.5 text-left transition-colors hover:border-[#698b77] hover:bg-[#f7faf7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#245b48] sm:px-4";
+            const compactCode = compactRestaurantMenuCode(site.publicCode);
+            if (!compactCode) return null;
             return <li key={site.publicCode}>{site.publicCode === code
               ? <button type="button" className={rowClass} onClick={() => setSiteChosen(true)}>{content}</button>
-              : <Link prefetch={false} className={rowClass} href={`/menu/${encodeURIComponent(site.publicCode)}?pedidos=1`}>{content}</Link>}</li>;
+              : <Link prefetch={false} className={rowClass} href={`/p/${compactCode}?s=1`}>{content}</Link>}</li>;
           })}
         </ul>
     </DialogContent>

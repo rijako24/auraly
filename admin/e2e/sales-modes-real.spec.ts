@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { expect, test, type Page, type Response } from "@playwright/test";
+import { buildRestaurantStaffOrderPath } from "../src/lib/restaurant-links";
 import type { AccountingEntry } from "../src/services/api/accounting";
 import type { CatalogProductDetail } from "../src/services/api/products";
 import type { CustomerAcceptance, PartyWorkspaceDetail } from "../src/services/api/parties";
@@ -14,13 +15,14 @@ type Context = Awaited<ReturnType<typeof realAccountingContext>>;
 
 test("DEV: el enlace compartido por WhatsApp conserva el pedido y protege el detalle", async ({ page }) => {
   test.skip(process.env.AURALY_E2E_TARGET !== "dev", "Verifica la versión publicada en DEV.");
-  const orderNumber = "PED-PRUEBA-DEV";
-  const identifiers = new URLSearchParams({
+  const orderNumber = "PED01-00000001";
+  const scope = {
     orderId: randomUUID(),
     tenantId: "a0a10000-0000-0000-0000-000000000000",
     businessId: "b24a3ab4-a226-4dab-bc0c-4d634e34c3fb",
-  });
-  const path = `/menu/pedido/${orderNumber}?${identifiers}`;
+  };
+  const identifiers = new URLSearchParams(scope);
+  const path = buildRestaurantStaffOrderPath(orderNumber, scope)!;
   const response = await page.request.get(path, {
     maxRedirects: 0, headers: { "User-Agent": "WhatsApp/2.25" },
   });

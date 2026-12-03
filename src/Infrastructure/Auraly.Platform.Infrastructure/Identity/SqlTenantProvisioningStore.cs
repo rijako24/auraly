@@ -70,8 +70,8 @@ public sealed class SqlTenantProvisioningStore(
                            WHERE IdentificationTypeCode=@IdentificationType
                              AND NormalizedNit=@NormalizedNit)
                     THROW 51022,'Ya existe un tenant con este tipo y número de identificación.',1;
-                INSERT dbo.Tenants(TenantId,TenantKey,Name,Email,IsActive,MaximumUsers,MaximumEnrolledDevices,InventoryCostBasis,CreatedAt)
-                VALUES(@TenantId,@TenantKey,@TradeName,@CompanyEmail,1,@MaximumUsers,@MaximumEnrolledDevices,@CostBasis,@Now);
+                INSERT dbo.Tenants(TenantId,TenantKey,Name,Email,IsActive,MaximumUsers,MaximumEnrolledDevices,MaximumBusinesses,InventoryCostBasis,CreatedAt)
+                VALUES(@TenantId,@TenantKey,@TradeName,@CompanyEmail,1,@MaximumUsers,@MaximumEnrolledDevices,@MaximumBusinesses,@CostBasis,@Now);
 
                 INSERT dbo.Businesses
                   (BusinessId,TenantId,Name,Description,Address,Phone,Email,Website,TimeZone,PointOfSaleMode,IsActive,CreatedAt)
@@ -262,8 +262,9 @@ public sealed class SqlTenantProvisioningStore(
             Add("@PointOfSaleMode", request.PointOfSaleMode);
             Add("@InvitationEmail", request.InvitationEmail.Trim()); Add("@ActivationHash", activationHash);
             Add("@MaximumUsers", request.MaximumUsers); Add("@MaximumEnrolledDevices", request.MaximumEnrolledDevices);
+            Add("@MaximumBusinesses", request.MaximumBusinesses ?? 1);
             Add("@InvitationPayload", JsonSerializer.Serialize(new { invitationId, tenantId, email = request.InvitationEmail.Trim(), activationToken }));
-            Add("@AuditPayload", JsonSerializer.Serialize(new { request.ProvisioningRequestId, businessId, salesWarehouseId, ordersWarehouseId, damagedWarehouseId, request.MaximumUsers, request.MaximumEnrolledDevices }));
+            Add("@AuditPayload", JsonSerializer.Serialize(new { request.ProvisioningRequestId, businessId, salesWarehouseId, ordersWarehouseId, damagedWarehouseId, request.MaximumUsers, request.MaximumEnrolledDevices, maximumBusinesses = request.MaximumBusinesses ?? 1 }));
             await command.ExecuteNonQueryAsync(cancellationToken);
             await using (var accounting = new SqlCommand("dbo.AccountingDefaultsProvision", connection, transaction)
             {

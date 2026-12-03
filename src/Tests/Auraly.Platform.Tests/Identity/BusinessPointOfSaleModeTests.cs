@@ -219,7 +219,7 @@ public sealed class BusinessPointOfSaleModeTests
     {
         SetActiveModes(PointOfSaleModes.DirectSale);
         var tenants = new Mock<ITenantRepository>();
-        tenants.Setup(repo => repo.GetByIdAsync(_business.TenantId, default))
+        tenants.Setup(repo => repo.GetByIdForCapacityUpdateAsync(_business.TenantId, default))
             .ReturnsAsync(new Tenant { TenantId = _business.TenantId });
         _work.SetupGet(work => work.Tenants).Returns(tenants.Object);
         _work.Setup(work => work.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), default))
@@ -241,7 +241,7 @@ public sealed class BusinessPointOfSaleModeTests
     {
         SetActiveModes(PointOfSaleModes.RestaurantBar);
         var tenants = new Mock<ITenantRepository>();
-        tenants.Setup(repo => repo.GetByIdAsync(_business.TenantId, default))
+        tenants.Setup(repo => repo.GetByIdForCapacityUpdateAsync(_business.TenantId, default))
             .ReturnsAsync(new Tenant { TenantId = _business.TenantId });
         _work.SetupGet(work => work.Tenants).Returns(tenants.Object);
         _work.Setup(work => work.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), default))

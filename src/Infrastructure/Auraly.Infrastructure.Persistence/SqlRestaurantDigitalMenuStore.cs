@@ -13,6 +13,19 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
     SqlServerConnectionFactory connections, TimeProvider time, IAuralyIdGenerator ids,
     IMediaUrlResolver mediaUrls) : IRestaurantDigitalMenuStore
 {
+    private const string ConfiguredOptionProductsSql = """
+
+        SELECT DISTINCT product.ProductId,product.Name
+        FROM sales.RestaurantDigitalMenuSites menu
+        JOIN sales.RestaurantDigitalMenuProducts selected
+          ON selected.BusinessId=menu.ContentBusinessId AND selected.TenantId=menu.TenantId
+        CROSS APPLY OPENJSON(selected.OptionGroupsJson) WITH (ProductIds nvarchar(max) AS JSON) groupRow
+        CROSS APPLY OPENJSON(groupRow.ProductIds) optionId
+        JOIN dbo.Products product ON product.ProductId=TRY_CONVERT(uniqueidentifier,optionId.[value])
+          AND product.TenantId=menu.TenantId
+        WHERE menu.BusinessId=@BusinessId AND menu.TenantId=@TenantId AND menu.IsAssigned=1;
+        """;
+
     public async Task<RestaurantDigitalMenuConfiguration?> GetConfigurationAsync(
         Guid tenantId, Guid businessId, CancellationToken ct)
     {
@@ -46,15 +59,13 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
             JOIN sales.RestaurantDigitalMenuSites sibling ON sibling.ContentBusinessId=currentSite.ContentBusinessId
               AND sibling.TenantId=currentSite.TenantId AND sibling.IsAssigned=1
             WHERE currentSite.BusinessId=@BusinessId AND currentSite.TenantId=@TenantId AND currentSite.IsAssigned=1;
-            """, connection);
+            """ + ConfiguredOptionProductsSql, connection);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         command.Parameters.AddWithValue("@BusinessId", businessId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         var configuration = ReadConfiguration(reader, []);
-        await reader.NextResultAsync(ct);
-        var products = await ReadSelectedProductsAsync(reader, ct);
-        return configuration with { Products = products, SiteBusinessIds = await ReadAssignedSiteIdsAsync(reader, ct) };
+        return await ReadConfiguredProductsAsync(reader, configuration, ct);
     }
 
     public async Task<RestaurantDigitalMenuConfiguration> SaveConfigurationAsync(
@@ -207,12 +218,18 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
                 SELECT 1 FROM @Selected selected
                 CROSS APPLY OPENJSON(selected.OptionGroupsJson) WITH (ProductIds nvarchar(max) AS JSON) groupRow
                 CROSS APPLY OPENJSON(groupRow.ProductIds) optionId
-                LEFT JOIN @Selected choice ON choice.ProductId=TRY_CONVERT(uniqueidentifier,optionId.[value])
-                LEFT JOIN dbo.Products product ON product.ProductId=choice.ProductId AND product.TenantId=@TenantId
+                LEFT JOIN dbo.Products product ON product.ProductId=TRY_CONVERT(uniqueidentifier,optionId.[value])
+                  AND product.TenantId=@TenantId AND product.IsActive=1 AND product.IsIngredient=0
                   AND product.IsWeighable=0 AND product.IsGenericProduct=0
-                WHERE product.ProductId IS NULL OR EXISTS(
+                LEFT JOIN @Selected choice ON choice.ProductId=product.ProductId
+                OUTER APPLY(SELECT TOP(1) price.Amount FROM dbo.ProductPrices price
+                  WHERE price.BusinessId=@BusinessId AND price.ProductId=product.ProductId
+                    AND price.IsActive=1 AND price.ValidFrom<=SYSDATETIMEOFFSET()
+                    AND (price.ValidUntil IS NULL OR price.ValidUntil>SYSDATETIMEOFFSET())
+                  ORDER BY price.ValidFrom DESC,price.ProductPriceId) choicePrice
+                WHERE choicePrice.Amount IS NULL OR choicePrice.Amount<=0 OR EXISTS(
                   SELECT 1 FROM OPENJSON(choice.OptionGroupsJson) WITH (Minimum int) nested WHERE nested.Minimum>0))
-                THROW 51115,N'Los adicionales deben ser productos de la carta con precio fijo y sin opciones obligatorias propias.',1;
+                THROW 51115,N'Los adicionales deben ser productos activos con precio fijo vigente y sin opciones obligatorias propias.',1;
 
               DELETE FROM sales.RestaurantDigitalMenuProducts
               WHERE BusinessId=@BusinessId AND TenantId=@TenantId;
@@ -274,7 +291,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
             ORDER BY selected.SortOrder,selected.ProductId;
 
             SELECT BusinessId FROM @Sites;
-            """, connection, transaction);
+            """ + ConfiguredOptionProductsSql, connection, transaction);
         var expected = DecodeVersion(request.RowVersion);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         command.Parameters.AddWithValue("@BusinessId", businessId);
@@ -312,9 +329,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
             if (!await reader.ReadAsync(ct))
                 throw new InvalidOperationException("El menú no pudo guardarse.");
             var result = ReadConfiguration(reader, []);
-            await reader.NextResultAsync(ct);
-            var products = await ReadSelectedProductsAsync(reader, ct);
-            result = result with { Products = products, SiteBusinessIds = await ReadAssignedSiteIdsAsync(reader, ct) };
+            result = await ReadConfiguredProductsAsync(reader, result, ct);
             await reader.DisposeAsync();
             await transaction.CommitAsync(ct);
             return result;
@@ -460,17 +475,18 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
                      SELECT groupRow.GroupId,groupRow.Name,groupRow.Minimum,groupRow.Maximum,
                        JSON_QUERY((SELECT choice.ProductId,choice.Name
                          FROM OPENJSON(groupRow.ProductIds) optionId
-                         JOIN sales.RestaurantDigitalMenuProducts selected ON selected.BusinessId=page.ContentBusinessId AND selected.TenantId=page.TenantId
-                           AND selected.ProductId=TRY_CONVERT(uniqueidentifier,optionId.[value])
-                         JOIN dbo.Products choice ON choice.ProductId=selected.ProductId AND choice.TenantId=page.TenantId
+                         JOIN dbo.Products choice ON choice.ProductId=TRY_CONVERT(uniqueidentifier,optionId.[value]) AND choice.TenantId=page.TenantId
                            AND choice.IsActive=1 AND choice.IsIngredient=0 AND choice.IsGenericProduct=0 AND choice.IsWeighable=0
-                         JOIN dbo.ProductCategories choiceCategory ON choiceCategory.TenantId=choice.TenantId
-                           AND choiceCategory.ProductCategoryId=choice.ProductCategoryId AND choiceCategory.IsActive=1 AND choiceCategory.IsBrowsable=1
-                         WHERE NOT EXISTS(SELECT 1 FROM OPENJSON(selected.OptionGroupsJson) WITH (Minimum int) nested WHERE nested.Minimum>0)
-                           AND EXISTS(SELECT 1 FROM dbo.ProductPrices price
+                         LEFT JOIN sales.RestaurantDigitalMenuProducts selected
+                           ON selected.BusinessId=page.ContentBusinessId AND selected.TenantId=page.TenantId
+                          AND selected.ProductId=choice.ProductId
+                         CROSS APPLY(SELECT TOP(1) price.Amount FROM dbo.ProductPrices price
                            WHERE price.BusinessId=page.BusinessId AND price.ProductId=choice.ProductId
-                             AND price.IsActive=1 AND price.Amount>0 AND price.ValidFrom<=SYSDATETIMEOFFSET()
-                             AND (price.ValidUntil IS NULL OR price.ValidUntil>SYSDATETIMEOFFSET()))
+                             AND price.IsActive=1 AND price.ValidFrom<=SYSDATETIMEOFFSET()
+                             AND (price.ValidUntil IS NULL OR price.ValidUntil>SYSDATETIMEOFFSET())
+                           ORDER BY price.ValidFrom DESC,price.ProductPriceId) choicePrice
+                         WHERE NOT EXISTS(SELECT 1 FROM OPENJSON(selected.OptionGroupsJson) WITH (Minimum int) nested WHERE nested.Minimum>0)
+                           AND choicePrice.Amount>0
                          ORDER BY CONVERT(int,optionId.[key]) FOR JSON PATH)) [Options]
                      FROM OPENJSON(page.OptionGroupsJson) sourceGroup
                      CROSS APPLY OPENJSON(sourceGroup.[value]) WITH (
@@ -719,12 +735,18 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
             Convert.ToBase64String((byte[])reader[4]), products,
               reader.GetBoolean(5), reader.GetBoolean(6), reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetGuid(8));
 
-    private static async Task<List<Guid>> ReadAssignedSiteIdsAsync(SqlDataReader reader, CancellationToken ct)
+    private static async Task<RestaurantDigitalMenuConfiguration> ReadConfiguredProductsAsync(
+        SqlDataReader reader, RestaurantDigitalMenuConfiguration configuration, CancellationToken ct)
     {
+        await reader.NextResultAsync(ct);
+        var products = await ReadSelectedProductsAsync(reader, ct);
         var sites = new List<Guid>();
         await reader.NextResultAsync(ct);
         while (await reader.ReadAsync(ct)) sites.Add(reader.GetGuid(0));
-        return sites;
+        var options = new List<PublicRestaurantMenuOption>();
+        await reader.NextResultAsync(ct);
+        while (await reader.ReadAsync(ct)) options.Add(new(reader.GetGuid(0), reader.GetString(1)));
+        return configuration with { Products = products, SiteBusinessIds = sites, OptionProducts = options };
     }
 
     private static byte[]? DecodeVersion(string? value)

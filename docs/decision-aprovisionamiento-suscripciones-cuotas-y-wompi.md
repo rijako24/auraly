@@ -127,6 +127,8 @@ resuelve con las asignaciones de ese usuario, incluso en ese contexto.
 
 Los cupos pertenecen al tenant y cubren todas sus sedes. El tenant solo puede ver su uso e iniciar una compra. No escribe límites ni precios. Plataforma con `tenants.capacity.update` puede ajustar cualquier tenant con motivo y auditoría.
 
+La capacidad de sedes se configura en Empresas junto a los límites de usuarios y cajas. El aprovisionamiento público incluye una sede activa. Plataforma puede indicar el cupo inicial al aprovisionar internamente y ajustarlo posteriormente con `tenants.capacity.update`. La sede principal ocupa el primer cupo y las sedes inactivas liberan capacidad. No se puede bajar el cupo por debajo del uso activo. La creación y el ajuste adquieren el mismo bloqueo transaccional del tenant usado para cupos de identidad. El corte inicial conserva la cantidad de sedes activas preexistentes. Los ajustes se registran en la auditoría de Identidad con actor, tenant y valores anterior y nuevo.
+
 La capacidad aplicada siempre sale de las líneas de la cotización efectivamente pagada (o exenta), nunca del formulario del navegador. Al aprovisionar se comparan referencia, versión de catálogo, moneda, importe y cada cantidad comprada antes de materializar los límites. La vista del tenant muestra, por recurso, `usado / contratado / disponible`, fecha de corte y compras pendientes. Las ampliaciones solo aumentan capacidad cuando su propio pago queda confirmado.
 
 Capacidad efectiva = incluida en plan + ampliaciones pagadas + ajustes vigentes. Una compra agrega un ajuste; nunca sobrescribe historia. La consulta muestra límite, usado, disponible, porcentaje y renovación.
@@ -137,16 +139,16 @@ Capacidad efectiva = incluida en plan + ampliaciones pagadas + ajustes vigentes.
 - `PayrollEmployee`: se reserva al activar un empleo, no al crear una Party.
 - `DianDocument`: bolsa mensual compartida por facturas electrónicas, documentos soporte y documentos electrónicos de nómina emitidos.
 
-`DianDocument` se renueva en cada fecha de corte dentro de un término pagado de la suscripción: el consumo del nuevo periodo empieza en cero y la capacidad contratada se conserva; el saldo no usado no se acumula. Cada emisión reserva una unidad antes de numerar o enviar a DIAN y confirma el consumo con el resultado autoritativo. Borradores, consultas, reintentos técnicos y reenvíos del mismo documento conservan la misma reserva y no consumen otra unidad. Cuando no hay saldo, factura electrónica, documento soporte y nómina electrónica quedan bloqueados antes de emitir.
+`DianDocument` se renueva en cada corte mensual de una empresa activa, incluso si existen cobros pendientes. Cada ciclo usa el límite configurado y comienza con consumo cero. El saldo se vence con el ciclo. Cada emisión reserva una unidad antes de numerar o enviar a DIAN. Reintentos y reenvíos del mismo documento reutilizan su reserva.
 
 Durante el corte incremental, el tenant facturador de plataforma Auraly y los tenants
 creados antes del modelo comercial pueden no tener todavía una fila en
 `TenantSubscriptions`. La ausencia total de suscripción significa temporalmente
 **cupo no administrado** y no equivale a límite cero; el preflight y la reserva permiten
 emitir sin crear consumos ficticios. Esta compatibilidad solo aplica cuando la fila no
-existe. Si existe una suscripción, su periodo mensual y límite se aplican de
-forma estricta: un periodo ausente fuera del término pagado o un saldo agotado bloquean
-únicamente nuevas emisiones electrónicas. El estado comercial no bloquea la operación. La
+existe. Si existe una suscripción, se aplican su corte mensual y su límite configurado.
+La primera reserva del ciclo crea su registro de consumo cuando aún no existe. Un saldo agotado
+bloquea las nuevas emisiones electrónicas de ese ciclo. El estado comercial no bloquea la operación. La
 condición de retiro es completar la migración de límites actuales indicada en Rollout;
 entonces todos los tenants comerciales tendrán suscripción y la excepción quedará sin
 usuarios, sin cambiar el contrato de reserva.
@@ -155,9 +157,9 @@ La validación tiene dos niveles y ambos son obligatorios. El preflight de exper
 
 Para cajas desconectadas, el servidor entrega una concesión de cupo (`offline lease`) por dispositivo, con identificador y saldo monotónico, tomada de la misma bolsa mensual. La caja puede emitir offline solamente contra ese saldo reservado. Al sincronizar reporta los documentos e intercambia la concesión por un saldo actualizado. Si el servidor confirma agotamiento, se persiste localmente el bloqueo y ninguna pérdida posterior de conexión vuelve a habilitar la emisión. Una caja que aún no recibió esa confirmación puede continuar únicamente con su concesión ya reservada; nunca inventa saldo ni duplica el concedido a otra caja.
 
-Si una caja alcanzó a cerrar una factura fiscal estando desconectada sin concesión suficiente, la venta y su snapshot fiscal no se pierden. El `Outbox` SQLite y `PosEdgeOutboxUploader` existentes la suben con la misma clave idempotente; el servidor acepta y procesa los efectos comerciales, pero deja su único `FiscalDocumentProcesses` en `PendingCapacity`, sin invocar DIAN. La respuesta y la sincronización fiscal muestran “Pendiente por documentos DIAN”. Ese estado no usa backoff de red ni genera intentos repetidos.
+Si una caja alcanzó a cerrar una factura fiscal estando desconectada sin concesión suficiente, la venta y su snapshot fiscal no se pierden. El `Outbox` SQLite y `PosEdgeOutboxUploader` existentes la suben con la misma clave idempotente y el servidor procesa los efectos comerciales. El proceso fiscal queda en `BlockedByQuota` hasta que haya saldo. La respuesta y la sincronización fiscal muestran “Pendiente por documentos DIAN”.
 
-Una ampliación pagada o la apertura de un nuevo subperiodo mensual de capacidad publica una invalidación y reclama, en orden de emisión, los procesos `PendingCapacity` para los que ahora exista saldo. La transición reserva la unidad y devuelve el mismo proceso a `PendingGeneration`; desde allí continúan `FiscalGenerationWorker`, `IFiscalSubmissionWorkStore` y `FiscalSubmissionWorker`. No se crea otra factura, numeración, movimiento, outbox, worker ni cola. El `DocumentId`, snapshot, consecutivo y clave de idempotencia originales permanecen inmutables. Si varias cajas esperan, el reclamo serializado por tenant evita sobreconsumo y deja el excedente todavía pendiente.
+La recuperación documental existente publica en la cola fiscal los procesos `BlockedByQuota` que ahora tienen saldo, en orden de bloqueo. El consumidor reserva la unidad y devuelve el mismo proceso a `PendingGeneration`. Desde allí continúan `FiscalGenerationWorker`, `IFiscalSubmissionWorkStore` y `FiscalSubmissionWorker`. El `DocumentId`, snapshot, consecutivo y clave de idempotencia originales permanecen inmutables. La reserva serializada por tenant evita el sobreconsumo y deja el excedente pendiente.
 
 ### Reutilización canónica para la recuperación offline
 
@@ -168,9 +170,9 @@ Una ampliación pagada o la apertura de un nuevo subperiodo mensual de capacidad
 | recepción idempotente | `ReceivePosSaleService` y `SqlPosSaleServerStore` |
 | estado fiscal durable | única fila de `FiscalDocumentProcesses` |
 | generación y envío DIAN | `FiscalGenerationWorker`, `IFiscalSubmissionWorkStore` y `FiscalSubmissionWorker` |
-| despertar tras compra/renovación | outbox de entitlements publica señal al motor fiscal e invalidación `FiscalProvisioning` al POS |
+| despertar al recuperar saldo | `RecoverDocumentInitialSignals` publica a la cola fiscal existente |
 
-`PendingCapacity` es una espera de negocio recuperable, no un error permanente ni una falla de transporte. La compra no recorre cajas ni envía directamente a DIAN: solo aumenta el ledger, publica el evento y el propietario fiscal reclama trabajo. Esto conserva el orden, la idempotencia y una única ruta de emisión.
+`BlockedByQuota` representa una espera de negocio recuperable. La compra confirmada aumenta el cupo y el propietario fiscal reclama el trabajo con la misma regla que aplica al abrir el ciclo mensual.
 
 Todas las reservas bloquean por tenant para impedir que dos solicitudes consuman el último cupo. Creación, activación o cambio de rol valida por separado `FullUser` y `SellerUser`; activar empleados valida `PayrollEmployee`. El backend devuelve contador actual y límite en el error de capacidad para que la interfaz muestre cuánto lleva y ofrezca ampliar.
 
@@ -186,7 +188,7 @@ El pago inicial cubre el periodo elegido desde el instante de aprovisionamiento:
 
 La facturación recurrente se agrega al ciclo de pagos existente; no se reutiliza el auto-renovado silencioso de `UsageBillingService`. La única `TenantSubscription` consolida las líneas recurrentes del tenant —plan empresarial, usuarios, vendedores, cajas, paquetes DIAN, empleados y planes de agentes activos—. Para `Monthly` crea una orden de renovación cada mes; para `Annual`, una vez pagado el año, no crea órdenes mensuales y genera la siguiente únicamente al acercarse el aniversario. Cada revisión conserva snapshot del catálogo, periodicidad, cantidades, impuestos, descuentos, ahorro, moneda y periodo; cambios posteriores no la reescriben.
 
-Pagar anual modifica el calendario de cobro, no la semántica operativa de los cupos mensuales. Los documentos DIAN y cualquier capacidad expresada “por mes” abren doce subperiodos mensuales dentro del término anual prepagado, reinician su consumo en cada subancla y no acumulan saldo. Esa apertura mensual no genera una cuenta por cobrar ni otra factura fiscal. Usuarios, vendedores, cajas y empleados permanecen contratados durante todo el término, sujetos a las ampliaciones o disminuciones programadas.
+Pagar anual modifica el calendario de cobro. El cupo DIAN mantiene su calendario mensual propio, con el día de ancla de la suscripción. Si existe una ampliación, el nuevo límite se aplica al confirmar el pago correspondiente. La apertura de un ciclo mensual no crea una cuenta por cobrar ni otra factura fiscal.
 
 La orden se genera idempotentemente algunos días antes de la siguiente ancla (configurable; recomendado 5), vence en la ancla e identifica el siguiente periodo mensual o anual. Es una preliquidación comercial: no es factura, no se transmite a la DIAN, no consume numeración, no crea cartera y no produce contabilidad. La página Suscripción muestra periodicidad, estado, periodo, detalle, total, descuento, ahorro, factura electrónica posterior al pago y botón “Pagar con Wompi”. El Widget usa una referencia única de la revisión vigente. La verificación inmediata, webhook y conciliador aplican el pago a esa revisión una sola vez. Pagos parciales no renuevan ni reactivan; un excedente no se aplica silenciosamente a otra orden.
 
@@ -204,7 +206,7 @@ Decisión aprobada el 20 de octubre de 2026: la mora nunca desactiva el tenant n
 
 Las órdenes continúan generándose aunque las anteriores estén pendientes: una por periodo contractual, mensual o anual. `CurrentPeriodStart/End` conserva el término pagado; el calendario de cobro avanza sobre las órdenes existentes sin otorgar capacidad. Una orden anulada conserva su lugar en el calendario. El scheduler procesa como máximo 200 suscripciones por lote y una transacción independiente por candidato; recupera cortes atrasados en sucesivas ejecuciones. Consulta el catálogo una vez por lote. La orden pendiente más antigua es la selección predeterminada; la tabla permite consultar/pagar las demás. No se cambia el plan ni la duración de un cobro si ya existen periodos posteriores, para evitar superposiciones.
 
-**Cupos nuevos solo al pagar.** Los cupos todavía vigentes se consumen aun con deuda. No se abre crédito documental por gracia ni se acumulan cupos vencidos. La reserva abre atómicamente un subperiodo mensual faltante solo dentro del término pagado; un plan anual pagado conserva sus subperiodos mensuales. Pagar un cobro antiguo no desplaza fechas, ancla ni límites de un término más reciente; tampoco convierte un periodo vencido en cupo vigente. La deuda se conserva aunque se pague otro cobro.
+**Renovación mensual del cupo DIAN.** El cupo configurado se renueva mientras `Tenant.IsActive=1`, aunque el término pagado haya vencido. El calendario de cobranza conserva sus fechas, deuda y liquidación canónica. Activar o desactivar el tenant requiere una acción administrativa explícita.
 
 Si una renovación pagada anticipadamente va a reemplazar las fechas del término
 pagado actual, su settlement conserva primero los subperiodos mensuales faltantes
@@ -213,7 +215,7 @@ de hasta doce meses dentro del mismo comando y transacción; reutiliza
 `TenantSubscriptionPeriodBoundary`, sin cambiar consumos ni identidades ya
 existentes. Así un mes anual todavía no consumido conserva su cupo aunque el
 puntero de la suscripción pase al próximo término. Los meses vencidos siguen sin
-acumularse y una orden impagada no crea estos periodos. El replay del cobro sigue
+acumularse. La reserva abre el corte mensual faltante sin depender de una orden pagada. El replay del cobro sigue
 siendo una lectura; no reconstruye periodos perdidos por un binario anterior.
 
 Preflight, Suscripción y reserva reutilizan `billing.TenantDianQuotaSnapshot`: mismo periodo vigente, consumo y disponibilidad, sin inferir acceso desde el estado comercial. La reserva conserva el bloqueo por suscripción, lote de hasta 100 documentos e idempotencia por documento; el preflight no sustituye esa reserva. La función `billing.TenantSubscriptionPeriodBoundary` conserva el día de ancla al atravesar meses cortos. Un cupo agotado se comunica como falta de documentos DIAN; una desactivación administrativa se informa separadamente. La interfaz permite volver al comprobante conservando lo digitado y exige escoger explícitamente cualquier documento no electrónico.
@@ -236,7 +238,7 @@ Suscripción contiene una tabla paginada en servidor, ordenada por creación des
 
 La consulta transversal de acceso conserva su contrato (`TenantSubscriptionSuspensionGet`) y consulta exclusivamente la desactivación administrativa. La cobranza no modifica empresas, usuarios ni `Tenant.IsActive`. Los equipos desconectados conservan las reglas existentes de sincronización y concesión fiscal; este cambio no inventa cupo offline ni convierte automáticamente facturas en comprobantes.
 
-Un pago total confirmado, por Wompi o recaudo manual autorizado, mueve la orden a `PaymentConfirmed`, crea/reutiliza su única factura fiscal y activa el periodo correspondiente mediante la liquidación existente. La suscripción conserva `PastDue` cuando aún hay otros cobros vencidos. Pagar no revierte una desactivación manual. Los procesos `PendingCapacity` continúan por el motor fiscal canónico cuando exista capacidad válida. Reintentos devuelven el resultado ya producido.
+Un pago total confirmado, por Wompi o recaudo manual autorizado, mueve la orden a `PaymentConfirmed`, crea o reutiliza su única factura fiscal y actualiza el período comercial mediante la liquidación existente. La suscripción conserva `PastDue` cuando aún hay otros cobros vencidos. La activación del tenant requiere una acción manual. Los procesos `BlockedByQuota` continúan por el motor fiscal canónico cuando exista saldo. Los reintentos devuelven el resultado ya producido.
 
 El settlement valida primero identidad, orden, importe y referencia del pago y
 busca su resultado en un solo viaje SQL. Un cobro ya liquidado devuelve la misma

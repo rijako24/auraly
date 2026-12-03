@@ -14,12 +14,13 @@ internal static class SqlDianDocumentQuota
         Guid sourceDocumentId,
         string documentKind,
         DateTimeOffset now,
-        CancellationToken cancellationToken) => await TryReserveManyAsync(connection, transaction,
-            businessId, [sourceDocumentId], documentKind, now, cancellationToken);
+        CancellationToken cancellationToken, bool returnFalseWhenInactive = false) =>
+        await TryReserveManyAsync(connection, transaction, businessId, [sourceDocumentId],
+            documentKind, now, cancellationToken, returnFalseWhenInactive);
 
     public static async Task<bool> TryReserveManyAsync(SqlConnection connection, SqlTransaction transaction,
         Guid businessId, IReadOnlyList<Guid> sourceDocumentIds, string documentKind, DateTimeOffset now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool returnFalseWhenInactive = false)
     {
         if (sourceDocumentIds.Count is < 1 or > 100 || sourceDocumentIds.Any(id => id == Guid.Empty) ||
             sourceDocumentIds.Distinct().Count() != sourceDocumentIds.Count)
@@ -40,11 +41,10 @@ internal static class SqlDianDocumentQuota
         if (reserved.Value is true) return true;
         var reason = failureReason.Value as string ?? throw new InvalidOperationException(
             "La reserva DIAN no informó por qué fue rechazada.");
-        if (reason == "QuotaExhausted") return false;
+        if (reason == "QuotaExhausted" || (returnFalseWhenInactive && reason == "TenantInactive")) return false;
         throw new PosSaleInvalidException(reason switch
         {
             "TenantInactive" => "La empresa o la sede no está activa para emitir documentos.",
-            "SubscriptionInactive" => "La suscripción no está activa. Revisa su estado antes de facturar.",
             "PeriodUnavailable" => "El período de documentos DIAN no está disponible. Inténtalo de nuevo o contacta a soporte.",
             _ => throw new InvalidOperationException($"Motivo de rechazo DIAN desconocido: {reason}.")
         });

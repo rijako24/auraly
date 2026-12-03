@@ -151,7 +151,7 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         using var crossTenantDevices = await restricted.GetAsync($"/api/v1/tenants/{fixture.TenantId:D}/devices");
         Assert.Equal(HttpStatusCode.Forbidden, crossTenantDevices.StatusCode);
 
-        using var crossTenantCapacity = await restricted.PutAsJsonAsync($"/api/v1/tenants/{fixture.TenantId:D}", new { maximumUsers = 513 });
+        using var crossTenantCapacity = await restricted.PutAsJsonAsync($"/api/v1/tenants/{fixture.TenantId:D}", new { maximumUsers = 513, maximumBusinesses = 3 });
         Assert.Equal(HttpStatusCode.Forbidden, crossTenantCapacity.StatusCode);
 
         var forbiddenEscalation = PermissionIds(permissions, restrictedResources.Append("tenants.read"));
@@ -196,6 +196,7 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         var allowedCapacityBody = await allowedCapacity.Content.ReadAsStringAsync();
         Assert.True(allowedCapacity.StatusCode == HttpStatusCode.OK,
             $"Expected OK, got {allowedCapacity.StatusCode}: {allowedCapacityBody}");
+        await VerifyBusinessCapacityAsync(root);
 
         using var customer = fixture.CreateTenantUserClient(
             customerTenantId,
@@ -254,6 +255,53 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
             customerRoleId,
             PermissionIds(permissions, ["roles.assign_permissions", "platform.permissions.assign", "tenants.read"]),
             HttpStatusCode.Forbidden);
+    }
+
+    private async Task VerifyBusinessCapacityAsync(HttpClient platform)
+    {
+        var tenantPath = $"/api/v1/tenants/{fixture.TenantId:D}";
+        const string businessesPath = "/api/v1/businesses";
+        var initial = (await platform.GetFromJsonAsync<TenantDto>(tenantPath))!;
+        using var operatorClient = fixture.CreateAdminClient("businesses.create", "businesses.delete");
+        Guid? createdBusiness = null;
+        try
+        {
+            using var selfIncrease = await operatorClient.PutAsJsonAsync(tenantPath, new { maximumBusinesses = initial.MaximumBusinesses + 1 });
+            Assert.Equal(HttpStatusCode.Forbidden, selfIncrease.StatusCode);
+            var limit = initial.ActiveBusinessCount + 1;
+            using var capacity = await platform.PutAsJsonAsync(tenantPath, new { maximumBusinesses = limit });
+            Assert.True(capacity.IsSuccessStatusCode, await capacity.Content.ReadAsStringAsync());
+            Assert.Equal(limit, (await capacity.Content.ReadFromJsonAsync<TenantDto>())!.MaximumBusinesses);
+
+            using var underUse = await platform.PutAsJsonAsync(tenantPath, new { maximumBusinesses = 0 });
+            Assert.Equal(HttpStatusCode.BadRequest, underUse.StatusCode);
+            var attempt = Guid.NewGuid().ToString("N");
+            var posts = await Task.WhenAll(Enumerable.Range(1, 2).Select(i =>
+                operatorClient.PostAsJsonAsync(businessesPath, new { name = $"Cupo {attempt} {i}", priceSourceBusinessId = fixture.BusinessId })));
+            try
+            {
+                var created = Assert.Single(posts, response => response.StatusCode == HttpStatusCode.Created);
+                createdBusiness = (await created.Content.ReadFromJsonAsync<BusinessDto>())!.BusinessId;
+                Assert.Single(posts, response => response.StatusCode == HttpStatusCode.Conflict);
+                using var reduction = await platform.PutAsJsonAsync(tenantPath, new { maximumBusinesses = limit - 1 });
+                Assert.Equal(HttpStatusCode.Conflict, reduction.StatusCode);
+                Assert.Equal(limit, (await platform.GetFromJsonAsync<TenantDto>(tenantPath))!.ActiveBusinessCount);
+            }
+            finally
+            {
+                foreach (var response in posts) response.Dispose();
+            }
+        }
+        finally
+        {
+            if (createdBusiness is { } id)
+            {
+                using var removed = await operatorClient.DeleteAsync($"{businessesPath}/{id:D}");
+                removed.EnsureSuccessStatusCode();
+            }
+            using var restored = await platform.PutAsJsonAsync(tenantPath, new { maximumBusinesses = initial.MaximumBusinesses });
+            restored.EnsureSuccessStatusCode();
+        }
     }
 
     private async Task SeedActorsAsync(Guid rootUserId, Guid customerTenantId, Guid customerUserId, Guid customerRoleId)
