@@ -5,7 +5,7 @@ export const fiscalConfigurationRequiredMessage =
 export const localFiscalSeriesRequiredMessage =
   "La facturación electrónica local no está lista en esta caja. Revisa su configuración fiscal y asigna o renueva una resolución DIAN para este equipo. Las facturas desde pedidos usan la resolución online de la sede.";
 export const dianQuotaExhaustedMessage =
-  "No tienes documentos DIAN disponibles. Puedes seguir registrando comprobantes de venta y entradas de mercancía. Renueva o amplía tu cupo para emitir documentos electrónicos. Puedes volver y elegir un comprobante no electrónico.";
+  "No tienes documentos DIAN disponibles. Puedes elegir un comprobante no electrónico. El cupo se renueva en el próximo corte mensual y puedes ampliarlo si necesitas emitir antes.";
 
 type FiscalReadiness = {
   isReadyForOnlineSales: boolean;
