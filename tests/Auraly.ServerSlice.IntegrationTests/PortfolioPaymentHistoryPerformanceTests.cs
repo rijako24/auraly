@@ -352,6 +352,7 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
                         var dayFilters = scenario.StartsWith("report-filtered",StringComparison.Ordinal);
                         var result = await receivableStore.ReportAsync(receivableUser,
                             new(pageNumber, 25, false, cutoff, roleId, PartySiteId: siteId, Search: prefix, IncludeApplications: includeApplications,
+                                TemplateVersion: scenario == "report-after-1" ? 4 : 3,
                                 IssuedFrom:dayFilters ? new(2026,8,1) : null,IssuedTo:dayFilters ? new(2026,8,1) : null,
                                 MinimumAgeDays:dayFilters ? 3 : null,MaximumAgeDays:dayFilters ? 3 : null,
                                 MinimumDaysPastDue:dayFilters ? -27 : null,MaximumDaysPastDue:dayFilters ? -27 : null, DateRangeVersion: 2), default);
@@ -431,6 +432,9 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
             if (!supplier && statement.Contains("INTO #DocumentCandidates", StringComparison.Ordinal))
             {
                 foundDocumentNumbers = true;
+                Assert.DoesNotContain(operators, item => item.GetProperty("StmtText").GetString() is { } text
+                    && text.Contains("OBJECT:", StringComparison.Ordinal)
+                    && text.Contains("[dbo].[Customers]", StringComparison.Ordinal));
                 var entryReads = operators.Where(item => item.GetProperty("StmtText").GetString() is { } text
                     && text.Contains("OBJECT:", StringComparison.Ordinal)
                     && text.Contains("[dbo].[AccountingEntries]", StringComparison.Ordinal)).ToArray();
