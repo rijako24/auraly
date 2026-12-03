@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Check, Copy, Eye,
   Monitor, QrCode, Save, Smartphone, Trash2 } from "lucide-react";
@@ -12,10 +12,17 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import { PublicRestaurantMenu } from "@/components/restaurant/public-restaurant-menu";
 import { ProductPicker } from "@/components/products/product-picker";
+import { compactRestaurantMenuCode } from "@/lib/restaurant-links";
 import { businessesApi } from "@/services/api/businesses";
 import { restaurantDigitalMenuApi, type RestaurantDigitalMenuSelectedProduct, type RestaurantMenuOptionGroup } from
   "@/services/api/restaurant-digital-menu";
 import { useBusinessContextStore } from "@/stores/business-context-store";
+
+type OptionsDraft = {
+  productId: string;
+  groups: RestaurantMenuOptionGroup[];
+  productNames: Record<string, string>;
+};
 
 export default function RestaurantDigitalMenuSettingsPage() {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
@@ -55,10 +62,11 @@ export default function RestaurantDigitalMenuSettingsPage() {
   const [copied, setCopied] = useState<"menu" | "orders" | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<"phone" | "desktop">("phone");
-  const [editingOptionsId, setEditingOptionsId] = useState<string | null>(null);
-  const editingOptions = selectedProducts.find(product => product.productId === editingOptionsId);
+  const [optionsDraft, setOptionsDraft] = useState<OptionsDraft | null>(null);
+  const [selectedOptionNames, setSelectedOptionNames] = useState<Record<string, string>>({});
+  const editingOptions = selectedProducts.find(product => product.productId === optionsDraft?.productId);
   useEffect(() => {
-    setPreviewOpen(false); setEditingOptionsId(null); setCoverFile(null); setClearCover(false);
+    setPreviewOpen(false); setOptionsDraft(null); setSelectedOptionNames({}); setCoverFile(null); setClearCover(false);
   }, [businessId]);
   useEffect(() => {
     if (!coverFile) { setCoverPreview(null); return; }
@@ -76,9 +84,10 @@ export default function RestaurantDigitalMenuSettingsPage() {
     setSelectedProducts(query.data?.products ?? []);
     setSiteBusinessIds(query.data?.siteBusinessIds ?? (businessId ? [businessId] : []));
   }, [businessId, isRestaurant, query.isFetched, query.data]);
-  const menuLink = query.data?.publicCode && typeof window !== "undefined"
-    ? `${window.location.origin}/menu/${query.data.publicCode}` : "";
-  const ordersLink = menuLink ? `${menuLink}?elegirSede=1` : "";
+  const compactCode = query.data?.publicCode ? compactRestaurantMenuCode(query.data.publicCode) : null;
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const menuLink = compactCode && origin ? `${origin}/m/${compactCode}` : "";
+  const ordersLink = compactCode && origin ? `${origin}/p/${compactCode}` : "";
 
   async function copyLink(type: "menu" | "orders", url: string) {
     try {
@@ -114,6 +123,7 @@ export default function RestaurantDigitalMenuSettingsPage() {
         })),
       });
       queryClient.setQueryData(["restaurant-digital-menu", businessId], next);
+      setSelectedOptionNames({});
       setCoverFile(null);
       setClearCover(false);
       toast.success(next.isPublished ? "Menú publicado" : "Menú guardado como privado");
@@ -134,18 +144,33 @@ export default function RestaurantDigitalMenuSettingsPage() {
   }
 
   function setOptionGroups(next: (current: RestaurantMenuOptionGroup[]) => RestaurantMenuOptionGroup[]) {
-    setSelectedProducts(current => current.map(product => product.productId === editingOptionsId
-      ? { ...product, optionGroups: next(product.optionGroups ?? []) } : product));
+    setOptionsDraft(current => current ? { ...current, groups: next(current.groups) } : null);
+  }
+
+  function applyOptions() {
+    if (!optionsDraft) return;
+    const groups = optionsDraft.groups.filter(group => group.productIds.length > 0);
+    if (groups.some(group => !group.name.trim() || !Number.isInteger(group.minimum) || !Number.isInteger(group.maximum) ||
+      group.minimum < 0 || group.maximum < Math.max(1, group.minimum) || group.maximum > group.productIds.length)) {
+      toast.error("Revisa el nombre y las cantidades de los grupos que tienen productos.");
+      return;
+    }
+    setSelectedProducts(current => current.map(product => product.productId === optionsDraft.productId
+      ? { ...product, optionGroups: groups } : product));
+    setSelectedOptionNames(current => ({ ...current, ...optionsDraft.productNames }));
+    setOptionsDraft(null);
   }
 
   function removeProduct(productId: string) {
-    const parent = selectedProducts.find(product => product.optionGroups?.some(group => group.productIds.includes(productId)));
-    if (parent) {
-      toast.error(`Quita primero este adicional de los grupos de ${parent.productName}.`);
-      return;
-    }
     setSelectedProducts(current => current.filter(item => item.productId !== productId));
   }
+
+  const configuredOptions = query.data?.optionProducts;
+  const configuredOptionNames = useMemo(() => {
+    const names = new Map(selectedProducts.map(product => [product.productId, product.productName]));
+    configuredOptions?.forEach(product => names.set(product.productId, product.name));
+    return names;
+  }, [configuredOptions, selectedProducts]);
 
   return <div className="mx-auto max-w-5xl space-y-6 pb-12">
     <Link href="/dashboard/restaurant" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-primary"><ArrowLeft className="h-4 w-4"/>Restaurante y Bar</Link>
@@ -236,7 +261,8 @@ export default function RestaurantDigitalMenuSettingsPage() {
             : <div className="mt-5 divide-y overflow-hidden rounded-2xl border">{selectedProducts.map((product, index) =>
               <div key={product.productId} className="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start"><div className="min-w-0"><strong className="block truncate">{product.productName}</strong><p className="text-xs text-muted-foreground">{product.productCode || "Sin código"}</p><label className="mt-3 block text-sm text-muted-foreground">Descripción pública opcional<textarea className="mt-1 min-h-20 w-full resize-y rounded-xl border bg-background p-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary" maxLength={400} value={product.publicDescription ?? ""} onChange={(event) => setSelectedProducts((current) => current.map((item) => item.productId === product.productId ? { ...item, publicDescription: event.target.value } : item))} placeholder="Describe este plato para tus clientes"/></label></div>
                 <div className="flex flex-wrap gap-1">
-                  <Button variant="outline" disabled={saving} aria-label={`Adicionales de ${product.productName}`} onClick={() => setEditingOptionsId(product.productId)}>
+                  <Button variant="outline" disabled={saving} aria-label={`Adicionales de ${product.productName}`}
+                    onClick={() => setOptionsDraft({ productId: product.productId, groups: product.optionGroups ?? [], productNames: {} })}>
                     Adicionales{product.optionGroups?.length ? ` (${product.optionGroups.length})` : ""}
                   </Button>
                   <Button variant="outline" size="icon" aria-label={`Subir ${product.productName}`} disabled={index === 0 || saving} onClick={() => moveProduct(index, -1)}><ArrowUp className="h-4 w-4"/></Button>
@@ -268,11 +294,11 @@ export default function RestaurantDigitalMenuSettingsPage() {
           : <p className="mt-6 text-sm text-muted-foreground">Guarda el menú para crear su enlace y QR permanentes.</p>}
       </aside>
     </div>}
-    <Dialog open={!!editingOptions} onOpenChange={open => !open && setEditingOptionsId(null)}>
-      {editingOptions && <DialogContent className="max-h-[90dvh] max-w-xl overflow-y-auto rounded-2xl" aria-describedby={undefined}>
+    <Dialog open={!!editingOptions} onOpenChange={open => !open && setOptionsDraft(null)}>
+      {editingOptions && optionsDraft && businessId && <DialogContent className="max-h-[90dvh] max-w-xl overflow-y-auto rounded-2xl" aria-describedby={undefined}>
         <DialogHeader><DialogTitle>Adicionales de {editingOptions.productName}</DialogTitle></DialogHeader>
-        <p className="text-sm text-muted-foreground">Selecciona productos ya incluidos en la carta. Los cambios se aplican al guardar el menú.</p>
-        {editingOptions.optionGroups?.map((group, index) => {
+        <p className="text-sm text-muted-foreground">Busca adicionales en el catálogo. Los grupos vacíos se descartan al aplicar.</p>
+        {optionsDraft.groups.map((group, index) => {
           const update = (changes: Partial<RestaurantMenuOptionGroup>) => setOptionGroups(groups => groups.map(value => (
             value.groupId === group.groupId ? { ...value, ...changes } : value)));
           return <fieldset key={group.groupId} className="space-y-3 rounded-xl border p-3">
@@ -282,23 +308,33 @@ export default function RestaurantDigitalMenuSettingsPage() {
               <label className="text-sm">Mínimo<Input type="number" min={0} max={20} value={group.minimum} onChange={event => update({ minimum: Number(event.target.value) })} /></label>
               <label className="text-sm">Máximo<Input type="number" min={1} max={20} value={group.maximum} onChange={event => update({ maximum: Number(event.target.value) })} /></label>
             </div>
-            <div className="max-h-40 overflow-y-auto rounded-lg border p-2">
-              {selectedProducts.filter(choice => choice.productId !== editingOptions.productId).map(choice => (
-                <label key={choice.productId} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-                  <Checkbox checked={group.productIds.includes(choice.productId)} onCheckedChange={checked => update({
-                    productIds: checked === true
-                      ? [...group.productIds, choice.productId] : group.productIds.filter(id => id !== choice.productId),
-                  })} />{choice.productName}
-                </label>
-              ))}
-            </div>
+            <ProductPicker businessId={businessId} excludeIngredients disabled={group.productIds.length >= 20}
+              selectedProductIds={new Set(group.productIds)} excludedProductIds={new Set([editingOptions.productId, ...group.productIds])}
+              inputId={`digital-menu-option-${group.groupId}`} label="Buscar adicional"
+              onSelect={product => setOptionsDraft(current => current ? {
+                ...current,
+                groups: current.groups.map(value => value.groupId === group.groupId && !value.productIds.includes(product.productId)
+                  ? { ...value, productIds: [...value.productIds, product.productId] } : value),
+                productNames: { ...current.productNames, [product.productId]: product.productName },
+              } : null)}/>
+            {group.productIds.length > 0 && <ul className="divide-y rounded-lg border px-3">{group.productIds.map(productId => {
+              const name = optionsDraft.productNames[productId] ?? selectedOptionNames[productId] ??
+                configuredOptionNames.get(productId) ?? "Producto del catálogo";
+              return <li key={productId} className="flex min-h-11 items-center justify-between gap-3 text-sm">
+                <span>{name}</span>
+                <Button variant="ghost" size="icon" aria-label={`Quitar ${name}`} onClick={() => update({
+                  productIds: group.productIds.filter(id => id !== productId),
+                })}><Trash2 className="size-4" /></Button>
+              </li>;
+            })}</ul>}
             <Button variant="ghost" onClick={() => setOptionGroups(current => current.filter(value => value.groupId !== group.groupId))}>Quitar grupo</Button>
           </fieldset>;
         })}
         <div className="flex flex-wrap justify-between gap-2">
-          <Button variant="outline" disabled={selectedProducts.length < 2 || (editingOptions.optionGroups?.length ?? 0) >= 5}
+          <Button variant="outline" disabled={optionsDraft.groups.length >= 5}
             onClick={() => setOptionGroups(groups => [...groups, { groupId: crypto.randomUUID(), name: "", minimum: 0, maximum: 1, productIds: [] }])}>Añadir grupo</Button>
-          <Button onClick={() => setEditingOptionsId(null)}>Aplicar</Button>
+          <div className="flex gap-2"><Button variant="ghost" onClick={() => setOptionsDraft(null)}>Cancelar</Button>
+            <Button onClick={applyOptions}>Aplicar</Button></div>
         </div>
       </DialogContent>}
     </Dialog>

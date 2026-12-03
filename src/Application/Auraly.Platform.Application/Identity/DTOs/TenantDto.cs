@@ -20,7 +20,9 @@ public record TenantDto(
     string? EntityType,
     string? IdentificationTypeCode,
     string? LogoUrl,
-    DateTimeOffset? FiscalCertificateValidTo);
+    DateTimeOffset? FiscalCertificateValidTo,
+    int MaximumBusinesses,
+    int ActiveBusinessCount);
 
 public sealed record FiscalCertificateExpiryAlertDto(
     Guid TenantId,

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { AuralyLoadingState } from "@/components/brand/auraly-loading-state";
+import { isPublicRestaurantPath } from "@/lib/restaurant-links";
 
 export function AppBootScreen() {
   const pathname = usePathname();
@@ -13,6 +14,6 @@ export function AppBootScreen() {
     return () => window.clearTimeout(minimumDisplay);
   }, []);
 
-  if (!visible || pathname?.startsWith("/menu/")) return null;
+  if (!visible || (pathname && isPublicRestaurantPath(pathname))) return null;
   return <AuralyLoadingState title="Iniciando Auraly" overlay />;
 }

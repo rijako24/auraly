@@ -116,77 +116,102 @@ public sealed class TenantService(
         TenantQuoteDto commercialQuote, CancellationToken ct)
         => provisioner.ProvisionAsync(request, actorUserId, commercialQuote, ct);
 
-    public async Task<TenantDto> UpdateAsync(Guid tenantId, string? name, string? email,
-        int? maximumUsers, int? maximumEnrolledDevices, string? legalName = null,
-        string? nit = null, string? verificationDigit = null, string? entityType = null,
-        string? identificationTypeCode = null, string? inventoryCostBasis = null,
-        bool? allowPromotionChannelCombination = null,
+    public async Task<TenantDto> UpdateAsync(Guid tenantId, UpdateTenantRequest request, Guid actorUserId,
         CancellationToken ct = default)
     {
-        var tenant = await unitOfWork.Tenants.GetByIdAsync(tenantId, ct)
-            ?? throw new NotFoundException(nameof(Tenant), tenantId);
-        if (name is not null)
+        var (name, email, maximumUsers, maximumEnrolledDevices, legalName, nit, verificationDigit,
+            entityType, identificationTypeCode, inventoryCostBasis, allowPromotionChannelCombination, maximumBusinesses) = request;
+
+        var (tenant, promotionPolicyChanged) = await unitOfWork.ExecuteInTransactionAsync(async () =>
         {
-            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("El nombre comercial es obligatorio.");
-            tenant.Name = name.Trim();
-        }
-        if (email is not null)
-        {
-            if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
-                throw new ArgumentException("El correo empresarial no es válido.");
-            tenant.Email = email.Trim();
-        }
-        tenant.UpdatedAt = DateTime.UtcNow;
-        if (maximumUsers is < 1) throw new ArgumentException("El l\u00edmite de usuarios debe ser al menos 1.");
-        if (maximumEnrolledDevices is < 0) throw new ArgumentException("El l\u00edmite de cajas no puede ser negativo.");
-        if (maximumUsers < tenant.ActiveUserCount)
-            throw new ConflictException($"El cupo no puede ser menor que los {tenant.ActiveUserCount} usuarios activos actuales.");
-        if (maximumEnrolledDevices < tenant.ActiveEnrolledDeviceCount)
-            throw new ConflictException($"El cupo no puede ser menor que las {tenant.ActiveEnrolledDeviceCount} cajas enroladas actuales.");
-        if (maximumUsers.HasValue) tenant.MaximumUsers = maximumUsers.Value;
-        if (maximumEnrolledDevices.HasValue) tenant.MaximumEnrolledDevices = maximumEnrolledDevices.Value;
-        if (inventoryCostBasis is not null)
-        {
-            if (inventoryCostBasis is not ("LatestReceiptCost" or "WeightedAverageCost"))
-                throw new ArgumentException("La base de costo de inventario no es válida.");
-            tenant.InventoryCostBasis = inventoryCostBasis;
-        }
-        var promotionPolicyChanged = allowPromotionChannelCombination.HasValue
-            && tenant.AllowPromotionChannelCombination != allowPromotionChannelCombination.Value;
-        if (allowPromotionChannelCombination.HasValue)
-            tenant.AllowPromotionChannelCombination = allowPromotionChannelCombination.Value;
-        var changesLegalIdentity = legalName is not null || nit is not null || verificationDigit is not null
-            || entityType is not null || identificationTypeCode is not null;
-        if (changesLegalIdentity)
-        {
-            var nextLegalName = legalName?.Trim() ?? tenant.LegalName;
-            var nextNit = nit?.Trim() ?? tenant.Nit;
-            var nextEntityType = entityType?.Trim() ?? tenant.EntityType ?? "Organization";
-            var nextIdentificationType = identificationTypeCode?.Trim() ?? tenant.IdentificationTypeCode ?? "NIT";
-            if (!await unitOfWork.Tenants.IsReferenceOptionActiveAsync("tenant-entity-type", nextEntityType, ct)
-                || !await unitOfWork.Tenants.IsReferenceOptionActiveAsync("tenant-identification-type", nextIdentificationType, ct))
-                throw new ArgumentException("Selecciona un tipo de persona y de identificación vigentes.");
-            if (nextEntityType == "NaturalPerson" && nextIdentificationType == "NIT"
-                || nextEntityType == "Organization" && nextIdentificationType != "NIT")
-                throw new ArgumentException("La persona natural usa un documento personal y la persona jurídica usa NIT.");
-            var nextVerificationDigit = nextIdentificationType == "NIT"
-                ? verificationDigit?.Trim() ?? tenant.VerificationDigit
-                : null;
-            if (string.IsNullOrWhiteSpace(nextLegalName) || string.IsNullOrWhiteSpace(nextNit)
-                || nextIdentificationType == "NIT" && string.IsNullOrWhiteSpace(nextVerificationDigit))
-                throw new ArgumentException("Completa la identidad legal y el documento del tenant.");
-            TenantProvisioningRequestValidator.ValidateIdentification(
-                nextIdentificationType, nextNit!, nextVerificationDigit);
-            if (!await unitOfWork.Tenants.UpdateLegalIdentityAsync(tenantId, nextLegalName, nextNit,
-                    nextVerificationDigit, nextEntityType, nextIdentificationType, DateTimeOffset.UtcNow, ct))
-                throw new ConflictException("El tenant no tiene un perfil legal editable.");
-            tenant.LegalName = nextLegalName;
-            tenant.Nit = nextNit;
-            tenant.VerificationDigit = nextVerificationDigit;
-            tenant.EntityType = nextEntityType;
-            tenant.IdentificationTypeCode = nextIdentificationType;
-        }
-        await unitOfWork.SaveChangesAsync(ct);
+            if (maximumUsers.HasValue || maximumEnrolledDevices.HasValue || maximumBusinesses.HasValue)
+                _ = await unitOfWork.Tenants.GetByIdForCapacityUpdateAsync(tenantId, ct)
+                    ?? throw new NotFoundException(nameof(Tenant), tenantId);
+            var tenant = await unitOfWork.Tenants.GetByIdAsync(tenantId, ct)
+                ?? throw new NotFoundException(nameof(Tenant), tenantId);
+            if (name is not null)
+            {
+                if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("El nombre comercial es obligatorio.");
+                tenant.Name = name.Trim();
+            }
+            if (email is not null)
+            {
+                if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
+                    throw new ArgumentException("El correo empresarial no es válido.");
+                tenant.Email = email.Trim();
+            }
+            tenant.UpdatedAt = DateTime.UtcNow;
+            if (maximumUsers is < 1) throw new ArgumentException("El l\u00edmite de usuarios debe ser al menos 1.");
+            if (maximumEnrolledDevices is < 0) throw new ArgumentException("El l\u00edmite de cajas no puede ser negativo.");
+            if (maximumUsers < tenant.ActiveUserCount)
+                throw new ConflictException($"El cupo no puede ser menor que los {tenant.ActiveUserCount} usuarios activos actuales.");
+            if (maximumEnrolledDevices < tenant.ActiveEnrolledDeviceCount)
+                throw new ConflictException($"El cupo no puede ser menor que las {tenant.ActiveEnrolledDeviceCount} cajas enroladas actuales.");
+            if (maximumBusinesses is < 1) throw new ArgumentException("El límite de sedes debe ser al menos 1.");
+            if (maximumBusinesses < tenant.ActiveBusinessCount)
+                throw new ConflictException($"El cupo no puede ser menor que las {tenant.ActiveBusinessCount} sedes activas actuales.");
+            if (maximumBusinesses is { } siteLimit && siteLimit != tenant.MaximumBusinesses)
+            {
+                await unitOfWork.AuditLogs.AddAsync(new AuditLog
+                {
+                    AuditLogId = Guid.NewGuid(),
+                    UserId = actorUserId,
+                    TenantId = tenantId,
+                    Action = "Tenant.BusinessCapacityUpdated",
+                    EntityType = nameof(Tenant),
+                    EntityId = tenantId.ToString("D"),
+                    OldValues = System.Text.Json.JsonSerializer.Serialize(new { maximumBusinesses = tenant.MaximumBusinesses }),
+                    NewValues = System.Text.Json.JsonSerializer.Serialize(new { maximumBusinesses = siteLimit }),
+                    Timestamp = tenant.UpdatedAt.Value
+                }, ct);
+                tenant.MaximumBusinesses = siteLimit;
+            }
+            if (maximumUsers.HasValue) tenant.MaximumUsers = maximumUsers.Value;
+            if (maximumEnrolledDevices.HasValue) tenant.MaximumEnrolledDevices = maximumEnrolledDevices.Value;
+            if (inventoryCostBasis is not null)
+            {
+                if (inventoryCostBasis is not ("LatestReceiptCost" or "WeightedAverageCost"))
+                    throw new ArgumentException("La base de costo de inventario no es válida.");
+                tenant.InventoryCostBasis = inventoryCostBasis;
+            }
+            var promotionPolicyChanged = allowPromotionChannelCombination.HasValue
+                && tenant.AllowPromotionChannelCombination != allowPromotionChannelCombination.Value;
+            if (allowPromotionChannelCombination.HasValue)
+                tenant.AllowPromotionChannelCombination = allowPromotionChannelCombination.Value;
+            var changesLegalIdentity = legalName is not null || nit is not null || verificationDigit is not null
+                || entityType is not null || identificationTypeCode is not null;
+            if (changesLegalIdentity)
+            {
+                var nextLegalName = legalName?.Trim() ?? tenant.LegalName;
+                var nextNit = nit?.Trim() ?? tenant.Nit;
+                var nextEntityType = entityType?.Trim() ?? tenant.EntityType ?? "Organization";
+                var nextIdentificationType = identificationTypeCode?.Trim() ?? tenant.IdentificationTypeCode ?? "NIT";
+                if (!await unitOfWork.Tenants.IsReferenceOptionActiveAsync("tenant-entity-type", nextEntityType, ct)
+                    || !await unitOfWork.Tenants.IsReferenceOptionActiveAsync("tenant-identification-type", nextIdentificationType, ct))
+                    throw new ArgumentException("Selecciona un tipo de persona y de identificación vigentes.");
+                if (nextEntityType == "NaturalPerson" && nextIdentificationType == "NIT"
+                    || nextEntityType == "Organization" && nextIdentificationType != "NIT")
+                    throw new ArgumentException("La persona natural usa un documento personal y la persona jurídica usa NIT.");
+                var nextVerificationDigit = nextIdentificationType == "NIT"
+                    ? verificationDigit?.Trim() ?? tenant.VerificationDigit
+                    : null;
+                if (string.IsNullOrWhiteSpace(nextLegalName) || string.IsNullOrWhiteSpace(nextNit)
+                    || nextIdentificationType == "NIT" && string.IsNullOrWhiteSpace(nextVerificationDigit))
+                    throw new ArgumentException("Completa la identidad legal y el documento del tenant.");
+                TenantProvisioningRequestValidator.ValidateIdentification(
+                    nextIdentificationType, nextNit!, nextVerificationDigit);
+                if (!await unitOfWork.Tenants.UpdateLegalIdentityAsync(tenantId, nextLegalName, nextNit,
+                        nextVerificationDigit, nextEntityType, nextIdentificationType, DateTimeOffset.UtcNow, ct))
+                    throw new ConflictException("El tenant no tiene un perfil legal editable.");
+                tenant.LegalName = nextLegalName;
+                tenant.Nit = nextNit;
+                tenant.VerificationDigit = nextVerificationDigit;
+                tenant.EntityType = nextEntityType;
+                tenant.IdentificationTypeCode = nextIdentificationType;
+            }
+            await unitOfWork.SaveChangesAsync(ct);
+            return (tenant, promotionPolicyChanged);
+        }, ct);
         if (promotionPolicyChanged)
         {
             var businessIds = (await unitOfWork.Businesses.GetByTenantIdAsync(tenantId, ct))
@@ -262,7 +287,8 @@ public sealed class TenantService(
         tenant.AllowPromotionChannelCombination,
         tenant.ActiveUserCount, tenant.ActiveEnrolledDeviceCount,
         tenant.LegalName, tenant.Nit, tenant.VerificationDigit,
-        tenant.EntityType, tenant.IdentificationTypeCode, null, fiscalCertificateValidTo);
+        tenant.EntityType, tenant.IdentificationTypeCode, null, fiscalCertificateValidTo,
+        tenant.MaximumBusinesses, tenant.ActiveBusinessCount);
 
     private async Task<TenantDto> MapToDtoWithBrandingAsync(
         Tenant tenant, DateTimeOffset? fiscalCertificateValidTo, CancellationToken ct)

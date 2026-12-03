@@ -1130,8 +1130,8 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
                     @TenantUsagePeriodId UNIQUEIDENTIFIER=NEWID(),
                     @Now DATETIMEOFFSET(7)=SYSDATETIMEOFFSET();
 
-            INSERT INTO dbo.Tenants (TenantId, TenantKey, Name, Email, IsActive, MaximumUsers, MaximumEnrolledDevices, CreatedAt)
-            VALUES (@TenantId, N'@auraly-e2e', N'Auraly E2E', @TenantEmail, 1, 512, 512, SYSUTCDATETIME());
+            INSERT INTO dbo.Tenants (TenantId, TenantKey, Name, Email, IsActive, MaximumUsers, MaximumEnrolledDevices, MaximumBusinesses, CreatedAt)
+            VALUES (@TenantId, N'@auraly-e2e', N'Auraly E2E', @TenantEmail, 1, 512, 512, 512, SYSUTCDATETIME());
 
             INSERT INTO dbo.Businesses
             (BusinessId, TenantId, Name, Description, Address, Phone, Email, Website, IsActive, CreatedAt)

@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { formatCurrency } from "@/lib/utils";
+import { buildRestaurantStaffOrderPath } from "@/lib/restaurant-links";
 import {
   postPublicRestaurantOrder, publicRestaurantOrderMode,
   type PublicRestaurantOrderMode, type PublicRestaurantOrderReceipt,
@@ -30,10 +31,9 @@ type OrderConfirmation = Pick<PublicRestaurantOrderReceipt, "orderNumber" | "tot
 
 function buildWhatsAppLink(receipt: PublicRestaurantOrderReceipt, order: PublicRestaurantOrderRequest, origin: string) {
   if (!/^\+[1-9][0-9]{6,14}$/.test(receipt.whatsAppNumber)) return null;
-  const staffLink = new URL(`/menu/pedido/${encodeURIComponent(receipt.orderNumber)}`, origin);
-  staffLink.search = new URLSearchParams({
-    orderId: receipt.orderId, tenantId: receipt.tenantId, businessId: receipt.businessId,
-  }).toString();
+  const staffPath = buildRestaurantStaffOrderPath(receipt.orderNumber, receipt);
+  if (!staffPath) return null;
+  const staffLink = new URL(staffPath, origin);
   const message = [`Hola, hice el pedido ${staffLink.href}`, "",
     `*Nombre* ${order.name}`, `*Teléfono* ${order.phone}`,
     `*Entrega* ${order.mode === publicRestaurantOrderMode.delivery ? "Domicilio" : "Recoger en el restaurante"}`];

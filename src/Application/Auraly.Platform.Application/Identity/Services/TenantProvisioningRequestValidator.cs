@@ -37,6 +37,8 @@ public static class TenantProvisioningRequestValidator
             throw new ArgumentException("El límite de usuarios debe ser al menos 1.");
         if (request.MaximumEnrolledDevices < 0)
             throw new ArgumentException("El límite de cajas no puede ser negativo.");
+        if (request.MaximumBusinesses is < 1)
+            throw new ArgumentException("El límite de sedes debe ser al menos 1.");
     }
 
     public static void ValidateIdentification(string identificationTypeCode, string identification,

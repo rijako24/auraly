@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { AlertTriangle, MailPlus, MonitorSmartphone, Plus, Save, ShieldOff, UserRoundCheck, UsersRound } from "lucide-react";
+import { AlertTriangle, Building2, MailPlus, MonitorSmartphone, Plus, Save, ShieldOff, UserRoundCheck, UsersRound } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -18,10 +18,12 @@ import { tenantsApi, type TenantEnrolledDevice } from "@/services/api/tenants";
 import { usersApi } from "@/services/api/users";
 import { useAuthStore } from "@/stores/auth-store";
 import type { AppUser, Tenant } from "@/types/entities";
+import type { PagedResponse } from "@/types/api";
 
 export function TenantGovernancePanel({ tenant }: { tenant: Tenant }) {
   const queryClient = useQueryClient();
-  const permissions = useAuthStore((state) => new Set(state.user?.permissions ?? []));
+  const effectivePermissions = useAuthStore((state) => state.user?.permissions);
+  const permissions = useMemo(() => new Set(effectivePermissions), [effectivePermissions]);
   const canUpdateCapacity = permissions.has("tenants.capacity.update");
   const canUpdateStatus = permissions.has("tenants.status.update");
   const canReadUsers = permissions.has("users.read");
@@ -37,6 +39,7 @@ export function TenantGovernancePanel({ tenant }: { tenant: Tenant }) {
   });
   const [maximumUsers, setMaximumUsers] = useState(tenant.maximumUsers);
   const [maximumDevices, setMaximumDevices] = useState(tenant.maximumEnrolledDevices);
+  const [maximumBusinesses, setMaximumBusinesses] = useState(tenant.maximumBusinesses);
   const [confirmTenantState, setConfirmTenantState] = useState(false);
   const [selectedUser, setSelectedUser] = useState<AppUser | null>(null);
   const [selectedDevice, setSelectedDevice] = useState<TenantEnrolledDevice | null>(null);
@@ -44,7 +47,8 @@ export function TenantGovernancePanel({ tenant }: { tenant: Tenant }) {
   useEffect(() => {
     setMaximumUsers(tenant.maximumUsers);
     setMaximumDevices(tenant.maximumEnrolledDevices);
-  }, [tenant.maximumUsers, tenant.maximumEnrolledDevices]);
+    setMaximumBusinesses(tenant.maximumBusinesses);
+  }, [tenant.maximumUsers, tenant.maximumEnrolledDevices, tenant.maximumBusinesses]);
 
   const refresh = async () => {
     await Promise.all([
@@ -55,9 +59,15 @@ export function TenantGovernancePanel({ tenant }: { tenant: Tenant }) {
   };
 
   const updateCapacity = useMutation({
-    mutationFn: () => tenantsApi.update(tenant.tenantId, { maximumUsers, maximumEnrolledDevices: maximumDevices }),
-    onSuccess: async () => { toast.success("Capacidad actualizada"); await refresh(); },
-    onError: () => toast.error("No fue posible actualizar la capacidad."),
+    mutationFn: () => tenantsApi.update(tenant.tenantId, { maximumUsers, maximumEnrolledDevices: maximumDevices, maximumBusinesses }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(tenantKeys.detail(tenant.tenantId), updated);
+      queryClient.setQueriesData<PagedResponse<Tenant>>({ queryKey: tenantKeys.lists() }, (page) => page && ({
+        ...page, items: page.items.map((item) => item.tenantId === updated.tenantId ? { ...item, ...updated } : item),
+      }));
+      toast.success("Capacidad actualizada");
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : "No fue posible actualizar la capacidad."),
   });
   const changeTenantState = useMutation({
     mutationFn: () => tenant.isActive ? tenantsApi.deactivate(tenant.tenantId) : tenantsApi.activate(tenant.tenantId),
@@ -85,6 +95,7 @@ export function TenantGovernancePanel({ tenant }: { tenant: Tenant }) {
 
   const overUsers = tenant.activeUserCount > tenant.maximumUsers;
   const overDevices = tenant.activeEnrolledDeviceCount > tenant.maximumEnrolledDevices;
+  const overBusinesses = tenant.activeBusinessCount > tenant.maximumBusinesses;
   const userItems = useMemo(() => users.data?.items ?? [], [users.data]);
 
   return <div className="space-y-5">
@@ -100,18 +111,20 @@ export function TenantGovernancePanel({ tenant }: { tenant: Tenant }) {
           {tenant.isActive ? "Inactivar organización" : "Activar organización"}
         </Button>}
       </div>
-      {(overUsers || overDevices) && <div className="mt-5 flex gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+      {(overUsers || overDevices || overBusinesses) && <div className="mt-5 flex gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
         <p>La organización está en sobrecupo. No se permiten nuevas altas, reactivaciones ni enrolamientos hasta volver al límite.</p>
       </div>}
-      <div className="mt-6 grid gap-4 lg:grid-cols-2">
+      <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <CapacityCard icon={UsersRound} title="Usuarios activos" used={tenant.activeUserCount} allowed={tenant.maximumUsers} />
         <CapacityCard icon={MonitorSmartphone} title="Cajas enroladas" used={tenant.activeEnrolledDeviceCount} allowed={tenant.maximumEnrolledDevices} />
+        <CapacityCard icon={Building2} title="Sedes activas" used={tenant.activeBusinessCount} allowed={tenant.maximumBusinesses} />
       </div>
-      {canUpdateCapacity && <div className="mt-5 grid gap-4 rounded-xl border bg-muted/20 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+      {canUpdateCapacity && <div className="mt-5 grid gap-4 rounded-xl border bg-muted/20 p-4 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_auto] xl:items-end">
         <div className="space-y-2"><Label htmlFor="maximum-users">Usuarios activos permitidos</Label><Input id="maximum-users" inputMode="numeric" value={maximumUsers} onChange={(event) => setMaximumUsers(Number(event.target.value.replace(/\D/g, "")))} /></div>
         <div className="space-y-2"><Label htmlFor="maximum-devices">Cajas enroladas permitidas</Label><Input id="maximum-devices" inputMode="numeric" value={maximumDevices} onChange={(event) => setMaximumDevices(Number(event.target.value.replace(/\D/g, "")))} /></div>
-        <Button disabled={maximumUsers < 1 || maximumDevices < 0 || updateCapacity.isPending} onClick={() => updateCapacity.mutate()}><Save className="mr-2 h-4 w-4" />Guardar límites</Button>
+        <div className="space-y-2"><Label htmlFor="maximum-businesses">Sedes activas permitidas</Label><Input id="maximum-businesses" type="number" min={1} step={1} value={maximumBusinesses} onChange={(event) => setMaximumBusinesses(Number(event.target.value))} /></div>
+        <Button disabled={maximumUsers < 1 || maximumDevices < 0 || !Number.isInteger(maximumBusinesses) || maximumBusinesses < 1 || updateCapacity.isPending} onClick={() => updateCapacity.mutate()}><Save className="mr-2 h-4 w-4" />Guardar límites</Button>
       </div>}
     </section>
 

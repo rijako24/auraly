@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
+import { isRestaurantOrderNumber, readRestaurantOrderScope } from "@/lib/restaurant-links";
 
-const orderNumberPattern = /^PED-[A-Z0-9-]{1,40}$/;
-const guidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const openOrder = 'window.location.replace(document.getElementById("open-order").href);';
 
 const headers = {
@@ -12,14 +11,10 @@ const headers = {
   "X-Robots-Tag": "noindex, nofollow",
 };
 
-export async function GET(request: Request, { params }: { params: Promise<{ orderNumber: string }> }) {
-  const { orderNumber } = await params;
-  const source = new URL(request.url).searchParams;
-  const detail = new URLSearchParams();
-  for (const key of ["orderId", "tenantId", "businessId"]) {
-    detail.set(key, source.get(key) ?? "");
-  }
-  if (!orderNumberPattern.test(orderNumber) || !Array.from(detail.values()).every(value => guidPattern.test(value))) {
+export async function GET(_request: Request, { params }: { params: Promise<{ code: string; scope: string }> }) {
+  const { code: orderNumber, scope } = await params;
+  const detail = readRestaurantOrderScope(scope);
+  if (!isRestaurantOrderNumber(orderNumber) || !detail) {
     return new Response("El enlace del pedido no es válido.", { status: 400, headers });
   }
 

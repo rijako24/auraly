@@ -17,11 +17,7 @@ public interface ITenantService
         Guid actorTenantId, CancellationToken ct = default);
     Task<ProvisionTenantResult> ProvisionAsync(ProvisionTenantRequest request, Guid? actorUserId,
         TenantQuoteDto commercialQuote, CancellationToken ct = default);
-    Task<TenantDto> UpdateAsync(Guid tenantId, string? name, string? email, int? maximumUsers,
-        int? maximumEnrolledDevices, string? legalName = null, string? nit = null,
-        string? verificationDigit = null, string? entityType = null,
-        string? identificationTypeCode = null, string? inventoryCostBasis = null,
-        bool? allowPromotionChannelCombination = null,
+    Task<TenantDto> UpdateAsync(Guid tenantId, UpdateTenantRequest request, Guid actorUserId,
         CancellationToken ct = default);
     Task<TenantDto> UploadLogoAsync(Guid tenantId, Stream stream, string fileName, CancellationToken ct = default);
     Task DeactivateAsync(Guid tenantId, CancellationToken ct = default);

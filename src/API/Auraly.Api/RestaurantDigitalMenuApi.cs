@@ -3,6 +3,7 @@ using Auraly.Contracts.Sales;
 using Auraly.Platform.Application.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.WebUtilities;
 using System.Threading.RateLimiting;
 using QRCoder;
 
@@ -144,7 +145,7 @@ public static class RestaurantDigitalMenuApi
                 if (url.Length > 300 || !Uri.TryCreate(url, UriKind.Absolute,
                         out var target) ||
                     target.Scheme is not ("http" or "https") ||
-                    target.AbsolutePath != $"/menu/{code}" ||
+                    !IsMenuQrPath(target.AbsolutePath, code) ||
                     target.Query.Length > 0 || target.Fragment.Length > 0)
                     throw new RestaurantAccountValidationException(
                         "El enlace del QR no es válido.");
@@ -163,6 +164,10 @@ public static class RestaurantDigitalMenuApi
             }));
         return endpoints;
     }
+
+    private static bool IsMenuQrPath(string path, string code) =>
+        code.Length == 32 && code.All(Uri.IsHexDigit) &&
+        path == $"/m/{WebEncoders.Base64UrlEncode(Convert.FromHexString(code))}";
 
     private static string? DetectCoverExtension(ReadOnlySpan<byte> header)
     {

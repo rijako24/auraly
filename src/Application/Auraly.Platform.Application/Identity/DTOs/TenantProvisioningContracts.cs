@@ -1,4 +1,5 @@
 using Auraly.Contracts.TenantBilling;
+using System.Text.Json.Serialization;
 
 namespace Auraly.Contracts.Tenants;
 
@@ -26,7 +27,8 @@ public sealed record ProvisionTenantRequest(
     string InvitationEmail,
     int MaximumUsers,
     int MaximumEnrolledDevices,
-    string PointOfSaleMode = "DirectSale");
+    string PointOfSaleMode = "DirectSale",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaximumBusinesses = null);
 
 public sealed record ProvisionTenantResult(
     Guid ProvisioningRequestId,

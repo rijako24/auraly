@@ -21,10 +21,8 @@ public sealed partial class SqlOrderStore
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.Serializable, cancellationToken);
-        var order = await ReadRestaurantOrderForAcceptanceAsync(
+        var (order, lines) = await ReadRestaurantOrderForAcceptanceAsync(
             actor, orderId, connection, transaction, cancellationToken);
-        var lines = await ReadRestaurantOrderStockAsync(actor, orderId, order.WarehouseId,
-            connection, transaction, cancellationToken);
         var inReview = order.Status == (int)OrderStatus.SyncFailed;
         var hasExpectedVersion = order.Version.AsSpan().SequenceEqual(expectedVersion);
         if (order.Status is (int)OrderStatus.Confirmed or (int)OrderStatus.Synced ||
@@ -151,7 +149,7 @@ public sealed partial class SqlOrderStore
         return new(orderId, OrderRules.CanonicalStatus(status, false), !needsReview, reservations, acceptanceVersion);
     }
 
-    private static async Task<RestaurantOrderForAcceptance> ReadRestaurantOrderForAcceptanceAsync(
+    private static async Task<(RestaurantOrderForAcceptance Order, IReadOnlyList<RestaurantOrderStock> Lines)> ReadRestaurantOrderForAcceptanceAsync(
         OrderActor actor, Guid orderId, SqlConnection connection, SqlTransaction transaction, CancellationToken ct)
     {
         const string sql = """
@@ -175,6 +173,23 @@ public sealed partial class SqlOrderStore
             LEFT JOIN dbo.DocumentProcessingJobs job
               ON job.DocumentId=document.DocumentId AND job.DocumentType=document.DocumentType
             WHERE orders.OrderId=@OrderId AND orders.BusinessId=@BusinessId AND orders.Source=3;
+
+            SELECT item.OrderItemId,item.ProductId,item.Quantity,COALESCE(link.ParentProductId,item.ProductId),
+                   COALESCE(link.InventoryFactor,1),COALESCE(balance.QuantityOnHand,0),
+                   CAST(CASE WHEN product.ManageStock=1 OR link.ProductLinkId IS NOT NULL THEN 1 ELSE 0 END AS bit),
+                   CAST(CASE WHEN product.ProductId IS NOT NULL AND product.IsActive=1 AND product.IsIngredient=0 THEN 1 ELSE 0 END AS bit),
+                   COALESCE(TRY_CONVERT(decimal(19,6),JSON_VALUE(item.RawPayloadJson,'$.ReservedQuantity')),0)
+            FROM dbo.OrderItems item
+            JOIN dbo.Orders orders ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
+            LEFT JOIN dbo.Products product ON product.ProductId=item.ProductId AND product.TenantId=@TenantId
+            LEFT JOIN dbo.ProductLinks link
+              ON link.ChildProductId=product.ProductId AND link.TenantId=@TenantId
+             AND link.IsActive=1 AND link.SharesInventory=1
+            LEFT JOIN dbo.InventoryBalances balance
+              ON balance.BusinessId=item.BusinessId AND balance.WarehouseId=orders.WarehouseId
+             AND balance.ProductId=COALESCE(link.ParentProductId,item.ProductId)
+            WHERE item.BusinessId=@BusinessId AND item.OrderId=@OrderId
+            ORDER BY TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.LinePosition')),item.OrderItemId;
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddRange([
@@ -183,38 +198,10 @@ public sealed partial class SqlOrderStore
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
             throw new OrderNotFoundException("El pedido de restaurante no existe en esta sede.");
-        return new(reader.GetInt32(0), reader.GetFieldValue<byte[]>(1), reader.GetGuid(2), reader.GetGuid(3),
-            reader.GetString(4), reader.GetBoolean(5), NullableString(reader, 6), NullableString(reader, 7),
-            reader.GetBoolean(8), reader.GetBoolean(9),reader.GetInt32(10));
-    }
-
-    private static async Task<IReadOnlyList<RestaurantOrderStock>> ReadRestaurantOrderStockAsync(
-        OrderActor actor, Guid orderId, Guid warehouseId, SqlConnection connection,
-        SqlTransaction transaction, CancellationToken ct)
-    {
-        const string sql = """
-            SELECT item.OrderItemId,item.ProductId,item.Quantity,COALESCE(link.ParentProductId,item.ProductId),
-                   COALESCE(link.InventoryFactor,1),COALESCE(balance.QuantityOnHand,0),
-                   CAST(CASE WHEN product.ManageStock=1 OR link.ProductLinkId IS NOT NULL THEN 1 ELSE 0 END AS bit),
-                   CAST(CASE WHEN product.ProductId IS NOT NULL AND product.IsActive=1 AND product.IsIngredient=0 THEN 1 ELSE 0 END AS bit),
-                   COALESCE(TRY_CONVERT(decimal(19,6),JSON_VALUE(item.RawPayloadJson,'$.ReservedQuantity')),0)
-            FROM dbo.OrderItems item
-            LEFT JOIN dbo.Products product ON product.ProductId=item.ProductId AND product.TenantId=@TenantId
-            LEFT JOIN dbo.ProductLinks link
-              ON link.ChildProductId=product.ProductId AND link.TenantId=@TenantId
-             AND link.IsActive=1 AND link.SharesInventory=1
-            LEFT JOIN dbo.InventoryBalances balance
-              ON balance.BusinessId=item.BusinessId AND balance.WarehouseId=@WarehouseId
-             AND balance.ProductId=COALESCE(link.ParentProductId,item.ProductId)
-            WHERE item.BusinessId=@BusinessId AND item.OrderId=@OrderId
-            ORDER BY TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.LinePosition')),item.OrderItemId;
-            """;
-        await using var command = new SqlCommand(sql, connection, transaction);
-        command.Parameters.AddRange([
-            P("@OrderId", orderId), P("@BusinessId", actor.BusinessId), P("@TenantId", actor.TenantId),
-            P("@WarehouseId", warehouseId)
-        ]);
-        await using var reader = await command.ExecuteReaderAsync(ct);
+        var order = new RestaurantOrderForAcceptance(reader.GetInt32(0), reader.GetFieldValue<byte[]>(1),
+            reader.GetGuid(2), reader.GetGuid(3), reader.GetString(4), reader.GetBoolean(5),
+            NullableString(reader, 6), NullableString(reader, 7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetInt32(10));
+        await reader.NextResultAsync(ct);
         var lines = new List<RestaurantOrderStock>();
         while (await reader.ReadAsync(ct))
         {
@@ -224,7 +211,7 @@ public sealed partial class SqlOrderStore
                 reader.GetDecimal(4), reader.GetDecimal(2), reader.GetBoolean(6)), reader.GetDecimal(5),
                 reader.GetBoolean(7), reader.GetDecimal(8)));
         }
-        return lines;
+        return (order, lines);
     }
 
     private sealed record RestaurantOrderForAcceptance(

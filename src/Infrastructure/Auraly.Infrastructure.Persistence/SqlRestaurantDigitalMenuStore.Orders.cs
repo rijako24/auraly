@@ -51,7 +51,16 @@ public sealed partial class SqlRestaurantDigitalMenuStore
         }
 
         var orderId = ids.NewId();
-        var number = $"PED-{time.GetUtcNow():yyyyMMdd}-{orderId.ToString("N")[..12].ToUpperInvariant()}";
+        string number;
+        try
+        {
+            number = (await SqlOperationalDocumentAllocator.AllocateOrderNumberAsync(connection, transaction,
+                scope.TenantId, scope.BusinessId, time.GetUtcNow(), ct)).FullNumber;
+        }
+        catch (SqlException error) when (error.Number is 51730 or 51731)
+        {
+            throw new RestaurantAccountConflictException(error.Message);
+        }
         await using var save = new SqlCommand("dbo.SellerOrderCreate", connection, transaction)
         {
             CommandType = CommandType.StoredProcedure
@@ -188,7 +197,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore
         var result = new List<PublicOrderInputLine>();
         foreach (var line in lines)
         {
-            if (!products.TryGetValue(line.ProductId, out var product))
+            if (!products.TryGetValue(line.ProductId, out var product) || !product.IsOnMenu)
                 throw new RestaurantAccountConflictException("Hay productos que ya no están disponibles. Actualiza la carta.");
             var choices = (line.Options ?? []).ToLookup(option => option.GroupId);
             if (choices.Any(choice => !product.Groups.Any(group => group.GroupId == choice.Key)) ||
@@ -215,15 +224,15 @@ public sealed partial class SqlRestaurantDigitalMenuStore
         const string sql = """
             SELECT product.ProductId,COALESCE(NULLIF(product.ProductCode,N''),product.Sku,N''),
                    product.Name,COALESCE(product.BaseUnitCode,N'EA'),price.CostBasisAmount,
-                   COALESCE(tax.Rate,0),COALESCE(tax.DianTaxCode,N'01'),product.AllowsFractionalSale,selected.OptionGroupsJson
+                   COALESCE(tax.Rate,0),COALESCE(tax.DianTaxCode,N'01'),product.AllowsFractionalSale,selected.OptionGroupsJson,
+                   CAST(CASE WHEN selected.ProductId IS NOT NULL AND category.ProductCategoryId IS NOT NULL THEN 1 ELSE 0 END AS bit)
             FROM OPENJSON(@Products) requested
-            JOIN sales.RestaurantDigitalMenuProducts selected
-              ON selected.BusinessId=@ContentBusinessId AND selected.TenantId=@TenantId
-             AND selected.ProductId=TRY_CONVERT(uniqueidentifier,requested.value)
             JOIN dbo.Products product
-              ON product.ProductId=selected.ProductId AND product.TenantId=selected.TenantId
+              ON product.ProductId=TRY_CONVERT(uniqueidentifier,requested.value) AND product.TenantId=@TenantId
              AND product.IsActive=1 AND product.IsIngredient=0 AND product.IsGenericProduct=0 AND product.IsWeighable=0
-            JOIN dbo.ProductCategories category
+            LEFT JOIN sales.RestaurantDigitalMenuProducts selected
+              ON selected.BusinessId=@ContentBusinessId AND selected.TenantId=@TenantId AND selected.ProductId=product.ProductId
+            LEFT JOIN dbo.ProductCategories category
               ON category.ProductCategoryId=product.ProductCategoryId AND category.TenantId=product.TenantId
              AND category.IsActive=1 AND category.IsBrowsable=1
             CROSS APPLY(SELECT TOP(1) COALESCE(currentPrice.CostBasisAmount,0) AS CostBasisAmount,currentPrice.Amount
@@ -245,7 +254,8 @@ public sealed partial class SqlRestaurantDigitalMenuStore
         while (await reader.ReadAsync(ct))
             products.Add(reader.GetGuid(0), new(reader.GetString(1), reader.GetString(2),
                 reader.GetString(3), reader.GetDecimal(4), reader.GetDecimal(5), reader.GetString(6), reader.GetBoolean(7),
-                reader.IsDBNull(8) ? [] : JsonSerializer.Deserialize<RestaurantMenuOptionGroup[]>(reader.GetString(8))!));
+                reader.IsDBNull(8) ? [] : JsonSerializer.Deserialize<RestaurantMenuOptionGroup[]>(reader.GetString(8))!,
+                reader.GetBoolean(9)));
         return products;
     }
 
@@ -256,7 +266,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore
 
     private sealed record PublicOrderProduct(
         string Code, string Name, string Unit, decimal UnitCost, decimal TaxRate, string TaxCode, bool AllowsFractional,
-        IReadOnlyList<RestaurantMenuOptionGroup> Groups);
+        IReadOnlyList<RestaurantMenuOptionGroup> Groups, bool IsOnMenu);
 
     private sealed record PublicOrderInputLine(Guid ProductId, decimal Quantity, string? Note, int? ParentLine = null);
 

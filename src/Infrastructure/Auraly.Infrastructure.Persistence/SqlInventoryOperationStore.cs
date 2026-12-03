@@ -101,7 +101,7 @@ public sealed class SqlInventoryOperationStore(
             if (counted.Count != draft.Lines.Count || draft.Lines.Any(line => !counted.ContainsKey(line.ProductId)))
                 throw new InventoryValidationException("El conteo confirmado debe contener exactamente los productos registrados al iniciar.");
             var lines = draft.Lines.Select(line => line with { Quantity = counted[line.ProductId].CountedQuantity }).ToArray();
-            var acceptance = await AcceptDraftAsync(connection, transaction, user, documentId, InventoryDocumentTypes.StockCount,
+            var (acceptance, _) = await AcceptDraftAsync(connection, transaction, user, documentId, InventoryDocumentTypes.StockCount,
                 draft.WarehouseId, null, draft.OccurredAt, draft.ReasonCode, null, null, draft.BaseSequence, draft.Notes,
                 idempotencyKey, requestHash, lines, null, null, cancellationToken);
             await using (var command = new SqlCommand("""
@@ -399,11 +399,11 @@ public sealed class SqlInventoryOperationStore(
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         await InsertLinesAsync(connection, transaction, request.DocumentId, lines, cancellationToken);
-        var acceptance = await AcceptDraftAsync(connection, transaction, user, request.DocumentId,
+        var (acceptance, document) = await AcceptDraftAsync(connection, transaction, user, request.DocumentId,
             InventoryDocumentTypes.Transfer, request.SourceWarehouseId, request.DestinationWarehouseId,
             request.OccurredAt, request.ReasonCode, null, null, null, request.Notes,
             idempotencyKey, requestHash, lines, null, null, cancellationToken);
-        await ProcessAcceptedInsideTransactionAsync(connection, transaction, user, acceptance, cancellationToken);
+        await ProcessAcceptedInsideTransactionAsync(connection, transaction, acceptance, document, cancellationToken);
         return acceptance with { Status = "Processed" };
     }
 
@@ -617,14 +617,14 @@ public sealed class SqlInventoryOperationStore(
             if (processNow)
                 await RequireCurrentProcessingSequenceAsync(connection,
                     transaction, user.BusinessId, cancellationToken);
-            var acceptance = await AcceptDraftAsync(connection, transaction, user, documentId, documentType,
+            var (acceptance, document) = await AcceptDraftAsync(connection, transaction, user, documentId, documentType,
                 warehouseId, destinationWarehouseId, occurredAt, reasonCode, conversionType, costCenterId,
                 baseSequence, notes, idempotencyKey, requestHash, lines, conversion, recipeVersionId,
                 cancellationToken, damageDisposition);
             if (processNow)
             {
                 await ProcessAcceptedInsideTransactionAsync(connection,
-                    transaction, user, acceptance, cancellationToken);
+                    transaction, acceptance, document, cancellationToken);
                 acceptance = acceptance with { Status = "Processed" };
             }
             if (ownedTransaction is not null)
@@ -671,7 +671,7 @@ public sealed class SqlInventoryOperationStore(
         }
     }
 
-    private async Task<InventoryOperationAcceptance> AcceptDraftAsync(
+    private async Task<(InventoryOperationAcceptance Acceptance, ConfirmedDocument Document)> AcceptDraftAsync(
         SqlConnection connection, SqlTransaction transaction, InventoryUserIdentity user,
         Guid documentId, string documentType, Guid warehouseId, Guid? destinationWarehouseId,
         DateTimeOffset occurredAt, string reasonCode, string? conversionType, Guid? costCenterId,
@@ -681,7 +681,7 @@ public sealed class SqlInventoryOperationStore(
     {
         var number = await AllocateNumberAsync(connection, transaction, user.BusinessId, documentType, cancellationToken);
         var now = timeProvider.GetUtcNow();
-        var sequence = await AllocateSequenceAsync(connection, transaction, user.BusinessId, now, cancellationToken);
+        var sequence = await SqlOperationalDocumentAllocator.AllocateSequenceAsync(connection, transaction, user.BusinessId, now, cancellationToken);
         var accountingReason = await LoadAccountingReasonAsync(
             connection, transaction, user.BusinessId, documentType, reasonCode,
             costCenterId, notes,
@@ -742,7 +742,9 @@ public sealed class SqlInventoryOperationStore(
         command.Parameters.AddWithValue("@Payload", payloadJson);
         command.Parameters.Add("@PayloadHash", SqlDbType.Binary, 32).Value = payloadHash;
         await command.ExecuteNonQueryAsync(cancellationToken);
-        return new InventoryOperationAcceptance(documentId, movementId, documentType, number.FullNumber, "Accepted", sequence, false);
+        return (new(documentId, movementId, documentType, number.FullNumber, "Accepted", sequence, false),
+            new(new TenantId(user.TenantId), new BusinessId(user.BusinessId), new DocumentId(documentId),
+                documentType, payloadJson, now));
     }
 
     private async Task<InventoryOperationAcceptance> AcceptTransferDispatchAsync(
@@ -752,7 +754,7 @@ public sealed class SqlInventoryOperationStore(
     {
         var number = await AllocateNumberAsync(connection, transaction, user.BusinessId, InventoryDocumentTypes.Transfer, cancellationToken);
         var now = timeProvider.GetUtcNow();
-        var sequence = await AllocateSequenceAsync(connection, transaction, user.BusinessId, now, cancellationToken);
+        var sequence = await SqlOperationalDocumentAllocator.AllocateSequenceAsync(connection, transaction, user.BusinessId, now, cancellationToken);
         var payload = new InventoryOperationDocumentPayload(user.TenantId, user.BusinessId, request.DocumentId,
             InventoryDocumentTypes.TransferDispatch, request.SourceWarehouseId, transitWarehouseId, user.UserId,
             number.FullNumber, number.SeriesId, number.Prefix, number.SeriesCode, number.Consecutive,
@@ -803,7 +805,7 @@ public sealed class SqlInventoryOperationStore(
         CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
-        var sequence = await AllocateSequenceAsync(connection, transaction, user.BusinessId, now, cancellationToken);
+        var sequence = await SqlOperationalDocumentAllocator.AllocateSequenceAsync(connection, transaction, user.BusinessId, now, cancellationToken);
         var payload = new InventoryOperationDocumentPayload(user.TenantId, user.BusinessId, request.ReceiptId,
             InventoryDocumentTypes.TransferReceipt, transfer.TransitWarehouseId, transfer.DestinationWarehouseId,
             user.UserId, transfer.DocumentNumber, transfer.DocumentSeriesId, transfer.DocumentPrefix,
@@ -1273,39 +1275,16 @@ public sealed class SqlInventoryOperationStore(
     private async Task ProcessAcceptedInsideTransactionAsync(
         SqlConnection connection,
         SqlTransaction transaction,
-        InventoryUserIdentity user,
         InventoryOperationAcceptance acceptance,
+        ConfirmedDocument document,
         CancellationToken cancellationToken)
     {
-        string payload;
-        DateTimeOffset acceptedAt;
-        await using (var command = StoredProcedure("dbo.DocumentProcessingPayloadGet", connection, transaction))
-        {
-            command.Parameters.AddWithValue("@DocumentId", acceptance.DocumentId);
-            command.Parameters.AddWithValue("@DocumentType", acceptance.DocumentType);
-            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-                throw new InventoryConflictException("No se pudo recuperar la reserva aceptada.");
-            payload = reader.GetString(0);
-            acceptedAt = reader.GetDateTimeOffset(1);
-        }
-
         var context = new DocumentProcessingContext(
-            new TenantId(user.TenantId),
-            new BusinessId(user.BusinessId),
-            new DocumentId(acceptance.DocumentId),
-            acceptance.DocumentType);
+            document.TenantId, document.BusinessId, document.DocumentId, document.DocumentType);
         processingSessions.Set(connection, transaction, context, acceptance.MovementId, acceptance.ProcessingSequence);
         try
         {
-            await processor.HandleAsync(new ConfirmedDocument(
-                context.TenantId,
-                context.BusinessId,
-                context.DocumentId,
-                context.DocumentType,
-                payload,
-                acceptedAt), cancellationToken);
+            await processor.HandleAsync(document, cancellationToken);
         }
         finally
         {
@@ -1315,64 +1294,29 @@ public sealed class SqlInventoryOperationStore(
         await using var complete = StoredProcedure("dbo.DocumentProcessingComplete", connection, transaction);
         complete.Parameters.AddWithValue("@JobId", acceptance.MovementId);
         complete.Parameters.AddWithValue("@Sequence", acceptance.ProcessingSequence);
-        complete.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+        complete.Parameters.AddWithValue("@BusinessId", document.BusinessId.Value);
         complete.Parameters.AddWithValue("@CompletedAt", timeProvider.GetUtcNow());
         try { await complete.ExecuteNonQueryAsync(cancellationToken); }
         catch (SqlException exception) when (exception.Number is 51221 or 51222)
         { throw new DBConcurrencyException("La reserva y su secuencia no pudieron confirmarse atómicamente.", exception); }
     }
 
-    private static async Task<long> AllocateSequenceAsync(SqlConnection connection, SqlTransaction transaction, Guid businessId, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<AuralyDocumentNumberAssignment> AllocateNumberAsync(SqlConnection connection,
+        SqlTransaction transaction, Guid businessId, string documentType, CancellationToken cancellationToken)
     {
-        const string sql = """
-            IF NOT EXISTS(SELECT 1 FROM dbo.BusinessProcessingCursors WITH(UPDLOCK,HOLDLOCK) WHERE BusinessId=@BusinessId)
-              INSERT dbo.BusinessProcessingCursors(BusinessId,LastAssignedSequence,LastCompletedSequence,UpdatedAt) VALUES(@BusinessId,0,0,@Now);
-            UPDATE dbo.BusinessProcessingCursors WITH(UPDLOCK,HOLDLOCK) SET LastAssignedSequence=LastAssignedSequence+1,UpdatedAt=@Now
-            OUTPUT inserted.LastAssignedSequence WHERE BusinessId=@BusinessId;
-            """;
-        await using var command = new SqlCommand(sql, connection, transaction); command.Parameters.AddWithValue("@BusinessId", businessId); command.Parameters.AddWithValue("@Now", now);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
-    }
-
-    private static async Task<AuralyDocumentNumberAssignment> AllocateNumberAsync(SqlConnection connection, SqlTransaction transaction, Guid businessId, string documentType, CancellationToken cancellationToken)
-    {
-        var defaultPrefix = AuralyDocumentTypes.DefaultPrefix(documentType);
-        const string ensureSql = """
-            IF NOT EXISTS (
-              SELECT 1 FROM dbo.DocumentSeries WITH(UPDLOCK,HOLDLOCK)
-              WHERE BusinessId=@BusinessId AND DocumentType=@Type AND DeviceId IS NULL AND IsActive=1)
-              INSERT dbo.DocumentSeries
-                (DocumentSeriesId,BusinessId,DeviceId,DocumentType,Prefix,SeriesCode,Padding,RangeStart,RangeEnd,IsOfflineCapable,IsActive,CreatedAt)
-              VALUES(NEWID(),@BusinessId,NULL,@Type,@Prefix,N'00',8,1,99999999,0,1,SYSDATETIMEOFFSET());
-            """;
-        await using (var ensure = new SqlCommand(ensureSql, connection, transaction))
+        try
         {
-            ensure.Parameters.AddWithValue("@BusinessId", businessId);
-            ensure.Parameters.AddWithValue("@Type", documentType);
-            ensure.Parameters.AddWithValue("@Prefix", defaultPrefix);
-            await ensure.ExecuteNonQueryAsync(cancellationToken);
-        }        const string selectSql = """
-            SELECT TOP(1) ds.DocumentSeriesId,ds.Prefix,ds.SeriesCode,ds.Padding,ds.RangeEnd,COALESCE(c.NextConsecutive,ds.RangeStart)
-            FROM dbo.DocumentSeries ds WITH(UPDLOCK,HOLDLOCK)
-            LEFT JOIN dbo.DocumentSeriesCursors c WITH(UPDLOCK,HOLDLOCK) ON c.DocumentSeriesId=ds.DocumentSeriesId
-            WHERE ds.BusinessId=@BusinessId AND ds.DocumentType=@Type AND ds.DeviceId IS NULL AND ds.IsActive=1 ORDER BY ds.DocumentSeriesId;
-            """;
-        Guid seriesId; string prefix; string code; byte padding; long rangeEnd; long consecutive;
-        await using (var command = new SqlCommand(selectSql, connection, transaction))
-        {
-            command.Parameters.AddWithValue("@BusinessId", businessId); command.Parameters.AddWithValue("@Type", documentType);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if(!await reader.ReadAsync(cancellationToken)) throw new InventoryValidationException("La serie de este movimiento de inventario no está activa para la sede.");
-            seriesId=reader.GetGuid(0); prefix=reader.GetString(1); code=reader.GetString(2); padding=reader.GetByte(3); rangeEnd=reader.GetInt64(4); consecutive=reader.GetInt64(5);
+            return await SqlOperationalDocumentAllocator.AllocateNumberAsync(connection, transaction,
+                businessId, documentType, timeProvider.GetUtcNow(), cancellationToken);
         }
-        if(consecutive>rangeEnd) throw new InventoryValidationException("La numeración de este movimiento de inventario se agotó.");
-        const string update="""
-            IF EXISTS(SELECT 1 FROM dbo.DocumentSeriesCursors WHERE DocumentSeriesId=@Id)
-              UPDATE dbo.DocumentSeriesCursors SET NextConsecutive=@Next,UpdatedAt=@Now WHERE DocumentSeriesId=@Id;
-            ELSE INSERT dbo.DocumentSeriesCursors(DocumentSeriesId,NextConsecutive,UpdatedAt) VALUES(@Id,@Next,@Now);
-            """;
-        await using var updateCommand=new SqlCommand(update,connection,transaction); updateCommand.Parameters.AddWithValue("@Id",seriesId); updateCommand.Parameters.AddWithValue("@Next",consecutive+1); updateCommand.Parameters.AddWithValue("@Now",DateTimeOffset.UtcNow); await updateCommand.ExecuteNonQueryAsync(cancellationToken);
-        return AuralyDocumentNumberAssignment.Create(seriesId,documentType,prefix,code,consecutive,padding);
+        catch (SqlException exception) when (exception.Number == 51730)
+        {
+            throw new InventoryValidationException("La serie de este movimiento de inventario no está activa para la sede.");
+        }
+        catch (SqlException exception) when (exception.Number == 51731)
+        {
+            throw new InventoryValidationException("La numeración de este movimiento de inventario se agotó.");
+        }
     }
 
     private static byte[] Hash(object value) => SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value));

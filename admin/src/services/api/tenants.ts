@@ -15,6 +15,7 @@ export interface ProvisionTenantRequest {
   timeZone: string; inventoryCostBasis: "LatestReceiptCost" | "WeightedAverageCost";
   pointOfSaleMode: "DirectSale" | "RestaurantBar";
   invitationEmail: string; maximumUsers: number; maximumEnrolledDevices: number;
+  maximumBusinesses?: number;
 }
 
 export interface TenantEnrolledDevice {

@@ -23,6 +23,12 @@ public sealed class SqlOperationalDocumentAllocator : IOperationalDocumentNumber
         await AllocateNumbersCoreAsync(connection, transaction, null, businessId, documentType,
             count, true, now, ct);
 
+    public static async Task<AuralyDocumentNumberAssignment> AllocateOrderNumberAsync(
+        SqlConnection connection, SqlTransaction transaction, Guid tenantId, Guid businessId,
+        DateTimeOffset now, CancellationToken ct) =>
+        (await AllocateNumbersCoreAsync(connection, transaction, tenantId, businessId,
+            AuralyDocumentTypes.SalesOrder, 1, true, now, ct))[0];
+
     // Financial captures require a configured series. They share cursor locking,
     // range checks and formatting with other documents without provisioning one.
     public static async Task<AuralyDocumentNumberAssignment> AllocateExistingNumberAsync(
@@ -37,7 +43,34 @@ public sealed class SqlOperationalDocumentAllocator : IOperationalDocumentNumber
     {
         if (count is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(count));
         await using var command = new SqlCommand("""
-            IF @ProvisionSeries=1 AND NOT EXISTS(SELECT 1 FROM dbo.DocumentSeries WITH(UPDLOCK,HOLDLOCK)
+            IF @IsSalesOrder=1
+            BEGIN
+              IF @TenantId IS NULL THROW 51730,N'La serie de pedidos requiere la sede y su empresa.',1;
+              IF @ProvisionSeries=1 AND NOT EXISTS(SELECT 1 FROM dbo.DocumentSeries WITH(READCOMMITTEDLOCK)
+                WHERE BusinessId=@BusinessId AND OrderSeriesTenantId=@TenantId)
+              BEGIN
+                DECLARE @LockResult int, @Resource nvarchar(255)=CONCAT(N'Auraly:OrderSeries:',@TenantId);
+                EXEC @LockResult=sys.sp_getapplock @Resource=@Resource,@LockMode=N'Exclusive',
+                  @LockOwner=N'Transaction',@LockTimeout=5000;
+                IF @LockResult<0 THROW 51730,N'No se pudo asignar la serie de pedidos de la sede. Inténtalo de nuevo.',1;
+
+                IF NOT EXISTS(SELECT 1 FROM dbo.DocumentSeries WITH(READCOMMITTEDLOCK)
+                  WHERE BusinessId=@BusinessId AND OrderSeriesTenantId=@TenantId)
+                BEGIN
+                  DECLARE @NextSiteCode int;
+                  SELECT @NextSiteCode=ISNULL(MAX(TRY_CONVERT(int,SeriesCode)),0)+1
+                  FROM dbo.DocumentSeries WHERE OrderSeriesTenantId=@TenantId;
+                  IF @NextSiteCode>99999999 THROW 51731,N'Se agotaron los códigos de sede para pedidos.',1;
+                  INSERT dbo.DocumentSeries(DocumentSeriesId,BusinessId,DeviceId,DocumentType,Prefix,SeriesCode,
+                    Padding,RangeStart,RangeEnd,IsOfflineCapable,IsActive,CreatedAt,OrderSeriesTenantId)
+                  SELECT NEWID(),BusinessId,NULL,@Type,@Prefix,
+                    CASE WHEN @NextSiteCode<10 THEN CONCAT(N'0',@NextSiteCode) ELSE CONVERT(nvarchar(8),@NextSiteCode) END,
+                    8,1,99999999,0,1,@Now,TenantId
+                  FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId;
+                END
+              END
+            END
+            ELSE IF @ProvisionSeries=1 AND NOT EXISTS(SELECT 1 FROM dbo.DocumentSeries WITH(UPDLOCK,HOLDLOCK)
               WHERE BusinessId=@BusinessId AND DocumentType=@Type AND DeviceId IS NULL AND IsActive=1)
               INSERT dbo.DocumentSeries(DocumentSeriesId,BusinessId,DeviceId,DocumentType,Prefix,SeriesCode,
                 Padding,RangeStart,RangeEnd,IsOfflineCapable,IsActive,CreatedAt)
@@ -51,6 +84,7 @@ public sealed class SqlOperationalDocumentAllocator : IOperationalDocumentNumber
               AND (@TenantId IS NULL OR business.TenantId=@TenantId)
             LEFT JOIN dbo.DocumentSeriesCursors c WITH(UPDLOCK,HOLDLOCK) ON c.DocumentSeriesId=ds.DocumentSeriesId
             WHERE ds.BusinessId=@BusinessId AND ds.DocumentType=@Type AND ds.DeviceId IS NULL AND ds.IsActive=1
+              AND (@IsSalesOrder=0 OR ds.OrderSeriesTenantId=@TenantId)
             ORDER BY ds.DocumentSeriesId;
             IF @Id IS NULL THROW 51730,N'No existe una serie activa para el documento.',1;
             IF @Start>@End-@Count+1 THROW 51731,N'La numeración del documento está agotada.',1;
@@ -63,6 +97,7 @@ public sealed class SqlOperationalDocumentAllocator : IOperationalDocumentNumber
         command.Parameters.Add("@TenantId", System.Data.SqlDbType.UniqueIdentifier).Value = (object?)tenantId ?? DBNull.Value;
         command.Parameters.AddWithValue("@ProvisionSeries", provisionSeries);
         command.Parameters.AddWithValue("@Type", documentType);
+        command.Parameters.AddWithValue("@IsSalesOrder", documentType == AuralyDocumentTypes.SalesOrder);
         command.Parameters.AddWithValue("@Prefix", AuralyDocumentTypes.DefaultPrefix(documentType));
         command.Parameters.AddWithValue("@Count", count);
         command.Parameters.AddWithValue("@Now", now);

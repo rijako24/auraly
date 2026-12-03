@@ -127,6 +127,8 @@ resuelve con las asignaciones de ese usuario, incluso en ese contexto.
 
 Los cupos pertenecen al tenant y cubren todas sus sedes. El tenant solo puede ver su uso e iniciar una compra. No escribe límites ni precios. Plataforma con `tenants.capacity.update` puede ajustar cualquier tenant con motivo y auditoría.
 
+La capacidad de sedes se configura en Empresas junto a los límites de usuarios y cajas. El aprovisionamiento público incluye una sede activa. Plataforma puede indicar el cupo inicial al aprovisionar internamente y ajustarlo posteriormente con `tenants.capacity.update`. La sede principal ocupa el primer cupo y las sedes inactivas liberan capacidad. No se puede bajar el cupo por debajo del uso activo. La creación y el ajuste adquieren el mismo bloqueo transaccional del tenant usado para cupos de identidad. El corte inicial conserva la cantidad de sedes activas preexistentes. Los ajustes se registran en la auditoría de Identidad con actor, tenant y valores anterior y nuevo.
+
 La capacidad aplicada siempre sale de las líneas de la cotización efectivamente pagada (o exenta), nunca del formulario del navegador. Al aprovisionar se comparan referencia, versión de catálogo, moneda, importe y cada cantidad comprada antes de materializar los límites. La vista del tenant muestra, por recurso, `usado / contratado / disponible`, fecha de corte y compras pendientes. Las ampliaciones solo aumentan capacidad cuando su propio pago queda confirmado.
 
 Capacidad efectiva = incluida en plan + ampliaciones pagadas + ajustes vigentes. Una compra agrega un ajuste; nunca sobrescribe historia. La consulta muestra límite, usado, disponible, porcentaje y renovación.

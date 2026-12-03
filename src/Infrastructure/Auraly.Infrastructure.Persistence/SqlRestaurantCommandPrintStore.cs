@@ -51,7 +51,8 @@ public sealed class SqlRestaurantCommandPrintStore(
                    card.TableCode,card.State,card.ReceivedAt,card.RowVersion,
                    COALESCE(line.AdditionId,line.OrderItemId),COALESCE(addition.Quantity,line.Quantity),line.ProductName,
                    line.AddedByName,line.AddedAt,line.PreparationNote,
-                   job.PrintKind,cancellation.Quantity,correctedLine.ProductName,orderRow.RestaurantOrderMode
+                   job.PrintKind,cancellation.Quantity,correctedLine.ProductName,orderRow.RestaurantOrderMode,
+                   orderRow.CustomerNameSnapshot,orderRow.CustomerPhoneSnapshot,orderRow.DeliveryAddressSnapshot
             FROM sales.RestaurantCommandPrintJobs job
             JOIN sales.RestaurantCommandCards card ON card.CardId=job.CardId
             JOIN sales.RestaurantCommandLines line ON line.CardId=card.CardId
@@ -87,7 +88,11 @@ public sealed class SqlRestaurantCommandPrintStore(
                             reader.GetString(5), reader.GetString(6),
                             reader.GetFieldValue<DateTimeOffset>(7),
                             Convert.ToBase64String(reader.GetFieldValue<byte[]>(8)),
-                            lines, RestaurantOrderMode: reader.IsDBNull(18) ? null : reader.GetString(18)),reader.GetString(15),
+                            lines, RestaurantOrderMode: reader.IsDBNull(18) ? null : reader.GetString(18),
+                            OrderCustomerName: reader.IsDBNull(19) ? null : reader.GetString(19),
+                            OrderCustomerPhone: reader.IsDBNull(20) ? null : reader.GetString(20),
+                            OrderDeliveryAddress: reader.IsDBNull(21) ? null : reader.GetString(21)),
+                        reader.GetString(15),
                         reader.IsDBNull(16) ? null : reader.GetDecimal(16),
                         reader.IsDBNull(17) ? null : reader.GetString(17)));
                 }

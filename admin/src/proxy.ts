@@ -2,14 +2,16 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { AUTH_COOKIE_NAMES } from "@/lib/auth-cookies";
 import { buildLoginRedirect } from "@/lib/login-redirect";
+import { isPublicRestaurantPath } from "@/lib/restaurant-links";
 
-const PUBLIC_PATHS = ["/login", "/register", "/forgot-password", "/reset-password", "/activate", "/pos", "/menu"];
+const PUBLIC_PATHS = ["/login", "/register", "/forgot-password", "/reset-password", "/activate", "/pos"];
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   if (
     PUBLIC_PATHS.some((p) => pathname.startsWith(p)) ||
+    isPublicRestaurantPath(pathname) ||
     pathname === "/" ||
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api") ||

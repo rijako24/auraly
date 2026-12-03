@@ -11,6 +11,7 @@ export type RestaurantDigitalMenuConfiguration = {
   coverMediaRef?: string | null;
   contentBusinessId?: string | null;
   siteBusinessIds?: string[] | null;
+  optionProducts?: { productId: string; name: string }[] | null;
   products: RestaurantDigitalMenuSelectedProduct[];
 };
 
