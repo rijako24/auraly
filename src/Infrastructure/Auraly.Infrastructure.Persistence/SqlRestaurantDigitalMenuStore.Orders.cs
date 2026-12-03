@@ -35,7 +35,7 @@ public sealed partial class SqlRestaurantDigitalMenuStore
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         PublicOrderScope scope;
         try { scope = await ReadPublicOrderScopeAsync(connection, transaction, publicCode, key, ct); }
-        catch (SqlException error) when (error.Number is 51304 or 51730)
+        catch (SqlException error) when (error.Number == 51304)
         { throw new RestaurantAccountConflictException(error.Message); }
         if (scope.Receipt is { } receipt)
         {
@@ -103,17 +103,6 @@ public sealed partial class SqlRestaurantDigitalMenuStore
         // A committed receipt is retrievable even when the menu is now paused or unpublished.
         // The scope comes from the menu code in both cases and never from a public request body.
         await using var command = new SqlCommand($"""
-            DECLARE @BusinessId uniqueidentifier;
-            IF @Key IS NOT NULL
-            BEGIN
-              SELECT @BusinessId=BusinessId FROM sales.RestaurantDigitalMenus WITH(READCOMMITTEDLOCK)
-              WHERE PublicCode=@Code;
-              IF @BusinessId IS NOT NULL
-              BEGIN
-                {SqlOperationalDocumentAllocator.LockOrderSeriesScopeSql}
-              END
-            END;
-
             SELECT menu.TenantId,menu.BusinessId,menu.IsPublished,menu.AcceptPickupOrders,menu.AcceptDeliveryOrders,
                    scope.WarehouseId,scope.OrdersWarehouseId,scope.RestaurantOrdersWhatsAppNumber,menu.ContentBusinessId
             FROM sales.RestaurantDigitalMenuSites menu
@@ -121,10 +110,14 @@ public sealed partial class SqlRestaurantDigitalMenuStore
               ON scope.BusinessId=menu.BusinessId AND scope.TenantId=menu.TenantId
             WHERE menu.PublicCode=@Code;
 
-            IF @Key IS NOT NULL AND @BusinessId IS NOT NULL
+            IF @Key IS NOT NULL
             BEGIN
+              DECLARE @BusinessId uniqueidentifier=(SELECT BusinessId FROM sales.RestaurantDigitalMenus WHERE PublicCode=@Code);
               DECLARE @IdempotencyKey nvarchar(200)=@Key, @PublicOrder bit=1;
-              {SqlOrderStore.CaptureReplaySql}
+              IF @BusinessId IS NOT NULL
+              BEGIN
+                {SqlOrderStore.CaptureReplaySql}
+              END
             END;
             """, connection, transaction);
         command.Parameters.Add("@Code", SqlDbType.Char, 32).Value = publicCode;
