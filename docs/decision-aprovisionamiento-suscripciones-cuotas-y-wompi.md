@@ -146,9 +146,9 @@ creados antes del modelo comercial pueden no tener todavía una fila en
 `TenantSubscriptions`. La ausencia total de suscripción significa temporalmente
 **cupo no administrado** y no equivale a límite cero; el preflight y la reserva permiten
 emitir sin crear consumos ficticios. Esta compatibilidad solo aplica cuando la fila no
-existe. Si existe una suscripción, su periodo mensual y límite se aplican de
-forma estricta: un periodo ausente fuera del término pagado o un saldo agotado bloquean
-únicamente nuevas emisiones electrónicas. El estado comercial no bloquea la operación. La
+existe. Si existe una suscripción, se aplican su corte mensual y su límite configurado.
+La primera reserva del ciclo crea su registro de consumo cuando aún no existe. Un saldo agotado
+bloquea las nuevas emisiones electrónicas de ese ciclo. El estado comercial no bloquea la operación. La
 condición de retiro es completar la migración de límites actuales indicada en Rollout;
 entonces todos los tenants comerciales tendrán suscripción y la excepción quedará sin
 usuarios, sin cambiar el contrato de reserva.
@@ -157,9 +157,9 @@ La validación tiene dos niveles y ambos son obligatorios. El preflight de exper
 
 Para cajas desconectadas, el servidor entrega una concesión de cupo (`offline lease`) por dispositivo, con identificador y saldo monotónico, tomada de la misma bolsa mensual. La caja puede emitir offline solamente contra ese saldo reservado. Al sincronizar reporta los documentos e intercambia la concesión por un saldo actualizado. Si el servidor confirma agotamiento, se persiste localmente el bloqueo y ninguna pérdida posterior de conexión vuelve a habilitar la emisión. Una caja que aún no recibió esa confirmación puede continuar únicamente con su concesión ya reservada; nunca inventa saldo ni duplica el concedido a otra caja.
 
-Si una caja alcanzó a cerrar una factura fiscal estando desconectada sin concesión suficiente, la venta y su snapshot fiscal no se pierden. El `Outbox` SQLite y `PosEdgeOutboxUploader` existentes la suben con la misma clave idempotente; el servidor acepta y procesa los efectos comerciales, pero deja su único `FiscalDocumentProcesses` en `PendingCapacity`, sin invocar DIAN. La respuesta y la sincronización fiscal muestran “Pendiente por documentos DIAN”. Ese estado no usa backoff de red ni genera intentos repetidos.
+Si una caja alcanzó a cerrar una factura fiscal estando desconectada sin concesión suficiente, la venta y su snapshot fiscal no se pierden. El `Outbox` SQLite y `PosEdgeOutboxUploader` existentes la suben con la misma clave idempotente y el servidor procesa los efectos comerciales. El proceso fiscal queda en `BlockedByQuota` hasta que haya saldo. La respuesta y la sincronización fiscal muestran “Pendiente por documentos DIAN”.
 
-Una ampliación pagada o la apertura de un nuevo subperiodo mensual de capacidad publica una invalidación y reclama, en orden de emisión, los procesos `PendingCapacity` para los que ahora exista saldo. La transición reserva la unidad y devuelve el mismo proceso a `PendingGeneration`; desde allí continúan `FiscalGenerationWorker`, `IFiscalSubmissionWorkStore` y `FiscalSubmissionWorker`. No se crea otra factura, numeración, movimiento, outbox, worker ni cola. El `DocumentId`, snapshot, consecutivo y clave de idempotencia originales permanecen inmutables. Si varias cajas esperan, el reclamo serializado por tenant evita sobreconsumo y deja el excedente todavía pendiente.
+La recuperación documental existente publica en la cola fiscal los procesos `BlockedByQuota` que ahora tienen saldo, en orden de bloqueo. El consumidor reserva la unidad y devuelve el mismo proceso a `PendingGeneration`. Desde allí continúan `FiscalGenerationWorker`, `IFiscalSubmissionWorkStore` y `FiscalSubmissionWorker`. El `DocumentId`, snapshot, consecutivo y clave de idempotencia originales permanecen inmutables. La reserva serializada por tenant evita el sobreconsumo y deja el excedente pendiente.
 
 ### Reutilización canónica para la recuperación offline
 
@@ -170,9 +170,9 @@ Una ampliación pagada o la apertura de un nuevo subperiodo mensual de capacidad
 | recepción idempotente | `ReceivePosSaleService` y `SqlPosSaleServerStore` |
 | estado fiscal durable | única fila de `FiscalDocumentProcesses` |
 | generación y envío DIAN | `FiscalGenerationWorker`, `IFiscalSubmissionWorkStore` y `FiscalSubmissionWorker` |
-| despertar tras compra/renovación | outbox de entitlements publica señal al motor fiscal e invalidación `FiscalProvisioning` al POS |
+| despertar al recuperar saldo | `RecoverDocumentInitialSignals` publica a la cola fiscal existente |
 
-`PendingCapacity` es una espera de negocio recuperable, no un error permanente ni una falla de transporte. La compra no recorre cajas ni envía directamente a DIAN: solo aumenta el ledger, publica el evento y el propietario fiscal reclama trabajo. Esto conserva el orden, la idempotencia y una única ruta de emisión.
+`BlockedByQuota` representa una espera de negocio recuperable. La compra confirmada aumenta el cupo y el propietario fiscal reclama el trabajo con la misma regla que aplica al abrir el ciclo mensual.
 
 Todas las reservas bloquean por tenant para impedir que dos solicitudes consuman el último cupo. Creación, activación o cambio de rol valida por separado `FullUser` y `SellerUser`; activar empleados valida `PayrollEmployee`. El backend devuelve contador actual y límite en el error de capacidad para que la interfaz muestre cuánto lleva y ofrezca ampliar.
 
@@ -238,7 +238,7 @@ Suscripción contiene una tabla paginada en servidor, ordenada por creación des
 
 La consulta transversal de acceso conserva su contrato (`TenantSubscriptionSuspensionGet`) y consulta exclusivamente la desactivación administrativa. La cobranza no modifica empresas, usuarios ni `Tenant.IsActive`. Los equipos desconectados conservan las reglas existentes de sincronización y concesión fiscal; este cambio no inventa cupo offline ni convierte automáticamente facturas en comprobantes.
 
-Un pago total confirmado, por Wompi o recaudo manual autorizado, mueve la orden a `PaymentConfirmed`, crea/reutiliza su única factura fiscal y activa el periodo correspondiente mediante la liquidación existente. La suscripción conserva `PastDue` cuando aún hay otros cobros vencidos. Pagar no revierte una desactivación manual. Los procesos `PendingCapacity` continúan por el motor fiscal canónico cuando exista capacidad válida. Reintentos devuelven el resultado ya producido.
+Un pago total confirmado, por Wompi o recaudo manual autorizado, mueve la orden a `PaymentConfirmed`, crea o reutiliza su única factura fiscal y actualiza el período comercial mediante la liquidación existente. La suscripción conserva `PastDue` cuando aún hay otros cobros vencidos. La activación del tenant requiere una acción manual. Los procesos `BlockedByQuota` continúan por el motor fiscal canónico cuando exista saldo. Los reintentos devuelven el resultado ya producido.
 
 El settlement valida primero identidad, orden, importe y referencia del pago y
 busca su resultado en un solo viaje SQL. Un cobro ya liquidado devuelve la misma
