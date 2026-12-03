@@ -584,8 +584,10 @@ antes del enriquecimiento, y obtiene una sola dimensión por tercero/dirección.
 Cuando se selecciona un cliente en CxC, el informe resuelve una vez su tercero
 en el tenant y filtra por las claves de cliente y tercero. La plantilla con
 créditos conserva las partidas registradas directamente al tercero. La consulta
-sin cliente seleccionado sigue enriqueciendo por tenant y sede. Se mantienen
-el corte transaccional, la paginación y los dos comandos SQL del informe.
+sin cliente seleccionado sigue enriqueciendo por tenant y sede. Las plantillas
+anteriores a la 4 omiten la consulta de identidades fiscales y contables en el
+conjunto de candidatos. Se mantienen el corte transaccional, la paginación y
+los dos comandos SQL del informe.
 Las proyecciones financieras siguen usando las funciones canónicas y Snapshot;
 no se agrega otro saldo, writer, proceso ni viaje. Los temporales de carga única
 son heaps y sus anchos siguen los maestros (nombre 200, identificación 64,
