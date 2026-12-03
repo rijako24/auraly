@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Auraly.Platform.Domain.Entities;
 using Auraly.Platform.Domain.Repositories;
 using Auraly.Platform.Infrastructure.Data;
+using System.Text.Json;
 
 namespace Auraly.Platform.Infrastructure.Repositories;
 
@@ -38,12 +39,9 @@ public class TenantRepository : ITenantRepository
             .FromSqlInterpolated($"SELECT * FROM dbo.Tenants WITH (UPDLOCK,HOLDLOCK) WHERE TenantId={tenantId}")
             .SingleOrDefaultAsync(ct);
 
-    public async Task<(IReadOnlyList<Tenant> Items, int TotalCount)> GetPagedAsync(int page, int pageSize, string? search, CancellationToken ct = default)
+    public async Task<(IReadOnlyList<TenantPageItem> Items, int TotalCount)> GetPagedAsync(int page, int pageSize, string? search, CancellationToken ct = default)
     {
-        var query = _context.Tenants
-            .Include(t => t.Businesses)
-            .Include(t => t.AppUsers)
-            .AsQueryable();
+        var query = _context.Tenants.AsNoTracking();
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -52,13 +50,26 @@ public class TenantRepository : ITenantRepository
         }
 
         var totalCount = await query.CountAsync(ct);
-        var items = await query.OrderBy(t => t.Name)
+        var items = await query.OrderBy(t => t.Name).ThenBy(t => t.TenantId)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
+            .Select(tenant => new TenantPageItem(tenant, tenant.Businesses.Count,
+                tenant.Businesses.Count(business => business.IsActive), tenant.AppUsers.Count(user => user.IsActive)))
             .ToListAsync(ct);
-        foreach (var tenant in items) await LoadDeviceCountAsync(tenant, ct);
+        if (items.Count == 0) return (items, totalCount);
+
+        var tenantIds = JsonSerializer.Serialize(items.Select(item => item.Tenant.TenantId));
+        var deviceCounts = await _context.Database.SqlQuery<TenantDeviceCount>($"""
+            SELECT devices.TenantId,COUNT(*) AS ActiveDevices
+            FROM OPENJSON({tenantIds}) WITH (TenantId uniqueidentifier '$') requested
+            JOIN dbo.EnrolledDevices devices ON devices.TenantId=requested.TenantId AND devices.IsActive=1
+            GROUP BY devices.TenantId
+            """).ToDictionaryAsync(row => row.TenantId, row => row.ActiveDevices, ct);
+        foreach (var item in items) item.Tenant.ActiveEnrolledDeviceCount = deviceCounts.GetValueOrDefault(item.Tenant.TenantId);
         return (items, totalCount);
     }
+
+    private sealed record TenantDeviceCount(Guid TenantId, int ActiveDevices);
 
     private async Task LoadDeviceCountAsync(Tenant tenant, CancellationToken ct)
     {
@@ -106,8 +117,10 @@ public class TenantRepository : ITenantRepository
             """, ct) == 1;
 
     public async Task<IReadOnlyList<TenantFiscalCertificateExpiry>> GetFiscalCertificateExpirationsAsync(
-        DateTimeOffset? expiresOnOrBefore = null, CancellationToken ct = default)
+        DateTimeOffset? expiresOnOrBefore = null, CancellationToken ct = default,
+        IReadOnlyCollection<Guid>? tenantIds = null)
     {
+        if (tenantIds is { Count: 0 }) return [];
         var connection = (SqlConnection)_context.Database.GetDbConnection();
         if (connection.State != System.Data.ConnectionState.Open)
             await connection.OpenAsync(ct);
@@ -118,12 +131,16 @@ public class TenantRepository : ITenantRepository
             JOIN dbo.FiscalIssuerConfigurations configuration
               ON configuration.BusinessId=businessValue.BusinessId AND configuration.IsActive=1
             WHERE configuration.ValidTo IS NOT NULL
+              AND (@TenantIds IS NULL OR tenantValue.TenantId IN (
+                  SELECT TenantId FROM OPENJSON(@TenantIds) WITH (TenantId uniqueidentifier '$')))
             GROUP BY tenantValue.TenantId,tenantValue.Name
             HAVING @ExpiresOnOrBefore IS NULL OR MIN(configuration.ValidTo)<=@ExpiresOnOrBefore
             ORDER BY ValidTo,tenantValue.Name;
             """, connection);
         command.Parameters.AddWithValue("@ExpiresOnOrBefore",
             (object?)expiresOnOrBefore ?? DBNull.Value);
+        command.Parameters.Add("@TenantIds", System.Data.SqlDbType.NVarChar, -1).Value =
+            tenantIds is null ? DBNull.Value : JsonSerializer.Serialize(tenantIds);
         var values = new List<TenantFiscalCertificateExpiry>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

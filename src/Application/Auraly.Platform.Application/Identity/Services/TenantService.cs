@@ -25,7 +25,7 @@ public sealed class TenantService(
     {
         var tenant = await unitOfWork.Tenants.GetByIdAsync(tenantId, ct)
             ?? throw new NotFoundException(nameof(Tenant), tenantId);
-        var expiration = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct))
+        var expiration = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct, [tenantId]))
             .FirstOrDefault(value => value.TenantId == tenantId)?.ValidTo;
         return await MapToDtoWithBrandingAsync(tenant, expiration, ct);
     }
@@ -90,10 +90,16 @@ public sealed class TenantService(
     public async Task<PagedResponse<TenantDto>> GetPagedAsync(PagedRequest request, CancellationToken ct)
     {
         var (items, totalCount) = await unitOfWork.Tenants.GetPagedAsync(request.Page, request.PageSize, request.Search, ct);
-        var expirations = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct))
+        var tenantIds = items.Select(item => item.Tenant.TenantId).ToArray();
+        var expirations = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct, tenantIds))
             .ToDictionary(value => value.TenantId, value => value.ValidTo);
-        return new(items.Select(tenant => MapToDto(tenant,
-            expirations.GetValueOrDefault(tenant.TenantId))).ToList(),
+        return new(items.Select(item => MapToDto(item.Tenant,
+            expirations.GetValueOrDefault(item.Tenant.TenantId)) with
+            {
+                BusinessCount = item.BusinessCount,
+                ActiveBusinessCount = item.ActiveBusinessCount,
+                ActiveUserCount = item.ActiveUserCount
+            }).ToList(),
             totalCount, request.Page, request.PageSize);
     }
 
@@ -223,7 +229,7 @@ public sealed class TenantService(
                 await synchronization.DispatchPendingAsync(
                     tenantId, businessId, CancellationToken.None);
         }
-        var expiration = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct))
+        var expiration = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct, [tenantId]))
             .FirstOrDefault(value => value.TenantId == tenantId)?.ValidTo;
         return await MapToDtoWithBrandingAsync(tenant, expiration, ct);
     }
@@ -256,7 +262,7 @@ public sealed class TenantService(
         foreach (var affectedBusinessId in affectedBusinessIds)
             await synchronization.DispatchPendingAsync(
                 tenantId, affectedBusinessId, CancellationToken.None);
-        var expiration = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct))
+        var expiration = (await unitOfWork.Tenants.GetFiscalCertificateExpirationsAsync(null, ct, [tenantId]))
             .FirstOrDefault(value => value.TenantId == tenantId)?.ValidTo;
         return await MapToDtoWithBrandingAsync(tenant, expiration, ct);
     }
