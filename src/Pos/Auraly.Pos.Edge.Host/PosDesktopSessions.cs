@@ -11,17 +11,23 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Auraly.Pos.Edge.Host;
 
+internal enum PosDesktopAccess { None, Desktop, Monitor }
+
 internal sealed class PosDesktopSessions
 {
     private readonly ConcurrentDictionary<string, Session> sessions = new(StringComparer.Ordinal);
 
-    public bool IsActive(string token) =>
-        sessions.TryGetValue(token, out var session) && session.IsConnected;
+    public bool IsActive(string token) => Access(token) != PosDesktopAccess.None;
+
+    public PosDesktopAccess Access(string token) =>
+        !sessions.TryGetValue(token, out var session) || !session.IsConnected
+            ? PosDesktopAccess.None
+            : session.MonitorOnly ? PosDesktopAccess.Monitor : PosDesktopAccess.Desktop;
 
     public Task<PosDesktopReply> RequestAsync(
         string token, PosDesktopRequest request, CancellationToken cancellationToken)
     {
-        if (!sessions.TryGetValue(token, out var session))
+        if (!sessions.TryGetValue(token, out var session) || session.MonitorOnly)
             throw new InvalidOperationException("Abre Auraly en Windows para completar esta acción.");
         return session.RequestAsync(request, cancellationToken);
     }
@@ -32,7 +38,7 @@ internal sealed class PosDesktopSessions
         var token = attach.PreviousToken ?? generatedToken;
         if (token.Length != generatedToken.Length || !token.All(Uri.IsHexDigit))
             throw new InvalidDataException("Credencial de escritorio inválida.");
-        var session = new Session(pipe);
+        var session = new Session(pipe, attach.MonitorOnly);
         if (!sessions.TryAdd(token, session))
         {
             await PosDesktopChannel.WriteAsync(pipe,
@@ -52,12 +58,13 @@ internal sealed class PosDesktopSessions
         }
     }
 
-    private sealed class Session(Stream pipe)
+    private sealed class Session(Stream pipe, bool monitorOnly)
     {
         private readonly SemaphoreSlim commands = new(1, 1);
         private TaskCompletionSource<PosDesktopReply>? reply;
         private int state;
         public bool IsConnected => Volatile.Read(ref state) == 1;
+        public bool MonitorOnly { get; } = monitorOnly;
 
         public async Task ConfirmAttachmentAsync(string token, CancellationToken cancellationToken)
         {

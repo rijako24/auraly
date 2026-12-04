@@ -3,12 +3,14 @@ using System.IO.Pipes;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using Auraly.Contracts.WorkSessions;
 using Auraly.Pos.Edge.Host;
 using Auraly.Pos.Edge.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -83,6 +85,105 @@ public sealed class PosWindowsServiceTests
             Assert.True((await pending).Succeeded);
         }
         finally { handshake.Resume(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tray_observes_the_same_event_stream_without_access_to_cashier_operations(bool enrolled)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = deadline.Token;
+        var sessions = new PosDesktopSessions();
+        await using var monitor = await OpenPipeAsync(sessions, ct, monitorOnly: true);
+        Assert.Equal(PosDesktopAccess.Monitor, sessions.Access(monitor.Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sessions.RequestAsync(
+            monitor.Token, new(PosDesktopAction.OnlineUserSession), ct));
+
+        var directory = Directory.CreateTempSubdirectory("auraly-edge-monitor-");
+        var database = Path.Combine(directory.FullName, "pos.db");
+        try
+        {
+            var arguments = new List<string>
+            {
+                "--PosEdge:Url=http://127.0.0.1:0",
+                "--PosEdge:AllowedOrigin=http://127.0.0.1:47830",
+                "--PosEdge:ServerUrl=http://127.0.0.1:1",
+                $"--PosEdge:DatabasePath={database}",
+                $"--PosEdge:SecretKeyDirectory={Path.Combine(directory.FullName, "keys")}",
+                $"--PosEdge:EnrollmentPackagePath={Path.Combine(directory.FullName, "enrollment.protected")}",
+                $"--PosEdge:DeviceId={(enrolled ? Guid.NewGuid().ToString() : "")}",
+            };
+            if (enrolled)
+            {
+                arguments.AddRange([
+                    "--PosEdge:DeviceSecret=test-device-secret",
+                    $"--PosEdge:TenantId={Guid.NewGuid()}",
+                    $"--PosEdge:BusinessId={Guid.NewGuid()}",
+                    $"--PosEdge:WarehouseId={Guid.NewGuid()}",
+                    "--PosEdge:PaperWidthMillimeters=80",
+                    "--PosEdge:Fiscal:SeriesId=",
+                ]);
+                foreach (var document in new[] { "SalesInvoice", "SalesReceipt" })
+                {
+                    var configuration = $"--PosEdge:Documents:{document}:";
+                    arguments.AddRange([
+                        $"{configuration}SeriesId={Guid.NewGuid()}", $"{configuration}SeriesCode=TEST",
+                        $"{configuration}Padding=8", $"{configuration}RangeStart=1", $"{configuration}RangeEnd=100",
+                    ]);
+                }
+            }
+            await using var app = PosEdgeHostApplication.Build([.. arguments], sessions);
+            await app.StartAsync(ct);
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
+            using var client = new HttpClient { BaseAddress = new Uri(Assert.Single(address.Addresses)) };
+            client.DefaultRequestHeaders.Add("X-Auraly-Edge-Session", monitor.Token);
+
+            using var health = await client.GetAsync("/edge/v1/health", ct);
+            using var synchronize = await client.PostAsync("/edge/v1/synchronization/refresh", null, ct);
+            using var cash = await client.PostAsync("/edge/v1/cash-drawer/open", null, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, health.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, synchronize.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, cash.StatusCode);
+
+            using var response = await client.GetAsync(PosDesktopChannel.StateEventsPath,
+                HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
+            Assert.Equal(enrolled, (await ReadTrayStatusAsync(reader, ct)).Enrolled);
+
+            using var retry = await client.PostAsync(PosDesktopChannel.RetryConnectionPath, null, ct);
+            Assert.Equal(enrolled ? HttpStatusCode.Accepted : HttpStatusCode.NotFound, retry.StatusCode);
+            if (enrolled)
+            {
+                var push = app.Services.GetRequiredService<PosPushConnectionState>();
+                var uiState = app.Services.GetRequiredService<PosUiStateSignal>();
+                push.MarkConnected();
+                uiState.Publish();
+                while (!(await ReadTrayStatusAsync(reader, ct)).PushConnected) { }
+                push.MarkDisconnected();
+                uiState.Publish();
+                Assert.False((await ReadTrayStatusAsync(reader, ct)).PushConnected);
+            }
+
+            app.Services.GetRequiredService<PosEdgeHostRestart>().Request();
+            await app.StopAsync(ct);
+        }
+        finally
+        {
+            using var pool = new SqliteConnection($"Data Source={database}");
+            SqliteConnection.ClearPool(pool);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<PosDesktopServiceStatus> ReadTrayStatusAsync(StreamReader reader, CancellationToken ct)
+    {
+        Assert.Equal("event: state", await reader.ReadLineAsync(ct));
+        var payload = await reader.ReadLineAsync(ct);
+        Assert.StartsWith("data: ", payload);
+        Assert.Equal("", await reader.ReadLineAsync(ct));
+        return Assert.IsType<PosDesktopServiceStatus>(JsonSerializer.Deserialize<PosDesktopServiceStatus>(payload![6..]));
     }
 
     [Fact]
@@ -244,7 +345,7 @@ public sealed class PosWindowsServiceTests
 
     private static async Task<TestDesktop> OpenPipeAsync(
         PosDesktopSessions sessions, CancellationToken ct, string? oldToken = null,
-        Func<Stream, Stream>? wrapServer = null)
+        Func<Stream, Stream>? wrapServer = null, bool monitorOnly = false)
     {
         var name = $"auraly-pos-test-{Guid.NewGuid():N}";
         var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
@@ -253,7 +354,8 @@ public sealed class PosWindowsServiceTests
         var connected = server.WaitForConnectionAsync(ct);
         await client.ConnectAsync(ct);
         await connected;
-        var lifetime = sessions.AttachAsync(wrapServer?.Invoke(server) ?? server, new PosDesktopAttach("test", oldToken), ct);
+        var lifetime = sessions.AttachAsync(wrapServer?.Invoke(server) ?? server,
+            new PosDesktopAttach("test", oldToken, monitorOnly), ct);
         var attached = await PosDesktopChannel.ReadAsync<PosDesktopAttached>(client, ct);
         Assert.NotNull(attached.Token);
         return new TestDesktop(client, server, attached.Token, lifetime);

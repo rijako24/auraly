@@ -50,6 +50,9 @@
                       IconIndex="0"
                       WorkingDirectory="AuralyProgramDirectory" />
           </File>
+          <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                         Name="AuralyServiceTray" Type="string"
+                         Value="&quot;[#AuralyDesktopExe]&quot; --tray" />
           <RemoveFolder Id="RemoveAuralyStartMenuFolder"
                         Directory="AuralyStartMenuFolder"
                         On="uninstall" />

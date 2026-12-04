@@ -132,17 +132,18 @@ public static class PosEdgeHostApplication
         if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
         var connectionString = $"Data Source={databasePath}";
 
-        Func<string, bool> authorizeDesktop;
+        Func<string, PosDesktopAccess> authorizeDesktop;
         if (desktopSessions is null)
         {
             var sessionToken = Required(builder.Configuration, "PosEdge:SessionToken");
             if (Encoding.UTF8.GetByteCount(sessionToken) < 32)
                 throw new InvalidOperationException("PosEdge:SessionToken must contain at least 32 bytes.");
-            authorizeDesktop = presented => FixedEquals(sessionToken, presented);
+            authorizeDesktop = presented => FixedEquals(sessionToken, presented)
+                ? PosDesktopAccess.Desktop : PosDesktopAccess.None;
         }
         else
         {
-            authorizeDesktop = desktopSessions.IsActive;
+            authorizeDesktop = desktopSessions.Access;
             builder.Services.AddSingleton(desktopSessions);
             builder.Services.AddHttpContextAccessor();
             builder.Services.AddSingleton<PosOnlineDrawerAuthorization>();
@@ -376,18 +377,13 @@ public static class PosEdgeHostApplication
                 context.Response.StatusCode = StatusCodes.Status204NoContent;
                 return;
             }
-            var presented = context.Request.Headers["X-Auraly-Edge-Session"].ToString();
-            if (!authorizeDesktop(presented))
-            {
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                return;
-            }
+            if (!AuthorizeDesktopRequest(context, authorizeDesktop)) return;
             if (!string.IsNullOrEmpty(origin))
             {
                 SetCorsHeaders(context.Response, allowedOrigin);
             }
             PosLocalSessionAccessor? localSessions = null;
-            if (RequiresLocalUserSession(context.Request.Path))
+            if (!IsMonitorRequest(context) && RequiresLocalUserSession(context.Request.Path))
             {
                 var userToken = context.Request.Headers["X-Auraly-User-Session"].ToString();
                 var identities = context.RequestServices
@@ -461,7 +457,7 @@ public static class PosEdgeHostApplication
 
         var edge = app.MapGroup("/edge/v1");
         edge.MapPosPeripheralEndpoints();
-        MapEnrollmentAndEvents(edge, app.Logger);
+        MapEnrollmentAndEvents(edge, app.Logger, enrolled: true);
         edge.MapPost("/enrollment/restart", (
             HttpContext context,
             PosEdgeEnrollmentStore enrollments,
@@ -621,6 +617,13 @@ public static class PosEdgeHostApplication
         {
             await catalog.SetPreparationPausedAsync(false, ct);
             synchronization.Signal(PosSynchronizationTrigger.All | PosSynchronizationTrigger.Manual);
+            return Results.Accepted();
+        });
+        edge.MapPost(PosDesktopChannel.RetryConnectionRoute, (
+            HttpContext context, PosSynchronizationSignal synchronization, PosPushConnectionState push) =>
+        {
+            if (!IsMonitorRequest(context)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            synchronization.OnConnectivityAvailable(push.IsConnected, manual: true);
             return Results.Accepted();
         });
         edge.MapGet("/synchronization/events", async (
@@ -1790,7 +1793,7 @@ public static class PosEdgeHostApplication
 
     private static WebApplication BuildEnrollmentRequired(
         WebApplicationBuilder builder,
-        Func<string, bool> authorizeDesktop,
+        Func<string, PosDesktopAccess> authorizeDesktop,
         string allowedOrigin,
         string serverUrl,
         PosEdgeEnrollmentStore store,
@@ -1836,18 +1839,14 @@ public static class PosEdgeHostApplication
                 context.Response.StatusCode = StatusCodes.Status204NoContent;
                 return;
             }
-            if (!authorizeDesktop(context.Request.Headers["X-Auraly-Edge-Session"].ToString()))
-            {
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                return;
-            }
+            if (!AuthorizeDesktopRequest(context, authorizeDesktop)) return;
             if (!string.IsNullOrEmpty(origin)) SetCorsHeaders(context.Response, allowedOrigin);
             await next(context);
         });
         var edge = app.MapGroup("/edge/v1");
         var onlineDrawerAuthorization = app.Services.GetService<PosOnlineDrawerAuthorization>();
         edge.MapPosPeripheralEndpoints(allowLegacyImport: onlineDrawerAuthorization is not null);
-        MapEnrollmentAndEvents(edge, app.Logger);
+        MapEnrollmentAndEvents(edge, app.Logger, enrolled: false);
         edge.MapGet("/health", () => Results.Ok(new
         {
             status = "EnrollmentRequired",
@@ -1865,9 +1864,9 @@ public static class PosEdgeHostApplication
         return app;
     }
 
-    private static void MapEnrollmentAndEvents(RouteGroupBuilder edge, ILogger logger)
+    private static void MapEnrollmentAndEvents(RouteGroupBuilder edge, ILogger logger, bool enrolled)
     {
-        edge.MapGet("/events", async (
+        edge.MapGet(PosDesktopChannel.StateEventsRoute, async (
             HttpContext context,
             PosUiStateSignal uiState,
             IHostApplicationLifetime lifetime,
@@ -1879,13 +1878,18 @@ public static class PosEdgeHostApplication
             context.Response.Headers.ContentType = "text/event-stream";
             context.Response.Headers.CacheControl = "no-cache";
             var (subscriptionId, reader) = uiState.Subscribe();
+            var monitor = IsMonitorRequest(context);
             try
             {
-                await context.Response.WriteAsync("event: state\ndata: ready\n\n", ct);
+                var last = monitor ? ReadDesktopServiceStatus(context.RequestServices, enrolled) : "ready";
+                await context.Response.WriteAsync($"event: state\ndata: {last}\n\n", ct);
                 await context.Response.Body.FlushAsync(ct);
                 await foreach (var _ in reader.ReadAllAsync(ct))
                 {
-                    await context.Response.WriteAsync("event: state\ndata: changed\n\n", ct);
+                    var next = monitor ? ReadDesktopServiceStatus(context.RequestServices, enrolled) : "changed";
+                    if (monitor && next == last) continue;
+                    last = next;
+                    await context.Response.WriteAsync($"event: state\ndata: {next}\n\n", ct);
                     await context.Response.Body.FlushAsync(ct);
                 }
             }
@@ -1962,6 +1966,41 @@ public static class PosEdgeHostApplication
     {
         response.Headers.AccessControlAllowOrigin = allowedOrigin;
         response.Headers.Vary = "Origin";
+    }
+
+    private static bool AuthorizeDesktopRequest(HttpContext context, Func<string, PosDesktopAccess> authorize)
+    {
+        var access = authorize(context.Request.Headers["X-Auraly-Edge-Session"].ToString());
+        if (access == PosDesktopAccess.None)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return false;
+        }
+        if (access != PosDesktopAccess.Monitor) return true;
+
+        var request = context.Request;
+        if (!(request.Path == PosDesktopChannel.StateEventsPath && HttpMethods.IsGet(request.Method)) &&
+            !(request.Path == PosDesktopChannel.RetryConnectionPath && HttpMethods.IsPost(request.Method)))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return false;
+        }
+        context.Items[typeof(PosDesktopAccess)] = access;
+        return true;
+    }
+
+    private static bool IsMonitorRequest(HttpContext context) =>
+        context.Items.TryGetValue(typeof(PosDesktopAccess), out var access) && access is PosDesktopAccess.Monitor;
+
+    private static string ReadDesktopServiceStatus(IServiceProvider services, bool enrolled)
+    {
+        if (!enrolled) return JsonSerializer.Serialize(new PosDesktopServiceStatus(false, false, false, null));
+
+        var serverConnected = services.GetRequiredService<PosServerConnectionState>().IsConnected;
+        var pushConnected = services.GetRequiredService<PosPushConnectionState>().IsConnected;
+        var warning = serverConnected && pushConnected ? null : services.GetRequiredService<PosSynchronizationEventLog>()
+            .Read(32).FirstOrDefault(item => item.Level == "Warning" && item.Category is "Push" or "Connection")?.Title;
+        return JsonSerializer.Serialize(new PosDesktopServiceStatus(true, serverConnected, pushConnected, warning));
     }
 
 

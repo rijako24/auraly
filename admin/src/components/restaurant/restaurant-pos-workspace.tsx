@@ -715,6 +715,7 @@ export function RestaurantPosWorkspace({ option }: {
 
   function printPrebill(bill: RestaurantPrebill, printWindow: Window) {
     try {
+      const showSuggestedTip = bill.suggestedTipPercent > 0;
       const rows = bill.lines.map((line) => `<tr><td>${escapePrebillText(line.description)}
         <small>${escapePrebillText(line.addedByName)}</small></td>
         <td>${line.quantity}</td><td>${money.format(line.total)}</td></tr>`).join("");
@@ -735,10 +736,10 @@ export function RestaurantPosWorkspace({ option }: {
         <h2>Precuenta</h2><div class="meta">${new Date(bill.printedAt).toLocaleString("es-CO")}<br>
         Revisión ${bill.accountVersion}</div></header>
         <table><thead><tr><th scope="col">Producto</th><th scope="col">Cant.</th><th scope="col">Valor</th></tr></thead><tbody>${rows}</tbody></table>
-        <section class="totals"><div class="total"><span>Consumo</span><span>${money.format(bill.total)}</span></div>
-        <div class="total"><span>Propina voluntaria sugerida (${bill.suggestedTipPercent} %)</span><span>${money.format(bill.suggestedTipAmount)}</span></div>
-        <div class="total grand-total"><span>Total sugerido</span><span>${money.format(bill.total + bill.suggestedTipAmount)}</span></div></section>
-        <p class="meta">La propina es voluntaria. Puedes aceptarla, cambiarla o no pagarla.</p>
+        <section class="totals">${showSuggestedTip ? `<div class="total"><span>Consumo</span><span>${money.format(bill.total)}</span></div>
+        <div class="total"><span>Propina voluntaria sugerida (${bill.suggestedTipPercent} %)</span><span>${money.format(bill.suggestedTipAmount)}</span></div>` : ""}
+        <div class="total grand-total"><span>${showSuggestedTip ? "Total sugerido" : "Total"}</span><span>${money.format(bill.total + (showSuggestedTip ? bill.suggestedTipAmount : 0))}</span></div></section>
+        ${showSuggestedTip ? `<p class="meta">La propina es voluntaria. Puedes aceptarla, cambiarla o no pagarla.</p>` : ""}
         </body></html>`);
       printWindow.focus();
     } catch (error) {
