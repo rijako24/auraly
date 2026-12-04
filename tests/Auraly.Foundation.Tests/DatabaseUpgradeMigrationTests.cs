@@ -193,9 +193,11 @@ public sealed class DatabaseUpgradeMigrationTests
     [InlineData("dev", "database,api,function,admin,engines-function", false, "Stopped", 0, 0, "debe estar aprovisionada")]
     [InlineData("dev", "database,api,function,admin,engines-function", false, "Stopped", 3, 0, "detención de la Function de motores", "Running")]
     [InlineData("dev", "database,api,function,admin,engines-function", false, "Stopped", 3, 1, null, "Stopped")]
+    [InlineData("prod", "database,api,function,admin", false, "Stopped", 0, 0, "validación de corte", null, true, false)]
+    [InlineData("dev", "database,api,function,admin", false, "Stopped", 2, 1, null, null, true, true)]
     public async Task Canonical_cutover_guards_execute_before_publication(
         string environment, string components, bool failStop, string observedState, int expectedStops, int expectedStarts,
-        string? expectedIssue, string? enginesState = null, bool hasScript = true)
+        string? expectedIssue, string? enginesState = null, bool hasScript = true, bool? cutoverPasses = null)
     {
         var pipeline = await File.ReadAllTextAsync(Path.Combine(FindRepositoryRoot(), "infrastructure", "azure", "Publish-AuralyReleasePipeline.ps1"));
         var start = pipeline.IndexOf("$databaseCutover =", StringComparison.Ordinal);
@@ -228,8 +230,17 @@ public sealed class DatabaseUpgradeMigrationTests
                 if ({{(hasScript ? "$true" : "$false")}} -and $selectedComponents -contains 'database') {
                     [pscustomobject]@{FileName='pre.sql';Phase='pre'}
                 }
+                if ({{(cutoverPasses.HasValue ? "$true" : "$false")}}) {
+                    [pscustomobject]@{FileName='cutover.sql';Phase='cutover'}
+                }
             }
-            function Read-AuralyReleaseSql { param([string]$Path) }
+            function Read-AuralyReleaseSql { param([string]$Path,[switch]$ReadOnly) }
+            function Publish-Database {
+                param([switch]$CheckCutover)
+                if (-not $CheckCutover) { throw 'Esta prueba no publica la base de datos.' }
+                $events.Add('cutover')
+                if ({{(cutoverPasses == false ? "$true" : "$false")}}) { throw 'Falló la validación de corte' }
+            }
             function az {
               $events.Add(($args -join ' '))
               $global:LASTEXITCODE={{(failStop ? 1 : 0)}}
@@ -256,6 +267,7 @@ public sealed class DatabaseUpgradeMigrationTests
             """;
         using var result = JsonDocument.Parse(await RunPowerShellAsync(script));
         var events = result.RootElement.GetProperty("events").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        if (cutoverPasses.HasValue) Assert.Equal("cutover", events[0]);
         var stops = events.Where(item => item.Contains(" stop ", StringComparison.Ordinal)).ToArray();
         Assert.Equal(expectedStops, stops.Length);
         Assert.Equal(expectedStarts, events.Count(item => item.StartsWith("functionapp start ", StringComparison.Ordinal)));
@@ -276,7 +288,12 @@ public sealed class DatabaseUpgradeMigrationTests
     [InlineData("DELETE FROM dbo.UserRoles;", false)]
     [InlineData("DELETE p FROM [dbo].[Permissions] AS p;", false)]
     [InlineData("UPDATE p SET Resource=N'new' FROM dbo.Permissions AS p;", false)]
-    public async Task Release_sql_preserves_batches_and_rejects_commands_outside_its_contract(string contents, bool valid)
+    [InlineData("SELECT N'GO\nGO';\nGO\nSELECT 2;", true, true)]
+    [InlineData("UPDATE dbo.Businesses SET IsActive=0;", false, true)]
+    [InlineData("EXEC(N'SELECT 1');", false, true)]
+    [InlineData("SELECT * INTO dbo.Copy FROM dbo.Businesses;", false, true)]
+    public async Task Release_sql_preserves_batches_and_rejects_commands_outside_its_contract(
+        string contents, bool valid, bool readOnly = false)
     {
         var helper = Path.Combine(FindRepositoryRoot(), "infrastructure", "azure", "AuralyReleaseDatabaseScripts.ps1");
         var path = Path.Combine(Path.GetTempPath(), $"auraly-release-{Guid.NewGuid():N}.sql");
@@ -284,13 +301,13 @@ public sealed class DatabaseUpgradeMigrationTests
         {
             await File.WriteAllTextAsync(path, contents);
             using var result = JsonDocument.Parse(await RunPowerShellAsync("""
-                param([string]$Entry,[string]$Path)
+                param([string]$Entry,[string]$Path,[string]$ReadOnly)
                 . $Entry
                 $issue=$null
-                try { $batches=@(Read-AuralyReleaseSql -Path $Path) }
+                try { $batches=@(Read-AuralyReleaseSql -Path $Path -ReadOnly:($ReadOnly -eq 'True')) }
                 catch { $issue=$_.Exception.Message }
                 @{batches=$batches;issue=$issue} | ConvertTo-Json -Compress
-                """, helper, path));
+                """, helper, path, readOnly.ToString()));
             Assert.Equal(valid, result.RootElement.GetProperty("issue").ValueKind == JsonValueKind.Null);
             if (valid)
             {

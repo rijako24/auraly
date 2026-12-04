@@ -1,7 +1,7 @@
 function Get-AuralyReleaseDatabaseScripts {
     param([Parameter(Mandatory)]$Manifest)
 
-    foreach ($phase in 'pre', 'post') {
+    foreach ($phase in 'cutover', 'pre', 'post') {
         $fileName = $Manifest.databaseScripts.$phase
         if ([string]::IsNullOrEmpty($fileName)) { continue }
         if ($fileName -cne "auraly-database-$phase-$($Manifest.version).sql") {
@@ -16,7 +16,7 @@ function Get-AuralyReleaseDatabaseScripts {
 }
 
 function Read-AuralyReleaseSql {
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [switch]$ReadOnly)
 
     $sql = [IO.File]::ReadAllText($Path)
     if ([string]::IsNullOrWhiteSpace($sql)) { throw "El script del release está vacío: $Path" }
@@ -36,6 +36,9 @@ function Read-AuralyReleaseSql {
         $structure -match '(?i)\b(?:UPDATE|DELETE|MERGE|TRUNCATE|ALTER|DROP)\b') {
         throw "El script $Path debe conservar las definiciones de permisos existentes."
     }
+    if ($ReadOnly -and $structure -match '(?i)\b(?:INSERT|UPDATE|DELETE|MERGE|INTO|CREATE|ALTER|DROP|TRUNCATE|EXEC(?:UTE)?|GRANT|DENY|REVOKE|USE|DBCC|BACKUP|RESTORE|OPENROWSET|OPENDATASOURCE)\b') {
+        throw "La comprobación de corte $Path debe ser de solo lectura."
+    }
 
     $offset = 0
     foreach ($separator in [regex]::Matches($structure, '(?im)^[ \t]*GO[ \t]*\r?$')) {
@@ -45,6 +48,28 @@ function Read-AuralyReleaseSql {
     }
     $tail = $sql.Substring($offset)
     if (-not [string]::IsNullOrWhiteSpace($tail)) { $tail }
+}
+
+function Confirm-AuralyReleaseCutover {
+    param(
+        [Parameter(Mandatory)][System.Data.SqlClient.SqlConnection]$Connection,
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Sha256
+    )
+
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha256) {
+        throw 'La comprobación de corte no coincide con el hash archivado.'
+    }
+    $batches = @(Read-AuralyReleaseSql -Path $Path -ReadOnly)
+    $command = $Connection.CreateCommand()
+    try {
+        $command.CommandTimeout = 30
+        foreach ($batch in $batches) {
+            $command.CommandText = $batch
+            [void]$command.ExecuteNonQuery()
+        }
+    }
+    finally { $command.Dispose() }
 }
 
 function Invoke-AuralyReleaseSqlOnce {

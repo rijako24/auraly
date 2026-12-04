@@ -253,9 +253,10 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         await using var current = connection.CreateCommand();
         current.CommandText = "SELECT WorkSessionId FROM PosLocalWorkSessions WHERE ClosedAt IS NULL LIMIT 1;";
         var workSessionId = Guid.Parse((string)(await current.ExecuteScalarAsync())!);
-        current.CommandText = "UPDATE Outbox SET Status='Uploaded' WHERE Type=$type;";
-        current.Parameters.AddWithValue("$type", PosOutboxMessageTypes.WorkSessionOpened);
-        await current.ExecuteNonQueryAsync();
+        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == "/api/pos/v1/work-sessions/opened"
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { workSessionId }) }
+            : null;
+        await _factory!.Services.GetRequiredService<PosWorkSessionOpenUploader>().EnsureUploadedAsync(workSessionId);
         var observed = new HashSet<string>();
         _serverHandler.BeforeSend = async request =>
         {
@@ -303,7 +304,7 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
             Assert.Contains($"/api/pos/v1/{path}/confirm", observed);
         }
         Assert.Contains("/api/pos/v1/sales-returns/confirm", observed);
-        var store = _factory!.Services.GetRequiredService<PosOfflineWorkSessionClosureStore>();
+        var store = _factory.Services.GetRequiredService<PosOfflineWorkSessionClosureStore>();
         Assert.Empty(await store.ReadRefundsAsync(workSessionId));
         Assert.Empty(await store.ReadPortfolioPaymentsAsync(workSessionId));
         await using var pendingRefund = connection.CreateCommand();

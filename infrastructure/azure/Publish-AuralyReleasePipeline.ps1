@@ -380,7 +380,7 @@ function Test-Release {
 }
 
 function Publish-Database {
-    param([switch]$ValidateOnly)
+    param([switch]$ValidateOnly, [switch]$CheckCutover)
 
     $dacpac = Join-Path $releasePath "auraly-database-$ReleaseVersion.dacpac"
     $firewallRule = "github-$Environment-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
@@ -415,6 +415,11 @@ function Publish-Database {
                 "Initial Catalog=$($configuration.Database);Encrypt=True;TrustServerCertificate=False;Connection Timeout=60;")
             $scriptConnection.AccessToken = $accessToken
             $scriptConnection.Open()
+            if ($cutoverScript) {
+                Confirm-AuralyReleaseCutover -Connection $scriptConnection `
+                    -Path (Join-Path $releasePath $cutoverScript.FileName) -Sha256 $cutoverScript.Sha256
+            }
+            if ($CheckCutover) { return }
             foreach ($phaseScript in $databaseScripts | Where-Object Phase -EQ 'pre') {
                 $sqlArguments = @{
                     Connection = $scriptConnection
@@ -714,12 +719,13 @@ if ($recordedComponents.Count -gt 0) {
 
 $databaseCutover = $selectedComponents -contains 'database'
 $databaseScripts = @(Get-AuralyReleaseDatabaseScripts -Manifest $manifest)
-if ($databaseCutover -and $databaseScripts.Count -eq 0) {
+$cutoverScript = $databaseScripts | Where-Object Phase -EQ 'cutover'
+if ($databaseCutover -and -not ($databaseScripts | Where-Object Phase -in @('pre', 'post'))) {
     throw 'El release requiere un pre.sql o post.sql archivado antes de modificar la base de datos.'
 }
 if ($databaseCutover) {
     foreach ($phaseScript in $databaseScripts) {
-        $null = Read-AuralyReleaseSql -Path (Join-Path $releasePath $phaseScript.FileName)
+        $null = Read-AuralyReleaseSql -Path (Join-Path $releasePath $phaseScript.FileName) -ReadOnly:($phaseScript.Phase -eq 'cutover')
     }
 }
 if ($selectedComponents -contains 'engines-function' -and -not $manifest.enginesFunction) {
@@ -749,6 +755,8 @@ if ($engineRequired -and ($selectedComponents -notcontains 'engines-function' -o
 }
 if ($selectedComponents -contains 'function') { Assert-OfflineLeaseSigningConfiguration }
 if ($databaseCutover) {
+    # Check legacy business data while the existing version is still serving traffic.
+    if ($cutoverScript) { Publish-Database -CheckCutover }
     # A failed database cutover must never restart the old writers. Recovery is
     # an explicit roll-forward with compatible binaries, not a finally restart.
     & az webapp stop --resource-group $configuration.ResourceGroup --name $configuration.Api --output none

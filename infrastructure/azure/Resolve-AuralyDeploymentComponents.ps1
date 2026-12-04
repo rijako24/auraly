@@ -58,7 +58,7 @@ else {
 }
 
 $databaseScripts = @(Get-AuralyReleaseDatabaseScripts -Manifest $manifest)
-if ($selected -contains 'database' -and $databaseScripts.Count -eq 0) {
+if ($selected -contains 'database' -and -not ($databaseScripts | Where-Object Phase -in @('pre', 'post'))) {
     throw 'El release solicita cambios de base de datos y requiere un pre.sql o post.sql explícito.'
 }
 if ($selected -notcontains 'database' -and $databaseScripts.Count -gt 0) {
