@@ -315,6 +315,10 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
     public HttpClient CreateClient() =>
         (_factory ?? throw new InvalidOperationException("The API fixture is not initialized."))
         .CreateClient();
+
+    internal WebApplicationFactory<Program> CreateFreshHost() =>
+        (_factory ?? throw new InvalidOperationException("The API fixture is not initialized."))
+        .WithWebHostBuilder(_ => { });
     internal IServiceProvider Services =>
         (_factory ?? throw new InvalidOperationException(
             "The API fixture is not initialized.")).Services;

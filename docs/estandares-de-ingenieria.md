@@ -238,8 +238,10 @@ lotes `GO`, sin directivas ni variables SQLCMD.
 
 El flujo de publicación ignora los scripts generales incrustados en el DACPAC.
 El aprovisionamiento inicial y los fixtures locales pueden usar su
-configuración propia. Los permisos efectivos, roles y asignaciones de usuarios
-se gestionan desde Identidad. Una publicación API sin scripts de base solo
+configuración propia. El catálogo de permisos se carga en el aprovisionamiento
+inicial. Los permisos efectivos, roles y asignaciones de usuarios se gestionan
+desde Identidad. El arranque de la API conserva el catálogo y los roles
+existentes. Una publicación API sin scripts de base solo
 compara el contrato del esquema antes de sustituir la aplicación.
 
 ### Cobertura de pruebas

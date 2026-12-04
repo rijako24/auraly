@@ -27,7 +27,4 @@ public static class CanonicalPlatformComposition
 
     public static void UseAuralyExecutionContext(this WebApplication app) =>
         app.UseMiddleware<ExecutionContextMiddleware>();
-
-    public static Task SeedAuralyPlatformPermissionsAsync(this WebApplication app) =>
-        app.SeedPlatformPermissionsAsync();
 }
