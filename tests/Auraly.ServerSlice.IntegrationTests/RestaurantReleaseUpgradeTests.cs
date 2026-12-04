@@ -24,6 +24,7 @@ public sealed class RestaurantReleaseUpgradeTests(ServerSliceFixture fixture)
         await ExecuteAsync("""
             UPDATE dbo.Businesses SET PointOfSaleMode=N'RestaurantBar',RestaurantRequireWaiterCredential=0
             WHERE BusinessId=@BusinessId;
+            UPDATE dbo.Products SET AllowsFractionalSale=1 WHERE ProductId=@ProductId;
             """);
         var tableId = Guid.NewGuid();
         var stationId = Guid.NewGuid();
@@ -107,6 +108,7 @@ public sealed class RestaurantReleaseUpgradeTests(ServerSliceFixture fixture)
             command.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
             command.Parameters.AddWithValue("@TenantId", fixture.TenantId);
             command.Parameters.AddWithValue("@PartyId", fixture.SupplierPartyId);
+            command.Parameters.AddWithValue("@ProductId", fixture.ProductId);
             command.Parameters.AddWithValue("@UserId", fixture.UserId);
             command.Parameters.AddWithValue("@Alternate", value);
             command.Parameters.AddWithValue("@CardId", value);

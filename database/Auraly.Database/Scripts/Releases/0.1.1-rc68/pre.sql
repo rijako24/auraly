@@ -1,5 +1,13 @@
 -- Keep existing line rows and relationships in place. DacFx otherwise rebuilds
 -- this table to replace the clustered key while adding the durable LineId.
+SET ANSI_NULLS ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET QUOTED_IDENTIFIER ON;
+SET NUMERIC_ROUNDABORT OFF;
+GO
 IF COL_LENGTH(N'sales.RestaurantCommandLines', N'LineId') IS NULL
 BEGIN
     ALTER TABLE sales.RestaurantCommandLines ADD LineId UNIQUEIDENTIFIER NOT NULL
