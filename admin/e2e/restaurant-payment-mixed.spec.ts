@@ -21,7 +21,7 @@ test.use({ serviceWorkers: "block" });
 
 async function prepareRestaurant(page: Page, options: {
   firstPrice?: number; firstQuantity?: number; secondPrice?: number;
-  status?: "Sent" | "Direct" | "Pending"; secondDebit?: boolean;
+  status?: "Sent" | "Direct" | "Pending"; secondDebit?: boolean; suggestedTipPercent?: number;
 } = {}) {
   await page.addInitScript(() => {
     window.print = () => document.documentElement.setAttribute("data-print-requested", "1");
@@ -54,7 +54,7 @@ async function prepareRestaurant(page: Page, options: {
     payments: Array<{ methodCode: string; amount: number }>;
     tipPayment: { methodCode: string; amount: number } | null }> = [];
   let collectionReads = 0;
-  let suggestedTipPercent = 10;
+  let suggestedTipPercent = options.suggestedTipPercent ?? 0;
   const summary = () => {
     const coveredQuantities = additions.map((addition) => ({ additionId: addition.additionId,
       quantity: collections.flatMap((entry) => entry.allocations).filter((item) =>
@@ -65,7 +65,7 @@ async function prepareRestaurant(page: Page, options: {
     return { accountId, accountVersion: account.version, total, collected,
       remaining: Math.round((total - collected) * 10_000) / 10_000, collections, coveredQuantities,
       tipsCollected: collections.reduce((sum, entry) =>
-        sum + (entry.tipPayment?.amount ?? 0), 0), suggestedTipPercent: 10 };
+        sum + (entry.tipPayment?.amount ?? 0), 0), suggestedTipPercent };
   };
   const currentDraft = () => ({ account, additions: additions.map((item) => ({ ...item,
     coveredQuantity: summary().coveredQuantities.find((line) =>
@@ -186,7 +186,7 @@ async function prepareRestaurant(page: Page, options: {
 }
 
 test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propina", async ({ page }) => {
-  const scenario = await prepareRestaurant(page);
+  const scenario = await prepareRestaurant(page, { suggestedTipPercent: 10 });
   await page.goto("/pos/restaurant");
   await page.getByRole("button", { name: /M-01/ }).click();
   await page.getByRole("button", { name: "Imprimir", exact: true }).click();
@@ -205,7 +205,8 @@ test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propi
   scenario.setSuggestedTipPercent(0);
   await page.getByRole("button", { name: "Imprimir", exact: true }).click();
   await expect(prebill.locator("html")).toHaveAttribute("data-print-requested", "1");
-  await expect(prebill.locator("body")).toContainText("Propina voluntaria sugerida (0 %)");
+  await expect(prebill.locator("body")).not.toContainText(/propina|total sugerido/i);
+  await expect(prebill.locator(".grand-total")).toContainText(/Total.*40\.000/);
   await page.locator('iframe[aria-hidden="true"]').evaluate(element =>
     (element as HTMLIFrameElement).contentWindow?.dispatchEvent(new Event("afterprint")));
   await expect(page.locator('iframe[aria-hidden="true"]')).toHaveCount(0);
@@ -249,6 +250,11 @@ test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propi
   await page.getByRole("option", { name: "Visa" }).click();
   await payment.getByRole("textbox", { name: "Número de aprobación" }).fill("AP-1");
   await payment.getByLabel("Propina voluntaria recibida").fill("3000");
+  await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeDisabled();
+  const tipSource = payment.getByRole("combobox", { name: "Medio del consumo para la propina" });
+  await expect(tipSource).toHaveCount(1);
+  await tipSource.click();
+  await page.getByRole("option", { name: /Pago 1 · Efectivo/ }).click();
   await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeEnabled();
   await payment.screenshot({ path: "../tmp/restaurant-payment-mixed.png" });
   await payment.getByRole("button", { name: "Cobrar y emitir documento" }).click();
@@ -283,6 +289,9 @@ test("cobra el saldo decimal con tarjeta y propina en efectivo después de un pa
   await page.getByRole("option", { name: "Visa" }).click();
   await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill("DECIMAL-1");
   await payment.getByLabel("Propina voluntaria recibida").fill("1000");
+  await payment.getByRole("checkbox", { name: "Pagar propina con otro medio" }).check();
+  await payment.getByRole("combobox", { name: "Medio de la propina", exact: true }).click();
+  await page.getByRole("option", { name: "Efectivo", exact: true }).click();
   await payment.getByRole("textbox", { name: "Efectivo entregado para la propina" }).fill("1000");
   await expect(payment.getByLabel("Propina voluntaria recibida")).toHaveValue("1.000");
   await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeEnabled();
@@ -347,11 +356,13 @@ const paymentMethods = [
 for (const [consumption, consumptionLabel] of paymentMethods) {
   for (const [tip, tipLabel] of paymentMethods) {
     test(`consumo ${consumptionLabel} y propina ${tipLabel} conservan importes, cambio y documento`, async ({ page }) => {
-      const scenario = await prepareRestaurant(page);
+      const scenario = await prepareRestaurant(page, { suggestedTipPercent: 10 });
       await page.goto("/pos/restaurant");
       await page.getByRole("button", { name: /M-01/ }).click();
       await page.getByRole("button", { name: "Facturar mesa" }).click();
       const payment = page.getByRole("dialog", { name: "Cobrar mesa" });
+      await expect(payment.getByLabel("Propina voluntaria recibida")).toHaveValue("4.000");
+      await expect(payment.getByText(/Total a cobrar/)).toContainText("44.000");
       if (consumption !== "Cash") {
         await payment.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
         await page.getByRole("option", { name: consumptionLabel, exact: true }).click();
@@ -364,15 +375,16 @@ for (const [consumption, consumptionLabel] of paymentMethods) {
         await payment.getByRole("textbox", { name: "Referencia de transferencia", exact: true }).fill("CONSUMO-TR-1");
       }
       await payment.getByLabel("Propina voluntaria recibida").fill("1000");
-      if (tip !== "Cash") {
+      if (tip !== consumption) {
+        await payment.getByRole("checkbox", { name: "Pagar propina con otro medio" }).check();
         await payment.getByRole("combobox", { name: "Medio de la propina", exact: true }).click();
         await page.getByRole("option", { name: tipLabel, exact: true }).click();
       }
-      if (tip === "DebitCard" || tip === "CreditCard") {
+      if (tip !== consumption && (tip === "DebitCard" || tip === "CreditCard")) {
         await payment.getByRole("combobox", { name: "Franquicia de la propina", exact: true }).click();
         await page.getByRole("option", { name: "Visa", exact: true }).click();
         await payment.getByRole("textbox", { name: "Aprobación de la propina", exact: true }).fill("PROPINA-1");
-      } else if (tip === "Transfer") {
+      } else if (tip !== consumption && tip === "Transfer") {
         await payment.getByRole("textbox", { name: "Referencia de la propina", exact: true }).fill("PROPINA-TR-1");
       }
       if (consumption === "Cash") {
@@ -392,6 +404,10 @@ for (const [consumption, consumptionLabel] of paymentMethods) {
       expect(scenario.collections).toHaveLength(1);
       expect(scenario.collections[0].payments).toMatchObject([{ methodCode: consumption, amount: 40_000 }]);
       expect(scenario.collections[0].tipPayment).toMatchObject({ methodCode: tip, amount: 1_000 });
+      if (tip === "DebitCard" || tip === "CreditCard")
+        expect(scenario.collections[0].tipPayment).toMatchObject({ approvalNumber: tip === consumption ? "CONSUMO-1" : "PROPINA-1" });
+      if (tip === "Transfer")
+        expect(scenario.collections[0].tipPayment).toMatchObject({ reference: tip === consumption ? "CONSUMO-TR-1" : "PROPINA-TR-1" });
       expect(scenario.collectionReads()).toBe(1);
     });
   }
