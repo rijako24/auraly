@@ -58,7 +58,8 @@ public sealed class RestaurantReleaseUpgradeTests(ServerSliceFixture fixture)
             ALTER TABLE sales.RestaurantCommandLines DROP CONSTRAINT FK_RestaurantCommandLines_OrderCard,
                 FK_RestaurantCommandLines_OrderItem,CK_RestaurantCommandLines_Origin,
                 DF_RestaurantCommandLines_LineId,PK_RestaurantCommandLines;
-            DROP INDEX UX_RestaurantCommandLines_Addition,UX_RestaurantCommandLines_OrderItem ON sales.RestaurantCommandLines;
+            DROP INDEX UX_RestaurantCommandLines_Addition ON sales.RestaurantCommandLines,
+                UX_RestaurantCommandLines_OrderItem ON sales.RestaurantCommandLines;
             ALTER TABLE sales.RestaurantCommandLines DROP COLUMN LineId,OrderItemId,OrderId;
             ALTER TABLE sales.RestaurantCommandLines ALTER COLUMN AccountId UNIQUEIDENTIFIER NOT NULL;
             ALTER TABLE sales.RestaurantCommandLines ALTER COLUMN AdditionId UNIQUEIDENTIFIER NOT NULL;
