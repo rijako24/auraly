@@ -46,9 +46,10 @@ public sealed class PosSynchronizationSignal
 
     internal void RequestPushReconnect() => reconnects.Writer.TryWrite(true);
 
-    internal void OnConnectivityAvailable(bool pushConnected)
+    internal void OnConnectivityAvailable(bool pushConnected, bool manual = false)
     {
-        if (pushConnected) Signal(PosSynchronizationTrigger.All);
+        if (pushConnected)
+            Signal(PosSynchronizationTrigger.All | (manual ? PosSynchronizationTrigger.Manual : PosSynchronizationTrigger.None));
         else RequestPushReconnect();
     }
 

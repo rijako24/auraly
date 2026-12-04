@@ -10,6 +10,7 @@ using Auraly.Pos.Edge.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -100,6 +101,7 @@ public sealed class PosWindowsServiceTests
             monitor.Token, new(PosDesktopAction.OnlineUserSession), ct));
 
         var directory = Directory.CreateTempSubdirectory("auraly-edge-monitor-");
+        var database = Path.Combine(directory.FullName, "pos.db");
         try
         {
             var arguments = new List<string>
@@ -107,18 +109,30 @@ public sealed class PosWindowsServiceTests
                 "--PosEdge:Url=http://127.0.0.1:0",
                 "--PosEdge:AllowedOrigin=http://127.0.0.1:47830",
                 "--PosEdge:ServerUrl=http://127.0.0.1:1",
-                $"--PosEdge:DatabasePath={Path.Combine(directory.FullName, "pos.db")}",
+                $"--PosEdge:DatabasePath={database}",
+                $"--PosEdge:SecretKeyDirectory={Path.Combine(directory.FullName, "keys")}",
                 $"--PosEdge:EnrollmentPackagePath={Path.Combine(directory.FullName, "enrollment.protected")}",
                 $"--PosEdge:DeviceId={(enrolled ? Guid.NewGuid().ToString() : "")}",
             };
             if (enrolled)
+            {
                 arguments.AddRange([
                     "--PosEdge:DeviceSecret=test-device-secret",
                     $"--PosEdge:TenantId={Guid.NewGuid()}",
                     $"--PosEdge:BusinessId={Guid.NewGuid()}",
                     $"--PosEdge:WarehouseId={Guid.NewGuid()}",
-                    "--PosEdge:Documents:SalesInvoice:SeriesCode=TEST",
+                    "--PosEdge:PaperWidthMillimeters=80",
+                    "--PosEdge:Fiscal:SeriesId=",
                 ]);
+                foreach (var document in new[] { "SalesInvoice", "SalesReceipt" })
+                {
+                    var configuration = $"--PosEdge:Documents:{document}:";
+                    arguments.AddRange([
+                        $"{configuration}SeriesId={Guid.NewGuid()}", $"{configuration}SeriesCode=TEST",
+                        $"{configuration}Padding=8", $"{configuration}RangeStart=1", $"{configuration}RangeEnd=100",
+                    ]);
+                }
+            }
             await using var app = PosEdgeHostApplication.Build([.. arguments], sessions);
             await app.StartAsync(ct);
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
@@ -155,7 +169,12 @@ public sealed class PosWindowsServiceTests
             app.Services.GetRequiredService<PosEdgeHostRestart>().Request();
             await app.StopAsync(ct);
         }
-        finally { directory.Delete(recursive: true); }
+        finally
+        {
+            using var pool = new SqliteConnection($"Data Source={database}");
+            SqliteConnection.ClearPool(pool);
+            directory.Delete(recursive: true);
+        }
     }
 
     private static async Task<PosDesktopServiceStatus> ReadTrayStatusAsync(StreamReader reader, CancellationToken ct)

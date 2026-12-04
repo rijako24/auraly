@@ -15,6 +15,10 @@ public sealed class PosSynchronizationStateTests
 
         signal.OnConnectivityAvailable(pushConnected: true);
         Assert.Equal(PosSynchronizationTrigger.All, await signal.ReadAsync(deadline.Token));
+
+        signal.OnConnectivityAvailable(pushConnected: true, manual: true);
+        Assert.Equal(PosSynchronizationTrigger.All | PosSynchronizationTrigger.Manual,
+            await signal.ReadAsync(deadline.Token));
     }
 
     [Fact]

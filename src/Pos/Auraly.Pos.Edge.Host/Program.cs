@@ -623,7 +623,7 @@ public static class PosEdgeHostApplication
             HttpContext context, PosSynchronizationSignal synchronization, PosPushConnectionState push) =>
         {
             if (!IsMonitorRequest(context)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            synchronization.OnConnectivityAvailable(push.IsConnected);
+            synchronization.OnConnectivityAvailable(push.IsConnected, manual: true);
             return Results.Accepted();
         });
         edge.MapGet("/synchronization/events", async (
