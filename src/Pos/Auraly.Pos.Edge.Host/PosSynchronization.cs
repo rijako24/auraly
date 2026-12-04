@@ -46,6 +46,12 @@ public sealed class PosSynchronizationSignal
 
     internal void RequestPushReconnect() => reconnects.Writer.TryWrite(true);
 
+    internal void OnConnectivityAvailable(bool pushConnected)
+    {
+        if (pushConnected) Signal(PosSynchronizationTrigger.All);
+        else RequestPushReconnect();
+    }
+
     internal async Task WaitForPushReconnectAsync(CancellationToken cancellationToken) =>
         await reconnects.Reader.ReadAsync(cancellationToken);
 
@@ -414,18 +420,6 @@ internal static class PosSynchronizationFailurePresenter
         : "Hay información pendiente de sincronizar. Revisa el detalle de sincronización.";
 }
 
-internal static class PosSynchronizationRetryPolicy
-{
-    public static TimeSpan? NextDelay(int completedAutomaticRetries) =>
-        completedAutomaticRetries switch
-        {
-            0 => TimeSpan.FromSeconds(5),
-            1 => TimeSpan.FromSeconds(10),
-            2 => TimeSpan.FromSeconds(20),
-            _ => null
-        };
-}
-
 public sealed record PosSynchronizationNegotiation(
     Uri ClientAccessUri,
     DateTimeOffset ExpiresAt,
@@ -703,13 +697,7 @@ internal sealed class PosEventDrivenSynchronizationHostedService(
         }
     }
 
-    private void OnNetworkAvailable()
-    {
-        if (push.IsConnected)
-            signal.Signal(PosSynchronizationTrigger.All);
-        else
-            signal.RequestPushReconnect();
-    }
+    private void OnNetworkAvailable() => signal.OnConnectivityAvailable(push.IsConnected);
 
     private async Task SynchronizeAsync(CancellationToken stoppingToken)
     {

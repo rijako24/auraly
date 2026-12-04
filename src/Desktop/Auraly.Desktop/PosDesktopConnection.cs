@@ -11,7 +11,8 @@ internal sealed class PosDesktopConnection(
     string version,
     Func<PosDesktopRequest, CancellationToken, Task<PosDesktopReply>> execute,
     Func<Task> reconnected,
-    Action<string> reportFailure)
+    Action<string> reportFailure,
+    bool monitorOnly = false)
 {
     private readonly TaskCompletionSource<string> firstConnection =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -35,7 +36,7 @@ internal sealed class PosDesktopConnection(
                 }
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 handshake.CancelAfter(TimeSpan.FromSeconds(5));
-                await PosDesktopChannel.WriteAsync(pipe, new PosDesktopAttach(version, token), handshake.Token);
+                await PosDesktopChannel.WriteAsync(pipe, new PosDesktopAttach(version, token, monitorOnly), handshake.Token);
                 var answer = await PosDesktopChannel.ReadAsync<PosDesktopAttached>(pipe, handshake.Token);
                 if (answer.Token is null)
                 {

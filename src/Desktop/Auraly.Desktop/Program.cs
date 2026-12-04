@@ -35,6 +35,8 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         if (AuralyRenderedPrintCommand.TryParse(args, out var printCommand))
             return AuralyRenderedPrintRunner.Run(printCommand);
+        if (args is ["--tray"])
+            return RunServiceTray();
 
         var defaultDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Auraly", "PosEdge");
@@ -56,6 +58,7 @@ internal static class Program
         try
         {
             var configuration = LoadConfiguration(AppContext.BaseDirectory);
+            if (IsInstalledDesktop()) StartServiceTray();
             using var context = new AuralyDesktopApplicationContext(
                 AppContext.BaseDirectory,
                 configuration,
@@ -67,6 +70,37 @@ internal static class Program
             StopChildren();
         }
         return 0;
+    }
+
+    private static int RunServiceTray()
+    {
+        if (!IsInstalledDesktop()) return 1;
+        using var mutex = new Mutex(true, "Local\\Auraly.ServiceTray", out var first);
+        if (!first) return 0;
+        using var tray = new AuralyServiceTray(LoadConfiguration(AppContext.BaseDirectory));
+        tray.Show();
+        System.Windows.Forms.Application.Run(tray);
+        return 0;
+    }
+
+    private static bool IsInstalledDesktop() => string.Equals(
+        Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Auraly"),
+        StringComparison.OrdinalIgnoreCase);
+
+    private static void StartServiceTray()
+    {
+        try
+        {
+            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Auraly.Desktop.exe"))
+                { UseShellExecute = true };
+            start.ArgumentList.Add("--tray");
+            using var process = Process.Start(start);
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        {
+            Trace.TraceWarning("No se pudo iniciar el indicador del servicio POS ({0}).", error.GetType().Name);
+        }
     }
 
     internal static DesktopConfiguration LoadConfiguration(string root)

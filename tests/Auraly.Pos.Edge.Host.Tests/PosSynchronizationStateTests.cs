@@ -6,6 +6,18 @@ namespace Auraly.Pos.Edge.Host.Tests;
 public sealed class PosSynchronizationStateTests
 {
     [Fact]
+    public async Task Retrying_an_interrupted_channel_wakes_the_existing_connection_loop()
+    {
+        var signal = new PosSynchronizationSignal();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        signal.OnConnectivityAvailable(pushConnected: false);
+        await signal.WaitForPushReconnectAsync(deadline.Token);
+
+        signal.OnConnectivityAvailable(pushConnected: true);
+        Assert.Equal(PosSynchronizationTrigger.All, await signal.ReadAsync(deadline.Token));
+    }
+
+    [Fact]
     public void Approval_push_wakes_the_local_cashier()
     {
         var state = new PosUiStateSignal();
