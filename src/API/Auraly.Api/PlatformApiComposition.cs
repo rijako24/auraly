@@ -740,11 +740,4 @@ public static class PlatformApiComposition
 
         });
     }
-
-    public static async Task SeedPlatformPermissionsAsync(this WebApplication app)
-    {
-        using var scope = app.Services.CreateScope();
-        var permissionService = scope.ServiceProvider.GetRequiredService<IPermissionService>();
-        await permissionService.SeedPermissionsAsync();
-    }
 }

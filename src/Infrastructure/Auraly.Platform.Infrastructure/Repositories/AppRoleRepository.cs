@@ -53,16 +53,6 @@ public class AppRoleRepository : IAppRoleRepository
         return await query.OrderBy(r => r.Name).ToListAsync(ct);
     }
 
-    public async Task<IReadOnlyList<AppRole>> GetActiveAdministratorRolesAsync(CancellationToken ct = default) =>
-        await _context.AppRoles
-            .Include(r => r.Tenant)
-            .Include(r => r.RolePermissions)
-            .Where(r => r.IsActive &&
-                (r.NormalizedName == "ADMINISTRATOR" ||
-                 r.NormalizedName == "TENANTADMINISTRATOR"))
-            .OrderBy(r => r.Name)
-            .ToListAsync(ct);
-
     public async Task<(IReadOnlyList<AppRole> Items, int TotalCount)> GetPagedByTenantAsync(
         Guid? tenantId, int page, int pageSize, string? search, CancellationToken ct)
     {

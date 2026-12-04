@@ -50,6 +50,10 @@ INSERT INTO @Perms VALUES
 
 (N'Services', N'Delete', N'services.delete', N'Eliminar servicios'),
 
+(N'Products', N'Read', N'products.read', N'Ver productos'),
+
+(N'Products', N'Update', N'products.update', N'Activar o inactivar productos'),
+
 (N'Promotions', N'Read', N'promotions.read', N'Ver promociones'),
 
 (N'Promotions', N'Create', N'promotions.create', N'Crear promociones'),

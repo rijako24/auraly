@@ -753,7 +753,6 @@ app.MapPost(
         })
     .RequireAuthorization("pos.enrolled");
 
-await app.SeedAuralyPlatformPermissionsAsync();
 app.Run();
 
 public partial class Program;
