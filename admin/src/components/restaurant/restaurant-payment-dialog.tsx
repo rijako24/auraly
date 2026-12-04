@@ -58,7 +58,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   const [tipAmount, setTipAmount] = useState<string | null>(null);
   const [payTipSeparately, setPayTipSeparately] = useState(false);
   const [tipSourceId, setTipSourceId] = useState("");
-  const [separateTipCashReceived, setSeparateTipCashReceived] = useState("");
+  const [separateTipCashReceived, setSeparateTipCashReceived] = useState<string | null>(null);
   const [separateTipRow, setSeparateTipRow] = useState<PaymentRow | null>(null);
   const [catalog, setCatalog] = useState<{ code: string; label: string }[]>([]);
   const [franchises, setFranchises] = useState<{ code: string; label: string }[]>([]);
@@ -111,8 +111,8 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   const cashTipIncluded = summary.remaining > 0 && !invalidTip && actualTip > 0 &&
     consumptionTipRow?.methodCode === "Cash" ? actualTip : 0;
   const separateCashTip = actualTip > 0 && !invalidTip && separateTip && tipRow?.methodCode === "Cash";
-  const separateTipTendered = separateTipCashReceived.trim() === ""
-    ? NaN : parseMoneyDraft(separateTipCashReceived);
+  const separateTipTendered = separateTipCashReceived === null
+    ? actualTip : parseMoneyDraft(separateTipCashReceived);
   const invalidSeparateTipTendered = separateCashTip &&
     (!Number.isFinite(separateTipTendered) ||
       separateTipTendered < actualTip);
@@ -204,9 +204,11 @@ export function RestaurantPaymentDialog({ draft, summary, client,
       if (!active) return;
       if (settlement.paymentMethods?.contractVersion !== 2)
         throw new Error("Actualiza la configuración de formas de pago antes de cobrar.");
-      const salesForms = settlement.paymentMethods.forms.filter((form) => form.isActive && form.useForSales);
+      const supportedMethods = paymentOptions.filter((option) => methods.includes(option.code as Method));
+      const salesForms = settlement.paymentMethods.forms.filter((form) => form.isActive && form.useForSales &&
+        supportedMethods.some((method) => method.code === form.methodCode));
       setForms(salesForms);
-      setCatalog(paymentOptions.filter((option) => methods.includes(option.code as Method) &&
+      setCatalog(supportedMethods.filter((option) =>
         salesForms.some((form) => form.methodCode === option.code)));
       setFranchises(franchiseOptions);
       setReferencesReady(true);
@@ -357,7 +359,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
       setPayTipSeparately(false);
       setTipSourceId("");
       setSeparateTipRow(null);
-      setSeparateTipCashReceived("");
+      setSeparateTipCashReceived(null);
       setQuantities({});
       setSelectionMode("all");
       if (updated.remaining === 0)
@@ -467,13 +469,18 @@ export function RestaurantPaymentDialog({ draft, summary, client,
                 </Select>}
                 {separateTip && <div className="grid gap-2 sm:grid-cols-2">
                   <div className="sm:col-span-2">
-                    <Select value={separateTipRow?.methodCode ?? ""} disabled={disabled} onValueChange={(value) => {
-                      setSeparateTipRow({ ...newRow(0), methodCode: value as Method }); setSeparateTipCashReceived(""); setError("");
+                    <Select value={separateTipRow?.paymentMethodId ?? ""} disabled={disabled} onValueChange={(paymentMethodId) => {
+                      const form = forms.find((item) => item.paymentMethodId === paymentMethodId);
+                      if (!form) return;
+                      setSeparateTipRow({ ...newRow(0), methodCode: form.methodCode as Method, paymentMethodId });
+                      setSeparateTipCashReceived(null);
+                      setError("");
                     }}>
                       <SelectTrigger aria-label="Medio de la propina" className="h-11 bg-white dark:bg-slate-900"><SelectValue placeholder="Selecciona el medio de la propina"/></SelectTrigger>
-                      <SelectContent>{catalog.map((method) => <SelectItem key={method.code} value={method.code}>{method.label}</SelectItem>)}</SelectContent>
+                      <SelectContent>{forms.map((form) => <SelectItem key={form.paymentMethodId} value={form.paymentMethodId}>
+                        {form.name} · {form.code}
+                      </SelectItem>)}</SelectContent>
                     </Select>
-                    {separateTipRow && formSelect(separateTipRow, (patch) => setSeparateTipRow({ ...separateTipRow, ...patch }), "Forma de pago de la propina")}
                   </div>
                   {(separateTipRow?.methodCode === "DebitCard" || separateTipRow?.methodCode === "CreditCard") && <>
                     <Select value={separateTipRow.franchise} disabled={disabled} onValueChange={(value) => setSeparateTipRow({ ...separateTipRow, franchise: value })}>
@@ -483,7 +490,19 @@ export function RestaurantPaymentDialog({ draft, summary, client,
                     <Input aria-label="Aprobación de la propina" placeholder="Número de aprobación" value={separateTipRow.approval} disabled={disabled} onChange={(event) => setSeparateTipRow({ ...separateTipRow, approval: event.target.value })}/>
                   </>}
                   {separateTipRow?.methodCode === "Transfer" && <Input aria-label="Referencia de la propina" placeholder="Referencia de transferencia" value={separateTipRow.reference} disabled={disabled} onChange={(event) => setSeparateTipRow({ ...separateTipRow, reference: event.target.value })}/>}
-                  {separateCashTip && <label className="block text-sm font-semibold">Efectivo entregado para la propina<Input inputMode="decimal" className="mt-1 h-12 bg-white text-lg font-bold dark:bg-slate-900" placeholder={formatMoneyValue(actualTip, 4)} value={separateTipCashReceived} disabled={disabled} onChange={(event) => { setSeparateTipCashReceived(formatMoneyDraft(event.target.value, 4)); setError(""); }}/></label>}
+                  {separateCashTip && <div className="sm:col-span-2">
+                    {separateTipCashReceived !== null && <label className="block text-sm font-semibold">
+                      Efectivo entregado para la propina
+                      <Input inputMode="decimal" className="mt-1 h-12 bg-white text-lg font-bold dark:bg-slate-900"
+                        value={separateTipCashReceived} disabled={disabled} onChange={(event) => {
+                          setSeparateTipCashReceived(formatMoneyDraft(event.target.value, 4)); setError("");
+                        }}/>
+                    </label>}
+                    <Button type="button" variant="ghost" size="sm" className="min-h-11 px-1" disabled={disabled}
+                      onClick={() => { setSeparateTipCashReceived(separateTipCashReceived === null ? formatMoneyValue(actualTip, 4) : null); setError(""); }}>
+                      {separateTipCashReceived === null ? "Dar cambio por la propina" : "La propina se pagó exacta"}
+                    </Button>
+                  </div>}
                 </div>}
                 <p className="text-sm font-semibold">Total a cobrar · {money.format(selectedTotal + currentAdjustment + actualTip)}</p>
               </div>}

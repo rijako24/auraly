@@ -291,8 +291,8 @@ test("cobra el saldo decimal con tarjeta y propina en efectivo después de un pa
   await payment.getByLabel("Propina voluntaria recibida").fill("1000");
   await payment.getByRole("checkbox", { name: "Pagar propina con otro medio" }).check();
   await payment.getByRole("combobox", { name: "Medio de la propina", exact: true }).click();
-  await page.getByRole("option", { name: "Efectivo", exact: true }).click();
-  await payment.getByRole("textbox", { name: "Efectivo entregado para la propina" }).fill("1000");
+  await page.getByRole("option", { name: "Efectivo · FORM-Cash", exact: true }).click();
+  await expect(payment.getByRole("textbox", { name: "Efectivo entregado para la propina" })).toHaveCount(0);
   await expect(payment.getByLabel("Propina voluntaria recibida")).toHaveValue("1.000");
   await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeEnabled();
   await payment.getByRole("textbox", { name: "Valor cobrado por consumo" }).fill("7546");
@@ -378,7 +378,8 @@ for (const [consumption, consumptionLabel] of paymentMethods) {
       if (tip !== consumption) {
         await payment.getByRole("checkbox", { name: "Pagar propina con otro medio" }).check();
         await payment.getByRole("combobox", { name: "Medio de la propina", exact: true }).click();
-        await page.getByRole("option", { name: tipLabel, exact: true }).click();
+        await page.getByRole("option", { name: `${tipLabel} · FORM-${tip}`, exact: true }).click();
+        await expect(payment.getByRole("combobox", { name: "Forma de pago de la propina", exact: true })).toHaveCount(0);
       }
       if (tip !== consumption && (tip === "DebitCard" || tip === "CreditCard")) {
         await payment.getByRole("combobox", { name: "Franquicia de la propina", exact: true }).click();
@@ -391,6 +392,8 @@ for (const [consumption, consumptionLabel] of paymentMethods) {
         await payment.getByRole("textbox", { name: /Efectivo entregado/ }).fill("50000");
         await expect(payment.getByLabel("Estado del pago")).toContainText(tip === "Cash" ? "9.000" : "10.000");
       } else if (tip === "Cash") {
+        await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeEnabled();
+        await payment.getByRole("button", { name: "Dar cambio por la propina" }).click();
         const tender = payment.getByRole("textbox", { name: "Efectivo entregado para la propina" });
         await tender.fill("500");
         await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeDisabled();
@@ -510,8 +513,17 @@ test("permite elegir el segundo datáfono y conserva su identidad al emitir", as
   await payment.getByRole("combobox", { name: "Franquicia", exact: true }).click();
   await page.getByRole("option", { name: "Visa", exact: true }).click();
   await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill("NATIVE-SECOND");
+  await payment.getByLabel("Propina voluntaria recibida").fill("1000");
+  await payment.getByRole("checkbox", { name: "Pagar propina con otro medio" }).check();
+  await payment.getByRole("combobox", { name: "Medio de la propina", exact: true }).click();
+  await expect(page.getByRole("option", { name: "Segundo datáfono · SECOND-DEBIT" })).toBeVisible();
+  await page.getByRole("option", { name: "Tarjeta débito · FORM-DebitCard", exact: true }).click();
+  await payment.getByRole("combobox", { name: "Franquicia de la propina", exact: true }).click();
+  await page.getByRole("option", { name: "Visa", exact: true }).click();
+  await payment.getByRole("textbox", { name: "Aprobación de la propina", exact: true }).fill("TIP-FIRST");
   await payment.getByRole("button", { name: "Cobrar y emitir documento" }).click();
   await expect(page.getByRole("heading", { name: "¿A qué mesa atendemos?" })).toBeVisible();
   expect(scenario.collections[0].payments[0]).toMatchObject({ paymentMethodId: "10000000-0000-0000-0000-000000000005",
     paymentMethodVersion: 1, paymentMethodCode: "SECOND-DEBIT", accountId: "account-second-debit", approvalNumber: "NATIVE-SECOND" });
+  expect(scenario.collections[0].tipPayment).toMatchObject({ paymentMethodCode: "FORM-DebitCard", approvalNumber: "TIP-FIRST" });
 });
