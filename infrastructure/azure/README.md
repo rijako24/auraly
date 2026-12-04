@@ -99,6 +99,13 @@ La exigencia de Admin se comprueba sobre `manifest.deploymentComponents`: el
 workflow lo publica en su propio job y no lo pasa como componente al adaptador
 de nube. API y Function sí deben estar en el subconjunto que ese adaptador va a
 publicar. La regresión ejecuta el guard con esta misma separación.
+Un release puede archivar `cutover.sql` con comprobaciones de datos de solo lectura.
+El publicador verifica su SHA-256 y ejecuta esas comprobaciones antes de detener los
+procesos y antes de ejecutar `pre.sql`. Un fallo en la primera comprobación deja
+operativo el ambiente. Los cambios de datos y esquema siguen sujetos a `pre.sql`
+o `post.sql` y al registro existente de ejecución por hash. En RC68, una sede
+activa con rutas hereda su bodega si tiene una sola opción elegible. Si existen
+varias opciones o ninguna, se necesita una decisión explícita sobre esa sede.
 El job del instalador espera que el job de nube termine correctamente, incluida
 la comprobación de salud de los binarios compatibles, antes de anunciar el cliente
 nuevo. Si el release solo incluye el instalador, el job de nube se omite y la

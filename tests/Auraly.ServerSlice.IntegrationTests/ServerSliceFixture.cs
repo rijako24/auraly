@@ -1533,6 +1533,10 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
     internal Task ApplySeedAsync(string fileName, SqlConnection connection, SqlTransaction transaction) =>
         ApplyDatabaseScriptAsync("Seeds", fileName, connection, transaction);
 
+    internal Task ApplyReleaseScriptAsync(string version, string fileName, SqlConnection connection,
+        SqlTransaction? transaction = null) =>
+        ApplyDatabaseScriptAsync(Path.Combine("Releases", version), fileName, connection, transaction);
+
     private async Task ApplyDatabaseScriptAsync(string directory, string fileName, SqlConnection connection, SqlTransaction? transaction,
         IReadOnlyDictionary<string,object>? parameters = null, IReadOnlyDictionary<string,string>? sqlcmdVariables = null)
     {

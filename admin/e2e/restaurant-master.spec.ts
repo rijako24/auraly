@@ -534,7 +534,13 @@ test("los dos enlaces reutilizan la carta y solo pedidos pide sede y habilita el
   const add = page.getByRole("button", { name: "Agregar Plato del Norte al pedido" });
   await expect(add).toBeVisible();
   expect(productReads).toEqual([secondCode]);
-  await page.goto(`/m/${compactRestaurantMenuCode(secondCode)}`);
+  const oldMenuPath = `/menu/${secondCode.toUpperCase()}`;
+  const redirected = await page.request.get(`${oldMenuPath}?redirect=https://example.invalid`, { maxRedirects: 0 });
+  expect(redirected.status()).toBe(307);
+  expect(new URL(redirected.headers().location, redirected.url()).href)
+    .toBe(new URL(`/m/${compactRestaurantMenuCode(secondCode)}`, redirected.url()).href);
+  await page.goto(oldMenuPath);
+  await expect(page).toHaveURL(new RegExp(`/m/${compactRestaurantMenuCode(secondCode)}$`));
   await expect(page.getByRole("heading", { name: "Plato del Norte" })).toBeVisible();
   await expect(picker).toHaveCount(0);
   await expect(add).toHaveCount(0);

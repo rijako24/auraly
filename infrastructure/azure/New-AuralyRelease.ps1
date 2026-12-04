@@ -335,10 +335,10 @@ try {
         -Destination (Join-Path $releasePath "auraly-database-$Version.dacpac")
 
     $databaseScripts = [ordered]@{}
-    foreach ($phase in 'pre', 'post') {
+    foreach ($phase in 'cutover', 'pre', 'post') {
         $source = Join-Path $repoRoot "database/Auraly.Database/Scripts/Releases/$Version/$phase.sql"
         if (Test-Path -LiteralPath $source -PathType Leaf) {
-            $null = Read-AuralyReleaseSql -Path $source
+            $null = Read-AuralyReleaseSql -Path $source -ReadOnly:($phase -eq 'cutover')
             $artifactName = "auraly-database-$phase-$Version.sql"
             Copy-Item -LiteralPath $source -Destination (Join-Path $releasePath $artifactName)
             $databaseScripts[$phase] = $artifactName
