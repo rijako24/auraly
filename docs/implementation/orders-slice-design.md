@@ -28,6 +28,12 @@ Se conservaron y unificaron las tablas existentes:
 
 Las restricciones SQL garantizan un único vínculo por pedido, un único vínculo por documento y una única operación por `BusinessId + IdempotencyKey`.
 
+La captura comercial y la pública consultan el recibo anterior en
+`SellerOrderReplay`. El procedimiento busca los dos valores exactos en el índice
+único de sede y clave, bajo el bloqueo por clave que ya obtiene el capturador.
+Así una solicitud conserva su recibo idempotente sin esperar la escritura de
+otro pedido mientras se asigna el consecutivo compartido de la sede.
+
 Todo pedido conserva `CustomerId + PartySiteId` como un par: ambos nulos para
 consumidor final o ambos informados para un cliente. En los pedidos capturados
 por vendedor (`Source=1`), los contratos web y PWA exigen la sede explícita y
@@ -160,6 +166,12 @@ autorización. El progreso durable se guarda al fallar, al finalizar y cada cinc
 resultados; no se hace una escritura redundante por documento. Así se preservan
 recuperación e idempotencia sin introducir lecturas N+1 ni refetches del estado
 que el motor canónico ya produjo.
+
+Si SQL Server revierte por interbloqueo el cierre de un pedido después de aceptar
+su comprobante, el almacén reintenta únicamente esa transacción con el mismo
+pedido, operación y documento. Usa el mismo límite de cuatro intentos que la
+preparación y deja salir cualquier otro error. El camino exitoso conserva un
+solo cierre y el motor de emisión se invoca una sola vez.
 
 La sede elegida atraviesa sin reinterpretación `Orders`, el borrador recuperado,
 `SalesDocuments.CustomerPartySiteId`, `Receivables.PartySiteId` y las proyecciones

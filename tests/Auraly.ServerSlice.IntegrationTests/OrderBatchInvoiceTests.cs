@@ -859,6 +859,117 @@ public sealed class OrderBatchInvoiceTests(
     }
 
     [Fact]
+    public async Task Deadlock_after_sale_acceptance_recovers_the_same_document()
+    {
+        var userId = Guid.NewGuid();
+        var workSessionId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        await SeedAsync(userId, workSessionId, orderId, Guid.NewGuid());
+
+        using var client = fixture.CreateUserClient(userId, CommercePermissionCodes.SalesCreate,
+            OrderPermissionCodes.Read, OrderPermissionCodes.Recover, OrderPermissionCodes.Invoice);
+        var request = new InvoiceOrdersRequest(workSessionId, fixture.WarehouseId, userId, [orderId],
+            "Cash", null, DocumentType: PosSaleDocumentTypes.Receipt);
+        var key = $"order-deadlock-{orderId:N}";
+        var trigger = $"TestOrderFinalizationDeadlock_{orderId:N}";
+        var gate = $"{trigger}_Gate";
+        var marker = $"{trigger}:marker";
+
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using (var createGate = new SqlCommand($"""
+            CREATE TABLE dbo.[{gate}](Id int NOT NULL PRIMARY KEY, LockValue int NOT NULL);
+            INSERT dbo.[{gate}](Id,LockValue) VALUES(1,0);
+            """, connection))
+            await createGate.ExecuteNonQueryAsync();
+        await using (var create = new SqlCommand($"""
+            CREATE TRIGGER dbo.[{trigger}] ON dbo.OnlineSalesCheckoutReceipts AFTER UPDATE AS
+            BEGIN
+              IF NOT EXISTS (SELECT 1 FROM inserted changed JOIN deleted previous
+                  ON previous.OnlineSalesCheckoutReceiptId=changed.OnlineSalesCheckoutReceiptId
+                  WHERE changed.SourceOrderId='{orderId:D}' AND changed.Status=N'Completed' AND previous.Status=N'Prepared')
+                RETURN;
+
+              SET DEADLOCK_PRIORITY LOW;
+              DECLARE @Result int;
+              EXEC @Result=sys.sp_getapplock @Resource=N'{marker}',@LockMode=N'Exclusive',
+                @LockOwner=N'Transaction',@LockTimeout=20000;
+              IF @Result<0 THROW 51997,'Could not mark the order finalization transaction.',1;
+              UPDATE dbo.[{gate}] SET LockValue=LockValue+1 WHERE Id=1;
+            END;
+            """, connection))
+            await create.ExecuteNonQueryAsync();
+
+        fixture.PauseDocumentProcessing();
+        InvoiceOrdersResponse issued;
+        try
+        {
+            Task<InvoiceOrdersResponse> invoice;
+            await using (var blocker = (SqlTransaction)await connection.BeginTransactionAsync())
+            {
+                await using var hold = new SqlCommand($"""
+                    UPDATE dbo.[{gate}] SET LockValue=LockValue+1 WHERE Id=1;
+                    """, connection, blocker);
+                await hold.ExecuteNonQueryAsync();
+
+                invoice = InvoiceAsync(client, request, key);
+                await using var forceDeadlock = new SqlCommand("""
+                  DECLARE @Deadline datetime2=DATEADD(second,20,SYSUTCDATETIME()),@Result int;
+                  WHILE APPLOCK_TEST(N'public',@Marker,N'Exclusive',N'Session')=1
+                  BEGIN
+                    IF SYSUTCDATETIME()>=@Deadline THROW 51997,'Order finalization did not reach the gate.',1;
+                    WAITFOR DELAY '00:00:00.010';
+                  END;
+                  EXEC @Result=sys.sp_getapplock @Resource=@Marker,@LockMode=N'Exclusive',
+                    @LockOwner=N'Transaction',@LockTimeout=5000;
+                  IF @Result<0 THROW 51997,'The order finalization deadlock did not resolve.',1;
+                  """, connection, blocker);
+                forceDeadlock.Parameters.AddWithValue("@Marker", marker);
+                await forceDeadlock.ExecuteNonQueryAsync();
+                await blocker.CommitAsync();
+            }
+            issued = await invoice;
+        }
+        finally
+        {
+            await using var drop = new SqlCommand($"DROP TRIGGER dbo.[{trigger}]; DROP TABLE dbo.[{gate}];", connection);
+            fixture.ResumeDocumentProcessing();
+            await drop.ExecuteNonQueryAsync();
+            foreach (var signal in fixture.DrainDocumentSignals())
+                await fixture.DocumentSignals.PublishAsync(signal);
+        }
+
+        var invoiced = Assert.Single(issued.Results);
+        Assert.Equal("Invoiced", invoiced.Status);
+        Assert.Equal(orderId, invoiced.OrderId);
+        var replay = await InvoiceAsync(client, request, key);
+        Assert.True(replay.IsReplay);
+        Assert.Equal(invoiced.DocumentId, Assert.Single(replay.Results).DocumentId);
+
+        await using var verify = new SqlCommand("""
+            SELECT receipt.Status, sale.ProcessingStatus,
+              (SELECT COUNT(*) FROM dbo.DocumentProcessingPayloads WHERE BusinessId=@BusinessId
+                 AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(PayloadJson,N'$.sourceOrderId'))=@OrderId),
+              (SELECT COUNT(*) FROM dbo.OrderInvoiceLinks WHERE OrderId=@OrderId AND DocumentId=@DocumentId),
+              (SELECT COUNT(*) FROM dbo.SalesPayments WHERE DocumentId=@DocumentId),
+              (SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@DocumentId AND MovementType=N'Sale')
+            FROM dbo.OnlineSalesCheckoutReceipts receipt
+            JOIN dbo.SalesDocuments sale ON sale.DocumentId=receipt.DocumentId
+            WHERE receipt.SourceOrderId=@OrderId AND receipt.DocumentId=@DocumentId;
+            """, connection);
+        verify.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+        verify.Parameters.AddWithValue("@OrderId", orderId);
+        verify.Parameters.AddWithValue("@DocumentId", invoiced.DocumentId!.Value);
+        await using var rows = await verify.ExecuteReaderAsync();
+        Assert.True(await rows.ReadAsync());
+        Assert.Equal("Completed", rows.GetString(0));
+        Assert.Equal("Completed", rows.GetString(1));
+        for (var column = 2; column <= 5; column++)
+            Assert.Equal(1, rows.GetInt32(column));
+        Assert.False(await rows.ReadAsync());
+    }
+
+    [Fact]
     public async Task Selected_orders_apply_multiple_configured_charges_to_each_invoice()
     {
         var userId = Guid.NewGuid();

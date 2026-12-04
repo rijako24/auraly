@@ -90,22 +90,28 @@ public sealed partial class SqlOnlineSalesDraftStore
         return rows[0];
     }
 
-    public async Task<PreparedOnlineOrderCheckout> PrepareOrderAsync(
+    public Task<PreparedOnlineOrderCheckout> PrepareOrderAsync(
         OnlineSalesUserIdentity user,
         OnlineSalesOrderCheckoutSource source,
         CompleteOnlineSalesDraftRequest request,
         string idempotencyKey,
         FiscalVerificationMaterial? fiscalMaterial,
         PreparedOnlineSaleSettlement settlement,
+        CancellationToken cancellationToken) =>
+        RetryOrderCheckoutDeadlockAsync(
+            () => PrepareOrderAttemptAsync(user, source, request, idempotencyKey, fiscalMaterial,
+                settlement, cancellationToken),
+            cancellationToken);
+
+    private static async Task<T> RetryOrderCheckoutDeadlockAsync<T>(
+        Func<Task<T>> executeTransaction,
         CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                return await PrepareOrderAttemptAsync(
-                    user, source, request, idempotencyKey, fiscalMaterial,
-                    settlement, cancellationToken);
+                return await executeTransaction();
             }
             catch (SqlException exception) when (exception.Number == 1205 && attempt < 4)
             {
@@ -354,7 +360,7 @@ public sealed partial class SqlOnlineSalesDraftStore
         return upload;
     }
 
-    public async Task MarkOrderResultAsync(
+    public Task MarkOrderResultAsync(
         OnlineSalesUserIdentity user,
         OnlineSalesOrderCheckoutSource source,
         Guid documentId,
@@ -363,6 +369,20 @@ public sealed partial class SqlOnlineSalesDraftStore
     {
         if (status is not ("Completed" or "FiscalConflict"))
             throw new ArgumentOutOfRangeException(nameof(status));
+
+        // Retry only the rolled-back finalization. The sale has already been received.
+        return RetryOrderCheckoutDeadlockAsync(
+            () => MarkOrderResultAttemptAsync(user, source, documentId, status, cancellationToken),
+            cancellationToken);
+    }
+
+    private async Task<int> MarkOrderResultAttemptAsync(
+        OnlineSalesUserIdentity user,
+        OnlineSalesOrderCheckoutSource source,
+        Guid documentId,
+        string status,
+        CancellationToken cancellationToken)
+    {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
@@ -403,6 +423,7 @@ public sealed partial class SqlOnlineSalesDraftStore
             throw new OnlineSalesDraftForbiddenException(
                 "La emisión del pedido no pertenece al usuario autenticado.");
         await transaction.CommitAsync(cancellationToken);
+        return affected;
     }
 
     public async Task AbandonUnissuedOrderAsync(
