@@ -631,18 +631,32 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
         await seed.ExecuteNonQueryAsync();
         using var client = fixture.CreateAdminClient(CatalogPermissionCodes.Read, CatalogPermissionCodes.ReadCosts,
             CatalogPermissionCodes.Update);
+        ProductRecipeIngredientInput[] components = [new(first, .125m), new(second, .035m)];
         using var published = await client.PutAsJsonAsync($"/api/commerce/v1/products/{parent:D}/recipe",
-            new PublishProductRecipeRequest(0, [new(first, 2m), new(second, 3m)]));
+            new PublishProductRecipeRequest(0, components));
         Assert.True(published.IsSuccessStatusCode, await published.Content.ReadAsStringAsync());
         var saved = (await published.Content.ReadFromJsonAsync<ProductRecipeDetail>())!;
-        Assert.Equal(1190m, saved.Ingredients.Single(row => row.IngredientProductId == first).UnitCostWithTax);
-        Assert.Equal(1000m, saved.Ingredients.Single(row => row.IngredientProductId == second).UnitCostWithTax);
-        using var preview = await client.PostAsJsonAsync("/api/commerce/v1/products/composition-cost",
-            new[] { new ProductRecipeIngredientInput(first, 2m), new(second, 3m) });
+        var firstLine = saved.Ingredients.Single(row => row.IngredientProductId == first);
+        var secondLine = saved.Ingredients.Single(row => row.IngredientProductId == second);
+        Assert.Equal(1190m, firstLine.UnitCostWithTax);
+        Assert.Equal(1000m, secondLine.UnitCostWithTax);
+        Assert.Equal(148.75m, firstLine.ComponentCostWithTax);
+        Assert.Equal(35m, secondLine.ComponentCostWithTax);
+        Assert.Equal(183.75m, saved.CostBasisAmount);
+        using (var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+            commandFilter: command => command.Parameters.Contains("@CanReadCosts")))
+        {
+            var recipe = (await client.GetFromJsonAsync<ProductRecipeDetail>($"/api/commerce/v1/products/{parent:D}/recipe"))!;
+            Assert.Equal(saved.CostBasisAmount, recipe.CostBasisAmount);
+            Assert.Equal(saved.Ingredients.ToArray(), recipe.Ingredients.ToArray());
+            Assert.Equal(1, counter.Count);
+        }
+        using var preview = await client.PostAsJsonAsync("/api/commerce/v1/products/composition-cost", components);
         Assert.True(preview.IsSuccessStatusCode, await preview.Content.ReadAsStringAsync());
-        var total = await preview.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        Assert.Equal(saved.Ingredients.Sum(row => row.QuantityPerUnit * row.UnitCostWithTax!.Value),
-            total.GetProperty("costBasisAmount").GetDecimal());
+        var costs = (await preview.Content.ReadFromJsonAsync<ProductCompositionCostPreview>())!;
+        Assert.Equal(saved.CostBasisAmount, costs.CostBasisAmount);
+        Assert.Equal(new(first, 1190m, 148.75m), costs.Components.Single(row => row.IngredientProductId == first));
+        Assert.Equal(new(second, 1000m, 35m), costs.Components.Single(row => row.IngredientProductId == second));
         using (var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
             commandFilter: command => command.Parameters.Contains("@CanReadCosts")))
         {
@@ -658,7 +672,10 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
         }
         using var readOnly = fixture.CreateAdminClient(CatalogPermissionCodes.Read);
         var hidden = (await readOnly.GetFromJsonAsync<ProductRecipeDetail>($"/api/commerce/v1/products/{parent:D}/recipe"))!;
-        Assert.All(hidden.Ingredients, row => Assert.Null(row.UnitCostWithTax));
+        Assert.All(hidden.Ingredients, row => { Assert.Null(row.UnitCostWithTax); Assert.Null(row.ComponentCostWithTax); });
+        Assert.Null(hidden.CostBasisAmount);
+        using var deniedPreview = await readOnly.PostAsJsonAsync("/api/commerce/v1/products/composition-cost", components);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedPreview.StatusCode);
         var hiddenOptions = (await readOnly.GetFromJsonAsync<ProductRecipeIngredientPage>(
             $"/api/commerce/v1/products/recipe-ingredients?search={search}&page=1&pageSize=10"))!;
         Assert.Equal(2, hiddenOptions.TotalCount);
@@ -668,6 +685,9 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
         await seed.ExecuteNonQueryAsync();
         var missing = (await client.GetFromJsonAsync<ProductRecipeDetail>($"/api/commerce/v1/products/{parent:D}/recipe"))!;
         Assert.Null(missing.Ingredients.Single(row => row.IngredientProductId == first).UnitCostWithTax);
+        Assert.Null(missing.Ingredients.Single(row => row.IngredientProductId == first).ComponentCostWithTax);
+        Assert.Equal(35m, missing.Ingredients.Single(row => row.IngredientProductId == second).ComponentCostWithTax);
+        Assert.Null(missing.CostBasisAmount);
         using var invalid = await client.PostAsJsonAsync("/api/commerce/v1/products/composition-cost",
             new[] { new ProductRecipeIngredientInput(first, 1m) });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
@@ -699,12 +719,16 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
         using var client = fixture.CreateAdminClient(CatalogPermissionCodes.ReadCosts);
         using var warm = await client.PostAsJsonAsync("/api/commerce/v1/products/composition-cost", components);
         Assert.True(warm.IsSuccessStatusCode, await warm.Content.ReadAsStringAsync());
+        using var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+            commandFilter: command => command.Parameters.Contains("@Components"));
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         using var response = await client.PostAsJsonAsync("/api/commerce/v1/products/composition-cost", components);
         elapsed.Stop();
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-        var value = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        Assert.Equal(119000m, value.GetProperty("costBasisAmount").GetDecimal());
+        var value = (await response.Content.ReadFromJsonAsync<ProductCompositionCostPreview>())!;
+        Assert.Equal(119000m, value.CostBasisAmount);
+        Assert.Equal(100, value.Components.Count);
+        Assert.Equal(1, counter.Count);
         output.WriteLine($"Composition preview: 100 components, one HTTP request, {elapsed.Elapsed.TotalMilliseconds:F1} ms.");
         Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(5), $"Preview exceeded 5 seconds: {elapsed.Elapsed}.");
     }

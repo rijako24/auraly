@@ -539,6 +539,10 @@ contables obligatorios en sedes, bancos ni medios de pago.
   automáticos se resuelven vigentes al contabilizar y no se fijan al aceptar.
   Las cuentas explícitas y los auxiliares originales de obligaciones conservan
   su identidad; el replay terminado no vuelve a resolver configuración.
+- El editor permite guardar nombre y exigencia de tercero con la versión vigente
+  aunque una cuenta histórica carezca de datos de clasificación. Solo envía y
+  valida las propiedades financieras cuando cambian. Los controles de cartera y
+  bancos siguen aplicando a la exigencia de tercero.
 - Las fuentes de modo comercial explícito (`AccountingEntryRequired=0`) no
   bloquean la configuración del libro. El backfill conserva protección
   conservadora para fuentes antiguas cuyo modo es desconocido (`NULL`); no

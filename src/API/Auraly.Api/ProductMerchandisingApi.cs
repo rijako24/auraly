@@ -11,7 +11,7 @@ public static class ProductMerchandisingApi
         products.MapPost("/composition-cost", async (HttpContext context, ProductRecipeService service,
             ProductRecipeIngredientInput[] components, CancellationToken ct) =>
         {
-            try { return Results.Ok(new { costBasisAmount = await service.CompositionCostAsync(context.User.ToCatalogUserIdentity(), components, ct) }); }
+            try { return Results.Ok(await service.CompositionCostAsync(context.User.ToCatalogUserIdentity(), components, ct)); }
             catch (CatalogValidationException exception) { return Results.Problem(exception.Message, statusCode: 400); }
             catch (CatalogForbiddenException exception) { return Results.Problem(exception.Message, statusCode: 403); }
         });

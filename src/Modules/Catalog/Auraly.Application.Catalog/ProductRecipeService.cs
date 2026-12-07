@@ -5,7 +5,7 @@ namespace Auraly.Application.Catalog;
 
 public interface IProductRecipeStore
 {
-    Task<decimal> CompositionCostAsync(CatalogUserIdentity user, IReadOnlyCollection<ProductRecipeIngredientInput> components, CancellationToken ct);
+    Task<ProductCompositionCostPreview> CompositionCostAsync(CatalogUserIdentity user, IReadOnlyCollection<ProductRecipeIngredientInput> components, CancellationToken ct);
     Task<ProductRecipeIngredientPage> IngredientOptionsAsync(CatalogUserIdentity user, string? search, int page, int pageSize, CancellationToken ct, string compositionKind = "Ingredients");
     Task<ProductRecipeDetail?> GetAsync(CatalogUserIdentity user, Guid productId, CancellationToken ct);
     Task<ProductRecipeDetail> PublishAsync(CatalogUserIdentity user, Guid productId,
@@ -14,7 +14,7 @@ public interface IProductRecipeStore
 
 public sealed class ProductRecipeService(IProductRecipeStore store, TimeProvider clock)
 {
-    public Task<decimal> CompositionCostAsync(CatalogUserIdentity user,
+    public Task<ProductCompositionCostPreview> CompositionCostAsync(CatalogUserIdentity user,
         IReadOnlyCollection<ProductRecipeIngredientInput> components, CancellationToken ct)
     {
         Require(user, CatalogPermissionCodes.ReadCosts);
