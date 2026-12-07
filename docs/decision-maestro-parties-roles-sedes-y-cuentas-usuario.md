@@ -168,6 +168,8 @@ PartyId puede ser nulo para cuentas técnicas. Ser cliente, proveedor, empleado 
 
 **Acceso del usuario.** Usuarios y la pestaña Usuario del tercero usan el mismo selector de roles y sedes. Al crear la cuenta se registra cada combinación de rol y sede seleccionada. Las sedes vienen del contexto de ejecución del administrador. Un administrador con acceso a toda la organización ve sus sedes activas. Un usuario con acceso a sedes específicas ve las que tiene asignadas.
 
+Al editar una cuenta, cada pestaña muestra las sedes del rol que se está editando. La marca «Asignado» identifica los roles que tienen al menos una asignación en el formulario. Cambiar de pestaña conserva la selección de los demás roles.
+
 Identidad valida cada asignación en `UserRoles` con el rol, la organización, la sede y los permisos de quien hace el cambio. La asignación y la revocación de varios accesos se guardan en una sola transacción, con la sincronización de seguridad existente. Las asignaciones antiguas con alcance de toda la organización conservan su vigencia hasta que un administrador autorizado las retire.
 
 ## 5. Composición, no herencia

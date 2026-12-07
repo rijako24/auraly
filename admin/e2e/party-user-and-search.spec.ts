@@ -4,6 +4,10 @@ const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-
 const partyId = "44444444-4444-4444-4444-444444444444", accountId = "55555555-5555-5555-5555-555555555555";
 const secondSiteId = "66666666-6666-6666-6666-666666666666";
 const thirdSiteId = "77777777-7777-7777-7777-777777777777";
+const accessRoles = [
+  { roleId: "role-1", name: "Administrativo", isActive: true },
+  { roleId: "role-2", name: "Transportador de entregas de la sede", isActive: true },
+];
 
 async function workspace(page: Page, baseURL: string, manageUsers = true, siteCount = 1) {
   const permissions = ["dashboard.read", "parties.read", "parties.update", "roles.read", "users.read",
@@ -39,12 +43,13 @@ async function workspace(page: Page, baseURL: string, manageUsers = true, siteCo
     else if (path.endsWith(`/users/${accountId}/roles`) && route.request().method() === "PUT") {
       const changes = route.request().postDataJSON();
       roleWrites.push(changes);
-      const removed = changes.remove.map((grant: { businessId: string }) => grant.businessId);
-      grants = grants.filter(grant => !removed.includes(grant.businessId));
-      grants.push(...changes.add.map((grant: { roleId: string; businessId: string }) => ({ ...grant, roleName: "Administrativo" })));
+      const removed = changes.remove as { roleId: string; businessId: string }[];
+      grants = grants.filter(grant => !removed.some(item => item.roleId === grant.roleId && item.businessId === grant.businessId));
+      grants.push(...changes.add.map((grant: { roleId: string; businessId: string }) => (
+        { ...grant, roleName: accessRoles.find(role => role.roleId === grant.roleId)?.name })));
       body = account();
     }
-    else if (path.endsWith("/roles")) body = { items: [{ roleId: "role-1", name: "Administrativo", isActive: true }], totalCount: 1, page: 1, pageSize: 500 };
+    else if (path.endsWith("/roles")) body = { items: accessRoles, totalCount: accessRoles.length, page: 1, pageSize: 100 };
     else if (path.endsWith("/users") && route.request().method() === "POST") {
       created = route.request().postDataJSON(); body = account();
     }
@@ -109,6 +114,41 @@ test("el acceso editado en Usuarios y Terceros usa el mismo comando", async ({ p
     { add: [{ roleId: "role-1", businessId: secondSiteId }], remove: [] },
     { add: [], remove: [{ roleId: "role-1", businessId }] },
   ]);
+});
+
+test("muestra roles asignados y guarda las sedes de varios roles de forma independiente en móvil", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await workspace(page, baseURL!, true, 2);
+  await page.goto("/dashboard/parties");
+  await page.getByRole("button", { name: "Editar", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: /^Usuario/ }).click();
+  const roles = dialog.getByRole("tablist", { name: "Roles para administrar sedes" });
+  const administrative = roles.getByRole("tab", { name: /^Administrativo/ });
+  const delivery = roles.getByRole("tab", { name: /^Transportador de entregas de la sede/ });
+  const primary = dialog.getByRole("checkbox", { name: "Sede principal" });
+  const north = dialog.getByRole("checkbox", { name: "Sede norte" });
+
+  await expect(administrative).toHaveAttribute("aria-selected", "true");
+  await expect(administrative.getByText("Asignado")).toBeVisible();
+  await expect(delivery.getByText("Asignado")).toHaveCount(0);
+  await expect(roles).toBeVisible();
+  expect(await roles.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await delivery.click();
+  await expect(delivery).toHaveAttribute("aria-selected", "true");
+  await expect(administrative.getByText("Asignado")).toBeVisible();
+  await expect(primary).not.toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: "Sede sur" })).toHaveCount(0);
+  await north.check();
+  await expect(delivery.getByText("Asignado")).toBeVisible();
+  await administrative.click();
+  await expect(primary).toBeChecked();
+  await expect(north).not.toBeChecked();
+
+  await dialog.getByRole("button", { name: "Guardar tercero", exact: true }).click();
+  await expect.poll(state.roleWrites).toEqual([{ add: [{ roleId: "role-2", businessId: secondSiteId }], remove: [] }]);
+  await delivery.click();
+  await expect(north).toBeChecked();
 });
 
 for (const width of [1366, 390]) {
