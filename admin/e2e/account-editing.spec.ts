@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { AccountingAccount } from "@/services/api/accounting";
 
 const tenantId = "11111111-1111-1111-1111-111111111111";
 const businessId = "22222222-2222-2222-2222-222222222222";
-const initial = { accountId: "44444444-4444-4444-4444-444444444444", code: "519595", name: "Servicios de prueba",
+const initial: AccountingAccount = { accountId: "44444444-4444-4444-4444-444444444444", code: "519595", name: "Servicios de prueba",
   accountType: "Expense", allowsPosting: true, requiresParty: false, isActive: true, level: "Subaccount", rowVersion: "AAAAAAAAAAE=" };
 
 async function accountingSession(page: Page, baseURL: string, canConfigure = true) {
@@ -18,9 +19,9 @@ async function accountingSession(page: Page, baseURL: string, canConfigure = tru
   return user;
 }
 
-async function openPuc(page: Page, baseURL: string, canConfigure = true) {
+async function openPuc(page: Page, baseURL: string, canConfigure = true, account: AccountingAccount = initial) {
   const user = await accountingSession(page, baseURL, canConfigure);
-  const state = { rows: [{ ...initial }], pages: [] as URL[], writes: [] as Record<string, unknown>[], failWrite: false, failList: false, pucReads: 0 };
+  const state = { rows: [{ ...account }], pages: [] as URL[], writes: [] as Record<string, unknown>[], failWrite: false, failList: false, pucReads: 0 };
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     let body: unknown = [], status = 200;
@@ -31,7 +32,9 @@ async function openPuc(page: Page, baseURL: string, canConfigure = true) {
     else if (path.endsWith("/accounting/readiness")) body = { status: "Ready", blockingIssues: [] };
     else if (path.endsWith("/accounting/puc-configuration")) { state.pucReads++; body = { formats: [], dimensions: [] }; }
     else if (path.endsWith("/reference-options/accounting-financial-function")) body = [{ id: "general", code: "General", label: "General", sortOrder: 1 }];
-    else if (path.endsWith("/reference-options/accounting-balance-side")) body = [{ id: "debit", code: "Debit", label: "Débito", sortOrder: 1 }];
+    else if (path.endsWith("/reference-options/accounting-balance-side")) body = [
+      { id: "debit", code: "Debit", label: "Débito", sortOrder: 1 }, { id: "credit", code: "Credit", label: "Crédito", sortOrder: 2 },
+    ];
     else if (path.endsWith("/accounting/account-options")) body = { items: [{ ...initial, accountId: "55555555-5555-5555-5555-555555555555", code: "519598", name: "Gastos diversos", allowsPosting: false }], page: 1, totalPages: 1, totalCount: 1 };
     else if (path.endsWith("/reference-options/accounting-account-type")) body = [{ id: "expense", code: "Expense", label: "Gasto", sortOrder: 1 }];
     else if (request.method() === "PUT" && path.includes("/accounting/accounts/")) {
@@ -55,7 +58,7 @@ async function openPuc(page: Page, baseURL: string, canConfigure = true) {
   });
   await page.goto("/dashboard/accounting");
   await page.getByRole("button", { name: "Plan de cuentas", exact: true }).click();
-  await expect(page.getByRole("cell", { name: initial.name, exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: account.name, exact: true })).toBeVisible();
   return state;
 }
 
@@ -181,6 +184,42 @@ test("el PUC abre la cuenta desde la fila, guarda y reabre sin volver a consulta
   await page.getByPlaceholder("Buscar cuenta por código o nombre").fill("inexistente");
   await expect.poll(() => state.pages.at(-1)?.searchParams.get("search")).toBe("inexistente");
   await expect(page.getByRole("cell", { name: "Servicios corregidos", exact: true })).toHaveCount(0);
+});
+
+test("el PUC guarda el nombre de un auxiliar anterior sin exigir completar su configuración ni marcar tercero", async ({ page, baseURL }) => {
+  const bank: AccountingAccount = {
+    ...initial, code: "11100500042", name: "Banco existente", accountType: "Asset", configurationLocked: true,
+    semantics: { parentAccountId: null, financialFunction: "Bank", balanceSide: "Debit", businessId: null,
+      bankAccountId: null, paymentMethodOptionId: null },
+  };
+  const state = await openPuc(page, baseURL!, true, bank);
+  const reads = state.pages.length;
+  await page.getByRole("cell", { name: bank.name, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Editar cuenta PUC" });
+  await expect(dialog.getByRole("checkbox", { name: "Exigir tercero en cada partida" })).not.toBeChecked();
+  await expect(dialog.getByLabel("Función financiera", { exact: true })).toBeDisabled();
+  await dialog.getByLabel("Nombre", { exact: true }).fill("Banco operativo");
+  await dialog.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(page.getByRole("cell", { name: "Banco operativo", exact: true })).toBeVisible();
+  expect(state.writes).toEqual([{ name: "Banco operativo", requiresParty: false, rowVersion: bank.rowVersion }]);
+  expect(state.rows[0].semantics).toEqual(bank.semantics);
+  expect(state.pages).toHaveLength(reads);
+});
+
+test("el PUC guarda las propiedades modificadas de una cuenta sin uso", async ({ page, baseURL }) => {
+  const account: AccountingAccount = { ...initial, semantics: { parentAccountId: null, financialFunction: "General",
+    balanceSide: "Debit", businessId: null, bankAccountId: null, paymentMethodOptionId: null } };
+  const state = await openPuc(page, baseURL!, true, account);
+  const reads = state.pages.length;
+  await page.getByRole("cell", { name: account.name, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Editar cuenta PUC" });
+  await dialog.getByLabel("Naturaleza del saldo", { exact: true }).click();
+  await page.getByRole("option", { name: "Crédito", exact: true }).click();
+  await dialog.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(state.writes).toEqual([{ name: account.name, requiresParty: false, rowVersion: account.rowVersion,
+    semantics: { ...account.semantics, balanceSide: "Credit" } }]);
+  expect(state.pages).toHaveLength(reads);
 });
 
 test("el PUC crea desde el encabezado y conserva el formulario cuando hay conflicto de edición", async ({ page, baseURL }, info) => {
