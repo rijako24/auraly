@@ -301,6 +301,7 @@ public static class PosWorkSessionClosureEndpoints
             PosSensitiveActionAuthorizer authorizer,
             PosPendingClosureAuthorizationStore pending,
             PosOfflineWorkSessionClosureService offline,
+            PosSynchronizationSignal synchronization,
             IPosWorkSessionClosurePrinter printer,
             ILogger<PosOfflineWorkSessionClosureService> logger,
             CancellationToken ct) =>
@@ -330,6 +331,7 @@ public static class PosWorkSessionClosureEndpoints
                 await authorizer.CompleteAsync(authorization, ct);
                 await offline.MarkClosedAsync(session, closure.ClosedAt, ct);
                 pending.Remove(request.AuthorizationToken);
+                synchronization.Signal(PosSynchronizationTrigger.LocalOutbox);
                 string? printError = null;
                 string? receiptHtml = null;
                 try
