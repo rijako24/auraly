@@ -1545,22 +1545,34 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
     [Fact]
     public async Task Closure_requests_and_applies_the_permission_for_the_current_cashier_only()
     {
-        using var capture = await Client.PostAsJsonAsync("/edge/v1/capture", new CaptureRequest("770123", null));
+        using var factory = _factory!.WithWebHostBuilder(host => host.ConfigureServices(services =>
+        {
+            // Observe the endpoint's signal without the background reader consuming it.
+            var synchronizationWorker = services.Single(registration =>
+                registration.ImplementationType == typeof(PosEventDrivenSynchronizationHostedService));
+            services.Remove(synchronizationWorker);
+        }));
+        using var currentCashier = factory.CreateClient();
+        currentCashier.DefaultRequestHeaders.Add("X-Auraly-Edge-Session", Token);
+        currentCashier.DefaultRequestHeaders.Add("X-Auraly-User-Session", _userSessionToken);
+        var synchronization = factory.Services.GetRequiredService<PosSynchronizationSignal>();
+
+        using var capture = await currentCashier.PostAsJsonAsync("/edge/v1/capture", new CaptureRequest("770123", null));
         capture.EnsureSuccessStatusCode();
         var foreignDraft = (await capture.Content.ReadFromJsonAsync<PosCaptureResult>())!.Draft!;
-        using var save = await Client.PostAsJsonAsync($"/edge/v1/drafts/{foreignDraft.DraftId.Value:D}/temporary",
+        using var save = await currentCashier.PostAsJsonAsync($"/edge/v1/drafts/{foreignDraft.DraftId.Value:D}/temporary",
             new SaveTemporaryRequest("Otro turno", null, null));
         save.EnsureSuccessStatusCode();
 
         var userId = Guid.NewGuid();
         const string password = "Restricted-Cashier-Password-1";
         var now = DateTimeOffset.UtcNow;
-        var identities = _factory!.Services.GetRequiredService<PosLocalIdentityStore>();
+        var identities = factory.Services.GetRequiredService<PosLocalIdentityStore>();
         await identities.ApplySnapshotAsync(new PosOfflineIdentitySnapshot(
             "restricted-cashier", now, now.AddDays(1),
             [new PosOfflineUserProjection(userId, "restricted", "Cajero restringido",
                 [CommercePermissionCodes.SalesCreate], PosOfflinePasswordHasher.Hash(password, now))]));
-        using var cashier = _factory.CreateClient();
+        using var cashier = factory.CreateClient();
         cashier.DefaultRequestHeaders.Add("X-Auraly-Edge-Session", Token);
         using var login = await cashier.PostAsJsonAsync("/edge/v1/auth/login", new PosLocalLoginRequest("restricted", password));
         login.EnsureSuccessStatusCode();
@@ -1568,6 +1580,11 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
             (await login.Content.ReadFromJsonAsync<PosLocalUserSession>())!.Token);
         using var opened = await cashier.PostAsync("/edge/v1/work-sessions/current", null);
         opened.EnsureSuccessStatusCode();
+        using (var openSignalDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+        {
+            var openSignal = await synchronization.ReadAsync(openSignalDeadline.Token);
+            Assert.True(openSignal.HasFlag(PosSynchronizationTrigger.LocalOutbox));
+        }
 
         Assert.Single((await cashier.GetFromJsonAsync<PosDraft[]>("/edge/v1/temporaries"))!);
         var draft = (await cashier.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!;
@@ -1623,6 +1640,10 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.True(closure.PrintedDirectly);
         Assert.Null(closure.ReceiptHtml);
         Assert.Equal(1, completions);
+
+        using var closeSignalDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var closeSignal = await synchronization.ReadAsync(closeSignalDeadline.Token);
+        Assert.Equal(PosSynchronizationTrigger.LocalOutbox, closeSignal);
     }
 
     [Fact]
