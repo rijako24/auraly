@@ -402,16 +402,24 @@ public sealed partial class SqlAccountingStore(
               AND (@AccountId IS NULL OR AccountId=@AccountId)
               AND (@Search IS NULL OR Code LIKE N'%'+@Search+N'%' OR Name LIKE N'%'+@Search+N'%')
             """;
+        var cashReasonFilter = query.CashReasonOnly
+            ? "AND EXISTS (SELECT 1 FROM accounting.CashReasonPostingAccount(@TenantId,@BusinessId,@Today,NULL,AccountingAccounts.AccountId))"
+            : "";
         await using var command = new SqlCommand($"""
             SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
               ParentAccountId,FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
-            FROM dbo.AccountingAccounts {filters} ORDER BY Code,AccountId
+            FROM dbo.AccountingAccounts {filters} {cashReasonFilter} ORDER BY Code,AccountId
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters};
+            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {cashReasonFilter};
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@ExpenseOnly", query.ExpenseOnly);
         command.Parameters.AddWithValue("@LiabilityOnly", query.LiabilityOnly);
+        if (query.CashReasonOnly)
+        {
+            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+            command.Parameters.AddWithValue("@Today", timeProvider.GetUtcNow().UtcDateTime.Date);
+        }
         command.Parameters.AddWithValue("@IncludeInactive", query.IncludeInactive);
         command.Parameters.AddWithValue("@IncludeStructural", query.IncludeStructural);
         command.Parameters.AddWithValue("@GroupingOnly", query.GroupingOnly);
@@ -1967,6 +1975,14 @@ public sealed partial class SqlAccountingStore(
               (SELECT STRING_AGG(CONVERT(nvarchar(max),Category),N', ') WITHIN GROUP(ORDER BY Category)
                 FROM @RequiredMappings WHERE ReadyAccountId IS NULL),
               (SELECT COUNT(*) FROM @RequiredMappings);
+            SELECT TOP (12) b.Name,r.Code,r.Name
+            FROM dbo.Businesses b
+            JOIN dbo.BusinessReasons r ON r.BusinessId=b.BusinessId
+            OUTER APPLY accounting.CashReasonPostingAccount(b.TenantId,b.BusinessId,@EffectiveFrom,
+                r.CounterpartAccountingCategory,r.CounterpartAccountId) account
+            WHERE b.TenantId=@TenantId AND b.IsActive=1 AND r.IsActive=1
+              AND r.ReasonType IN (N'CashIn',N'CashOut') AND account.AccountId IS NULL
+            ORDER BY b.Name,r.Name,r.Code,r.ReasonId;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
@@ -1982,6 +1998,14 @@ public sealed partial class SqlAccountingStore(
         if (reader.GetInt32(3) > 0) issues.Add("Hay un negocio activo sin saldos iniciales aprobados para la fecha efectiva.");
         if (reader.GetBoolean(4)) issues.Add("No se permite una apertura en cero: existen saldos contables, de cartera, créditos o inventario que requieren conciliación y saldos iniciales aprobados.");
         if (reader.GetBoolean(5)) issues.Add("No se permite una apertura en cero mientras existan operaciones aceptadas pendientes de procesar o corregir en el corte.");
+        var missingCashReasons = new List<string>();
+        if (await reader.NextResultAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+                missingCashReasons.Add($"{reader.GetString(0)} · {reader.GetString(2)} ({reader.GetString(1)})");
+        }
+        if (missingCashReasons.Count > 0)
+            issues.Add($"Configura la cuenta del PUC en Maestros → Motivos → Caja para: {string.Join(", ", missingCashReasons)}.");
         return issues;
     }
 

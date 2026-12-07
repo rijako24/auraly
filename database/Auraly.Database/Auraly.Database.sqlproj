@@ -48,6 +48,7 @@
     <Build Include="Functions\ManualVoucherPartyReferences.sql" />
     <Build Include="Functions\ManualVoucherCreditTargets.sql" />
     <Build Include="Functions\AccountingAccountReferences.sql" />
+    <Build Include="Functions\CashReasonPostingAccount.sql" />
     <Build Include="Functions\ObligationAvailability.sql" />
     <Build Include="Functions\GoodsReceiptFinancialDiscount.sql" />
     <Build Include="Functions\GoodsReceiptFinancialDiscountLines.sql" />

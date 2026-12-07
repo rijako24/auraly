@@ -505,7 +505,10 @@ public sealed class WorkSessionService(
         string? direction,
         CancellationToken cancellationToken = default)
     {
-        Demand(identity, WorkSessionPermissionCodes.Read);
+        if (direction is not null || !identity.Permissions.Contains(WorkSessionPermissionCodes.ConfigureCashReasons))
+            Demand(identity, WorkSessionPermissionCodes.Read);
+        if (identity.BusinessId is { } scope && scope != businessId)
+            throw new WorkSessionForbiddenException("Selecciona la sede para consultar sus motivos de caja.");
         return ListCashReasonsCoreAsync(
             identity, businessId, direction, cancellationToken);
     }
@@ -544,6 +547,8 @@ public sealed class WorkSessionService(
         CancellationToken cancellationToken = default)
     {
         Demand(identity, WorkSessionPermissionCodes.ConfigureCashReasons);
+        if (identity.BusinessId is { } scope && scope != request.BusinessId)
+            throw new WorkSessionForbiddenException("Selecciona la sede para editar sus motivos de caja.");
         if (!Enum.TryParse<CashMovementDirection>(
                 request.Direction, ignoreCase: false, out var direction))
             throw new WorkSessionValidationException(
@@ -559,7 +564,8 @@ public sealed class WorkSessionService(
                 request.CounterpartAccountingCategory,
                 request.DefaultCostCenterId,
                 request.RequiresReference,
-                request.IsActive);
+                request.IsActive,
+                request.CounterpartAccountId);
             return store.UpsertCashReasonAsync(
                 identity, reason, cancellationToken);
         }

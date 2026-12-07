@@ -248,6 +248,7 @@ CREATE TABLE [dbo].[BusinessReasons]
     [Name] NVARCHAR(160) NOT NULL,
     [Direction] NVARCHAR(8) NULL,
     [CounterpartAccountingCategory] NVARCHAR(64) NULL,
+    [CounterpartAccountId] UNIQUEIDENTIFIER NULL,
     [DefaultCostCenterId] UNIQUEIDENTIFIER NULL,
     [RequiresReference] BIT NOT NULL CONSTRAINT [DF_BusinessReasons_RequiresReference] DEFAULT (0),
     [IsSystem] BIT NOT NULL CONSTRAINT [DF_BusinessReasons_IsSystem] DEFAULT (0),
@@ -261,6 +262,8 @@ CREATE TABLE [dbo].[BusinessReasons]
     CONSTRAINT [UQ_BusinessReasons_Business_Type_Code] UNIQUE ([BusinessId],[ReasonType],[Code]),
     CONSTRAINT [FK_BusinessReasons_Businesses] FOREIGN KEY ([BusinessId]) REFERENCES [dbo].[Businesses]([BusinessId]),
     CONSTRAINT [FK_BusinessReasons_CostCenters] FOREIGN KEY ([DefaultCostCenterId]) REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
+    CONSTRAINT [FK_BusinessReasons_CounterpartAccount] FOREIGN KEY ([CounterpartAccountId]) REFERENCES [dbo].[AccountingAccounts]([AccountId]),
+    CONSTRAINT [CK_BusinessReasons_CashCounterpartAccount] CHECK ([CounterpartAccountId] IS NULL OR [ReasonType] IN(N'CashIn',N'CashOut')),
     CONSTRAINT [CK_BusinessReasons_Direction] CHECK ([Direction] IS NULL OR [Direction] IN (N'In',N'Out')),
     CONSTRAINT [CK_BusinessReasons_Order] CHECK ([DisplayOrder] BETWEEN 0 AND 9999)
 );

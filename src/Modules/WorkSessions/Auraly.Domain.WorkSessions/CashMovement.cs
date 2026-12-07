@@ -15,7 +15,8 @@ public sealed record CashMovementReasonDefinition(
     string? CounterpartAccountingCategory,
     Guid? DefaultCostCenterId,
     bool RequiresReference,
-    bool IsActive)
+    bool IsActive,
+    Guid? CounterpartAccountId = null)
 {
     public static CashMovementReasonDefinition Create(
         Guid reasonId,
@@ -26,7 +27,8 @@ public sealed record CashMovementReasonDefinition(
         string? counterpartAccountingCategory,
         Guid? defaultCostCenterId,
         bool requiresReference,
-        bool isActive)
+        bool isActive,
+        Guid? counterpartAccountId = null)
     {
         if (reasonId == Guid.Empty || businessId == Guid.Empty)
             throw new CashMovementRuleException(
@@ -40,9 +42,12 @@ public sealed record CashMovementReasonDefinition(
         if (counterpartAccountingCategory?.Trim().Length > 64)
             throw new CashMovementRuleException(
                 "The counterpart accounting category is limited to 64 characters.");
-        if (!CashCounterpartCategories.IsSupported(counterpartAccountingCategory))
+        if (!string.IsNullOrWhiteSpace(counterpartAccountingCategory) &&
+            !CashCounterpartCategories.IsSupported(counterpartAccountingCategory))
             throw new CashMovementRuleException(
                 "The counterpart accounting category is not supported.");
+        if (counterpartAccountId == Guid.Empty)
+            throw new CashMovementRuleException("Selecciona una cuenta válida del PUC.");
         if (defaultCostCenterId == Guid.Empty)
             throw new CashMovementRuleException(
                 "The default cost center must be null or a valid identifier.");
@@ -58,7 +63,8 @@ public sealed record CashMovementReasonDefinition(
                 : counterpartAccountingCategory.Trim(),
             defaultCostCenterId,
             requiresReference,
-            isActive);
+            isActive,
+            counterpartAccountId);
     }
 }
 

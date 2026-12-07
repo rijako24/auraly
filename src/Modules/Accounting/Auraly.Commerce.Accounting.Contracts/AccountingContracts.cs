@@ -641,7 +641,8 @@ public sealed record AccountingPostingView(
         Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RetryQueued = false);
 
 public sealed record AccountingAccountOptionQuery(int Page, int PageSize, string? Search, bool ExpenseOnly = false, Guid? AccountId = null,
-    bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false, bool GroupingOnly = false);
+    bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false, bool GroupingOnly = false,
+    bool CashReasonOnly = false);
 public sealed record AccountingAccountOptionPage(IReadOnlyList<AccountingAccountView> Items, int Page, int PageSize, int TotalCount)
 {
     public int TotalPages => (int)Math.Ceiling(TotalCount / (decimal)PageSize);

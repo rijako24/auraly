@@ -497,7 +497,10 @@ public sealed record CashMovementReasonView(
     string? AccountName,
     bool IsAccountingConfigured,
     bool RequiresReference,
-    bool IsActive);
+    bool IsActive,
+    Guid? CounterpartAccountId = null,
+    Guid? EffectiveAccountId = null,
+    bool IsAccountingRequired = false);
 
 public sealed record UpsertCashMovementReasonRequest(
     Guid ReasonId,
@@ -508,7 +511,8 @@ public sealed record UpsertCashMovementReasonRequest(
     string? CounterpartAccountingCategory,
     Guid? DefaultCostCenterId,
     bool RequiresReference,
-    bool IsActive);
+    bool IsActive,
+    Guid? CounterpartAccountId = null);
 
 public sealed record ConfirmCashMovementRequest(
     Guid DocumentId,

@@ -751,6 +751,22 @@ Connected authenticated endpoints cover:
 
 ## Operational differences and tenant defaults
 
+Cash movement reasons are maintained in Maestros → Motivos → Caja for the
+selected site. Each active reason must resolve an eligible PUC counterpart
+before initial activation or before saving with accounting enabled. While
+accounting is disabled, a reason may be saved and used without that account.
+The existing tenant/site category mapping remains effective for inherited
+reasons. An account chosen on an individual reason takes precedence, with
+eligibility shared by the paginated picker, save and activation checks. The
+existing cash movement posting rule resolves the current configuration and
+uses the site cash account for the other line. Completed entries retain their
+applied accounts. Enabling accounting leaves earlier operational documents in
+their original accounting mode.
+The versioned deployment fills unconfigured existing reasons from the same
+site mappings for other cash income or expenses. Existing valid mappings and
+explicit decisions are preserved. The deployment cannot silently substitute
+the drawer or a specialized control account as the counterpart.
+
 Inventory and cash differences reuse the ordered document engine and the single
 `SqlAccountingPostingProcessor`; they do not introduce a second ledger writer.
 An inventory payload freezes the reason's configured semantic category and
