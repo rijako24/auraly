@@ -533,7 +533,7 @@ test("limpia el tipo de cuenta bancaria y expone la creación de reglas de reten
   await expect.poll(() => savedBankAccount?.accountTypeOptionId).toBe(bankTypeId);
   await expect(bankForm.getByText("Tipo de cuenta", { exact: true }).locator("..").getByRole("combobox")).toContainText("Seleccionar tipo");
   expect(savedBankAccount).not.toHaveProperty("accountingAccountId",expect.any(String));
-  await expect(page.getByRole("row").filter({hasText:"Cuenta principal E2E"})).toContainText("0 auxiliares vinculados");
+  await expect(page.getByRole("row").filter({hasText:"Cuenta principal E2E"})).toContainText("Ahorros · 123456789");
 
   await page.getByRole("button", { name: "Retenciones" }).click();
   await expect(page.getByRole("heading", { name: "Reglas de retención" })).toBeVisible();
