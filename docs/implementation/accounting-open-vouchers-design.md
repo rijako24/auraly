@@ -471,6 +471,13 @@ contables obligatorios en sedes, bancos ni medios de pago.
   incluidos ceros), nombre, tipo, agrupación/movimiento, tercero, padre, naturaleza
   de saldo y función financiera. La función usa `reference.Options`; general no
   exige banco, medio ni sede. El código y tipo mantienen su identidad al editar.
+- En Automatización, los selectores cerrados muestran el código y el nombre que trae
+  la consulta de asignaciones. Al abrir un selector, el componente compartido
+  busca auxiliares activos por código o nombre y pide páginas de diez al catálogo
+  del tenant. El resumen obtiene el total desde una página de una fila. Guardar
+  una asignación devuelve HTTP 204 y refresca las asignaciones y su validación.
+  Plan de cuentas conserva su página de veinte filas y puede abrirse directamente
+  con `?section=puc`, sin iniciar consultas de Automatización ni de activación.
 - Las clases 8 y 9 conservan tipos propios `OrderDebit` y `OrderCredit`, con
   etiquetas en el catálogo existente. Se capturan, contabilizan y consultan en
   el mismo comprobante, diario y balance de prueba. No se clasifican como activo,

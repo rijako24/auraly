@@ -6,7 +6,7 @@ import {defaultRangeExtractor,useVirtualizer} from "@tanstack/react-virtual";
 import {useSearchParams} from "next/navigation";
 import {AlertTriangle,BarChart3,BookOpen,Building2,CalendarRange,CheckCircle2,ChevronRight,Landmark,Link2,Loader2,Plus,ReceiptText,RefreshCw,Settings2,TableProperties,Trash2} from "lucide-react";
 import {toast} from "sonner";
-import {accountingApi,type AccountingAccount,type AccountingCostCenter,type AccountingOpenPosition,type AccountingOpeningInvoice,type BankAccount,type AccountMovementQuery} from "@/services/api/accounting";
+import {accountingApi,type AccountingAccount,type AccountingMapping,type AccountingCostCenter,type AccountingOpenPosition,type AccountingOpeningInvoice,type BankAccount,type AccountMovementQuery} from "@/services/api/accounting";
 import {emptyOpeningLine,type OpeningDraftLine} from "@/lib/accounting-opening-recovery";
 import {useOpeningBalanceRecovery,useOpeningRecoveryScope,type OpeningRecoveryScope} from "@/hooks/use-opening-balance-recovery";
 import {OpeningInvoiceFields,OpeningAdvanceFields} from "@/components/accounting/opening-invoice-fields";
@@ -16,6 +16,7 @@ import {CostCentersSection} from "@/components/accounting/cost-centers-section";
 import {CostCenterSelect,useCostCenterLabels} from "@/components/accounting/cost-center-select";
 import {PartySelect} from "@/components/parties/party-role-select";
 import {AccountsSection} from "@/components/accounting/accounts-section";
+import {AccountSelect as PostingAccountSelect} from "@/components/accounting/account-select";
 import {FinancialConceptsMaster} from "@/components/masters/financial-concepts-master";
 import {AccountingDocumentDialog} from "@/components/accounting/accounting-document-dialog";
 import {useTenantContextStore} from "@/stores/tenant-context-store";
@@ -59,20 +60,23 @@ function AccountingConfigurationWorkspace(){
   const requested=useSearchParams().get("section");
   const tenantId=useTenantContextStore(state=>state.selectedTenantId),businessId=useBusinessContextStore(state=>state.selectedBusinessId),queryClient=useQueryClient();
   const key=["accounting",tenantId,businessId],enabled=Boolean(tenantId&&businessId);
-  const [section,setSection]=useState<Section>(requested==="centers"||requested==="withholdings"||requested==="concepts"?requested:"setup"),[scope,setScope]=useState<"tenant"|"business">("tenant"),[from,setFrom]=useState(yearStart),[to,setTo]=useState(yearEnd),[openingMode,setOpeningMode]=useState<OpeningMode>("ZeroDeclared");
+  const linkedSection=requested==="puc"||requested==="centers"||requested==="withholdings"||requested==="concepts"?requested:null;
+  const [section,setSection]=useState<Section>(linkedSection??"setup"),[scope,setScope]=useState<"tenant"|"business">("tenant"),[from,setFrom]=useState(yearStart),[to,setTo]=useState(yearEnd),[openingMode,setOpeningMode]=useState<OpeningMode>("ZeroDeclared");
   const user=useAuthStore(state=>state.user);
-  const dedicatedSection=section==="centers"||section==="concepts";
-  const openingRecovery=useOpeningRecoveryScope(tenantId,user?.userId,businessId,yearStart,!dedicatedSection&&(user?.permissions?.includes("accounting.configure")??false));
+  const setup=section==="setup",configurationSection=setup||section==="opening";
+  const openingRecovery=useOpeningRecoveryScope(tenantId,user?.userId,businessId,yearStart,configurationSection&&(user?.permissions?.includes("accounting.configure")??false));
   const {effectiveOn:effectiveFrom,setEffectiveOn:setEffectiveFrom}=openingRecovery;
-  useEffect(()=>{if(requested==="withholdings"||requested==="centers"||requested==="concepts")setSection(requested)},[requested]);
-  const openingModes=useReferenceOptions("accounting-opening-balance-mode",enabled&&!dedicatedSection);
-  const accounts=useQuery({queryKey:[...key,"accounts"],queryFn:accountingApi.accounts,enabled:enabled&&section!=="puc"&&!dedicatedSection});
+  useEffect(()=>{if(linkedSection)setSection(linkedSection)},[linkedSection]);
+  const openingModes=useReferenceOptions("accounting-opening-balance-mode",enabled&&configurationSection);
+  const accounts=useQuery({queryKey:[...key,"accounts"],queryFn:accountingApi.accounts,enabled:enabled&&(section==="opening"||section==="compliance")});
+  const accountCount=useQuery({queryKey:[...key,"account-count"],queryFn:()=>accountingApi.accountPage({page:1,pageSize:1}),enabled:enabled&&setup,select:page=>page.totalCount});
   const banks=useQuery({queryKey:[...key,"bank-accounts"],queryFn:()=>accountingApi.bankAccounts(true),enabled:enabled&&(section==="banks"||section==="reconciliation")});
   const centers=useQuery({queryKey:["accounting-default-cost-center",tenantId],queryFn:()=>accountingApi.costCenterPage({isDefault:true,isActive:true,pageSize:1}),enabled:enabled&&section==="setup"});
-  const periods=useQuery({queryKey:[...key,"periods"],queryFn:accountingApi.periods,enabled:enabled&&!dedicatedSection});
-  const mappings=useQuery({queryKey:[...key,"mappings"],queryFn:accountingApi.mappings,enabled:enabled&&!dedicatedSection});
-  const definitions=useQuery({queryKey:[...key,"category-definitions"],queryFn:accountingApi.categoryDefinitions,enabled:enabled&&!dedicatedSection});
-  const readiness=useQuery({queryKey:[...key,"readiness",effectiveFrom,openingMode],queryFn:()=>accountingApi.readiness(effectiveFrom,openingMode),enabled:enabled&&openingRecovery.ready&&!dedicatedSection});
+  const periods=useQuery({queryKey:[...key,"periods"],queryFn:accountingApi.periods,enabled:enabled&&(setup||section==="periods")});
+  const mappingsKey=[...key,"mappings"],readinessKey=[...key,"readiness"];
+  const mappings=useQuery({queryKey:mappingsKey,queryFn:accountingApi.mappings,enabled:enabled&&setup});
+  const definitions=useQuery({queryKey:[...key,"category-definitions"],queryFn:accountingApi.categoryDefinitions,enabled:enabled&&setup});
+  const readiness=useQuery({queryKey:[...readinessKey,effectiveFrom,openingMode],queryFn:()=>accountingApi.readiness(effectiveFrom,openingMode),enabled:enabled&&openingRecovery.ready&&configurationSection});
   const balance=useQuery({queryKey:[...key,"trial-balance",from,to],queryFn:()=>accountingApi.trialBalance(from,to),enabled:enabled&&section==="balance"});
   const refresh=async()=>queryClient.invalidateQueries({queryKey:key});
   const defaults=useMutation({mutationFn:accountingApi.ensureDefaults,onSuccess:async result=>{await refresh();toast.success(result.isReady?"Contabilidad Auraly configurada":"Configuración aplicada; revisa los pendientes")},onError:showError});
@@ -84,9 +88,16 @@ function AccountingConfigurationWorkspace(){
     if(result.status==="Ready")toast.success(result.openingBalanceMode==="ZeroDeclared"?"Motor contable activado desde cero":"Motor contable activado con su asiento de apertura");
     else toast.warning("La apertura aún no está contabilizada. Revisa su estado y los motivos en Trazabilidad financiera.");
   },onError:showError});
-  const mapping=useMutation({mutationFn:({category,accountId}:{category:string;accountId:string})=>accountingApi.setMapping({tenantId:tenantId!,businessId:scope==="business"?businessId:null,category,accountId,effectiveFrom:"2000-01-01",effectiveTo:null}),onSuccess:async()=>{await refresh();toast.success("Cuenta automática actualizada")},onError:showError});
-  const accountRows=accounts.data??[],postingAccounts=accountRows.filter(item=>item.isActive&&item.allowsPosting);
-  const activeMappings=useMemo(()=>{const result=new Map<string,string>();for(const item of [...(mappings.data??[])].sort((a,b)=>Number(Boolean(a.businessId))-Number(Boolean(b.businessId))))result.set(item.category,item.accountId);return result},[mappings.data]);
+  const mapping=useMutation({
+    mutationFn:({category,accountId}:{category:string;accountId:string})=>accountingApi.setMapping({tenantId:tenantId!,businessId:scope==="business"?businessId:null,category,accountId,effectiveFrom:"2000-01-01",effectiveTo:null}),
+    onSuccess:async()=>{
+      // The write returns 204. Reread the effective assignments and their validation, which can change independently of the other setup cards.
+      await Promise.all([queryClient.invalidateQueries({queryKey:mappingsKey,exact:true}),queryClient.invalidateQueries({queryKey:readinessKey})]);
+      toast.success("Cuenta automática actualizada");
+    },onError:showError,
+  });
+  const postingAccounts=useMemo(()=>(accounts.data??[]).filter(item=>item.isActive&&item.allowsPosting),[accounts.data]);
+  const activeMappings=useMemo(()=>{const result=new Map<string,AccountingMapping>();for(const item of [...(mappings.data??[])].sort((a,b)=>Number(Boolean(a.businessId))-Number(Boolean(b.businessId))))result.set(item.category,item);return result},[mappings.data]);
   const categoryRows=definitions.data??[],requiredCategories=categoryRows.filter(item=>item.isRequired),today=new Date().toISOString().slice(0,10),mappedCount=requiredCategories.filter(item=>activeMappings.has(item.category)).length,hasCenter=(centers.data?.items??[]).some(item=>item.isActive&&item.isDefault),hasPeriod=(periods.data??[]).some(item=>item.status==="Open"&&item.startsOn<=today&&item.endsOn>=today);
   const configurationReady=categoryRows.length>0&&mappedCount===requiredCategories.length&&hasCenter&&hasPeriod;
   const accountingReady=readiness.data?.status==="Ready";
@@ -94,13 +105,14 @@ function AccountingConfigurationWorkspace(){
   const openingEffectiveOn=canEditOpeningBalances===false&&readiness.data?.effectiveFrom?readiness.data.effectiveFrom:effectiveFrom;
   if(!tenantId||!businessId)return <EmptyContext/>;
   return <div className="space-y-5">
-    <header className="overflow-hidden rounded-3xl bg-gradient-to-r from-slate-950 via-cyan-950 to-teal-700 p-6 text-white shadow-lg"><div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between"><div><p className="text-xs font-bold uppercase tracking-[.2em] text-cyan-200">Motor contable Auraly</p><h1 className="mt-2 text-3xl font-black">Contabilidad clara y automática</h1><p className="mt-2 max-w-2xl text-sm text-cyan-50/80">Configura una vez el PUC y revisa cómo ventas, compras, inventario, devoluciones y caja acumulan sus movimientos.</p></div>{!dedicatedSection&&<Button className="h-12 bg-white text-slate-950 hover:bg-cyan-50" disabled={defaults.isPending||accountingReady} onClick={()=>defaults.mutate()}>{defaults.isPending?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<Settings2 className="mr-2 h-4 w-4"/>}{configurationReady?"Verificar configuración":"Configurar Auraly"}</Button>}</div></header>
-    {section!=="puc"&&!dedicatedSection&&<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><StatusCard label="Motor contable" value={accountingReady?"Activo y contabilizando":readiness.data?.status==="Configuring"?"En configuración":"Desactivado"} ok={accountingReady}/><StatusCard label="PUC activo" value={`${accountRows.filter(x=>x.isActive).length} cuentas`} ok={accountRows.length>=requiredCategories.length}/><StatusCard label="Cuentas automáticas" value={`${mappedCount}/${requiredCategories.length} conceptos`} ok={requiredCategories.length>0&&mappedCount===requiredCategories.length}/><StatusCard label="Periodo actual" value={hasPeriod?"Abierto":"Sin periodo abierto"} ok={hasPeriod}/></div>}
-    {!dedicatedSection&&!accountingReady&&<Card className="rounded-3xl border-amber-300 bg-amber-50/40"><CardHeader><CardTitle>Activación controlada</CardTitle><p className="text-sm text-muted-foreground">Auraly valida la configuración antes de activar. Los documentos anteriores a la fecha efectiva no se contabilizan automáticamente.</p></CardHeader><CardContent className="grid gap-4 lg:grid-cols-[14rem_minmax(18rem,1fr)_auto] lg:items-start"><Field label="Fecha efectiva"><Input type="date" value={effectiveFrom} disabled={activate.isPending} onChange={event=>setEffectiveFrom(event.target.value)}/></Field><Field label="Cómo iniciar"><Select value={openingMode} onValueChange={value=>setOpeningMode(value as OpeningMode)} disabled={openingModes.isLoading||activate.isPending}><SelectTrigger><SelectValue placeholder="Seleccionar inicio contable"/></SelectTrigger><SelectContent>{(openingModes.data??[]).map(option=><SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select><small className="text-muted-foreground">{openingModes.data?.find(option=>option.code===openingMode)?.description}</small></Field><Button className="lg:mt-6" disabled={!openingRecovery.ready||!readiness.data||readiness.isFetching||readiness.data.blockingIssues.length>0||activate.isPending||openingModes.isLoading} onClick={()=>activate.mutate()}>{(activate.isPending||readiness.isFetching)&&<Loader2 className="mr-2 h-4 w-4 animate-spin"/>}Activar contabilidad</Button>{Boolean(readiness.data?.blockingIssues.length)&&<div className="lg:col-span-3 rounded-xl border border-amber-300 bg-amber-100/60 p-3 text-sm"><strong>Falta resolver:</strong><ul className="mt-2 list-disc pl-5">{readiness.data?.blockingIssues.map(issue=><li key={issue}>{issue}</li>)}</ul>{openingMode==="ImportedAndApproved"&&<Button type="button" variant="link" className="mt-1 h-auto p-0" onClick={()=>setSection("opening")}>Ir a Saldos iniciales</Button>}</div>}{readiness.data&&readiness.data.blockingIssues.length===0&&<div className="lg:col-span-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900"><strong>Configuración validada.</strong> {openingMode==="ImportedAndApproved"?"Los saldos aprobados se convertirán en el asiento de apertura.":"La contabilidad iniciará en cero."}</div>}</CardContent></Card>}
+    <header className="overflow-hidden rounded-3xl bg-gradient-to-r from-slate-950 via-cyan-950 to-teal-700 p-6 text-white shadow-lg"><div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between"><div><p className="text-xs font-bold uppercase tracking-[.2em] text-cyan-200">Motor contable Auraly</p><h1 className="mt-2 text-3xl font-black">Contabilidad clara y automática</h1><p className="mt-2 max-w-2xl text-sm text-cyan-50/80">Configura una vez el PUC y revisa cómo ventas, compras, inventario, devoluciones y caja acumulan sus movimientos.</p></div>{configurationSection&&<Button className="h-12 bg-white text-slate-950 hover:bg-cyan-50" disabled={defaults.isPending||accountingReady} onClick={()=>defaults.mutate()}>{defaults.isPending?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<Settings2 className="mr-2 h-4 w-4"/>}{configurationReady?"Verificar configuración":"Configurar Auraly"}</Button>}</div></header>
+    {setup&&<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><StatusCard label="Motor contable" value={accountingReady?"Activo y contabilizando":readiness.data?.status==="Configuring"?"En configuración":"Desactivado"} ok={accountingReady}/><StatusCard label="Plan de cuentas" value={accountCount.isError?"Consulta no disponible":accountCount.data===undefined?"Consultando…":`${accountCount.data} cuentas`} ok={accountCount.data!==undefined&&accountCount.data>=requiredCategories.length}/><StatusCard label="Cuentas automáticas" value={`${mappedCount}/${requiredCategories.length} conceptos`} ok={requiredCategories.length>0&&mappedCount===requiredCategories.length}/><StatusCard label="Periodo actual" value={hasPeriod?"Abierto":"Sin periodo abierto"} ok={hasPeriod}/></div>}
+    {configurationSection&&!accountingReady&&<Card className="rounded-3xl border-amber-300 bg-amber-50/40"><CardHeader><CardTitle>Activación controlada</CardTitle><p className="text-sm text-muted-foreground">Auraly valida la configuración antes de activar. Los documentos anteriores a la fecha efectiva no se contabilizan automáticamente.</p></CardHeader><CardContent className="grid gap-4 lg:grid-cols-[14rem_minmax(18rem,1fr)_auto] lg:items-start"><Field label="Fecha efectiva"><Input type="date" value={effectiveFrom} disabled={activate.isPending} onChange={event=>setEffectiveFrom(event.target.value)}/></Field><Field label="Cómo iniciar"><Select value={openingMode} onValueChange={value=>setOpeningMode(value as OpeningMode)} disabled={openingModes.isLoading||activate.isPending}><SelectTrigger><SelectValue placeholder="Seleccionar inicio contable"/></SelectTrigger><SelectContent>{(openingModes.data??[]).map(option=><SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select><small className="text-muted-foreground">{openingModes.data?.find(option=>option.code===openingMode)?.description}</small></Field><Button className="lg:mt-6" disabled={!openingRecovery.ready||!readiness.data||readiness.isFetching||readiness.data.blockingIssues.length>0||activate.isPending||openingModes.isLoading} onClick={()=>activate.mutate()}>{(activate.isPending||readiness.isFetching)&&<Loader2 className="mr-2 h-4 w-4 animate-spin"/>}Activar contabilidad</Button>{Boolean(readiness.data?.blockingIssues.length)&&<div className="lg:col-span-3 rounded-xl border border-amber-300 bg-amber-100/60 p-3 text-sm"><strong>Falta resolver:</strong><ul className="mt-2 list-disc pl-5">{readiness.data?.blockingIssues.map(issue=><li key={issue}>{issue}</li>)}</ul>{openingMode==="ImportedAndApproved"&&<Button type="button" variant="link" className="mt-1 h-auto p-0" onClick={()=>setSection("opening")}>Ir a Saldos iniciales</Button>}</div>}{readiness.data&&readiness.data.blockingIssues.length===0&&<div className="lg:col-span-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900"><strong>Configuración validada.</strong> {openingMode==="ImportedAndApproved"?"Los saldos aprobados se convertirán en el asiento de apertura.":"La contabilidad iniciará en cero."}</div>}</CardContent></Card>}
     <nav className="flex gap-1 overflow-x-auto rounded-2xl border bg-card p-1"><Nav active={section==="setup"} icon={Settings2} onClick={()=>setSection("setup")}>Automatización</Nav><Nav active={section==="puc"} icon={BookOpen} onClick={()=>setSection("puc")}>Plan de cuentas</Nav><Nav active={section==="concepts"} disabled={!user?.permissions?.includes("catalog.read")} icon={BookOpen} onClick={()=>setSection("concepts")}>Conceptos contables</Nav><Nav active={section==="banks"} icon={Landmark} onClick={()=>setSection("banks")}>Cuentas bancarias</Nav><Nav active={section==="reconciliation"} icon={Link2} onClick={()=>setSection("reconciliation")}>Conciliación bancaria</Nav><Nav active={section==="centers"} icon={Building2} onClick={()=>setSection("centers")}>Centros de costo</Nav><Nav active={section==="periods"} icon={CalendarRange} onClick={()=>setSection("periods")}>Periodos</Nav><Nav active={section==="opening"} icon={Landmark} onClick={()=>setSection("opening")}>Saldos iniciales</Nav><Nav active={section==="withholdings"} icon={ReceiptText} onClick={()=>setSection("withholdings")}>Retenciones</Nav><Nav active={section==="balance"} icon={TableProperties} onClick={()=>setSection("balance")}>Balance de prueba</Nav><Nav active={section==="reports"} icon={BarChart3} onClick={()=>setSection("reports")}>Libros y estados</Nav><Nav active={section==="compliance"} icon={TableProperties} onClick={()=>setSection("compliance")}>Fiscal y exógena</Nav></nav>
-    {section==="setup"&&(
-      <AutomationSection categories={categoryRows} accounts={postingAccounts} mapped={activeMappings} mappedCount={mappedCount} scope={scope} setScope={setScope} pending={mapping.isPending} onMap={(category,accountId)=>mapping.mutate({category,accountId})}/>
-    )}
+    {setup&&<>
+      {(mappings.isError||definitions.isError)&&<p role="alert">No se pudo consultar la configuración de cuentas automáticas. <Button variant="link" onClick={()=>{if(mappings.isError)void mappings.refetch();if(definitions.isError)void definitions.refetch()}}>Reintentar</Button></p>}
+      <AutomationSection categories={categoryRows} mapped={activeMappings} mappedCount={mappedCount} scope={scope} setScope={setScope} disabled={!user?.permissions?.includes("accounting.configure")||!mappings.isSuccess||mapping.isPending} onMap={(category,accountId)=>mapping.mutate({category,accountId})}/>
+    </>}
     {section==="puc"&&(
       <AccountsSection key={tenantId} tenantId={tenantId}/>
     )}
@@ -314,7 +326,42 @@ const OpeningBalanceRow=memo(function OpeningBalanceRow({line,index,accounts,bus
           </Fragment>;
 });
 
-function AutomationSection({categories,accounts,mapped,mappedCount,scope,setScope,pending,onMap}:{categories:Array<{category:string;displayName:string;isRequired:boolean}>;accounts:Array<{accountId:string;code:string;name:string}>;mapped:Map<string,string>;mappedCount:number;scope:"tenant"|"business";setScope:(value:"tenant"|"business")=>void;pending:boolean;onMap:(category:string,accountId:string)=>void}){const requiredCount=categories.filter(item=>item.isRequired).length;return <Card className="overflow-hidden rounded-3xl"><CardHeader className="border-b bg-muted/30"><div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle>Cuentas automáticas</CardTitle><p className="mt-1 text-sm text-muted-foreground">Cada concepto debe apuntar a una cuenta contabilizable. {mappedCount}/{requiredCount} completos.</p></div><Select value={scope} onValueChange={value=>setScope(value as "tenant"|"business")}><SelectTrigger className="w-56"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="tenant">Regla general de la empresa</SelectItem><SelectItem value="business">Excepción para esta sede</SelectItem></SelectContent></Select></div></CardHeader><CardContent className="p-0"><div className="grid lg:grid-cols-2">{categories.map(item=><div key={item.category} className="grid grid-cols-[minmax(0,1fr)_minmax(13rem,1.2fr)] items-center gap-3 border-b p-4 lg:odd:border-r"><strong className="text-sm">{item.displayName}</strong><Select value={mapped.get(item.category)??""} disabled={pending||!accounts.length} onValueChange={accountId=>onMap(item.category,accountId)}><SelectTrigger className={mapped.has(item.category)?"":"border-amber-400 bg-amber-50"}><SelectValue placeholder="Seleccionar cuenta"/></SelectTrigger><SelectContent>{accounts.map(account=><SelectItem key={account.accountId} value={account.accountId}>{account.code} · {account.name}</SelectItem>)}</SelectContent></Select></div>)}</div></CardContent></Card>}
+function AutomationSection({categories,mapped,mappedCount,scope,setScope,disabled,onMap}:{
+  categories:Array<{category:string;displayName:string;isRequired:boolean}>;
+  mapped:Map<string,AccountingMapping>;
+  mappedCount:number;
+  scope:"tenant"|"business";
+  setScope:(value:"tenant"|"business")=>void;
+  disabled:boolean;
+  onMap:(category:string,accountId:string)=>void;
+}){
+  const requiredCount=categories.filter(item=>item.isRequired).length;
+  return <Card className="overflow-hidden rounded-3xl">
+    <CardHeader className="border-b bg-muted/30">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div><CardTitle>Cuentas automáticas</CardTitle><p className="mt-1 text-sm text-muted-foreground">Cada concepto debe apuntar a una cuenta contabilizable. {mappedCount}/{requiredCount} completos.</p></div>
+        <Select value={scope} onValueChange={value=>setScope(value as "tenant"|"business")}>
+          <SelectTrigger className="w-56" aria-label="Alcance de cuentas automáticas"><SelectValue/></SelectTrigger>
+          <SelectContent><SelectItem value="tenant">Regla general de la empresa</SelectItem><SelectItem value="business">Excepción para esta sede</SelectItem></SelectContent>
+        </Select>
+      </div>
+    </CardHeader>
+    <CardContent className="p-0">
+      <div className="grid lg:grid-cols-2">{categories.map(item=>{
+        const assignment=mapped.get(item.category);
+        const selected=assignment?.accountCode&&assignment.accountName
+          ? [{accountId:assignment.accountId,code:assignment.accountCode,name:assignment.accountName}]
+          : undefined;
+        return <div key={item.category} className="grid min-w-0 items-center gap-3 border-b p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:odd:border-r">
+          <strong className="text-sm">{item.displayName}</strong>
+          <PostingAccountSelect value={assignment?.accountId??""} accounts={selected} resolveMissing={false}
+            ariaLabel={`Cuenta automática de ${item.displayName}`} disabled={disabled}
+            onChange={accountId=>onMap(item.category,accountId)}/>
+        </div>;
+      })}</div>
+    </CardContent>
+  </Card>;
+}
 
 function BankAccountsSection({rows,onSaved}:{rows:BankAccount[];onSaved:(saved:BankAccount)=>Promise<void>}){
   const types=useReferenceOptions("bank-account-type");

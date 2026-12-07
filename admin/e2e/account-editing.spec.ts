@@ -5,7 +5,7 @@ const businessId = "22222222-2222-2222-2222-222222222222";
 const initial = { accountId: "44444444-4444-4444-4444-444444444444", code: "519595", name: "Servicios de prueba",
   accountType: "Expense", allowsPosting: true, requiresParty: false, isActive: true, level: "Subaccount", rowVersion: "AAAAAAAAAAE=" };
 
-async function openPuc(page: Page, baseURL: string, canConfigure = true) {
+async function accountingSession(page: Page, baseURL: string, canConfigure = true) {
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId,
     tenantKey: "@accounts", username: "accountant", firstName: "Prueba", lastName: "Contable",
     roles: [], permissions: ["accounting.read", ...(canConfigure ? ["accounting.configure"] : [])] };
@@ -15,6 +15,11 @@ async function openPuc(page: Page, baseURL: string, canConfigure = true) {
     localStorage.setItem("selected_business_id", businessId);
     localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
   }, { user, businessId });
+  return user;
+}
+
+async function openPuc(page: Page, baseURL: string, canConfigure = true) {
+  const user = await accountingSession(page, baseURL, canConfigure);
   const state = { rows: [{ ...initial }], pages: [] as URL[], writes: [] as Record<string, unknown>[], failWrite: false, failList: false, pucReads: 0 };
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -53,6 +58,85 @@ async function openPuc(page: Page, baseURL: string, canConfigure = true) {
   await expect(page.getByRole("cell", { name: initial.name, exact: true })).toBeVisible();
   return state;
 }
+
+test("un PUC grande no se descarga en Automatización ni al abrir el Plan de cuentas", async ({ page, baseURL }) => {
+  const user = await accountingSession(page, baseURL!);
+  const accounts = Array.from({ length: 2_000 }, (_, index) => ({
+    ...initial, accountId: `qa-account-${index}`, code: String(510000 + index), name: `Cuenta de prueba ${index}`,
+  }));
+  const categories = Array.from({ length: 30 }, (_, index) => ({
+    category: `category-${index}`, displayName: `Concepto ${index}`, isRequired: true,
+  }));
+  const makePage = (rows: typeof accounts, pageNumber: number, size: number) => ({
+    items: rows.slice((pageNumber - 1) * size, pageNumber * size), page: pageNumber, pageSize: size,
+    totalCount: rows.length, totalPages: Math.ceil(rows.length / size),
+  });
+  let selected = accounts[1_999];
+  let failOptions = true;
+  const reads: string[] = [];
+  const assignments: unknown[] = [];
+  await page.route("**/api/**", async route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname;
+    const size = Number(url.searchParams.get("pageSize") ?? 0), pageNumber = Number(url.searchParams.get("page") ?? 1);
+    let body: unknown = [], status = 200;
+    if (path === "/api/auth/me") body = user;
+    else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Empresa" }];
+    else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede" }];
+    else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, permissions: user.permissions, roles: [] };
+    else if (path.includes("/accounting/")) {
+      if (request.method() === "PUT" && path.endsWith("/account-mappings")) {
+        const assignment = request.postDataJSON();
+        assignments.push(assignment);
+        selected = accounts.find(account => account.accountId === assignment.accountId)!;
+        await route.fulfill({ status: 204 });
+        return;
+      }
+      reads.push(`${path.split("/").at(-1)}${size ? ":" + size : ""}`);
+      if (path.endsWith("/accounts")) body = size ? makePage(accounts, pageNumber, size) : accounts;
+      else if (path.endsWith("/account-options")) {
+        const search = url.searchParams.get("search") ?? "";
+        body = makePage(accounts.filter(account => account.name.includes(search)), pageNumber, size);
+        if (failOptions) { status = 500; body = { detail: "Error de prueba" }; }
+      } else if (path.endsWith("/account-mappings")) body = [{
+        mappingId: "mapping", tenantId, businessId: null, category: categories[0].category,
+        accountId: selected.accountId, accountCode: selected.code, accountName: selected.name, effectiveFrom: "2000-01-01",
+      }];
+      else if (path.endsWith("/category-definitions")) body = categories;
+      else if (path.endsWith("/readiness")) body = { status: "Ready", blockingIssues: [] };
+      else if (path.endsWith("/cost-centers")) body = makePage([], 1, 1);
+    }
+    await route.fulfill({ status, json: body });
+  });
+
+  await page.goto("/dashboard/accounting?section=puc");
+  await expect(page.getByRole("cell", { name: "Cuenta de prueba 0", exact: true })).toBeVisible();
+  expect(reads).toEqual(["accounts:20"]);
+  await page.getByRole("button", { name: "Siguiente página", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Cuenta de prueba 20", exact: true })).toBeVisible();
+  expect(reads).toEqual(["accounts:20", "accounts:20"]);
+
+  await page.getByRole("button", { name: "Automatización", exact: true }).click();
+  const selector = page.getByRole("combobox", { name: "Cuenta automática de Concepto 0", exact: true });
+  await expect(selector).toHaveText("511999 · Cuenta de prueba 1999");
+  await expect(page.getByRole("combobox", { name: /^Cuenta automática de Concepto/ })).toHaveCount(30);
+  await expect(page.getByText("2000 cuentas", { exact: true })).toBeVisible();
+  expect(reads).not.toContain("accounts");
+  expect(reads.some(read => read.startsWith("account-options"))).toBe(false);
+
+  await selector.press("Enter");
+  await expect(page.getByText("No fue posible consultar.", { exact: false })).toBeVisible();
+  failOptions = false;
+  await page.getByRole("button", { name: "Reintentar", exact: true }).click();
+  await expect(page.getByRole("option", { name: "510000 · Cuenta de prueba 0", exact: true })).toBeVisible();
+  await page.getByPlaceholder("Buscar por código o nombre…").fill("Cuenta de prueba 1500");
+  const beforeSave = reads.length;
+  await page.getByRole("option", { name: "511500 · Cuenta de prueba 1500", exact: true }).click();
+  await expect(selector).toHaveText("511500 · Cuenta de prueba 1500");
+  await expect(page.getByText("Cuenta automática actualizada")).toBeVisible();
+  expect(assignments).toEqual([{tenantId,businessId:null,category:"category-0",accountId:"qa-account-1500",effectiveFrom:"2000-01-01",effectiveTo:null}]);
+  expect(reads.slice(beforeSave).filter(read => !read.startsWith("account-options")).sort()).toEqual(["account-mappings","readiness"]);
+  expect(reads.filter(read => read.startsWith("account-options")).every(read => read === "account-options:10")).toBe(true);
+});
 
 test("el editor unificado muestra el error del catálogo y reintenta solo el recurso fallido", async ({ page, baseURL }) => {
   const state = await openPuc(page, baseURL!);
