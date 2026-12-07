@@ -22,7 +22,8 @@ public sealed record AuthorizedWorkSessionClosurePreview(
 public sealed record CloseLocalWorkSessionResult(
     WorkSessionClosureView Closure,
     bool PrintedDirectly,
-    string? PrintError);
+    string? PrintError,
+    string? ReceiptHtml);
 
 public sealed class PosWorkSessionClosureServerClient(
     HttpClient http,
@@ -194,9 +195,12 @@ public sealed class PosPendingClosureAuthorizationStore(TimeProvider timeProvide
 
 public interface IPosWorkSessionClosurePrinter
 {
+    string RenderHtml(WorkSessionClosureView closure);
+
     Task PrintAsync(
         WorkSessionClosureView closure,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? renderedHtml = null);
 }
 
 public sealed class PosWorkSessionClosurePrinter(
@@ -217,7 +221,8 @@ public sealed class PosWorkSessionClosurePrinter(
 
     public Task PrintAsync(
         WorkSessionClosureView closure,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? renderedHtml = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var settings = configuration.LoadForPosPrinting();
@@ -230,7 +235,7 @@ public sealed class PosWorkSessionClosurePrinter(
         return renderedPrintJob.PrintAsync(
             printerName,
             documentName,
-            RenderHtml(closure),
+            renderedHtml ?? RenderHtml(closure),
             configuration.ReceiptOutputDirectory,
             settings.ReceiptPaperWidthMillimeters,
             cancellationToken);
@@ -326,9 +331,11 @@ public static class PosWorkSessionClosureEndpoints
                 await offline.MarkClosedAsync(session, closure.ClosedAt, ct);
                 pending.Remove(request.AuthorizationToken);
                 string? printError = null;
+                string? receiptHtml = null;
                 try
                 {
-                    await printer.PrintAsync(closure, ct);
+                    receiptHtml = printer.RenderHtml(closure);
+                    await printer.PrintAsync(closure, ct, receiptHtml);
                 }
                 catch (Exception error) when (
                     error is not OperationCanceledException)
@@ -343,7 +350,8 @@ public static class PosWorkSessionClosureEndpoints
                     printError = error.Message;
                 }
                 return Results.Ok(new CloseLocalWorkSessionResult(
-                    closure, printError is null, printError));
+                    closure, printError is null, printError,
+                    printError is null ? null : receiptHtml));
             }
             catch (PosWorkSessionClosureException exception)
             {

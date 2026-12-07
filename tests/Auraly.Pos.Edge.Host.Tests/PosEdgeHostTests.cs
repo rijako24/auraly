@@ -1618,6 +1618,10 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         using var closed = await cashier.PostAsJsonAsync("/edge/v1/work-sessions/current/close",
             new CloseLocalWorkSessionRequest(operationId, authorizedPreview.AuthorizationToken, 0m, [], null));
         Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
+        var closure = await closed.Content.ReadFromJsonAsync<CloseLocalWorkSessionResult>();
+        Assert.NotNull(closure);
+        Assert.True(closure.PrintedDirectly);
+        Assert.Null(closure.ReceiptHtml);
         Assert.Equal(1, completions);
     }
 
@@ -1767,7 +1771,14 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         var closure = closeResult.Closure;
         Assert.Equal(operationId, closure.WorkSessionClosureId);
         Assert.Equal(0, closure.CashDifference);
+        Assert.Contains(operationId.ToString("D"), closeResult.ReceiptHtml, StringComparison.Ordinal);
+        Assert.Equal(_closurePrinter.AttemptedHtml, closeResult.ReceiptHtml);
+        Assert.Equal(1, _closurePrinter.RenderCount);
         Assert.Empty(_closurePrinter.Closures);
+
+        using var renderAfterClosing = await Client.PostAsJsonAsync(
+            "/edge/v1/render/work-session-closure", closure);
+        Assert.Equal(HttpStatusCode.Conflict, renderAfterClosing.StatusCode);
 
         await using var database = new Microsoft.Data.Sqlite.SqliteConnection(
             $"Data Source={_path}");
@@ -2265,11 +2276,21 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
     {
         public List<WorkSessionClosureView> Closures { get; } = [];
         public int FailuresRemaining { get; set; }
+        public int RenderCount { get; private set; }
+        public string? AttemptedHtml { get; private set; }
+
+        public string RenderHtml(WorkSessionClosureView closure)
+        {
+            RenderCount++;
+            return $"<p>Cierre {closure.WorkSessionClosureId:D}</p>";
+        }
 
         public Task PrintAsync(
             WorkSessionClosureView closure,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? renderedHtml = null)
         {
+            AttemptedHtml = renderedHtml;
             if (FailuresRemaining > 0)
             {
                 FailuresRemaining--;

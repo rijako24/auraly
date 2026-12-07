@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import type { OrderInvoicePaymentDetails } from "@/services/orders/commerce-orders-client";
 import type { PaymentMethod, PaymentMethodCatalogSnapshot, PaymentMethodPage, PaymentMethodQuery } from "@/services/api/payment-methods";
 import type { AddInvoiceCharge, AppliedInvoiceCharge, InvoiceChargePage } from "@/services/api/invoice-charges";
@@ -1159,12 +1160,6 @@ export class PosEdgeClient implements PosClient {
     });
   }
 
-  renderWorkSessionClosure(closure: PosWorkSessionClosure) {
-    return this.request<{ html: string }>("/edge/v1/render/work-session-closure", {
-      method: "POST", body: JSON.stringify(closure),
-    });
-  }
-
   watchLocalState(onStateChanged: () => void): () => void {
     const controller = new AbortController();
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1274,13 +1269,17 @@ export class PosEdgeClient implements PosClient {
     const result = await this.request<{
       closure: PosWorkSessionClosure;
       printedDirectly: boolean;
-      printError: string | null;
+      receiptHtml: string | null;
     }>("/edge/v1/work-sessions/current/close", {
       method: "POST", body: JSON.stringify(input),
     });
     if (!result.printedDirectly) {
-      const rendered = await this.renderWorkSessionClosure(result.closure);
-      await printWorkSessionClosure(rendered.html).catch(() => undefined);
+      const openedPrintDialog = result.receiptHtml
+        ? await printWorkSessionClosure(result.receiptHtml).then(() => true, () => false)
+        : false;
+      if (!openedPrintDialog) {
+        toast.warning("La sesión se cerró. Un usuario autorizado puede reimprimir el comprobante desde Cierres de caja.");
+      }
     }
     return result.closure;
   }
