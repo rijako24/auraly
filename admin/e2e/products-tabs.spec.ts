@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
+import { formatCurrency } from "../src/lib/utils";
 
 test.use({ serviceWorkers:"block" });
 
@@ -67,5 +68,95 @@ for (const viewport of [{width:1440,height:1000},{width:390,height:844}]) {
     await expect(views.getByRole("button",{name:"Galería",exact:true})).toHaveAttribute("aria-pressed","true");
     await page.locator("summary").filter({hasText:"Filtros"}).click();
     await expect.poll(()=>lookupReads.length).toBe(3);
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`la receta desglosa costos con IVA en ver, editar y crear a ${width}px`, async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width, height: 960 });
+    const scenario = financialVoucherScenario();
+    scenario.user.permissions.push("products.read", "catalog.read", "catalog.create", "catalog.update", "catalog.costs.read");
+    await installFinancialVoucherContext(page, baseURL!, scenario);
+    const productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const componentId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const product = { productId, businessId: scenario.businessId, productCode: "ALM-1", sku: "ALM-1",
+      name: "Almuerzo de prueba", unitPrice: 18000, currency: "COP", isActive: true, manageInventory: false };
+    const ingredient = { ingredientProductId: componentId, productCode: "ING-1", name: "Arroz integral",
+      quantityPerUnit: 0.125, baseUnitCode: "KG", unitCostWithTax: 1190, componentCostWithTax: 148.75 };
+    const previews: number[] = [];
+    await page.route("**/api/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === `/api/businesses/${scenario.businessId}/products`) {
+        return route.fulfill({ json: { items: [product], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 } });
+      }
+      if (path.endsWith(`/products/${productId}/recipe`)) {
+        return route.fulfill({ json: { productId, version: 1, isEnabled: true, compositionKind: "Ingredients",
+          ingredients: [ingredient], costBasisAmount: 148.75 } });
+      }
+      if (path.endsWith(`/products/${productId}/merchandising`)) {
+        return route.fulfill({ json: { productId, baseUnitCode: "EA", manageInventory: false, isGenericProduct: false,
+          allowsFractionalSale: false, isWeighable: false, barcodes: [], linkedProducts: [] } });
+      }
+      if (path.endsWith(`/pricing/products/${productId}/context`)) {
+        return route.fulfill({ json: { productId, productName: product.name, costBasisAmount: 148.75, costBasisOrigin: "Composition",
+          preparedSalePrice: 18000, publicSalePrice: 18000, currentMarginPercent: 30,
+          salesTaxRate: 0, roundingIncrement: 1, roundingMode: "None", isCostLinked: true, inputMode: "Margin" } });
+      }
+      if (path.endsWith(`/products/${productId}/tax-configuration`)) {
+        return route.fulfill({ json: { productId, salesTaxProfileId: "tax-zero", purchaseTaxProfileId: "tax-zero", purchaseTaxTreatment: "NotApplicable" } });
+      }
+      if (path.endsWith(`/products/${productId}`)) return route.fulfill({ json: product });
+      if (path.endsWith("/reference-options/product-composition-kind")) {
+        return route.fulfill({ json: [{ id: "ingredients", code: "Ingredients", label: "Ingredientes" }, { id: "combo", code: "Combo", label: "Combo" }] });
+      }
+      if (path.endsWith("/products/recipe-ingredients")) {
+        return route.fulfill({ json: { items: [{ ...ingredient, productId: componentId }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 } });
+      }
+      if (path.endsWith("/products/composition-cost")) {
+        const components = route.request().postDataJSON();
+        expect(components).toEqual([{ ingredientProductId: componentId, quantityPerUnit: expect.any(Number) }]);
+        const quantity = components[0].quantityPerUnit;
+        previews.push(quantity);
+        const amount = quantity * ingredient.unitCostWithTax;
+        return route.fulfill({ json: { costBasisAmount: amount, components: [{ ingredientProductId: componentId,
+          unitCostWithTax: ingredient.unitCostWithTax, componentCostWithTax: amount }] } });
+      }
+      await route.fallback();
+    });
+
+    await page.goto("/dashboard/products");
+    await page.getByText(product.name, { exact: true }).click();
+    const productDialog = page.getByRole("dialog", { name: product.name });
+    const recipeTable = productDialog.getByRole("table", { name: "Costos de la composición" });
+    const totalFor = (amount: number) => productDialog.getByRole("status").filter({ hasText: "Costo total por unidad con IVA" })
+      .getByText(formatCurrency(amount, "COP", 6), { exact: true });
+    await expect(recipeTable.getByRole("cell").filter({ hasText: `${formatCurrency(1190, "COP", 6)} / KG` })).toBeVisible();
+    await expect(recipeTable.getByText(formatCurrency(148.75, "COP", 6), { exact: true })).toBeVisible();
+    await expect(totalFor(148.75)).toBeVisible();
+    expect(previews).toEqual([]);
+    await recipeTable.screenshot({ path: info.outputPath("receta-ver.png") });
+
+    await productDialog.getByRole("button", { name: "Editar información" }).click();
+    const quantity = recipeTable.getByRole("spinbutton", { name: "Cantidad de Arroz integral" });
+    await expect(quantity).toHaveValue("0.125");
+    await quantity.fill("0.375");
+    await expect(totalFor(446.25)).toBeVisible();
+    await expect(recipeTable.getByText(formatCurrency(446.25, "COP", 6), { exact: true })).toBeVisible();
+    expect(previews).toEqual([0.375]);
+    await recipeTable.screenshot({ path: info.outputPath("receta-editar.png") });
+
+    await page.keyboard.press("Escape");
+    await expect(productDialog).toHaveCount(0);
+    await page.getByRole("button", { name: "Nuevo producto" }).click();
+    const createDialog = page.getByRole("dialog", { name: "Crear producto" });
+    await createDialog.getByLabel("Agregar ingrediente", { exact: true }).fill("Arroz");
+    await createDialog.getByRole("option", { name: /Arroz integral/ }).click();
+    const createTable = createDialog.getByRole("table", { name: "Costos de la composición" });
+    await expect(createTable.getByText(formatCurrency(1190, "COP", 6), { exact: true })).toBeVisible();
+    await createTable.getByRole("spinbutton", { name: "Cantidad de Arroz integral" }).fill("0.05");
+    await expect(createTable.getByText(formatCurrency(59.5, "COP", 6), { exact: true })).toBeVisible();
+    await expect(createDialog.getByRole("status").filter({ hasText: "Costo total por unidad con IVA" })).toContainText(formatCurrency(59.5, "COP", 6));
+    expect(previews).toEqual([0.375, 1, 0.05]);
+    await createTable.screenshot({ path: info.outputPath("receta-crear.png") });
   });
 }

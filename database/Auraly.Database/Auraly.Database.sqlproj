@@ -36,6 +36,7 @@
     <Build Include="Schemas\Billing.sql" />
     <Build Include="Functions\TenantDianQuotaSnapshot.sql" />
     <Build Include="Functions\ProductCompositionCost.sql" />
+    <Build Include="Functions\ProductCompositionCostBreakdown.sql" />
     <Build Include="Functions\SaleCompositionSnapshot.sql" />
     <Build Include="Functions\ProductInventoryConsumption.sql" />
     <Build Include="Functions\CurrentProductInventoryConsumption.sql" />

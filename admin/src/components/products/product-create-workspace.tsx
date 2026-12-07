@@ -319,7 +319,14 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
               </Section>
 
               {!form.isGenericProduct && (!form.isIngredient || form.manageInventory) && <Section id="new-recipe" icon={ChefHat} title="Ingredientes o combo" description="Selecciona una sola composición y las cantidades por unidad.">
-                {businessId && <div className="space-y-5"><ProductCompositionSelector value={form.compositionKind ?? "Ingredients"} disabled={compositionKinds.isPending || compositionKinds.isError} options={compositionKinds.data??[]} onChange={value => { setRecipeLines([]); setForm({ ...form, compositionKind: value, salesTaxProfileId: value === "Combo" ? "" : form.salesTaxProfileId }); }}/><ProductRecipeFields businessId={businessId} lines={recipeLines} compositionKind={form.compositionKind ?? "Ingredients"} onChange={setRecipeLines} disabled={create.isPending} inputId="new-recipe-ingredient-search" /></div>}
+                {businessId && <div className="space-y-5">
+                  <ProductCompositionSelector value={form.compositionKind ?? "Ingredients"} disabled={compositionKinds.isPending || compositionKinds.isError} options={compositionKinds.data??[]}
+                    onChange={value => { setRecipeLines([]); setForm({ ...form, compositionKind: value, salesTaxProfileId: value === "Combo" ? "" : form.salesTaxProfileId }); }}/>
+                  <ProductRecipeFields businessId={businessId} lines={recipeLines} compositionKind={form.compositionKind ?? "Ingredients"}
+                    preview={compositionCost.data} calculating={compositionCost.isFetching} onChange={setRecipeLines} disabled={create.isPending}
+                    inputId="new-recipe-ingredient-search" />
+                  {compositionCost.isError && <p role="alert" className="text-sm text-destructive">{compositionCost.error.message}</p>}
+                </div>}
               </Section>}
 
               {!form.isGenericProduct && <Section id="new-family" icon={Link2} title="Familia de productos" description="Relaciona presentaciones, colores o tallas. El inventario puede compartirse y el costo puede derivarse; cada producto conserva sus precios propios.">

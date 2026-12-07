@@ -10,23 +10,30 @@ namespace Auraly.Infrastructure.Persistence;
 public sealed class SqlProductRecipeStore(
     SqlServerConnectionFactory connections, IAuralyIdGenerator ids, TimeProvider clock) : IProductRecipeStore
 {
-    public async Task<decimal> CompositionCostAsync(CatalogUserIdentity user,
+    public async Task<ProductCompositionCostPreview> CompositionCostAsync(CatalogUserIdentity user,
         IReadOnlyCollection<ProductRecipeIngredientInput> components, CancellationToken ct)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand("""
-            SELECT Cost,Missing FROM catalog.ProductCompositionCost(@TenantId,@BusinessId,@Components,@AsOf)
-            WHERE EXISTS(SELECT 1 FROM dbo.Businesses WHERE TenantId=@TenantId AND BusinessId=@BusinessId);
+            SELECT breakdown.IngredientProductId,breakdown.UnitCostWithTax,breakdown.Cost,breakdown.IsTotal
+            FROM catalog.ProductCompositionCostBreakdown(@TenantId,@BusinessId,@Components,@AsOf) breakdown
+            WHERE breakdown.Missing=0 AND breakdown.Cost IS NOT NULL
+              AND EXISTS(SELECT 1 FROM dbo.Businesses WHERE TenantId=@TenantId AND BusinessId=@BusinessId)
+            ORDER BY breakdown.IsTotal DESC;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.Add("@Components", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(components);
         command.Parameters.AddWithValue("@AsOf", clock.GetUtcNow());
         await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct) || reader.IsDBNull(0) || reader.GetDecimal(0) <= 0 || !reader.IsDBNull(1) && reader.GetInt32(1) > 0)
+        if (!await reader.ReadAsync(ct) || reader.GetByte(3) != 1 || reader.GetDecimal(2) <= 0)
             throw new CatalogValidationException("Falta costo o impuesto de compra de un componente.");
-        return reader.GetDecimal(0);
+        var total = reader.GetDecimal(2);
+        var lines = new List<ProductCompositionComponentCost>(components.Count);
+        while (await reader.ReadAsync(ct))
+            lines.Add(new(reader.GetGuid(0), reader.GetDecimal(1), reader.GetDecimal(2)));
+        return new(total, lines);
     }
     public async Task<ProductRecipeIngredientPage> IngredientOptionsAsync(
         CatalogUserIdentity user, string? search, int page, int pageSize, CancellationToken ct, string compositionKind = "Ingredients")
@@ -130,17 +137,26 @@ public sealed class SqlProductRecipeStore(
         SqlConnection connection, SqlTransaction? transaction, CatalogUserIdentity user, Guid productId, DateTimeOffset asOf, CancellationToken ct)
     {
         const string sql = """
+            DECLARE @VersionId UNIQUEIDENTIFIER;
+            SELECT TOP(1) @VersionId=ProductRecipeVersionId FROM catalog.ProductCompositionVersions
+            WHERE TenantId=@TenantId AND ProductId=@ProductId ORDER BY [Version] DESC;
+
             SELECT v.[Version],v.IsEnabled,v.PublishedAt,i.IngredientProductId,p.ProductCode,p.Name,
-                   i.QuantityPerUnit,i.BaseUnitCodeSnapshot,v.CompositionKind,cost.UnitCostWithTax
+                   i.QuantityPerUnit,i.BaseUnitCodeSnapshot,v.CompositionKind
             FROM catalog.ProductCompositionVersions v
             LEFT JOIN catalog.ProductCompositionComponents i ON i.ProductRecipeVersionId=v.ProductRecipeVersionId
             LEFT JOIN dbo.Products p ON p.TenantId=v.TenantId AND p.ProductId=i.IngredientProductId
-            OUTER APPLY(SELECT UnitCostWithTax FROM dbo.ProductPriceCostBasis(@TenantId,@BusinessId,p.ProductId,@AsOf)
-              WHERE @CanReadCosts=1) cost
-            WHERE v.TenantId=@TenantId AND v.ProductId=@ProductId
-              AND v.[Version]=(SELECT MAX([Version]) FROM catalog.ProductCompositionVersions
-                  WHERE TenantId=@TenantId AND ProductId=@ProductId)
+            WHERE v.ProductRecipeVersionId=@VersionId
             ORDER BY i.LineNumber;
+
+            IF @CanReadCosts=1 AND @VersionId IS NOT NULL
+            BEGIN
+                DECLARE @Components NVARCHAR(MAX) = (SELECT IngredientProductId,QuantityPerUnit
+                    FROM catalog.ProductCompositionComponents WHERE ProductRecipeVersionId=@VersionId FOR JSON PATH);
+                SELECT IngredientProductId,UnitCostWithTax,Cost,IsTotal
+                FROM catalog.ProductCompositionCostBreakdown(@TenantId,@BusinessId,@Components,@AsOf)
+                WHERE Missing=0 AND Cost IS NOT NULL;
+            END;
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
@@ -162,9 +178,31 @@ public sealed class SqlProductRecipeStore(
             publishedAt = reader.GetDateTimeOffset(2);
             if (!reader.IsDBNull(3))
                 ingredients.Add(new(reader.GetGuid(3), reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
-                    reader.GetString(5), reader.GetDecimal(6), reader.GetString(7),
-                    reader.IsDBNull(9) ? null : reader.GetDecimal(9)));
+                    reader.GetString(5), reader.GetDecimal(6), reader.GetString(7)));
         }
-        return version == 0 ? null : new(productId, version, isEnabled, publishedAt, ingredients, kind);
+        if (version == 0) return null;
+
+        decimal? total = null;
+        if (await reader.NextResultAsync(ct))
+        {
+            var costs = new Dictionary<Guid, ProductCompositionComponentCost>(ingredients.Count);
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader.GetByte(3) == 1) total = reader.GetDecimal(2);
+                else
+                {
+                    var ingredientId = reader.GetGuid(0);
+                    costs.Add(ingredientId, new(ingredientId, reader.GetDecimal(1), reader.GetDecimal(2)));
+                }
+            }
+            for (var index = 0; index < ingredients.Count; index++)
+                if (costs.TryGetValue(ingredients[index].IngredientProductId, out var cost))
+                    ingredients[index] = ingredients[index] with
+                    {
+                        UnitCostWithTax = cost.UnitCostWithTax,
+                        ComponentCostWithTax = cost.ComponentCostWithTax
+                    };
+        }
+        return new(productId, version, isEnabled, publishedAt, ingredients, kind, total);
     }
 }

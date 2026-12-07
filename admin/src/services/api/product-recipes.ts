@@ -7,6 +7,7 @@ export interface ProductRecipeIngredient {
   quantityPerUnit: number;
   baseUnitCode: string;
   unitCostWithTax?: number | null;
+  componentCostWithTax?: number | null;
 }
 
 export interface ProductRecipe {
@@ -16,6 +17,12 @@ export interface ProductRecipe {
   publishedAt: string;
   compositionKind: "Ingredients" | "Combo";
   ingredients: ProductRecipeIngredient[];
+  costBasisAmount?: number | null;
+}
+
+export interface ProductCompositionCostPreview {
+  costBasisAmount: number;
+  components: Array<{ ingredientProductId: string; unitCostWithTax: number; componentCostWithTax: number }>;
 }
 
 export interface RecipeIngredientOption {
@@ -36,7 +43,7 @@ export const productRecipesApi = {
     }
   },
   compositionCost: (components: Array<{ ingredientProductId: string; quantityPerUnit: number }>) =>
-    apiClient.post<{ costBasisAmount: number }>("/commerce/v1/products/composition-cost", components),
+    apiClient.post<ProductCompositionCostPreview>("/commerce/v1/products/composition-cost", components),
   ingredientOptions: (search: string, page: number, pageSize: number, compositionKind = "Ingredients") =>
     apiClient.get<{ items: RecipeIngredientOption[]; page: number; pageSize: number; totalCount: number; totalPages: number }>(
       `/commerce/v1/products/recipe-ingredients?search=${encodeURIComponent(search)}&page=${page}&pageSize=${pageSize}&compositionKind=${encodeURIComponent(compositionKind)}`,

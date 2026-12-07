@@ -241,6 +241,14 @@ de productos ajenos a las dependencias afectadas. La prueba
 registra la duración con SQL Server real; la auditoría del store verifica el
 único `ExecuteReaderAsync` del preview, aparte de autenticación y autorización.
 
+Ver, editar y crear muestran en la misma tabla el costo con IVA por unidad de
+medida, la cantidad de receta, el costo de esa cantidad y el costo total por
+unidad terminada. `catalog.ProductCompositionCostBreakdown` calcula las líneas y
+el total a partir de una sola lectura por conjunto. El cálculo que prepara los
+precios usa el mismo total a través de `catalog.ProductCompositionCost`. El
+detalle de receta expone los importes solo con permiso de consulta de costos.
+Si falta un costo, el total se muestra como no disponible.
+
 El costo con IVA de cada componente se obtiene desde su costo y tratamiento
 tributario canónicos, con una descomposición explícita de base e impuesto. No se
 aplica ciegamente `CostBasisAmount × (1 + tarifa)`: esa base puede incluir ya IVA

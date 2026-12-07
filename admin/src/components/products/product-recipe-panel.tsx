@@ -6,10 +6,9 @@ import { useReferenceOptions } from "@/hooks/use-reference-options";
 import { ProductCompositionSelector } from "@/components/products/product-composition-selector";
 import { ChefHat } from "lucide-react";
 import { ProductFormSection } from "@/components/products/product-create-workspace";
-import { ProductRecipeFields } from "@/components/products/product-recipe-fields";
+import { ProductRecipeCostTable, ProductRecipeFields } from "@/components/products/product-recipe-fields";
 import { productRecipesApi, type ProductRecipeIngredient } from "@/services/api/product-recipes";
 import { useBusinessContextStore } from "@/stores/business-context-store";
-import { formatCurrency } from "@/lib/utils";
 
 export interface ProductCompositionDraft { kind: string; hasComponents: boolean; costBasisAmount?: number }
 
@@ -22,7 +21,7 @@ export const ProductRecipePanel = forwardRef<ProductRecipeEditorHandle, {
 }>(function ProductRecipePanel({ productId, managesInventory, editable = false, onCompositionChange }, ref) {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const recipe = useQuery({ queryKey: ["product-recipe", productId, businessId], queryFn: () => productRecipesApi.get(productId), enabled: !!businessId, refetchOnMount: "always" });
-  const kinds = useReferenceOptions("product-composition-kind");
+  const kinds = useReferenceOptions("product-composition-kind", editable);
   const [kind, setKind] = useState("Ingredients");
   const [lines, setLines] = useState<ProductRecipeIngredient[]>([]);
   const [changed, setChanged] = useState(false);
@@ -60,20 +59,16 @@ export const ProductRecipePanel = forwardRef<ProductRecipeEditorHandle, {
     {(recipe.isPending || recipe.isFetching && !changed) && <p className="text-sm text-muted-foreground">Cargando receta vigente…</p>}
     {recipe.isError && <p className="text-sm text-destructive">No fue posible cargar la receta. Actualiza la ficha antes de guardar.</p>}
     {!recipe.isPending && !recipe.isError && (!recipe.isFetching || changed) && <div className="space-y-3">
-      {editable && changed && validComponents && cost.isFetching && <p className="text-sm text-muted-foreground">Calculando costo de los componentes…</p>}
       {cost.isError && changed && <p role="alert" className="text-sm text-destructive">No se pudo calcular el costo. Revisa costos e impuestos de compra de los componentes.</p>}
       {editable && <ProductCompositionSelector value={kind} disabled={kinds.isPending || kinds.isError} options={kinds.data??[]} onChange={value => { setKind(value); setLines([]); setChanged(true); }}/>}
       <p className="text-sm text-muted-foreground">{recipe.data?.isEnabled
         ? `Versión ${recipe.data.version} · ${recipe.data.ingredients.length} componentes`
         : "Todavía no hay componentes configurados."}</p>
       {editable && businessId ? <ProductRecipeFields businessId={businessId} parentProductId={productId} lines={lines} compositionKind={kind}
+        total={changed ? null : recipe.data?.costBasisAmount} preview={changed ? cost.data : undefined}
+        calculating={changed && cost.isFetching}
         onChange={(next) => { setLines(next); setChanged(true); }} inputId={`recipe-ingredient-search-${productId}`} />
-        : recipe.data?.isEnabled && <div className="divide-y rounded-xl border">{recipe.data.ingredients.map((line) =>
-          <div key={line.ingredientProductId} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
-            <span>{line.name} <span className="text-muted-foreground">· {line.productCode}</span></span>
-            <span><span className="block text-xs text-muted-foreground">Costo unitario con IVA</span><strong>{line.unitCostWithTax == null ? "No disponible" : formatCurrency(line.unitCostWithTax, "COP", 6)}</strong> / {line.baseUnitCode}</span>
-            <strong>{line.quantityPerUnit.toLocaleString("es-CO", { maximumFractionDigits: 6 })} {line.baseUnitCode}</strong>
-          </div>)}</div>}
+        : recipe.data?.isEnabled && <ProductRecipeCostTable lines={recipe.data.ingredients} total={recipe.data.costBasisAmount}/>}
     </div>}
   </ProductFormSection>;
 });
