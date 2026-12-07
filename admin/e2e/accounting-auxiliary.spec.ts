@@ -31,7 +31,7 @@ test("auxiliar pagina más de 200 movimientos, conserva totales y comparte el ca
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede principal" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, permissions: user.permissions, roles: [] };
     else if (path.endsWith("/readiness")) body = { status: "Ready", blockingIssues: [] };
-    else if (path.endsWith("/tenants/branding")) body = { tenantId, displayName: "Empresa del auxiliar", legalName: "Empresa del auxiliar", nit: "900123456", verificationDigit: "0", logoUrl: null };
+    else if (path.endsWith("/tenants/branding/print")) body = { tenantId, displayName: "Empresa del auxiliar", legalName: "Empresa del auxiliar", nit: "900123456", verificationDigit: "0", logoUrl: null };
     else if (path.endsWith("/parties/role-options")) body = { items: [{ partyId, roleId: partyId,
       role: "Supplier", displayName: "Proveedor principal", identification: "900123456" }],
       page: 1, pageSize: 10, totalCount: 1, totalPages: 1 };

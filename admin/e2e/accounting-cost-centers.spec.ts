@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("contador edita centros y reglas con versión y conserva el vínculo bancario visible", async ({ page, baseURL }) => {
+test("contador edita centros y reglas con versión y conserva la consulta de cuentas bancarias", async ({ page, baseURL }) => {
   const tenantId="11111111-1111-1111-1111-111111111111", businessId="22222222-2222-2222-2222-222222222222";
   const otherBusinessId="88888888-8888-8888-8888-888888888888";
   const permissions=["dashboard.read","accounting.read","accounting.configure","accounting.manual.create"];
@@ -42,12 +42,13 @@ test("contador edita centros y reglas con versión y conserva el vínculo bancar
     else if(path.endsWith("/cost-center-assignments"))body=route.request().headers()["x-business-id"]===otherBusinessId?[]:rules;
     else if(path.includes("accounting-cost-center-operation"))body=[{id:"all",code:"All",label:"Todas las operaciones"},{id:"sales",code:"Sales",label:"Ventas"},{id:"expenses",code:"Expenses",label:"Gastos"}];
     else if(path.endsWith("/readiness"))body={status:"Ready",blockingIssues:[],canEditOpeningBalances:false};
-    else if(path.endsWith("/bank-accounts"))body=[{bankAccountId:"bank",accountingAccountId:"account",accountingAccountCode:"11100501",auxiliaryCount:1,accountingAccountName:"Banco principal",accountTypeName:"Ahorros",bankName:"Banco prueba",accountNumber:"123456",displayName:"Cuenta operativa",isPrimary:true,isActive:true}];
+    else if(path.endsWith("/bank-accounts"))body=[{bankAccountId:"bank",accountTypeName:"Ahorros",bankName:"Banco prueba",accountNumber:"123456",displayName:"Cuenta operativa",isPrimary:true,isActive:true}];
     await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(body)});
   });
   await page.goto("/dashboard/accounting");
   await page.getByRole("button",{name:"Cuentas bancarias",exact:true}).click();
-  await expect(page.getByRole("row").filter({hasText:"Cuenta operativa"})).toContainText("11100501 · Banco principal");
+  await expect(page.getByRole("row").filter({hasText:"Cuenta operativa"})).toContainText("Ahorros · 123456");
+  await expect(page.getByText("El auxiliar se selecciona al configurar la forma de pago de transferencia.",{exact:false})).toBeVisible();
   await page.getByRole("button",{name:"Centros de costo",exact:true}).click();
   await expect(page.getByText("Centros de toda la empresa",{exact:true})).toBeVisible();
   await expect(page.getByRole("combobox",{name:"Bodega de la regla"})).toHaveCount(0);
