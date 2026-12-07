@@ -1543,6 +1543,85 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
     }
 
     [Fact]
+    public async Task Closure_requests_and_applies_the_permission_for_the_current_cashier_only()
+    {
+        using var capture = await Client.PostAsJsonAsync("/edge/v1/capture", new CaptureRequest("770123", null));
+        capture.EnsureSuccessStatusCode();
+        var foreignDraft = (await capture.Content.ReadFromJsonAsync<PosCaptureResult>())!.Draft!;
+        using var save = await Client.PostAsJsonAsync($"/edge/v1/drafts/{foreignDraft.DraftId.Value:D}/temporary",
+            new SaveTemporaryRequest("Otro turno", null, null));
+        save.EnsureSuccessStatusCode();
+
+        var userId = Guid.NewGuid();
+        const string password = "Restricted-Cashier-Password-1";
+        var now = DateTimeOffset.UtcNow;
+        var identities = _factory!.Services.GetRequiredService<PosLocalIdentityStore>();
+        await identities.ApplySnapshotAsync(new PosOfflineIdentitySnapshot(
+            "restricted-cashier", now, now.AddDays(1),
+            [new PosOfflineUserProjection(userId, "restricted", "Cajero restringido",
+                [CommercePermissionCodes.SalesCreate], PosOfflinePasswordHasher.Hash(password, now))]));
+        using var cashier = _factory.CreateClient();
+        cashier.DefaultRequestHeaders.Add("X-Auraly-Edge-Session", Token);
+        using var login = await cashier.PostAsJsonAsync("/edge/v1/auth/login", new PosLocalLoginRequest("restricted", password));
+        login.EnsureSuccessStatusCode();
+        cashier.DefaultRequestHeaders.Add("X-Auraly-User-Session",
+            (await login.Content.ReadFromJsonAsync<PosLocalUserSession>())!.Token);
+        using var opened = await cashier.PostAsync("/edge/v1/work-sessions/current", null);
+        opened.EnsureSuccessStatusCode();
+
+        Assert.Single((await cashier.GetFromJsonAsync<PosDraft[]>("/edge/v1/temporaries"))!);
+        var draft = (await cashier.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!;
+        const string previewPath = "/edge/v1/work-sessions/current/closure-preview";
+        using var challenge = await cashier.PostAsJsonAsync(previewPath, new PreviewLocalWorkSessionClosureRequest(draft.DraftId.Value));
+        Assert.Equal((HttpStatusCode)428, challenge.StatusCode);
+        var permission = (await challenge.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("permissionResource").GetString();
+        Assert.Equal(WorkSessionPermissionCodes.Close, permission);
+
+        var approvalId = Guid.NewGuid();
+        var operationId = Guid.NewGuid();
+        var supervisorId = Guid.NewGuid();
+        var reservePath = $"/api/pos/v1/approvals/{approvalId:D}/reserve";
+        var completePath = $"/api/pos/v1/approvals/{approvalId:D}/complete";
+        ReservePosApprovalForDeviceRequest? reserved = null;
+        var completions = 0;
+        _serverHandler.BeforeSend = async message =>
+        {
+            if (message.RequestUri!.AbsolutePath == reservePath)
+                reserved = await message.Content!.ReadFromJsonAsync<ReservePosApprovalForDeviceRequest>();
+            if (message.RequestUri.AbsolutePath == completePath) completions++;
+        };
+        _serverHandler.Reply = message => message.RequestUri!.AbsolutePath switch
+        {
+            var path when path == reservePath => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new PosApprovalDeviceReservation(approvalId, supervisorId, operationId))
+            },
+            var path when path == completePath => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => null
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, previewPath)
+        {
+            Content = JsonContent.Create(new PreviewLocalWorkSessionClosureRequest(draft.DraftId.Value))
+        };
+        request.Headers.Add("X-Auraly-Approval-Id", approvalId.ToString("D"));
+        request.Headers.Add("X-Auraly-Operation-Id", operationId.ToString("D"));
+        using var preview = await cashier.SendAsync(request);
+        Assert.True(preview.IsSuccessStatusCode, await preview.Content.ReadAsStringAsync());
+        Assert.NotNull(reserved);
+        Assert.Equal(permission, reserved.PermissionResource);
+        Assert.Equal(userId, reserved.UserId);
+        Assert.Equal(draft.Scope.WorkSessionId.Value, reserved.WorkSessionId);
+        Assert.Equal(draft.DraftId.Value, reserved.DraftId);
+        Assert.Equal(operationId, reserved.OperationId);
+        Assert.Equal(0, completions);
+        var authorizedPreview = (await preview.Content.ReadFromJsonAsync<AuthorizedWorkSessionClosurePreview>())!;
+        using var closed = await cashier.PostAsJsonAsync("/edge/v1/work-sessions/current/close",
+            new CloseLocalWorkSessionRequest(operationId, authorizedPreview.AuthorizationToken, 0m, [], null));
+        Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
+        Assert.Equal(1, completions);
+    }
+
+    [Fact]
     public async Task Cashier_can_close_and_print_the_work_session_while_server_is_offline()
     {
         using var currentSessionResponse = await Client.PostAsync(

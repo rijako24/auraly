@@ -20,6 +20,7 @@ public enum PosSynchronizationTrigger
     Sellers = 512,
     Configuration = 128,
     AutomaticRetry = 256,
+    ConnectionRestored = 1024,
     All = Catalog | Security | FiscalStatus | LocalOutbox | FiscalProvisioning | Customers | Sellers | Configuration
 }
 
@@ -48,9 +49,14 @@ public sealed class PosSynchronizationSignal
 
     internal void OnConnectivityAvailable(bool pushConnected, bool manual = false)
     {
+        var retry = PosSynchronizationTrigger.LocalOutbox | PosSynchronizationTrigger.ConnectionRestored;
         if (pushConnected)
-            Signal(PosSynchronizationTrigger.All | (manual ? PosSynchronizationTrigger.Manual : PosSynchronizationTrigger.None));
-        else RequestPushReconnect();
+            Signal(PosSynchronizationTrigger.All | retry | (manual ? PosSynchronizationTrigger.Manual : PosSynchronizationTrigger.None));
+        else
+        {
+            Signal(retry);
+            RequestPushReconnect();
+        }
     }
 
     internal async Task WaitForPushReconnectAsync(CancellationToken cancellationToken) =>
@@ -161,6 +167,8 @@ internal sealed class PosSynchronizationWork(
                     "subida de documentos",
                     async () =>
                     {
+                        if (trigger.HasFlag(PosSynchronizationTrigger.ConnectionRestored))
+                            await outbox.RetryAfterConnectionRestoredAsync(cancellationToken);
                         const int batchSize = 25;
                         var processed = 0;
                         while (processed < batchSize &&
@@ -581,7 +589,7 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
         // an update. Reuse the same queue and durable cursors to catch it.
         if (PosSynchronizationConnectionPolicy.RequiresCatchUp(
                 Interlocked.Increment(ref successfulConnections), signal.CatchUpStarted))
-            signal.Signal(PosSynchronizationTrigger.All);
+            signal.Signal(PosSynchronizationTrigger.All | PosSynchronizationTrigger.ConnectionRestored);
         commandPrintSignal.Wake();
     }
 
@@ -715,7 +723,8 @@ internal sealed class PosEventDrivenSynchronizationHostedService(
             if (!isManual && await catalog.IsPreparationPausedAsync(stoppingToken))
             {
                 var operational = trigger & (PosSynchronizationTrigger.LocalOutbox |
-                    PosSynchronizationTrigger.FiscalStatus | PosSynchronizationTrigger.FiscalProvisioning);
+                    PosSynchronizationTrigger.FiscalStatus | PosSynchronizationTrigger.FiscalProvisioning |
+                    PosSynchronizationTrigger.ConnectionRestored);
                 if (operational == PosSynchronizationTrigger.None)
                 {
                     logger.LogInformation(

@@ -1,4 +1,6 @@
 using Auraly.Pos.Edge.Host;
+using Auraly.Pos.Edge.Infrastructure;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace Auraly.Pos.Edge.Host.Tests;
@@ -12,13 +14,43 @@ public sealed class PosSynchronizationStateTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         signal.OnConnectivityAvailable(pushConnected: false);
         await signal.WaitForPushReconnectAsync(deadline.Token);
+        Assert.Equal(PosSynchronizationTrigger.LocalOutbox | PosSynchronizationTrigger.ConnectionRestored,
+            await signal.ReadAsync(deadline.Token));
 
         signal.OnConnectivityAvailable(pushConnected: true);
-        Assert.Equal(PosSynchronizationTrigger.All, await signal.ReadAsync(deadline.Token));
+        Assert.Equal(PosSynchronizationTrigger.All | PosSynchronizationTrigger.ConnectionRestored,
+            await signal.ReadAsync(deadline.Token));
 
         signal.OnConnectivityAvailable(pushConnected: true, manual: true);
-        Assert.Equal(PosSynchronizationTrigger.All | PosSynchronizationTrigger.Manual,
+        Assert.Equal(PosSynchronizationTrigger.All | PosSynchronizationTrigger.ConnectionRestored | PosSynchronizationTrigger.Manual,
             await signal.ReadAsync(deadline.Token));
+    }
+
+    [Fact]
+    public async Task Recovering_connectivity_makes_offline_sales_due_without_releasing_server_backoff()
+    {
+        var connectionString = $"Data Source=outbox-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await PosUnifiedOutboxSchema.EnsureCreatedAsync(connectionString);
+        var dispatcher = new PosUnifiedOutboxDispatcher(connectionString, TimeProvider.System);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO Outbox(MessageId,LocalSequence,DocumentId,WorkSessionId,Type,Payload,Status,CreatedAt,NextAttemptAt,LastError)
+            VALUES('first',1,'sale-1','session-1','sale','{}','RetryScheduled',$now,$retry,$transport),
+                  ('second',2,'sale-2','session-2','sale','{}','RetryScheduled',$now,$retry,'Server returned HTTP 429.');
+            """;
+        var now = DateTimeOffset.UtcNow;
+        command.Parameters.AddWithValue("$now", now.ToString("O"));
+        command.Parameters.AddWithValue("$retry", now.AddMinutes(5).ToString("O"));
+        command.Parameters.AddWithValue("$transport", HttpPosSaleUploadClient.ConnectionRetryReason);
+        await command.ExecuteNonQueryAsync();
+
+        Assert.Null(await dispatcher.NextAsync());
+        await dispatcher.RetryAfterConnectionRestoredAsync(CancellationToken.None);
+        Assert.Equal(PosUnifiedOutboxRoute.Sale, await dispatcher.NextAsync());
+        command.CommandText = "SELECT NextAttemptAt FROM Outbox WHERE MessageId='second';";
+        Assert.Equal(now.AddMinutes(5).ToString("O"), await command.ExecuteScalarAsync());
     }
 
     [Fact]

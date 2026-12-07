@@ -50,8 +50,7 @@ function LoginForm() {
   const setAuth = useAuthStore((state) => state.setAuth);
   const tenantFromUrl = searchParams.get("tenant")?.trim() ?? "";
   const requestedRedirect = searchParams.get("redirect");
-  const forceCloud = searchParams.get("cloud") === "1" ||
-    localRedirectPath(requestedRedirect ?? "", "").startsWith("/dashboard");
+  const forceCloud = searchParams.get("cloud") === "1";
   const [tenantKey, setTenantKey] = useState(tenantFromUrl);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");

@@ -16,11 +16,14 @@ public sealed record SupervisorCredentialVerifier(
     int Iterations,
     bool IsOneTime);
 
+public sealed record PosApprovalCreation(PosApprovalRequestView Request, bool Created);
+
 public interface IPosApprovalStore
 {
-    Task<PosApprovalRequestView> CreateAsync(
+    Task<PosApprovalCreation> CreateAsync(
         PosApprovalUserIdentity user,
         CreatePosApprovalRequest request,
+        DateTimeOffset requestedAt,
         DateTimeOffset expiresAt,
         CancellationToken cancellationToken);
 
@@ -140,15 +143,16 @@ public sealed class PosApprovalService(
         if (string.IsNullOrWhiteSpace(request.ContextJson))
             throw new PosApprovalException("ContextRequired", "La autorización requiere un resumen de la acción.");
 
-        var approval = await store.CreateAsync(
-            user, request, timeProvider.GetUtcNow().Add(Lifetime), cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        var creation = await store.CreateAsync(user, request, now, now.Add(Lifetime), cancellationToken);
+        if (!creation.Created) return creation.Request;
         await synchronization.DispatchPendingAsync(
             user.TenantId, user.BusinessId, CancellationToken.None);
         // The approval is already durable. Delivery must not be abandoned when
         // an intermediary (notably the local enrolled Edge host) closes its
         // request cancellation token after receiving the response.
-        await notifications.NotifyAsync(approval, CancellationToken.None);
-        return approval;
+        await notifications.NotifyAsync(creation.Request, CancellationToken.None);
+        return creation.Request;
     }
 
     public async Task<PosApprovalRequestView?> GetAsync(

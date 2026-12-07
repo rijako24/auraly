@@ -11,9 +11,10 @@ public sealed class SqlPosApprovalStore(
     IAuralyIdGenerator ids,
     TimeProvider timeProvider) : IPosApprovalStore
 {
-    public async Task<PosApprovalRequestView> CreateAsync(
+    public async Task<PosApprovalCreation> CreateAsync(
         PosApprovalUserIdentity user,
         CreatePosApprovalRequest request,
+        DateTimeOffset requestedAt,
         DateTimeOffset expiresAt,
         CancellationToken cancellationToken)
     {
@@ -22,8 +23,23 @@ public sealed class SqlPosApprovalStore(
         if (!await ScopeMatchesAsync(connection, user.TenantId, request.BusinessId, user.UserId, cancellationToken))
             throw new PosApprovalException("Forbidden", "El negocio no pertenece al contexto autenticado.");
         var id = ids.NewId();
-        var now = timeProvider.GetUtcNow();
         const string sql = """
+            DECLARE @ExistingId UNIQUEIDENTIFIER;
+            SELECT TOP (1) @ExistingId=ApprovalRequestId
+            FROM dbo.PosApprovalRequests WITH(UPDLOCK,HOLDLOCK)
+            WHERE TenantId=@TenantId AND BusinessId=@BusinessId AND Status=N'Pending'
+              AND RequestedAt>=@RecentFrom AND ExpiresAt>@Now AND RequestedByUserId=@UserId
+              AND (DeviceId=@DeviceId OR (DeviceId IS NULL AND @DeviceId IS NULL))
+              AND (WorkSessionId=@WorkSessionId OR (WorkSessionId IS NULL AND @WorkSessionId IS NULL))
+              AND DraftId=@DraftId AND (LineId=@LineId OR (LineId IS NULL AND @LineId IS NULL))
+              AND PermissionResource=@Permission
+              AND CONVERT(VARBINARY(MAX),ContextJson)=CONVERT(VARBINARY(MAX),@Context)
+            ORDER BY RequestedAt DESC;
+            IF @ExistingId IS NOT NULL
+            BEGIN
+              SELECT @ExistingId;
+              RETURN;
+            END;
             INSERT dbo.PosApprovalRequests(
               ApprovalRequestId,TenantId,BusinessId,DeviceId,WorkSessionId,DraftId,LineId,
               PermissionResource,RequestedByUserId,ContextJson,Status,RequestedAt,ExpiresAt)
@@ -36,15 +52,22 @@ public sealed class SqlPosApprovalStore(
             INSERT dbo.PosSynchronizationOutboxMessages
               (NotificationId,BusinessId,Stream,AvailableThroughCursor,OccurredAt)
             VALUES(@NotificationId,@BusinessId,N'Approvals',@Cursor,@Now);
+            SELECT @Id;
             """;
-        await using var command = new SqlCommand(sql, connection);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection, transaction);
         Add(command,"@Id",id); Add(command,"@TenantId",user.TenantId); Add(command,"@BusinessId",request.BusinessId);
         Add(command,"@DeviceId",request.DeviceId); Add(command,"@WorkSessionId",request.WorkSessionId);
         Add(command,"@DraftId",request.DraftId); Add(command,"@LineId",request.LineId);
         Add(command,"@Permission",request.PermissionResource); Add(command,"@UserId",user.UserId);
-        Add(command,"@Context",request.ContextJson); Add(command,"@Now",now); Add(command,"@ExpiresAt",expiresAt); Add(command,"@NotificationId",ids.NewId());
-        await command.ExecuteNonQueryAsync(cancellationToken);
-        return (await GetAsync(user,id,cancellationToken))!;
+        Add(command,"@Context",request.ContextJson); Add(command,"@Now",requestedAt); Add(command,"@ExpiresAt",expiresAt); Add(command,"@NotificationId",ids.NewId());
+        Add(command,"@RecentFrom",requestedAt - (expiresAt - requestedAt));
+        var approvalId = (Guid)(await command.ExecuteScalarAsync(cancellationToken)
+            ?? throw new InvalidOperationException("No se identificó la solicitud de autorización."));
+        await transaction.CommitAsync(cancellationToken);
+        var approval = await ReadOneAsync(connection,user.TenantId,approvalId,CancellationToken.None)
+            ?? throw new InvalidOperationException("No se encontró la solicitud de autorización guardada.");
+        return new PosApprovalCreation(approval, approvalId == id);
     }
 
     public async Task<PosApprovalRequestView?> GetAsync(

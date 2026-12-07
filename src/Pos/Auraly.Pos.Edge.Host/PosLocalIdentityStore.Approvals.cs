@@ -33,7 +33,8 @@ public sealed partial class PosLocalIdentityStore
             if (string.IsNullOrWhiteSpace(authorizerSecret))
                 throw new PosLocalApprovalException(
                     "ApprovalRequired",
-                    "Esta acción requiere la credencial de un usuario autorizado.");
+                    "Esta acción requiere la credencial de un usuario autorizado.",
+                    permissionResource);
             authorizerId = await ResolveAuthorizerAsync(
                 requester.UserId,
                 permissionResource,
@@ -163,8 +164,9 @@ public sealed partial class PosLocalIdentityStore
     }
 }
 
-public sealed class PosLocalApprovalException(string code, string message)
+public sealed class PosLocalApprovalException(string code, string message, string? permissionResource = null)
     : Exception(message)
 {
     public string Code { get; } = code;
+    public string? PermissionResource { get; } = permissionResource;
 }

@@ -869,6 +869,7 @@ export class PosEdgeError extends Error {
     message: string,
     public readonly status: number,
     public readonly code?: string,
+    public readonly permissionResource?: string,
   ) {
     super(message);
   }
@@ -1992,7 +1993,7 @@ export class PosEdgeClient implements PosClient {
       const raw = await response.text();
       const problem = readPosEdgeProblem(raw, response.statusText);
       announceEdgeLoginReplacement(response.status, problem.code, requestSessionToken);
-      throw new PosEdgeError(problem.detail, response.status, problem.code);
+      throw new PosEdgeError(problem.detail, response.status, problem.code, problem.permissionResource);
     }
     return (await response.json()) as T;
   }

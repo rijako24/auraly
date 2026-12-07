@@ -29,6 +29,12 @@ export const useAuthStore = create<AuthState>()(
       clearAuth: () => set({ user: null, isAuthenticated: false }),
       setHasHydrated: (value) => set({ hasHydrated: value }),
       logout: async () => {
+        const { PosEdgeClient, readEdgeTokenFromLaunch, readEdgeUserSession, clearEdgeUserSession } =
+          await import("@/services/pos/pos-edge-client");
+        const edgeToken = readEdgeTokenFromLaunch();
+        const localSession = readEdgeUserSession();
+        if (edgeToken && localSession) await new PosEdgeClient(edgeToken, localSession).logout();
+        else if (localSession) clearEdgeUserSession();
         set({ user: null, isAuthenticated: false });
         try {
           await fetch("/api/auth/logout", {
