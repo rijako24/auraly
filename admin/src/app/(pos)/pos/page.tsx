@@ -564,10 +564,12 @@ export default function PosPage() {
     approval: PosApprovalRequest | null;
     operationId: string;
     permissionResource: string;
+    draftId: string;
     lineId: string | null;
     context: Record<string, unknown>;
     execute: (authorization: PosSensitiveAuthorization) => Promise<void>;
   } | null>(null);
+  const creatingSensitiveApproval = useRef(false);
   const [sensitiveApprovalError, setSensitiveApprovalError] = useState<string | null>(null);
   const salesSessionButton = useRef<HTMLButtonElement>(null);
   const [lastSettlement, setLastSettlement] = useState<{
@@ -746,6 +748,14 @@ export default function PosPage() {
             return;
           }
           const selectedBusinessId = useBusinessContextStore.getState().selectedBusinessId;
+          const signedInUserId = useAuthStore.getState().user?.userId;
+          if (signedInUserId && health.userId && signedInUserId !== health.userId) {
+            if (active) {
+              await edgeClient.logout();
+              if (active) window.location.replace("/login");
+            }
+            return;
+          }
           let onlineSiteSelected = false;
           if (selectedBusinessId && selectedBusinessId !== health.businessId) {
             preloadedBootstrap = await loadSalesWorkspaceBootstrap();
@@ -1872,13 +1882,17 @@ export default function PosPage() {
     context: Record<string, unknown>,
     operationId: string,
     execute: (authorization: PosSensitiveAuthorization) => Promise<void>,
+    draftId = draft?.draftId.value,
   ) {
+    if (creatingSensitiveApproval.current) return;
+    if (!draftId) throw new Error("No fue posible identificar la venta de esta solicitud.");
     setError(null);
     setSensitiveApprovalError(null);
     setSensitiveApproval({
       approval: null,
       operationId,
       permissionResource,
+      draftId,
       lineId,
       context,
       execute,
@@ -1886,14 +1900,15 @@ export default function PosPage() {
     const activeClient = client;
     if (serverConnected && activeClient) {
       const businessId = workstation.businessId;
-      if (!businessId || !draft)
+      if (!businessId)
         throw new Error("No fue posible identificar el negocio de esta venta.");
+      creatingSensitiveApproval.current = true;
       try {
         const approval = await activeClient.createApproval({
           businessId,
           deviceId: workstation.deviceId,
           workSessionId: workstation.workSessionId,
-          draftId: draft.draftId.value,
+          draftId,
           lineId,
           permissionResource,
           contextJson: JSON.stringify(context),
@@ -1913,6 +1928,8 @@ export default function PosPage() {
         setSensitiveApproval((current) => current?.operationId === operationId ? null : current);
         await execute({ operationId });
         return;
+      } finally {
+        creatingSensitiveApproval.current = false;
       }
     }
   }
@@ -1923,6 +1940,7 @@ export default function PosPage() {
     context: Record<string, unknown>,
     onAuthorized: (authorization: PosSensitiveAuthorization) => Promise<void>,
   ) {
+    if (sensitiveApproval || creatingSensitiveApproval.current) return;
     const operationId = crypto.randomUUID();
     const activePermissions = client?.mode === "edge" ? edgePermissions : permissions;
     if (activePermissions.includes(permissionResource)) {
@@ -1969,28 +1987,34 @@ export default function PosPage() {
     try {
       const activeDraft = draft ?? await client.activeDraft();
       if (!draft) setDraft(activeDraft);
-      const closePermission = temporaries.length > 0
-        ? "work-sessions.close-with-paused-sales"
-        : "work-sessions.close";
-      await authorizeSensitiveEntry(
-        closePermission,
-        null,
-        {
-          action: "OpenWorkSessionClosure",
-          workSessionId: workstation.workSessionId,
-          businessName: workstation.businessName,
-          warehouseName: workstation.warehouseName,
-        },
-        async (authorization) => {
-          const preview = await client.previewWorkSessionClosure(
-            activeDraft.draftId.value,
-            authorization,
-          );
-          closureOperationId.current = authorization.operationId ?? crypto.randomUUID();
-          closureAuthorization.current = authorization;
-          setClosurePreview(preview);
-        },
-      );
+      const draftId = activeDraft.draftId.value;
+      const context = {
+        action: "OpenWorkSessionClosure",
+        workSessionId: workstation.workSessionId,
+        businessName: workstation.businessName,
+        warehouseName: workstation.warehouseName,
+      };
+      const openPreview = async (authorization: PosSensitiveAuthorization) => {
+        const preview = await client.previewWorkSessionClosure(draftId, authorization);
+        closureOperationId.current = authorization.operationId ?? crypto.randomUUID();
+        closureAuthorization.current = authorization;
+        setClosurePreview(preview);
+      };
+      if (client.mode === "edge") {
+        const operationId = crypto.randomUUID();
+        try {
+          await openPreview({ operationId });
+        } catch (caught) {
+          if (!(caught instanceof PosEdgeError) || caught.status !== 428 ||
+              caught.code !== "ApprovalRequired" || !caught.permissionResource) throw caught;
+          await requestSensitiveApproval(caught.permissionResource, null, context, operationId, openPreview, draftId);
+        }
+      } else {
+        const closePermission = temporaries.length > 0
+          ? "work-sessions.close-with-paused-sales"
+          : "work-sessions.close";
+        await authorizeSensitiveEntry(closePermission, null, context, openPreview);
+      }
     } catch (caught) {
       const detail = caught instanceof Error
         ? caught.message
@@ -2036,6 +2060,12 @@ export default function PosPage() {
         router.push("/dashboard");
       };
 
+      if (client.mode === "edge") {
+        const authorization = closureAuthorization.current;
+        if (!authorization) throw new Error("Vuelve a abrir el cierre para validar la autorización.");
+        await finish(authorization);
+        return;
+      }
       const closePermission = temporaries.length > 0
         ? "work-sessions.close-with-paused-sales"
         : "work-sessions.close";
@@ -2052,6 +2082,12 @@ export default function PosPage() {
         finish,
       );
     } catch (caught) {
+      if (client.mode === "edge" && caught instanceof PosEdgeError && caught.code === "ApprovalRequired") {
+        setClosurePreview(null);
+        setClosureAttempt(null);
+        closureOperationId.current = null;
+        closureAuthorization.current = null;
+      }
       const detail = caught instanceof Error
         ? caught.message
         : "No fue posible cerrar e imprimir la sesión de venta.";
@@ -2075,7 +2111,7 @@ export default function PosPage() {
         expiresAt: pending.approval?.expiresAt,
       });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "No fue posible aplicar la acción autorizada.");
+      setError(posOperationErrorMessage(client?.mode ?? null, caught, caught instanceof PosEdgeError ? caught : null));
       setMessage("La autorización fue aprobada, pero la acción no pudo completarse");
     } finally {
       setBusy(false);
@@ -2094,6 +2130,7 @@ export default function PosPage() {
         pending.context,
         pending.operationId,
         pending.execute,
+        pending.draftId,
       );
     } catch (caught) {
       setSensitiveApprovalError(caught instanceof Error

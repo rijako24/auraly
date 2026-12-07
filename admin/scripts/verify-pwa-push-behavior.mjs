@@ -78,11 +78,14 @@ test("shows the declarative notification payload used as the Apple fallback", as
     notification: {
       title: "Autorización declarativa",
       body: "Revisar caja",
+      tag: "request-1",
       navigate: "https://auralyapp.co/dashboard?posApproval=request-1",
     },
   });
   assert.equal(harness.notifications[0].title, "Autorización declarativa");
   assert.equal(harness.notifications[0].options.body, "Revisar caja");
+  assert.equal(harness.notifications[0].options.tag, "request-1");
+  assert.equal(harness.notifications[0].options.renotify, false);
   assert.equal(
     harness.notifications[0].options.data.url,
     "https://auralyapp.co/dashboard?posApproval=request-1",

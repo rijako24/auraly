@@ -16,6 +16,27 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed class PosApprovalVerticalSliceTests(ServerSliceFixture fixture)
 {
     [Fact]
+    public async Task Concurrent_identical_requests_push_only_one_pending_approval()
+    {
+        fixture.DrainApprovalNotifications();
+        using var cashier = fixture.CreateAdminClient(CommercePermissionCodes.SalesCreate);
+        const string url = "/api/commerce/v1/pos/approvals/";
+        var request = new CreatePosApprovalRequest(
+            fixture.BusinessId, null, null, Guid.NewGuid(), Guid.NewGuid(),
+            CommercePermissionCodes.SalesRemoveLine, "{\"action\":\"OpenRemoveLine\"}");
+
+        var responses = await Task.WhenAll(cashier.PostAsJsonAsync(url, request), cashier.PostAsJsonAsync(url, request));
+        using var first = responses[0];
+        using var second = responses[1];
+        first.EnsureSuccessStatusCode();
+        second.EnsureSuccessStatusCode();
+        var approval = (await first.Content.ReadFromJsonAsync<PosApprovalRequestView>())!;
+        Assert.Equal(approval.ApprovalRequestId,
+            (await second.Content.ReadFromJsonAsync<PosApprovalRequestView>())!.ApprovalRequestId);
+        Assert.Equal(approval.ApprovalRequestId, Assert.Single(fixture.DrainApprovalNotifications()).ApprovalRequestId);
+    }
+
+    [Fact]
     public async Task Push_recipients_must_be_able_to_authorize_the_requested_permission()
     {
         var supervisorId = Guid.NewGuid();
@@ -72,6 +93,18 @@ public sealed class PosApprovalVerticalSliceTests(ServerSliceFixture fixture)
     [Fact]
     public async Task Remote_approval_is_scoped_pushed_consumed_once_and_synced_offline()
     {
+        async Task<PosSynchronizationInvalidation> ReadApprovalPushAsync(long afterCursor = 0)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (true)
+            {
+                var message = await fixture.ReadSynchronizationMessageAsync(timeout.Token);
+                if (message.Stream == PosSynchronizationStreams.Approvals &&
+                    message.BusinessId == fixture.BusinessId && message.AvailableThroughCursor > afterCursor)
+                    return message;
+            }
+        }
+
         var supervisorId = Guid.NewGuid();
         await SeedSupervisorAsync(supervisorId);
         fixture.DrainSynchronizationMessages();
@@ -141,7 +174,7 @@ public sealed class PosApprovalVerticalSliceTests(ServerSliceFixture fixture)
         using var foreignDeviceStatusResponse = await deviceCreationClient.SendAsync(foreignDeviceStatusRequest);
         Assert.Equal(HttpStatusCode.Forbidden, foreignDeviceStatusResponse.StatusCode);
 
-        var createPush = await fixture.ReadSynchronizationMessageAsync();
+        var createPush = await ReadApprovalPushAsync();
         Assert.Equal(PosSynchronizationStreams.Approvals, createPush.Stream);
         Assert.Equal(fixture.BusinessId, createPush.BusinessId);
 
@@ -167,8 +200,8 @@ public sealed class PosApprovalVerticalSliceTests(ServerSliceFixture fixture)
             $"/api/commerce/v1/pos/approvals/{created.ApprovalRequestId:D}/decision",
             new DecidePosApprovalRequest(true));
         decision.EnsureSuccessStatusCode();
-        var decisionPush = await fixture.ReadSynchronizationMessageAsync();
-        Assert.Equal(PosSynchronizationStreams.Approvals, decisionPush.Stream);
+        var decisionPush = await ReadApprovalPushAsync(createPush.AvailableThroughCursor);
+        Assert.True(decisionPush.AvailableThroughCursor > createPush.AvailableThroughCursor);
 
         var operationId = Guid.NewGuid();
         using var device = fixture.CreateClient();

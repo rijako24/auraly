@@ -433,7 +433,8 @@ public static class PosEdgeHostApplication
                 await context.Response.WriteAsJsonAsync(new
                 {
                     code = error.Code,
-                    detail = error.Message
+                    detail = error.Message,
+                    permissionResource = error.PermissionResource
                 });
             }
             catch (InvalidOperationException error)

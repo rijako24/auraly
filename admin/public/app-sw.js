@@ -75,9 +75,11 @@ self.addEventListener("push", (event) => {
     for (const client of clients) client.postMessage({ type: "auraly:pos-approvals-changed" });
     if (clients.some((client) => client.visibilityState === "visible")) return;
     const proposed = data.notification || data;
+    const tag = proposed.tag || data.tag || "auraly-pos-approval";
     await self.registration.showNotification(proposed.title || "Auraly · autorización POS", {
       body: proposed.body || "Hay una solicitud de autorización pendiente.",
-      tag: data.tag || "auraly-pos-approval",
+      tag,
+      renotify: false,
       icon: "/brand/auraly-app-icon-192-v4.png",
       badge: "/brand/auraly-app-icon-192-v4.png",
       requireInteraction: true,

@@ -267,27 +267,26 @@ public static class PosWorkSessionClosureEndpoints
             var requiredPermission = hasPausedSales
                 ? WorkSessionPermissionCodes.CloseWithPausedSales
                 : WorkSessionPermissionCodes.Close;
-            var authorization = await authorizer.AuthorizeAsync(
-                session,
-                requiredPermission,
-                request.DraftId,
-                null,
-                context.Request.Headers["X-Auraly-Approval-Id"],
-                context.Request.Headers["X-Auraly-Operation-Id"],
-                context.Request.Headers["X-Auraly-Supervisor-Secret"],
-                ct);
             try
             {
+                var authorization = await authorizer.AuthorizeAsync(
+                    session,
+                    requiredPermission,
+                    request.DraftId,
+                    null,
+                    context.Request.Headers["X-Auraly-Approval-Id"],
+                    context.Request.Headers["X-Auraly-Operation-Id"],
+                    context.Request.Headers["X-Auraly-Supervisor-Secret"],
+                    ct);
                 var preview = await offline.PreviewAsync(session, ct);
                 cashDrawer.TryOpen();
                 var token = pending.Add(session.WorkSessionId, authorization);
                 return Results.Ok(new AuthorizedWorkSessionClosurePreview(token, preview));
             }
-            catch
+            catch (PosRemoteApprovalException exception)
             {
-                // The authorization is deliberately not consumed unless the
-                // final close succeeds, but failed previews must not remain usable.
-                throw;
+                return Results.Problem(exception.Message,
+                    statusCode: StatusCodes.Status403Forbidden, title: exception.Code);
             }
         });
 

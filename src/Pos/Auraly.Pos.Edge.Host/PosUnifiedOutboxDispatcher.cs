@@ -16,6 +16,20 @@ public sealed class PosUnifiedOutboxDispatcher(
     string connectionString,
     TimeProvider timeProvider)
 {
+    public async Task RetryAfterConnectionRestoredAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE Outbox SET NextAttemptAt=NULL
+            WHERE Status='RetryScheduled' AND LastError=$connectionFailure
+              AND NextAttemptAt IS NOT NULL;
+            """;
+        command.Parameters.AddWithValue("$connectionFailure", HttpPosSaleUploadClient.ConnectionRetryReason);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<PosUnifiedOutboxRoute?> NextAsync(
         CancellationToken cancellationToken = default)
     {

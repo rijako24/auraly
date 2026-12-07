@@ -80,8 +80,9 @@ public sealed class SqlPosApprovalPushSubscriptionStore(SqlServerConnectionFacto
                 N'pos.approvals.authorize',
                 @PermissionResource)
             GROUP BY subscription.SubscriptionId,subscription.UserId,
-                subscription.Endpoint,subscription.P256dh,subscription.Auth
-            HAVING COUNT(DISTINCT permission.Resource)=2;
+                subscription.Endpoint,subscription.P256dh,subscription.Auth,subscription.UpdatedAt
+            HAVING COUNT(DISTINCT permission.Resource)=2
+            ORDER BY subscription.UpdatedAt DESC,subscription.SubscriptionId;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", request.TenantId);
         command.Parameters.AddWithValue("@BusinessId", request.BusinessId);

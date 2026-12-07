@@ -87,6 +87,7 @@ public sealed class PosApprovalWebPushService(
             {
                 title,
                 body,
+                tag = request.ApprovalRequestId.ToString("D"),
                 navigate = navigateUrl,
                 silent = false
             },
@@ -95,7 +96,7 @@ public sealed class PosApprovalWebPushService(
             tag = request.ApprovalRequestId.ToString("D"),
             url = relativeUrl
         });
-        await Task.WhenAll(recipients.Select(subscription =>
+        await Task.WhenAll(recipients.DistinctBy(subscription => subscription.Endpoint).Select(subscription =>
             DeliverAsync(subscription, request.ApprovalRequestId, payload, cancellationToken)));
     }
 

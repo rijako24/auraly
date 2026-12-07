@@ -32,6 +32,8 @@ public sealed class HttpPosSaleUploadClient(
     string deviceSecret)
     : IPosSaleUploadClient
 {
+    public const string ConnectionRetryReason = "No fue posible conectar con Auraly para subir la venta.";
+
     public async Task<PosSaleUploadAttempt> UploadAsync(
         PosSaleUploadRequest request,
         string idempotencyKey,
@@ -113,7 +115,14 @@ public sealed class HttpPosSaleUploadClient(
             return new PosSaleUploadAttempt(
                 PosSaleUploadDisposition.RetryableFailure,
                 null,
-                "The upload timed out.");
+                ConnectionRetryReason);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode is null)
+        {
+            return new PosSaleUploadAttempt(
+                PosSaleUploadDisposition.RetryableFailure,
+                null,
+                ConnectionRetryReason);
         }
         catch (HttpRequestException exception)
         {

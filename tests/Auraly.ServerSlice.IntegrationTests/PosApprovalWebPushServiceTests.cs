@@ -34,10 +34,12 @@ public sealed class PosApprovalWebPushServiceTests
     {
         var userId = Guid.NewGuid();
         var delivery = new ConcurrentPushHandler(2);
+        var firstDevice = Recipient(userId, "https://push.test/device-one");
         var service = CreateService(
             delivery,
             [
-                Recipient(userId, "https://push.test/device-one"),
+                firstDevice,
+                firstDevice with { UserId = Guid.NewGuid(), SubscriptionId = Guid.NewGuid() },
                 Recipient(userId, "https://push.test/device-two")
             ]);
 

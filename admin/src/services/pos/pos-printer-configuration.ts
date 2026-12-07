@@ -38,18 +38,20 @@ export function completeInstalledPrinterConfiguration(
 export function readPosEdgeProblem(
   raw: string,
   fallback: string,
-): { detail: string; code?: string } {
+): { detail: string; code?: string; permissionResource?: string } {
   try {
     const problem = JSON.parse(raw) as {
       detail?: string;
       title?: string;
       code?: string;
+      permissionResource?: string;
       errors?: Record<string, string[]>;
     };
     const validation = Object.values(problem.errors ?? {}).flat().find(Boolean);
     return {
       detail: problem.detail || validation || problem.title || raw || fallback,
       code: problem.code || problem.title,
+      ...(typeof problem.permissionResource === "string" ? { permissionResource: problem.permissionResource } : {}),
     };
   } catch {
     return { detail: raw || fallback };

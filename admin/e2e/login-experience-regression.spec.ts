@@ -65,6 +65,47 @@ test.describe("enterprise login experience", () => {
 });
 
 test.describe("login on a prepared register", () => {
+  test("releases a local session that belongs to a different signed-in cloud user", async ({ page }) => {
+    const cloudUser = { userId: "cloud-cashier", permissions: ["sales.create"], roles: ["Cajero"] };
+    await page.addInitScript((user) => {
+      if (location.pathname !== "/pos") return;
+      localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
+      localStorage.setItem("auraly.pos.user-session", "previous-user-session");
+    }, cloudUser);
+    const operationalRequests: string[] = [];
+    let logoutRequests = 0;
+    await page.route("**/edge/v1/**", async (route) => {
+      const request = route.request();
+      const action = new URL(request.url()).pathname;
+      const headers = {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "content-type,x-auraly-edge-session,x-auraly-user-session",
+      };
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (action.endsWith("/auth/logout")) {
+        logoutRequests++;
+        return route.fulfill({ status: 204, headers });
+      }
+      if (action.endsWith("/health")) {
+        const localUser = request.headers()["x-auraly-user-session"] ? "previous-admin" : null;
+        return route.fulfill({ headers, json: {
+          status: localUser ? "Ready" : "LoginRequired", identityReady: true,
+          userId: localUser, userDisplayName: "Administrador anterior",
+          businessName: "Caja de prueba", pointOfSaleMode: "DirectSale", serverConnected: true,
+        } });
+      }
+      operationalRequests.push(action);
+      return route.fulfill({ status: 500, headers });
+    });
+
+    await page.goto("/pos#edgeToken=synthetic-launch-token");
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByText("Equipo preparado")).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("auraly.pos.user-session"))).toBeNull();
+    expect(logoutRequests).toBe(1);
+    expect(operationalRequests).toEqual([]);
+  });
+
   test("keeps the company hidden while identifying the register after returning to login", async ({ page }) => {
     let finishHealth!: () => void;
     const healthResponse = new Promise<void>((resolve) => { finishHealth = resolve; });
@@ -88,6 +129,9 @@ test.describe("login on a prepared register", () => {
       await healthRequest;
       await expect(company).toHaveCount(0);
       finishHealth();
+      await expect(page.getByText("Equipo preparado")).toBeVisible();
+      await expect(company).toHaveCount(0);
+      await page.goto("/login?redirect=%2Fdashboard");
       await expect(page.getByText("Equipo preparado")).toBeVisible();
       await expect(company).toHaveCount(0);
       await page.goto("/login?cloud=1&redirect=%2Fdashboard");
