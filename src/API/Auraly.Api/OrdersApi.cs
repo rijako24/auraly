@@ -74,6 +74,11 @@ public static class OrdersApi
             OrderService service, CancellationToken ct) => await Handle(() =>
                 service.AcceptRestaurantOrderAsync(context.ToOrderUserActor(), orderId, request, ct)));
 
+        group.MapPut("/{orderId:guid}/restaurant-quantities", async (
+            HttpContext context, Guid orderId, UpdateRestaurantOrderQuantitiesRequest request,
+            OrderService service, CancellationToken ct) => await Handle(() =>
+                service.UpdateRestaurantOrderQuantitiesAsync(context.ToOrderUserActor(), orderId, request, ct)));
+
         group.MapPost("/print-batch", async (
             HttpContext context,
             OrderPrintBatchRequest request,
@@ -126,6 +131,20 @@ public static class OrdersApi
                 await service.ReleaseClaimAsync(
                     context.ToOrderUserActor(request.WorkSessionId), orderId, request, ct);
                 return new { released = true };
+            }));
+
+        group.MapPost("/{orderId:guid}/claim/revoke", async (
+            HttpContext context, Guid orderId, ReleaseOccupiedOrderRequest request,
+            OrderService service, CancellationToken ct) =>
+            await Handle(() => service.ReleaseOccupiedOrderAsync(context.ToOrderUserActor(), orderId, request, ct)));
+
+        group.MapPost("/{orderId:guid}/claim/prepare-checkout", async (
+            HttpContext context, Guid orderId, PrepareRecoveredOrderCheckoutRequest request,
+            OrderService service, CancellationToken ct) => await Handle(async () =>
+            {
+                await service.PrepareRecoveredOrderCheckoutAsync(context.ToOrderUserActor(request.WorkSessionId),
+                    orderId, request, ct);
+                return new { prepared = true };
             }));
 
         group.MapPost("/{orderId:guid}/recover", async (
@@ -190,7 +209,7 @@ public static class OrdersApi
                 orderId,
                 request.WorkSessionId,
                 request.UserId,
-                ct)));
+                ct, request.GuardedCheckout)));
 
         group.MapPost("/{orderId:guid}/emission/retry", async (
             HttpContext context,
@@ -231,6 +250,10 @@ public static class OrdersApi
                 exception.Message,
                 statusCode: StatusCodes.Status409Conflict,
                 title: "OrderConflict");
+        }
+        catch (OrderRecoveryLostException exception)
+        {
+            return Results.Problem(exception.Message, statusCode: StatusCodes.Status409Conflict, title: OrderRecoveryLostException.Code);
         }
         catch (OnlineSalesDraftForbiddenException exception)
         {

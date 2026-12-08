@@ -4,12 +4,20 @@ import test from "node:test";
 import {
   createPosStateInvalidationNotifier,
   isChangedPosStateEvent,
+  isOrderRecoveryStateEvent,
   posStateStreamReconnectDelay,
 } from "./pos-state-invalidation";
 
 test("local state stream ignores its ready handshake", () => {
   assert.equal(isChangedPosStateEvent("event: state\ndata: ready"), false);
   assert.equal(isChangedPosStateEvent("event: state\ndata: changed"), true);
+});
+
+test("a released order invalidates the active draft without triggering a workstation refresh", () => {
+  const release = "event: order-recovery\ndata: order-recovery";
+  assert.equal(isOrderRecoveryStateEvent(release), true);
+  assert.equal(isChangedPosStateEvent(release), false);
+  assert.equal(isOrderRecoveryStateEvent("event: state\ndata: changed"), false);
 });
 
 test("local state invalidations coalesce until the scheduled refresh runs", () => {

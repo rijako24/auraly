@@ -226,6 +226,19 @@ test("compacta la cuenta, comparte clientes y pagina canales sin cargar vistas o
   await expect(page.getByRole("button", { name: "Canal de precio: Canal 55", exact: true })).toBeVisible();
   expect(draftReads).toBe(1);
   await expect.poll(() => productReads).toBe(4);
+  await page.setViewportSize({ width: 1366, height: 540 });
+  const accountPanel = page.getByRole("complementary", { name: "Cuenta de la mesa" });
+  const summary = accountPanel.getByText("Consumo estimado", { exact: true });
+  await summary.hover();
+  const originalPageY = await page.evaluate(() => window.scrollY);
+  await page.mouse.wheel(0, 220);
+  await expect.poll(() => accountPanel.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect(summary).toBeInViewport();
+  await page.mouse.wheel(0, -350);
+  await expect.poll(() => accountPanel.evaluate(element => element.scrollTop)).toBe(0);
+  await expect(accountPanel.getByRole("heading", { name: "Mesa P-01" })).toBeInViewport();
+  expect(await page.evaluate(() => window.scrollY)).toBe(originalPageY);
+
   for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 768 },
     { width: 1024, height: 768 }, { width: 768, height: 1024 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
     await page.setViewportSize(viewport);

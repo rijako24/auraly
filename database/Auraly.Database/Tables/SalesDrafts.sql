@@ -8,6 +8,7 @@ CREATE TABLE [dbo].[SalesDrafts] (
     [CustomerPartySiteId] UNIQUEIDENTIFIER NULL,
     [SellerId] UNIQUEIDENTIFIER NULL,
     [SourceOrderId] UNIQUEIDENTIFIER NULL,
+    [OrderRecoveryClaimId] UNIQUEIDENTIFIER NULL,
     [Status] NVARCHAR(24) NOT NULL,
     [Name] NVARCHAR(120) NULL,
     [Reference] NVARCHAR(120) NULL,

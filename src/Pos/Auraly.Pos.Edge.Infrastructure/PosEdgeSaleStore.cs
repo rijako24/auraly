@@ -1,4 +1,5 @@
 using System.Data;
+using Microsoft.EntityFrameworkCore.Storage;
 using System.Data.Common;
 using System.Text.Json.Serialization;
 using Auraly.Application.Sales;
@@ -88,7 +89,8 @@ public sealed record PosEdgeIssueCommand(
     string? CustomerAddress = null,
     string? CustomerPhone = null,
     Guid? SellerId = null,
-    Guid? CostCenterId = null);
+    Guid? CostCenterId = null,
+    Guid? OrderRecoveryClaimId = null);
 
 public sealed record PosFiscalNumberPreview(
     Guid SeriesId,
@@ -471,7 +473,9 @@ public sealed class PosEdgeSaleStore
 
     public async Task<PosEdgeIssueResult> IssueAsync(
         PosEdgeIssueCommand command,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task>? beforeCommit = null,
+        DraftId? recoveredDraftId = null)
     {
         await using var context = new PosEdgeDbContext(_options);
         var existing = await context.IssuedSales
@@ -632,7 +636,17 @@ public sealed class PosEdgeSaleStore
         });
 
         await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (beforeCommit is not null)
+        {
+            using var activeDraft = context.Database.GetDbConnection().CreateCommand();
+            activeDraft.Transaction = transaction.GetDbTransaction();
+            activeDraft.CommandText = "SELECT 1 FROM PosDrafts WHERE DraftId=@DraftId AND Status='Active' AND IssuedAt IS NULL;";
+            activeDraft.Parameters.Add(new SqliteParameter("@DraftId", recoveredDraftId?.Value.ToString("D")));
+            if (await activeDraft.ExecuteScalarAsync(cancellationToken) is null)
+                throw new InvalidOperationException("La venta del pedido ya no está activa.");
+            await beforeCommit(cancellationToken);
+        }
+        await transaction.CommitAsync(beforeCommit is null ? cancellationToken : CancellationToken.None);
 
         return new PosEdgeIssueResult(
             command.DocumentId,
@@ -1179,7 +1193,8 @@ public sealed class PosEdgeSaleStore
             SourceOrderId: command.SourceOrderId,
             Credit: command.Credit,
             CustomerPartySiteId: command.CustomerPartySiteId,
-            Charges: command.Charges is { Count: > 0 } ? command.Charges : null,SellerId:command.SellerId, CostCenterId:command.CostCenterId);
+            Charges: command.Charges is { Count: > 0 } ? command.Charges : null,SellerId:command.SellerId, CostCenterId:command.CostCenterId,
+            OrderRecoveryClaimId: command.OrderRecoveryClaimId);
     }
 
     private static readonly System.Linq.Expressions.Expression<Func<PosOutboxRow, PosEdgeOutboxItem>>

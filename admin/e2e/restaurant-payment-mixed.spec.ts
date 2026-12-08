@@ -176,13 +176,22 @@ async function prepareRestaurant(page: Page, options: {
       if (options.secondDebit) paymentMethods.forms.push({ ...paymentMethods.forms[1],
         paymentMethodId: "10000000-0000-0000-0000-000000000005", code: "SECOND-DEBIT",
         name: "Segundo datáfono", accountId: "account-second-debit" });
-      return respond(route, { isAccountingEnabled: false, bankAccounts: [], paymentMethods });
+      return respond(route, { isAccountingEnabled: false, bankAccounts: [
+        { bankAccountId: "bank-Transfer", displayName: "Cuenta de pruebas", isPrimary: true },
+      ], paymentMethods });
     }
     return respond(route, []);
   });
 
   return { account, additions, collections, collectionReads: () => collectionReads,
     setSuggestedTipPercent: (value: number) => { suggestedTipPercent = value; } };
+}
+
+async function saveCardDetails(page: Page, approval: string) {
+  const details = page.getByRole("dialog", { name: "Datos de la tarjeta", exact: true });
+  await details.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill(approval);
+  await details.getByRole("button", { name: "Guardar datos · Enter" }).click();
+  await expect(details).toBeHidden();
 }
 
 test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propina", async ({ page }) => {
@@ -228,7 +237,7 @@ test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propi
   await received.locator("summary").click();
   await expect(received.getByLabel("Detalle del cobro")).toBeHidden();
   await expect(payment.getByText("Por cobrar").locator("..")).toContainText("30.000");
-  await expect(payment.getByText("Pago de esta persona · consumo").locator("..")).toContainText("30.000");
+  await expect(payment.getByRole("group", { name: "Pago de esta persona" })).toContainText("30.000");
   await payment.getByRole("textbox", { name: /Efectivo entregado/ }).fill("40000");
   await expect(payment.getByLabel("Estado del pago")).toContainText("Cambio a entregar");
   await expect(payment.getByText("Pago completo", { exact: true })).toHaveCount(0);
@@ -238,21 +247,31 @@ test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propi
   await expect(payment.getByLabel("Estado del pago")).toHaveText("Pago completo");
   await payment.getByLabel("Propina voluntaria recibida").fill("2000");
   await expect(payment.getByRole("textbox", { name: /Efectivo entregado/ })).toHaveValue("32.000");
-  await payment.getByRole("combobox", { name: "Medio de pago" }).click();
-  await page.getByRole("option", { name: "Tarjeta débito" }).click();
+  const types = payment.getByRole("group", { name: "Tipos de pago" });
+  await types.getByRole("button", { name: "Tarjeta débito", exact: true }).click();
+  const cardDetails = page.getByRole("dialog", { name: "Datos de la tarjeta", exact: true });
+  await expect(cardDetails.getByRole("button", { name: "Guardar datos · Enter" })).toBeDisabled();
+  await cardDetails.getByRole("button", { name: "Cerrar datos de tarjeta" }).click();
+  await expect(payment.getByRole("textbox", { name: /Efectivo entregado/ })).toHaveCount(0);
+  await expect(payment.getByRole("textbox", { name: "Número de aprobación" })).toHaveCount(0);
   await expect(payment.getByRole("textbox", { name: "Valor cobrado por consumo" })).toHaveValue("30.000");
-  await payment.getByRole("combobox", { name: "Medio de pago" }).click();
-  await page.getByRole("option", { name: "Efectivo" }).click();
-  await expect(payment.getByRole("textbox", { name: /Efectivo entregado/ })).toHaveValue("32.000");
-  await payment.getByRole("button", { name: "Agregar otro medio" }).click();
   await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeDisabled();
-  await payment.getByRole("combobox", { name: "Franquicia" }).click();
-  await page.getByRole("option", { name: "Visa" }).click();
-  await payment.getByRole("textbox", { name: "Número de aprobación" }).fill("AP-1");
+  await types.getByRole("button", { name: "Efectivo", exact: true }).click();
+  await expect(payment.getByRole("textbox", { name: /Efectivo entregado/ })).toHaveValue("32.000");
+  await payment.getByRole("textbox", { name: /Efectivo entregado/ }).fill("17000");
+  await types.getByRole("button", { name: "Tarjeta débito", exact: true }).click();
+  await saveCardDetails(page, "AP-1");
+  await expect(payment.getByRole("textbox", { name: "Valor cobrado por consumo" })).toHaveValue("15.000");
+  await expect(payment.getByRole("textbox", { name: /Efectivo entregado/ })).toHaveValue("15.000");
+  await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeDisabled();
+  await payment.getByRole("button", { name: "Editar datos de Tarjeta débito" }).click();
+  await expect(cardDetails.getByRole("textbox", { name: "Número de aprobación" })).toHaveValue("AP-1");
+  await saveCardDetails(page, "AP-2");
   await payment.getByLabel("Propina voluntaria recibida").fill("3000");
   await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeDisabled();
   const tipSource = payment.getByRole("combobox", { name: "Medio del consumo para la propina" });
   await expect(tipSource).toHaveCount(1);
+  await expect(payment.locator("footer").getByText(/selecciona.*propina/i)).toHaveCount(0);
   await tipSource.click();
   await page.getByRole("option", { name: /Pago 1 · Efectivo/ }).click();
   await expect(payment.getByRole("button", { name: "Cobrar y emitir documento" })).toBeEnabled();
@@ -262,6 +281,7 @@ test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propi
   expect(scenario.collections).toHaveLength(2);
   expect(scenario.collectionReads()).toBe(1);
   expect(scenario.collections[1].tipPayment).toMatchObject({ methodCode: "Cash", amount: 3000 });
+  expect(scenario.collections[1].payments).toContainEqual(expect.objectContaining({ methodCode: "DebitCard", amount: 15000, approvalNumber: "AP-2" }));
 });
 
 
@@ -283,11 +303,8 @@ test("cobra el saldo decimal con tarjeta y propina en efectivo después de un pa
   await payment.getByRole("textbox", { name: /Efectivo entregado/ }).fill("1000");
   await payment.getByRole("button", { name: "Todo lo pendiente" }).click();
   await expect(payment.getByRole("textbox", { name: /Efectivo entregado/ })).toHaveValue("7.500");
-  await payment.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
-  await page.getByRole("option", { name: "Tarjeta débito" }).click();
-  await payment.getByRole("combobox", { name: "Franquicia", exact: true }).click();
-  await page.getByRole("option", { name: "Visa" }).click();
-  await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill("DECIMAL-1");
+  await payment.getByRole("button", { name: "Tarjeta débito", exact: true }).click();
+  await saveCardDetails(page, "DECIMAL-1");
   await payment.getByLabel("Propina voluntaria recibida").fill("1000");
   await payment.getByRole("checkbox", { name: "Pagar propina con otro medio" }).check();
   await payment.getByRole("combobox", { name: "Medio de la propina", exact: true }).click();
@@ -362,17 +379,17 @@ for (const [consumption, consumptionLabel] of paymentMethods) {
       await page.getByRole("button", { name: "Facturar mesa" }).click();
       const payment = page.getByRole("dialog", { name: "Cobrar mesa" });
       await expect(payment.getByLabel("Propina voluntaria recibida")).toHaveValue("4.000");
-      await expect(payment.getByText(/Total a cobrar/)).toContainText("44.000");
+      await expect(payment.getByRole("group", { name: "Pago de esta persona" })).toContainText("44.000");
       if (consumption !== "Cash") {
-        await payment.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
-        await page.getByRole("option", { name: consumptionLabel, exact: true }).click();
+        await payment.getByRole("button", { name: consumptionLabel, exact: true }).click();
       }
       if (consumption === "DebitCard" || consumption === "CreditCard") {
-        await payment.getByRole("combobox", { name: "Franquicia", exact: true }).click();
-        await page.getByRole("option", { name: "Visa", exact: true }).click();
-        await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill("CONSUMO-1");
+        await saveCardDetails(page, "CONSUMO-1");
       } else if (consumption === "Transfer") {
-        await payment.getByRole("textbox", { name: "Referencia de transferencia", exact: true }).fill("CONSUMO-TR-1");
+        const details = page.getByRole("dialog", { name: "Datos de la transferencia", exact: true });
+        await details.getByRole("textbox", { name: "Referencia", exact: true }).fill("CONSUMO-TR-1");
+        await details.getByRole("button", { name: "Guardar transferencia" }).click();
+        await expect(details).toBeHidden();
       }
       await payment.getByLabel("Propina voluntaria recibida").fill("1000");
       if (tip !== consumption) {
@@ -382,11 +399,12 @@ for (const [consumption, consumptionLabel] of paymentMethods) {
         await expect(payment.getByRole("combobox", { name: "Forma de pago de la propina", exact: true })).toHaveCount(0);
       }
       if (tip !== consumption && (tip === "DebitCard" || tip === "CreditCard")) {
-        await payment.getByRole("combobox", { name: "Franquicia de la propina", exact: true }).click();
-        await page.getByRole("option", { name: "Visa", exact: true }).click();
-        await payment.getByRole("textbox", { name: "Aprobación de la propina", exact: true }).fill("PROPINA-1");
+        await saveCardDetails(page, "PROPINA-1");
       } else if (tip !== consumption && tip === "Transfer") {
-        await payment.getByRole("textbox", { name: "Referencia de la propina", exact: true }).fill("PROPINA-TR-1");
+        const details = page.getByRole("dialog", { name: "Datos de la transferencia", exact: true });
+        await details.getByRole("textbox", { name: "Referencia", exact: true }).fill("PROPINA-TR-1");
+        await details.getByRole("button", { name: "Guardar transferencia" }).click();
+        await expect(details).toBeHidden();
       }
       if (consumption === "Cash") {
         await payment.getByRole("textbox", { name: /Efectivo entregado/ }).fill("50000");
@@ -415,6 +433,40 @@ for (const [consumption, consumptionLabel] of paymentMethods) {
     });
   }
 }
+
+test("sugiere la propina de cada selección y actualiza totales, faltante y pago completo", async ({ page }) => {
+  await prepareRestaurant(page, { firstPrice: 10_000, firstQuantity: 1, secondPrice: 30_000, suggestedTipPercent: 10 });
+  await page.setViewportSize({ width: 1366, height: 720 });
+  await page.goto("/pos/restaurant");
+  await page.getByRole("button", { name: /M-01/ }).click();
+  await page.getByRole("button", { name: "Facturar mesa" }).click();
+  const payment = page.getByRole("dialog", { name: "Cobrar mesa" });
+  const tip = payment.getByLabel("Propina voluntaria recibida", { exact: true });
+  const current = payment.getByRole("group", { name: "Pago de esta persona" });
+  const status = payment.getByRole("status", { name: "Estado del pago" });
+  const cash = payment.getByRole("textbox", { name: /Efectivo entregado/ });
+
+  await expect(tip).toHaveValue("4.000");
+  await expect(current).toContainText("44.000");
+  await expect(payment.getByText("Total de la mesa", { exact: true }).locator("..")).toContainText("44.000");
+  await expect(payment.getByText("Por cobrar", { exact: true }).locator("..")).toContainText("44.000");
+  await expect(payment.getByRole("combobox", { name: /propina/i })).toHaveCount(0);
+  await cash.fill("42000");
+  await expect(status).toHaveText(/Faltan.*2\.000/);
+  await cash.fill("44000");
+  await expect(status).toHaveText("Pago completo");
+
+  await payment.getByRole("button", { name: "Elegir productos" }).click();
+  await payment.getByRole("button", { name: "Marcar Sopa" }).click();
+  await expect(tip).toHaveValue("1.000");
+  await expect(current).toContainText("11.000");
+  await expect(payment.getByText("Total de la mesa", { exact: true }).locator("..")).toContainText("41.000");
+  await tip.fill("0");
+  await expect(current).toContainText("10.000");
+  await expect(payment.getByText("Total de la mesa", { exact: true }).locator("..")).toContainText("40.000");
+  await payment.getByRole("button", { name: "Todo lo pendiente" }).click();
+  await expect(tip).toHaveValue("4.000");
+});
 
 
 for (const [price, rounded, adjustment] of [[7546, 7500, -46], [7550, 7600, 50]]) {
@@ -470,9 +522,12 @@ test("el estado de pago mantiene tamaño y fondo al faltar, sobrar o recibir el 
     const payment = page.getByRole("dialog", { name: "Cobrar mesa" });
     const status = payment.getByLabel("Estado del pago");
     await expect(status).toHaveText("Pago completo");
+    const issue = payment.getByRole("button", { name: "Cobrar y emitir documento", exact: true });
+    if (viewport.width >= 768) await expect(issue).toBeInViewport({ ratio: 1 });
     const exact = await status.evaluate(element => ({ height: element.getBoundingClientRect().height,
       background: getComputedStyle(element).backgroundColor }));
-    expect(exact.height).toBeGreaterThanOrEqual(84);
+    expect(exact.height).toBeGreaterThanOrEqual(48);
+    expect(exact.height).toBeLessThan(64);
     await expect(payment.getByText("Imprimir al finalizar", { exact: true })).toHaveCount(0);
     await expect(payment.getByRole("group", { name: "Imprimir al finalizar" }).getByRole("button")).toHaveCount(5);
     const cash = payment.getByRole("textbox", { name: /Efectivo entregado/ });
@@ -484,7 +539,7 @@ test("el estado de pago mantiene tamaño y fondo al faltar, sobrar o recibir el 
       amountFont: parseFloat(getComputedStyle(element.querySelector("p:last-child")!).fontSize) }));
     expect(missing.background).toBe(exact.background);
     expect(Math.abs(missing.height - exact.height)).toBeLessThanOrEqual(1);
-    expect(missing.amountFont).toBeGreaterThanOrEqual(24);
+    expect(missing.amountFont).toBeGreaterThanOrEqual(18);
     await expect(payment.locator("footer").getByText(/por asignar a los medios/)).toHaveCount(0);
     await cash.fill("50000");
     await expect(status).toContainText("Cambio a entregar");
@@ -492,9 +547,22 @@ test("el estado de pago mantiene tamaño y fondo al faltar, sobrar o recibir el 
     await cash.fill("40000");
     await expect(status).toHaveText("Pago completo");
     await status.scrollIntoViewIfNeeded();
-    await expectNoHorizontalOverflow(payment.getByRole("button", { name: "Cobrar y emitir documento", exact: true }));
+    await expectNoHorizontalOverflow(issue);
     await payment.screenshot({ path: test.info().outputPath(`restaurant-status-${viewport.width}.png`) });
     await expectNoHorizontalOverflow(page.locator("html"));
+    await payment.getByRole("button", { name: "Transferencia", exact: true }).click();
+    const details = page.getByRole("dialog", { name: "Datos de la transferencia", exact: true });
+    await expect(details.getByRole("combobox", { name: "Medio de pago" })).toBeVisible();
+    await expect(details.getByText("Cuenta de pruebas", { exact: true })).toBeVisible();
+    await expect(details.getByRole("button", { name: "Guardar transferencia" })).toBeDisabled();
+    await details.getByRole("textbox", { name: "Referencia", exact: true }).fill("REF-123456789");
+    await expectNoHorizontalOverflow(details);
+    await details.screenshot({ path: test.info().outputPath(`restaurant-transfer-${viewport.width}.png`) });
+    await details.getByRole("button", { name: "Guardar transferencia" }).click();
+    await expect(payment.getByRole("textbox", { name: "Valor cobrado por consumo" })).toBeFocused();
+    await payment.getByRole("button", { name: "Editar datos de Transferencia" }).click();
+    await expect(details.getByRole("textbox", { name: "Referencia", exact: true })).toHaveValue("REF-123456789");
+    await details.getByRole("button", { name: "Cerrar datos de transferencia" }).click();
   }
 });
 
@@ -505,22 +573,25 @@ test("permite elegir el segundo datáfono y conserva su identidad al emitir", as
   await page.getByRole("button", { name: /M-01/ }).click();
   await page.getByRole("button", { name: "Facturar mesa" }).click();
   const payment = page.getByRole("dialog", { name: "Cobrar mesa" });
-  await payment.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
-  await page.getByRole("option", { name: "Tarjeta débito", exact: true }).click();
-  await payment.getByRole("combobox", { name: "Forma de pago", exact: true }).click();
+  await payment.getByRole("button", { name: "Tarjeta débito", exact: true }).click();
+  const details = page.getByRole("dialog", { name: "Datos de la tarjeta", exact: true });
+  await details.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
   await expect(page.getByRole("option", { name: "Tarjeta débito · FORM-DebitCard" })).toBeVisible();
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await page.getByPlaceholder("Buscar nombre o código…").fill("SECOND-DEBIT");
+  await expect(page.getByRole("option")).toHaveCount(1);
   await page.getByRole("option", { name: "Segundo datáfono · SECOND-DEBIT" }).click();
-  await payment.getByRole("combobox", { name: "Franquicia", exact: true }).click();
-  await page.getByRole("option", { name: "Visa", exact: true }).click();
-  await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill("NATIVE-SECOND");
+  await saveCardDetails(page, "NATIVE-SECOND");
+  await expect(payment.getByRole("combobox", { name: "Medio de pago", exact: true })).toHaveCount(0);
   await payment.getByLabel("Propina voluntaria recibida").fill("1000");
   await payment.getByRole("checkbox", { name: "Pagar propina con otro medio" }).check();
   await payment.getByRole("combobox", { name: "Medio de la propina", exact: true }).click();
   await expect(page.getByRole("option", { name: "Segundo datáfono · SECOND-DEBIT" })).toBeVisible();
   await page.getByRole("option", { name: "Tarjeta débito · FORM-DebitCard", exact: true }).click();
-  await payment.getByRole("combobox", { name: "Franquicia de la propina", exact: true }).click();
-  await page.getByRole("option", { name: "Visa", exact: true }).click();
-  await payment.getByRole("textbox", { name: "Aprobación de la propina", exact: true }).fill("TIP-FIRST");
+  await saveCardDetails(page, "TIP-TEMP");
+  await payment.getByRole("button", { name: "Editar datos de la propina" }).click();
+  await expect(details.getByRole("textbox", { name: "Número de aprobación" })).toHaveValue("TIP-TEMP");
+  await saveCardDetails(page, "TIP-FIRST");
   await payment.getByRole("button", { name: "Cobrar y emitir documento" }).click();
   await expect(page.getByRole("heading", { name: "¿A qué mesa atendemos?" })).toBeVisible();
   expect(scenario.collections[0].payments[0]).toMatchObject({ paymentMethodId: "10000000-0000-0000-0000-000000000005",

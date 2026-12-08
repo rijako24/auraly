@@ -29,6 +29,7 @@ public sealed partial class SqlWorkSessionStore
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", identity.TenantId);
         command.Parameters.AddWithValue("@BusinessId", businessId);
+        command.Parameters.AddWithValue("@Today", timeProvider.GetUtcNow().UtcDateTime.Date);
         command.Parameters.AddWithValue("@Direction", (object?)direction ?? DBNull.Value);
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
@@ -57,12 +58,26 @@ public sealed partial class SqlWorkSessionStore
                     cancellationToken);
             var now = timeProvider.GetUtcNow();
             await using var command = new SqlCommand("""
+                DECLARE @Status nvarchar(32),@EffectiveFrom date,@Today date=CONVERT(date,@Now);
+                SELECT @Status=Status,@EffectiveFrom=EffectiveFrom
+                FROM dbo.AccountingTenantSettings WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId;
+                IF EXISTS(SELECT 1 FROM dbo.BusinessReasons WITH(UPDLOCK,HOLDLOCK)
+                    WHERE ReasonId=@ReasonId AND BusinessId=@BusinessId
+                      AND ReasonType NOT IN (N'CashIn',N'CashOut'))
+                  THROW 51841,N'El motivo seleccionado no corresponde a un movimiento de caja.',1;
+                IF (@AccountId IS NOT NULL OR (@IsActive=1 AND
+                    (@Status=N'Ready' OR (@Status=N'Configuring' AND @EffectiveFrom IS NOT NULL))))
+                  AND NOT EXISTS(SELECT 1 FROM accounting.CashReasonPostingAccount(
+                    @TenantId,@BusinessId,CASE WHEN @EffectiveFrom>@Today THEN @EffectiveFrom ELSE @Today END,
+                    @Category,@AccountId))
+                  THROW 51842,N'Selecciona una cuenta activa y contabilizable del PUC que pueda recibir el movimiento de caja sin tercero.',1;
                 IF EXISTS(SELECT 1 FROM dbo.BusinessReasons WITH(UPDLOCK,HOLDLOCK)
                           WHERE ReasonId=@ReasonId AND BusinessId=@BusinessId)
                   UPDATE dbo.BusinessReasons
                   SET ReasonType=CASE WHEN @Direction=N'In' THEN N'CashIn' ELSE N'CashOut' END,
                       Code=@Code,Name=@Name,Direction=@Direction,
                       CounterpartAccountingCategory=@Category,
+                      CounterpartAccountId=@AccountId,
                       DefaultCostCenterId=@CostCenterId,
                       RequiresReference=@RequiresReference,IsActive=@IsActive,
                       UpdatedAt=@Now
@@ -70,13 +85,16 @@ public sealed partial class SqlWorkSessionStore
                 ELSE
                   INSERT dbo.BusinessReasons
                     (ReasonId,BusinessId,ReasonType,Code,Name,Direction,
-                     CounterpartAccountingCategory,DefaultCostCenterId,
+                     CounterpartAccountingCategory,CounterpartAccountId,DefaultCostCenterId,
                      RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
                   VALUES(@ReasonId,@BusinessId,CASE WHEN @Direction=N'In' THEN N'CashIn' ELSE N'CashOut' END,
-                         @Code,@Name,@Direction,@Category,@CostCenterId,@RequiresReference,0,
+                         @Code,@Name,@Direction,@Category,@AccountId,@CostCenterId,@RequiresReference,0,
                          @IsActive,0,@Now,@Now);
                 """, connection, transaction);
             AddReasonParameters(command, reason, now);
+            command.Parameters.AddWithValue("@TenantId", identity.TenantId);
+            command.Parameters.Add("@AccountId", SqlDbType.UniqueIdentifier).Value =
+                (object?)reason.CounterpartAccountId ?? DBNull.Value;
             await command.ExecuteNonQueryAsync(cancellationToken);
             await SyncCashReasonCompatibilityAsync(connection, transaction, reason, now, cancellationToken);
             await using (var synchronization = new SqlCommand("""
@@ -92,10 +110,15 @@ public sealed partial class SqlWorkSessionStore
                 synchronization.Parameters.AddWithValue("@Now", now);
                 await synchronization.ExecuteNonQueryAsync(cancellationToken);
             }
+            var saved = await ReadCashReasonViewAsync(connection, transaction, identity,
+                reason.BusinessId, reason.ReasonId, now.UtcDateTime.Date, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            return await ReadCashReasonViewAsync(
-                connection, identity, reason.BusinessId, reason.ReasonId,
-                cancellationToken);
+            return saved;
+        }
+        catch (SqlException exception) when (exception.Number is 51841 or 51842)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw new WorkSessionValidationException(exception.Message);
         }
         catch (SqlException exception) when (exception.Number is 2601 or 2627)
         {
@@ -238,7 +261,7 @@ public sealed partial class SqlWorkSessionStore
         await using var command = new SqlCommand("""
             SELECT ReasonId,BusinessId,Code,Name,Direction,
                    CounterpartAccountingCategory,DefaultCostCenterId,
-                   RequiresReference,IsActive
+                   RequiresReference,IsActive,CounterpartAccountId
             FROM dbo.BusinessReasons WITH(UPDLOCK,HOLDLOCK)
             WHERE BusinessId=@BusinessId AND ReasonId=@ReasonId
               AND ReasonType IN (N'CashIn',N'CashOut') AND IsActive=1;
@@ -253,20 +276,21 @@ public sealed partial class SqlWorkSessionStore
             Enum.Parse<CashMovementDirection>(reader.GetString(4)),
             reader.IsDBNull(5) ? null : reader.GetString(5),
             reader.IsDBNull(6) ? null : reader.GetGuid(6),
-            reader.GetBoolean(7), reader.GetBoolean(8));
+            reader.GetBoolean(7), reader.GetBoolean(8), reader.IsDBNull(9) ? null : reader.GetGuid(9));
     }
 
     private static async Task<CashMovementReasonView> ReadCashReasonViewAsync(
-        SqlConnection connection, WorkSessionIdentity identity, Guid businessId,
-        Guid reasonId, CancellationToken cancellationToken)
+        SqlConnection connection, SqlTransaction transaction, WorkSessionIdentity identity, Guid businessId,
+        Guid reasonId, DateTime today, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(ReasonViewSql + " " + """
             WHERE r.BusinessId=@BusinessId AND r.ReasonId=@ReasonId
               AND r.ReasonType IN (N'CashIn',N'CashOut');
-            """, connection);
+            """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", identity.TenantId);
         command.Parameters.AddWithValue("@BusinessId", businessId);
         command.Parameters.AddWithValue("@ReasonId", reasonId);
+        command.Parameters.AddWithValue("@Today", today);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
             throw new WorkSessionNotFoundException(
@@ -282,7 +306,9 @@ public sealed partial class SqlWorkSessionStore
         reader.IsDBNull(7) ? null : reader.GetString(7),
         reader.IsDBNull(8) ? null : reader.GetString(8),
         reader.IsDBNull(9) ? null : reader.GetString(9),
-        reader.GetBoolean(10), reader.GetBoolean(11), reader.GetBoolean(12));
+        reader.GetBoolean(10), reader.GetBoolean(11), reader.GetBoolean(12),
+        reader.IsDBNull(13) ? null : reader.GetGuid(13),
+        reader.IsDBNull(14) ? null : reader.GetGuid(14), reader.GetBoolean(15));
 
     private static void AddReasonParameters(
         SqlCommand command, CashMovementReasonDefinition reason, DateTimeOffset now)
@@ -305,28 +331,18 @@ public sealed partial class SqlWorkSessionStore
         SELECT r.ReasonId,r.BusinessId,r.Code,r.Name,r.Direction,
                r.CounterpartAccountingCategory,r.DefaultCostCenterId,cc.Name,
                a.Code,a.Name,
-               CAST(CASE WHEN r.CounterpartAccountingCategory IS NOT NULL
-                              AND a.AccountId IS NOT NULL THEN 1 ELSE 0 END AS bit),
-               r.RequiresReference,r.IsActive
+               CONVERT(bit,CASE WHEN a.AccountId IS NOT NULL THEN 1 ELSE 0 END),
+               r.RequiresReference,r.IsActive,r.CounterpartAccountId,a.AccountId,
+               CONVERT(bit,CASE WHEN settings.Status=N'Ready'
+                    OR (settings.Status=N'Configuring' AND settings.EffectiveFrom IS NOT NULL) THEN 1 ELSE 0 END)
         FROM dbo.BusinessReasons r
         INNER JOIN dbo.Businesses b
           ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
         LEFT JOIN dbo.AccountingCostCenters cc
           ON cc.CostCenterId=r.DefaultCostCenterId
-        OUTER APPLY
-        (
-            SELECT TOP(1) aa.AccountId,aa.Code,aa.Name
-            FROM dbo.AccountingAccountMappings m
-            INNER JOIN dbo.AccountingAccounts aa
-              ON aa.TenantId=m.TenantId AND aa.AccountId=m.AccountId
-             AND aa.IsActive=1 AND aa.AllowsPosting=1
-            WHERE m.TenantId=b.TenantId
-              AND m.Category=r.CounterpartAccountingCategory
-              AND (m.BusinessId=r.BusinessId OR m.BusinessId IS NULL)
-              AND m.EffectiveFrom<=CAST(SYSUTCDATETIME() AS date)
-              AND (m.EffectiveTo IS NULL OR m.EffectiveTo>=CAST(SYSUTCDATETIME() AS date))
-            ORDER BY CASE WHEN m.BusinessId=r.BusinessId THEN 0 ELSE 1 END,
-                     m.EffectiveFrom DESC
-        ) a
+        LEFT JOIN dbo.AccountingTenantSettings settings ON settings.TenantId=b.TenantId
+        OUTER APPLY accounting.CashReasonPostingAccount(b.TenantId,r.BusinessId,
+            CASE WHEN settings.EffectiveFrom>@Today THEN settings.EffectiveFrom ELSE @Today END,
+            r.CounterpartAccountingCategory,r.CounterpartAccountId) a
         """;
 }

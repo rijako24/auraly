@@ -487,10 +487,12 @@ public sealed partial class SqlOnlineSalesDraftStore
             SET ReleasedAt=@Now
             FROM dbo.OrderClaims claim
             JOIN dbo.SalesDrafts draft ON draft.SourceOrderId=claim.OrderId
-            WHERE draft.SalesDraftId=@DraftId AND claim.ReleasedAt IS NULL;
+            WHERE draft.SalesDraftId=@DraftId AND claim.ReleasedAt IS NULL
+              AND claim.UserId=draft.UserId AND claim.WorkSessionId=draft.WorkSessionId
+              AND (draft.OrderRecoveryClaimId IS NULL OR claim.OrderClaimId=draft.OrderRecoveryClaimId);
 
             UPDATE dbo.SalesDrafts
-            SET Status=N'Deleted',SourceOrderId=NULL,DeletedAt=@Now,UpdatedAt=@Now,Version=Version+1
+            SET Status=N'Deleted',SourceOrderId=NULL,OrderRecoveryClaimId=NULL,DeletedAt=@Now,UpdatedAt=@Now,Version=Version+1
             WHERE SalesDraftId=@DraftId AND Version=@Version AND Status=N'Temporary';
             """,
             [

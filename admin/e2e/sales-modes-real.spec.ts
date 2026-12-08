@@ -144,10 +144,14 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
         await page.getByRole("dialog", { name: "Tipo de documento", exact: true }).getByRole("button", { name: /Comprobante de venta/ }).click();
       }
       await payment.locator("#restaurant-actual-tip").fill("0");
+      const settlement = await context.scopedJson<{ paymentMethods: { forms: Array<{
+        methodCode: string; name: string; code: string; isActive: boolean; useForSales: boolean;
+      }> } }>("GET", `${api}/pos/settlement-configuration`);
+      const debit = settlement.paymentMethods.forms.find(form =>
+        form.methodCode === "DebitCard" && form.isActive && form.useForSales);
+      expect(debit).toBeTruthy();
       await payment.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
-      await page.getByRole("option", { name: "Tarjeta débito", exact: true }).click();
-      await payment.getByRole("combobox", { name: "Forma de pago", exact: true }).click();
-      await page.getByRole("option").first().click();
+      await page.getByRole("option", { name: debit!.name === debit!.code ? debit!.name : `${debit!.name} · ${debit!.code}`, exact: true }).click();
       await payment.getByRole("combobox", { name: "Franquicia", exact: true }).click();
       await page.getByRole("option").first().click();
       await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill(`MODE-${suffix}`);

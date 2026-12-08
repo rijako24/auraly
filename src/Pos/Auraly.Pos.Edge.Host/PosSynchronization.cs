@@ -466,6 +466,7 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
     private readonly PosUiStateSignal uiState;
     private readonly PosSynchronizationEventLog events;
     private readonly PosEnrollmentRevocationHandler enrollmentRevocation;
+    private readonly PosDraftStore? drafts;
     private readonly Guid tenantId;
     private readonly Guid businessId;
     private readonly WebPubSubClient client;
@@ -490,7 +491,8 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
         PosSynchronizationEventLog events,
         PosEnrollmentRevocationHandler enrollmentRevocation,
         Guid tenantId,
-        Guid businessId)
+        Guid businessId,
+        PosDraftStore? drafts = null)
     {
         this.http = http;
         this.credentials = credentials;
@@ -503,6 +505,7 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
         this.enrollmentRevocation = enrollmentRevocation;
         this.tenantId = tenantId;
         this.businessId = businessId;
+        this.drafts = drafts;
         var credential = new WebPubSubClientCredential(NegotiateAsync);
         client = new WebPubSubClient(
             credential,
@@ -619,6 +622,13 @@ public sealed class PosWebPubSubConnection : IAsyncDisposable
                 return;
             }
             if (invalidation.BusinessId != businessId) return;
+            if (invalidation.Stream == PosSynchronizationStreams.OrderClaims)
+            {
+                if (invalidation.TargetDeviceId == credentials.DeviceId && invalidation.OrderClaimId is { } claimId &&
+                    drafts is not null && await drafts.DiscardReleasedOrderAsync(claimId))
+                    uiState.PublishOrderRecoveryChange();
+                return;
+            }
             if (invalidation.Stream == PosSynchronizationStreams.DeviceEnrollment &&
                 invalidation.TargetDeviceId is { } targetDeviceId)
             {

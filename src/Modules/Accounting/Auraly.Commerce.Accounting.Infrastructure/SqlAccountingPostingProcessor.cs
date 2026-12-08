@@ -2316,13 +2316,16 @@ public sealed partial class SqlAccountingPostingProcessor(
     {
         await using var command = new SqlCommand("""
             SELECT d.DocumentNumber,d.Direction,d.Amount,
-                   r.CounterpartAccountingCategory
+                   r.CounterpartAccountingCategory,r.CounterpartAccountId,account.AccountId
             FROM dbo.CashMovementDocuments d
             INNER JOIN dbo.BusinessReasons r
               ON r.BusinessId=d.BusinessId AND r.ReasonId=d.ReasonId
+            OUTER APPLY accounting.CashReasonPostingAccount(@TenantId,d.BusinessId,
+                CONVERT(date,d.OccurredAt),NULL,r.CounterpartAccountId) account
             WHERE d.DocumentId=@DocumentId AND d.BusinessId=@BusinessId
               AND d.DocumentType=@DocumentType;
             """, connection, transaction);
+        command.Parameters.AddWithValue("@TenantId", source.TenantId);
         command.Parameters.AddWithValue("@DocumentId", source.DocumentId);
         command.Parameters.AddWithValue("@BusinessId", source.BusinessId);
         command.Parameters.AddWithValue("@DocumentType", source.DocumentType);
@@ -2330,13 +2333,15 @@ public sealed partial class SqlAccountingPostingProcessor(
         if (!await reader.ReadAsync(cancellationToken))
             throw new InvalidOperationException(
                 "The cash movement was not found for accounting.");
-        if (reader.IsDBNull(3))
+        var hasExplicitAccount = !reader.IsDBNull(4);
+        if (hasExplicitAccount ? reader.IsDBNull(5) : reader.IsDBNull(3))
             return FinancialFactsResult.Pending(
                 "CashReasonMappingMissing",
-                "The cash movement reason has no counterpart accounting category.");
+                "Configura una cuenta del PUC válida en el motivo del movimiento de caja.");
         return FinancialFactsResult.Ready(FinancialFacts.CashMovement(
             reader.GetString(0), reader.GetString(1) == "In", reader.GetDecimal(2),
-            reader.GetString(3)));
+            hasExplicitAccount ? null : reader.GetString(3),
+            hasExplicitAccount ? reader.GetGuid(5) : null));
     }
 
     private static async Task<FinancialFactsResult> LoadAccountAdjustmentFactsAsync(
@@ -2960,7 +2965,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         decimal RestaurantLossCost = 0m, Guid? SupplierCreditOpeningDocumentId = null,
         Guid? CustomerCreditOpeningDocumentId = null, Guid? OriginalPositionAccountId = null,
         decimal SupplierDiscountAdjustment = 0m, Guid? OriginalInputVatAccountId = null,
-        ManualLineSpec? ExpenseCashPayment = null)
+        ManualLineSpec? ExpenseCashPayment = null, Guid? CashCounterpartAccountId = null)
     {
         public IReadOnlySet<string> RequiredCategories
         {
@@ -3067,17 +3072,17 @@ public sealed partial class SqlAccountingPostingProcessor(
             }
             if (IsCashMovement)
             {
-                var counterpart = Settlements.Single();
+                var counterpart = CashCounterpartAccountId ?? accounts[Settlements.Single().Category];
                 if (CashIsIn)
                 {
                     yield return new(accounts[AccountingCategories.Cash], Total, 0,
                         PartyId, costCenter, Description);
-                    yield return new(accounts[counterpart.Category], 0, Total,
+                    yield return new(counterpart, 0, Total,
                         PartyId, costCenter, Description);
                 }
                 else
                 {
-                    yield return new(accounts[counterpart.Category], Total, 0,
+                    yield return new(counterpart, Total, 0,
                         PartyId, costCenter, Description);
                     yield return new(accounts[AccountingCategories.Cash], 0, Total,
                         PartyId, costCenter, Description);
@@ -3265,7 +3270,7 @@ public sealed partial class SqlAccountingPostingProcessor(
             Guid accountId, IReadOnlyList<Auraly.Contracts.Expenses.ExpenseLineSnapshot>? lines = null,
             IReadOnlyList<(Guid AccountId, decimal Amount)>? manualWithholdingCredits = null,ManualLineSpec? cashPayment = null) =>
                 new($"Gasto {number}", party, untaxed, vat,
-                    total, 0, settlements, false, true, false, false, false, false, accountId,
+                    total, 0, settlements, false, true, false, false, DirectExpenseAccountId: accountId,
                     ExpenseLines: lines, ManualWithholdingCredits: manualWithholdingCredits,ExpenseCashPayment:cashPayment);
         public static FinancialFacts ExpenseCancellation(string number, Guid party,
             IReadOnlyList<ManualLineSpec> lines) =>
@@ -3314,9 +3319,10 @@ public sealed partial class SqlAccountingPostingProcessor(
             new($"Recaudo de cartera {number}", partyId, 0, 0, total, 0, settlements, false, false, false, true,
                 AdditionalDirectLines: positions);
         public static FinancialFacts CashMovement(
-            string number, bool isIn, decimal amount, string counterpart) =>
+            string number, bool isIn, decimal amount, string? counterpart, Guid? counterpartAccountId) =>
             new($"{(isIn ? "Ingreso" : "Egreso")} de caja {number}", null, 0, 0,
-                amount, 0, [(counterpart, amount)], false, false, false, false, true, isIn);
+                amount, 0, counterpart is null ? [] : [(counterpart, amount)],
+                false, false, false, false, IsCashMovement: true, CashIsIn: isIn, CashCounterpartAccountId: counterpartAccountId);
         public static FinancialFacts RestaurantTip(
             string description, string? paymentCategory, decimal amount, bool reverse, Guid? paymentAccountId = null) =>
             new(description, null, 0, 0, 0, 0, [], false, false, false, false,

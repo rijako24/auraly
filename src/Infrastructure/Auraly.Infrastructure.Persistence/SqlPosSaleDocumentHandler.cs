@@ -193,11 +193,28 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
               AND orders.BusinessId=@BusinessId
               AND orders.CustomerConfirmed=1
               AND orders.Status IN (2,4)
-              AND orders.OrdersWarehouseId IS NOT NULL;
+              AND orders.OrdersWarehouseId IS NOT NULL
+              AND (
+                  EXISTS(SELECT 1 FROM dbo.OrderClaims claim WITH(UPDLOCK,HOLDLOCK)
+                         WHERE claim.OrderId=orders.OrderId AND claim.BusinessId=orders.BusinessId
+                           AND claim.CheckoutDocumentId=@DocumentId AND claim.ReleasedAt IS NULL
+                           AND claim.DeviceId=@DeviceId AND claim.WorkSessionId=@WorkSessionId
+                           AND claim.UserId=@UserId AND (@ClaimId IS NULL OR claim.OrderClaimId=@ClaimId))
+                  OR (@ClaimId IS NULL AND NOT EXISTS(
+                      SELECT 1 FROM dbo.OrderClaims claim WITH(UPDLOCK,HOLDLOCK)
+                      WHERE claim.OrderId=orders.OrderId AND claim.ReleasedAt IS NULL
+                        AND (claim.GuardedCheckout=1 OR claim.CheckoutDocumentId IS NOT NULL)))
+              );
             """;
         await using var command = new SqlCommand(sql, session.Connection, session.Transaction);
         command.Parameters.AddWithValue("@OrderId", request.SourceOrderId.Value);
         command.Parameters.AddWithValue("@BusinessId", request.BusinessId);
+        command.Parameters.AddWithValue("@DocumentId", request.DocumentId);
+        command.Parameters.AddWithValue("@DeviceId", request.DeviceId);
+        command.Parameters.AddWithValue("@WorkSessionId", request.WorkSessionId);
+        command.Parameters.AddWithValue("@UserId", request.SoldByUserId);
+        command.Parameters.Add("@ClaimId", System.Data.SqlDbType.UniqueIdentifier).Value =
+            (object?)request.OrderRecoveryClaimId ?? DBNull.Value;
         if (await command.ExecuteScalarAsync(cancellationToken) is not Guid warehouseId)
             throw new InvalidOperationException(
                 "El pedido de origen no tiene una reserva de inventario válida en la bodega PED.");

@@ -10,6 +10,7 @@ type PosOrderDraftLine = {
   priceSource: string;
   documentUnitCost: number;
   publicUnitPrice?: number | null;
+  sourceOrderItemId?: string | null;
 };
 
 export function buildPosOrderUpdateLines(lines: PosOrderDraftLine[]) {
@@ -20,6 +21,7 @@ export function buildPosOrderUpdateLines(lines: PosOrderDraftLine[]) {
     const publicGross = money(publicUnitPrice * line.quantity);
 
     return {
+      ...(line.sourceOrderItemId ? { sourceOrderItemId: line.sourceOrderItemId } : {}),
       productId: line.productId.value,
       description: line.description,
       quantity: line.quantity,

@@ -2,8 +2,9 @@
 
 import { Checkbox } from "@/components/ui/checkbox";
 import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRoles } from "@/hooks/use-roles";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import type { UserGrant } from "@/lib/party-user-role-selection";
@@ -26,6 +27,7 @@ export function UserAccessEditor({ original, value, onChange, canAdd, canRemove 
     }
   const [chosen, setChosen] = useState("");
   const roleId = names.has(chosen) ? chosen : names.keys().next().value ?? "";
+  const assigned = new Set(value.map(grant => grant.roleId));
   const global = value.some(grant => grant.roleId === roleId && grant.businessId === null);
   const hadGlobal = original.some(grant => grant.roleId === roleId && grant.businessId === null);
   const selected = new Set(value.filter(grant => grant.roleId === roleId).map(grant => grant.businessId));
@@ -43,18 +45,26 @@ export function UserAccessEditor({ original, value, onChange, canAdd, canRemove 
   if (!names.size) return catalogError || <p className="text-sm text-muted-foreground">Sin roles disponibles</p>;
   return <div className="space-y-3">
     {catalogError}
-    <Select value={roleId} onValueChange={setChosen}>
-      <SelectTrigger aria-label="Rol para administrar sedes"><SelectValue /></SelectTrigger>
-      <SelectContent>{[...names].map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent>
-    </Select>
-    {hadGlobal && <label className="flex min-h-10 items-center gap-3 rounded-lg border px-3 py-2 text-sm">
-      <Checkbox checked={global} disabled={!canRemove} onCheckedChange={checked => change(null, checked === true)} />
-      Toda la empresa
-    </label>}
-    <UserSiteCheckboxes title="Sedes con acceso para este rol" className="grid gap-2 sm:grid-cols-2"
-      checked={id => global || selected.has(id)}
-      disabled={id => global || (previouslySelected.has(id) ? !canRemove : !canAdd || !active.has(roleId))}
-      onChange={change} />
+    <Tabs value={roleId} onValueChange={setChosen}>
+      <TabsList aria-label="Roles para administrar sedes"
+        className="h-auto max-h-48 w-full flex-wrap content-start justify-start gap-1.5 overflow-y-auto rounded-lg p-1.5">
+        {[...names].map(([id, name]) => <TabsTrigger key={id} value={id}
+          className="min-h-10 min-w-0 max-w-full gap-2 whitespace-normal rounded-md border border-transparent px-2.5 text-left data-[state=active]:border-primary/65 data-[state=active]:font-semibold">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
+          {assigned.has(id) && <Badge variant="outline" className="shrink-0 border-primary/15 bg-primary/10 text-primary">Asignado</Badge>}
+        </TabsTrigger>)}
+      </TabsList>
+      <TabsContent value={roleId} className="mt-4 space-y-3">
+        {hadGlobal && <label className="flex min-h-10 items-center gap-3 rounded-lg border px-3 py-2 text-sm">
+          <Checkbox checked={global} disabled={!canRemove} onCheckedChange={checked => change(null, checked === true)} />
+          Toda la empresa
+        </label>}
+        <UserSiteCheckboxes title="Sedes con acceso para este rol" className="grid gap-2 sm:grid-cols-2"
+          checked={id => global || selected.has(id)}
+          disabled={id => global || (previouslySelected.has(id) ? !canRemove : !canAdd || !active.has(roleId))}
+          onChange={change} />
+      </TabsContent>
+    </Tabs>
   </div>;
 }
 

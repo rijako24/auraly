@@ -138,7 +138,8 @@ public sealed record OnlineSalesDraftLine(
     decimal Total,
     decimal PromotionDiscount = 0,
     decimal PublicUnitPrice = 0,
-    decimal PublicLineTotal = 0)
+    decimal PublicLineTotal = 0,
+    Guid? SourceOrderItemId = null)
 {
     public decimal TotalDiscount => Discount + PromotionDiscount;
 }
@@ -164,7 +165,8 @@ public sealed record OnlineSalesDraft(
     Guid? SourceOrderId = null,
     Guid? CustomerPartySiteId = null,
     IReadOnlyList<AppliedInvoiceCharge>? Charges = null,
-    string? SellerName = null);
+    string? SellerName = null,
+    Guid? OrderRecoveryClaimId = null);
 
 public sealed record OnlineSalesInventoryIssue(
     Guid LineId,

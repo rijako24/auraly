@@ -7,12 +7,13 @@ import { accountingApi, type AccountingAccount } from "@/services/api/accounting
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 
-export function AccountSelect({ value, accounts, onChange, expenseOnly = false, liabilityOnly = false, disabled = false, resolveMissing = true, ariaLabel = "Seleccionar cuenta contable" }: {
+export function AccountSelect({ value, accounts, onChange, expenseOnly = false, liabilityOnly = false, cashReasonOnly = false, disabled = false, resolveMissing = true, ariaLabel = "Seleccionar cuenta contable" }: {
   value: string;
   accounts?: Array<{ accountId: string; code: string; name: string }>;
   onChange: (value: string, account?: Pick<AccountingAccount, "accountId" | "code" | "name">) => void;
   expenseOnly?: boolean;
   liabilityOnly?: boolean;
+  cashReasonOnly?: boolean;
   disabled?: boolean;
   resolveMissing?: boolean;
   ariaLabel?: string;
@@ -22,18 +23,18 @@ export function AccountSelect({ value, accounts, onChange, expenseOnly = false, 
   const [picked, setPicked] = useState<{ accountId: string; code: string; name: string } | null>(null);
   const selected = accounts?.find(account => account.accountId === value) ?? (picked?.accountId === value ? picked : null);
   const resolved = useQuery({
-    queryKey: ["account-option", tenantId, businessId, value, expenseOnly, liabilityOnly],
-    queryFn: () => accountingApi.accountOptions({ page: 1, pageSize: 1, accountId: value, expenseOnly, liabilityOnly }),
+    queryKey: ["account-option", tenantId, businessId, value, expenseOnly, liabilityOnly, cashReasonOnly],
+    queryFn: () => accountingApi.accountOptions({ page: 1, pageSize: 1, accountId: value, expenseOnly, liabilityOnly, cashReasonOnly: cashReasonOnly || undefined }),
     // Prepared grids own their batch metadata, including unavailable accounts.
     enabled: resolveMissing && !!tenantId && !!value && !selected,
     staleTime: 5 * 60 * 1000,
   });
   const current = selected ?? (resolveMissing ? resolved.data?.items[0] : undefined);
   return <PagedEntitySelect<AccountingAccount>
-    queryKey={["account-options", tenantId, businessId, expenseOnly, liabilityOnly]}
+    queryKey={["account-options", tenantId, businessId, expenseOnly, liabilityOnly, cashReasonOnly]}
     value={value}
     onChange={(id, option, account) => { if (account) setPicked(account); onChange(id, account); }}
-    loadPage={(search, page, pageSize) => accountingApi.accountOptions({ search, page, pageSize, expenseOnly, liabilityOnly })}
+    loadPage={(search, page, pageSize) => accountingApi.accountOptions({ search, page, pageSize, expenseOnly, liabilityOnly, cashReasonOnly: cashReasonOnly || undefined })}
     getOption={account => ({ value: account.accountId, label: `${account.code} · ${account.name}` })}
     selectedOption={current ? { value: current.accountId, label: current.code ? `${current.code} · ${current.name}` : current.name } : null}
     placeholder="Seleccionar cuenta"

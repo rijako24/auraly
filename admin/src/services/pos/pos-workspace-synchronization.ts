@@ -1,20 +1,33 @@
-type WorkspaceSynchronizationEnvelope = {
-  type?: string;
-  data?: { stream?: string; Stream?: string } | string;
+type WorkspaceSynchronizationData = {
+  stream?: string;
+  Stream?: string;
+  orderClaimId?: string;
+  OrderClaimId?: string;
 };
 
-export function workspaceSynchronizationStream(raw: string): string | null {
+type WorkspaceSynchronizationEnvelope = {
+  type?: string;
+  data?: WorkspaceSynchronizationData | string;
+};
+
+export function workspaceSynchronizationMessage(raw: string): { stream: string; orderClaimId: string | null } | null {
   try {
     const envelope = JSON.parse(raw) as WorkspaceSynchronizationEnvelope;
     const data = typeof envelope.data === "string"
-      ? JSON.parse(envelope.data) as { stream?: string; Stream?: string }
+      ? JSON.parse(envelope.data) as WorkspaceSynchronizationData
       : envelope.data;
-    return envelope.type === "message" ? data?.stream ?? data?.Stream ?? null : null;
+    const stream = data?.stream ?? data?.Stream;
+    return envelope.type === "message" && stream ? {
+      stream, orderClaimId: data?.orderClaimId ?? data?.OrderClaimId ?? null,
+    } : null;
   } catch {
     return null;
   }
 }
 
+export function workspaceSynchronizationStream(raw: string): string | null {
+  return workspaceSynchronizationMessage(raw)?.stream ?? null;
+}
 export function shouldReconnectWorkspacePolicy(status?: number) {
   return status !== 401 && status !== 403;
 }

@@ -13,7 +13,6 @@ import type { SellerOrderResult } from "@/services/api/seller-orders";
 import { buildPosOrderUpdateLines } from "@/services/orders/pos-order-update-lines";
 import type {
   CommerceOrderDetail,
-  CommerceOrderClaim,
   CommerceOrderFilters,
   CommerceOrderPage,
   CommerceOrderPrintDocument,
@@ -50,6 +49,7 @@ import { isCurrentEdgeUserSession } from "./pos-edge-session";
 import {
   createPosStateInvalidationNotifier,
   isChangedPosStateEvent,
+  isOrderRecoveryStateEvent,
   posStateStreamReconnectDelay,
 } from "./pos-state-invalidation";
 import { readPosEdgeProblem } from "./pos-printer-configuration";
@@ -162,6 +162,7 @@ export type PosIssuedSaleSearchPage = {
 
 export type PosDraftLine = {
   lineId: string;
+  sourceOrderItemId?: string | null;
   productId: ProductId;
   productCode: string;
   description: string;
@@ -252,6 +253,7 @@ export type PosDraft = {
   taxAmount: number;
   payableAmount: number;
   sourceOrderId?: string | null;
+  orderRecoveryClaimId?: string | null;
   updatedAt?: string;
 };
 
@@ -758,7 +760,6 @@ export interface PosClient {
   orders(filters: CommerceOrderFilters): Promise<CommerceOrderPage>;
   order(orderId: string): Promise<CommerceOrderDetail>;
   recoverOrder(orderId: string): Promise<PosDraft>;
-  renewRecoveredOrder(orderId: string): Promise<CommerceOrderClaim>;
   releaseRecoveredOrder(orderId: string): Promise<{ released: boolean }>;
   saveOrder(draft: PosDraft): Promise<{ order: SellerOrderResult; nextDraft: PosDraft }>;
   printOrders(orderIds: string[]): Promise<{ printedCount: number }>;
@@ -1160,7 +1161,7 @@ export class PosEdgeClient implements PosClient {
     });
   }
 
-  watchLocalState(onStateChanged: () => void): () => void {
+  watchLocalState(onStateChanged: () => void, onRecoveryChanged?: () => void): () => void {
     const controller = new AbortController();
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnectAttempt = 0;
@@ -1207,7 +1208,10 @@ export class PosEdgeClient implements PosClient {
         const recoveredConnection = connectedOnce;
         connectedOnce = true;
         reconnectAttempt = 0;
-        if (recoveredConnection) invalidations.notify();
+        if (recoveredConnection) {
+          invalidations.notify();
+          onRecoveryChanged?.();
+        }
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -1221,6 +1225,7 @@ export class PosEdgeClient implements PosClient {
             const event = pending.slice(0, boundary);
             pending = pending.slice(boundary + 2);
             if (isChangedPosStateEvent(event)) invalidations.notify();
+            else if (isOrderRecoveryStateEvent(event)) onRecoveryChanged?.();
             boundary = pending.indexOf("\n\n");
           }
         }
@@ -1562,14 +1567,6 @@ export class PosEdgeClient implements PosClient {
     });
   }
 
-  renewRecoveredOrder(orderId: string) {
-    const scope = this.requiredOrderScope();
-    return this.request<CommerceOrderClaim>(`/edge/v1/orders/${orderId}/claim`, {
-      method: "POST",
-      body: JSON.stringify({ workSessionId: scope.workSessionId, userId: scope.userId, leaseMinutes: 10 }),
-    });
-  }
-
   releaseRecoveredOrder(orderId: string) {
     const scope = this.requiredOrderScope();
     return this.request<{ released: boolean }>(`/edge/v1/orders/${orderId}/claim/release`, {
@@ -1581,7 +1578,7 @@ export class PosEdgeClient implements PosClient {
   async saveOrder(draft: PosDraft): Promise<{ order: SellerOrderResult; nextDraft: PosDraft }> {
     if (draft.charges?.length)
       throw new Error("Los cargos se guardan al facturar. Quita los cargos antes de guardar el pedido para evitar perderlos.");
-    if (!draft.customerId || !draft.customerPartySiteId || !draft.lines.length)
+    if (!draft.lines.length || (!draft.sourceOrderId && (!draft.customerId || !draft.customerPartySiteId)))
       throw new Error("El pedido requiere cliente, sede y al menos un producto.");
     const lines = buildPosOrderUpdateLines(draft.lines);
     const scope = this.requiredOrderScope();
@@ -1597,6 +1594,7 @@ export class PosEdgeClient implements PosClient {
             idempotencyKey,
             lines,
             workSessionId: scope.workSessionId,
+            orderRecoveryClaimId: draft.orderRecoveryClaimId,
           }),
         })
       : await this.request<SellerOrderResult>("/edge/v1/orders", {

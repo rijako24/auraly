@@ -82,7 +82,7 @@ public sealed partial class SqlOrderStore(
                 EXISTS (
                   SELECT 1
                   FROM dbo.OrderItems oi
-                  WHERE oi.OrderId=o.OrderId
+                  WHERE oi.OrderId=o.OrderId AND oi.RemovedAt IS NULL
                     AND (oi.ProductNameSnapshot LIKE @Product
                       OR oi.ProductCodeSnapshot LIKE @Product
                       OR oi.Sku LIKE @Product))
@@ -165,9 +165,9 @@ public sealed partial class SqlOrderStore(
               ON processingJob.DocumentId=document.DocumentId
              AND processingJob.DocumentType=document.DocumentType
             OUTER APPLY (
-              SELECT TOP(1) c.OrderClaimId,c.WorkSessionId,c.DeviceId,c.UserId,c.ExpiresAt
+              SELECT TOP(1) c.OrderClaimId,c.WorkSessionId,c.DeviceId,c.UserId,c.ExpiresAt,c.GuardedCheckout
               FROM dbo.OrderClaims c
-              WHERE c.OrderId=o.OrderId AND c.ReleasedAt IS NULL AND c.ExpiresAt>@Now
+              WHERE c.OrderId=o.OrderId AND c.ReleasedAt IS NULL AND (c.ExpiresAt>@Now OR c.CheckoutDocumentId IS NOT NULL)
               ORDER BY c.ClaimedAt DESC
             ) claim
             """;
@@ -188,7 +188,7 @@ public sealed partial class SqlOrderStore(
               COALESCE(NULLIF(o.ExternalDocumentNumber,N''),CONCAT(N'PED-',LEFT(CONVERT(nvarchar(36),o.OrderId),8))) OrderNumber,
               o.Status,o.Source,o.CustomerNameSnapshot,o.CustomerDocumentSnapshot,
               o.CustomerPhoneSnapshot,o.Currency,o.Total,
-              (SELECT COUNT_BIG(1) FROM dbo.OrderItems oi WHERE oi.OrderId=o.OrderId) LineCount,
+              (SELECT COUNT_BIG(1) FROM dbo.OrderItems oi WHERE oi.OrderId=o.OrderId AND oi.RemovedAt IS NULL) LineCount,
               o.CreatedAt,o.CustomerConfirmed,link.DocumentId,
               document.ProcessingStatus,processingJob.Status,
               claim.OrderClaimId,claim.WorkSessionId,claim.DeviceId,claim.UserId,claim.ExpiresAt,
@@ -196,7 +196,7 @@ public sealed partial class SqlOrderStore(
               {CreatorSql} CreatedByUserId,
               COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(creator.FirstName,N' ',creator.LastName))),N''),creator.Username) CreatedByName,
               o.WarehouseId,{DisplayStatusSql},CASE WHEN o.Source=3 AND o.Status IN(5,8) THEN o.RowVersion END,
-              o.RestaurantOrderMode,CASE WHEN o.RestaurantOrderMode IS NOT NULL THEN o.DeliveryAddressSnapshot END
+              o.RestaurantOrderMode,CASE WHEN o.RestaurantOrderMode IS NOT NULL THEN o.DeliveryAddressSnapshot END,claim.GuardedCheckout
             {fromSql}
             INNER JOIN Page selected ON selected.OrderId=o.OrderId
             LEFT JOIN dbo.AppUsers creator ON creator.UserId={CreatorSql} AND creator.TenantId=b.TenantId
@@ -260,6 +260,12 @@ public sealed partial class SqlOrderStore(
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
+        return await ReadOrderDetailAsync(actor, orderId, connection, null, cancellationToken);
+    }
+
+    private async Task<OrderDetail?> ReadOrderDetailAsync(OrderActor actor, Guid orderId,
+        SqlConnection connection, SqlTransaction? transaction, CancellationToken cancellationToken)
+    {
         const string headerSql = $"""
             SELECT
               o.OrderId,o.BusinessId,
@@ -274,7 +280,7 @@ public sealed partial class SqlOrderStore(
               claim.OrderClaimId,claim.WorkSessionId,claim.DeviceId,claim.UserId,claim.ExpiresAt,
               COALESCE(o.WarehouseId,TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(o.CustomAttributesJson)=1 THEN o.CustomAttributesJson END,'$.WarehouseId'))),
               o.PartySiteId,CAST(COALESCE(customer.RequiresElectronicInvoice,0) AS bit),o.RowVersion,o.SellerId,
-              sellerParty.DisplayName,o.RestaurantOrderMode,{DisplayStatusSql}
+              sellerParty.DisplayName,o.RestaurantOrderMode,{DisplayStatusSql},claim.GuardedCheckout
             FROM dbo.Orders o
             INNER JOIN dbo.Businesses b ON b.BusinessId=o.BusinessId
             LEFT JOIN dbo.Customers customer
@@ -289,14 +295,14 @@ public sealed partial class SqlOrderStore(
               ON processingJob.DocumentId=document.DocumentId
              AND processingJob.DocumentType=document.DocumentType
             OUTER APPLY (
-              SELECT TOP(1) c.OrderClaimId,c.WorkSessionId,c.DeviceId,c.UserId,c.ExpiresAt
+              SELECT TOP(1) c.OrderClaimId,c.WorkSessionId,c.DeviceId,c.UserId,c.ExpiresAt,c.GuardedCheckout
               FROM dbo.OrderClaims c
-              WHERE c.OrderId=o.OrderId AND c.ReleasedAt IS NULL AND c.ExpiresAt>@Now
+              WHERE c.OrderId=o.OrderId AND c.ReleasedAt IS NULL AND (c.ExpiresAt>@Now OR c.CheckoutDocumentId IS NOT NULL)
               ORDER BY c.ClaimedAt DESC
             ) claim
             WHERE o.OrderId=@OrderId AND o.BusinessId=@BusinessId AND b.TenantId=@TenantId;
             """;
-        await using var headerCommand = new SqlCommand(headerSql, connection);
+        await using var headerCommand = new SqlCommand(headerSql, connection, transaction);
         headerCommand.Parameters.AddRange([
             P("@OrderId", orderId), P("@BusinessId", actor.BusinessId),
             P("@TenantId", actor.TenantId), P("@Now", time.GetUtcNow())
@@ -368,12 +374,14 @@ public sealed partial class SqlOrderStore(
             LEFT JOIN dbo.InventoryBalances balance
               ON balance.BusinessId=item.BusinessId AND balance.WarehouseId=@WarehouseId
              AND balance.ProductId=item.ProductId
-            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId
+            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
             ORDER BY COALESCE(TRY_CONVERT(INT,JSON_VALUE(
                        CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,
                        '$.LinePosition')),2147483647),item.CreatedAt,item.OrderItemId;
             """;
-        await using var lineCommand = new SqlCommand(lineSql, connection);
+        var hasRestaurantStockReview = values.RestaurantOrderMode is not null && values.Status == "InReview";
+        await using var lineCommand = new SqlCommand(
+            hasRestaurantStockReview ? lineSql + "\n" + RestaurantStockLinesSql : lineSql, connection, transaction);
         lineCommand.Parameters.AddRange([
             P("@OrderId", orderId), P("@BusinessId", actor.BusinessId),
             P("@TenantId", actor.TenantId), P("@WarehouseId", values.WarehouseId),
@@ -406,6 +414,8 @@ public sealed partial class SqlOrderStore(
                 NullableString(lineReader, 19)));
         }
 
+        var stockReview = hasRestaurantStockReview && await lineReader.NextResultAsync(cancellationToken)
+            ? DescribeRestaurantOrderStock(await ReadRestaurantStockLinesAsync(lineReader, cancellationToken)) : null;
         return new OrderDetail(
             values.Id, values.BusinessId, values.Number, values.Status, values.Source,
             values.CustomerId,
@@ -416,7 +426,7 @@ public sealed partial class SqlOrderStore(
             OrderRules.CanInvoice(storedStatus, values.Confirmed, hasInvoice),
             values.DocumentId, claim, lines, values.WarehouseId, values.PartySiteId,
             values.RequiresElectronicInvoice, values.SnapshotVersion, values.SellerId, values.SellerName,
-            values.RestaurantOrderMode);
+            values.RestaurantOrderMode, stockReview);
     }
 
     public async Task<IReadOnlyDictionary<Guid, OrderDetail>> GetBatchAsync(
@@ -445,7 +455,7 @@ public sealed partial class SqlOrderStore(
               document.ProcessingStatus,processingJob.Status,
               claim.OrderClaimId,claim.WorkSessionId,claim.DeviceId,claim.UserId,claim.ExpiresAt,
               COALESCE(o.WarehouseId,TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(o.CustomAttributesJson)=1 THEN o.CustomAttributesJson END,'$.WarehouseId'))),
-              o.PartySiteId,CAST(COALESCE(customer.RequiresElectronicInvoice,0) AS bit),o.RowVersion,o.SellerId,sellerParty.DisplayName
+              o.PartySiteId,CAST(COALESCE(customer.RequiresElectronicInvoice,0) AS bit),o.RowVersion,o.SellerId,sellerParty.DisplayName,claim.GuardedCheckout
             FROM @Selected selected
             INNER JOIN dbo.Orders o ON o.OrderId=selected.OrderId
             INNER JOIN dbo.Businesses b ON b.BusinessId=o.BusinessId
@@ -460,9 +470,9 @@ public sealed partial class SqlOrderStore(
               ON processingJob.DocumentId=document.DocumentId
              AND processingJob.DocumentType=document.DocumentType
             OUTER APPLY (
-              SELECT TOP(1) c.OrderClaimId,c.WorkSessionId,c.DeviceId,c.UserId,c.ExpiresAt
+              SELECT TOP(1) c.OrderClaimId,c.WorkSessionId,c.DeviceId,c.UserId,c.ExpiresAt,c.GuardedCheckout
               FROM dbo.OrderClaims c
-              WHERE c.OrderId=o.OrderId AND c.ReleasedAt IS NULL AND c.ExpiresAt>@Now
+              WHERE c.OrderId=o.OrderId AND c.ReleasedAt IS NULL AND (c.ExpiresAt>@Now OR c.CheckoutDocumentId IS NOT NULL)
               ORDER BY c.ClaimedAt DESC
             ) claim
             WHERE o.BusinessId=@BusinessId AND b.TenantId=@TenantId;
@@ -484,7 +494,7 @@ public sealed partial class SqlOrderStore(
             INNER JOIN dbo.Orders o ON o.OrderId=selected.OrderId
             INNER JOIN dbo.Businesses b ON b.BusinessId=o.BusinessId AND b.TenantId=@TenantId
             INNER JOIN dbo.OrderItems item
-              ON item.OrderId=o.OrderId AND item.BusinessId=o.BusinessId
+              ON item.OrderId=o.OrderId AND item.BusinessId=o.BusinessId AND item.RemovedAt IS NULL
             LEFT JOIN dbo.Products product
               ON product.ProductId=item.ProductId AND product.TenantId=@TenantId
             LEFT JOIN dbo.TaxProfiles tax
@@ -613,7 +623,7 @@ public sealed partial class SqlOrderStore(
                    item.ProductNameSnapshot,item.Quantity,item.UnitPrice,
                    item.DiscountAmount,item.LineTotal
             FROM @Selected selected
-            INNER JOIN dbo.OrderItems item ON item.OrderId=selected.OrderId
+            INNER JOIN dbo.OrderItems item ON item.OrderId=selected.OrderId AND item.RemovedAt IS NULL
             INNER JOIN dbo.Orders o
               ON o.OrderId=item.OrderId AND o.BusinessId=item.BusinessId
             INNER JOIN dbo.Businesses business
@@ -688,7 +698,8 @@ public sealed partial class SqlOrderStore(
         Guid workSessionId,
         int leaseMinutes,
         bool releaseOtherClaims,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool guardedCheckout = false)
     {
         var now = time.GetUtcNow();
         var expires = now.AddMinutes(leaseMinutes);
@@ -701,7 +712,8 @@ public sealed partial class SqlOrderStore(
         const string sql = """
             DECLARE @Status int,@Confirmed bit,@HasInvoice bit,
                     @ExistingClaimId uniqueidentifier,@OwnerWorkSession uniqueidentifier,
-                    @OwnerDevice uniqueidentifier,@OwnerUser uniqueidentifier;
+                    @OwnerDevice uniqueidentifier,@OwnerUser uniqueidentifier,@ExistingGuarded bit,
+                    @CheckoutDocumentId uniqueidentifier;
             SELECT @Status=o.Status,@Confirmed=o.CustomerConfirmed,
                    @HasInvoice=CASE WHEN link.OrderId IS NULL THEN 0 ELSE 1 END
             FROM dbo.Orders o WITH(UPDLOCK,HOLDLOCK)
@@ -709,6 +721,7 @@ public sealed partial class SqlOrderStore(
             INNER JOIN dbo.WorkSessions ws
               ON ws.WorkSessionId=@WorkSessionId AND ws.BusinessId=o.BusinessId
              AND ws.TenantId=@TenantId AND ws.UserId=@UserId AND ws.Status=N'Open' AND ws.Kind=N'Normal'
+             AND (@GuardedCheckout=0 OR ws.DeviceId=@DeviceId)
             LEFT JOIN dbo.OrderInvoiceLinks link ON link.OrderId=o.OrderId
             WHERE o.OrderId=@OrderId AND o.BusinessId=@BusinessId;
 
@@ -716,26 +729,30 @@ public sealed partial class SqlOrderStore(
                 SELECT 0 ResultCode,CAST(NULL AS uniqueidentifier) OrderClaimId,
                        CAST(NULL AS uniqueidentifier) DeviceId;
             ELSE IF NOT ((@Status IN(2,4) AND @Confirmed=1 AND @HasInvoice=0)
-                         OR (@Status=5 AND @CanEditReview=1))
+                         OR (@Status=5 AND @CanEditReview=1)) OR EXISTS(
+                    SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts WHERE BusinessId=@BusinessId
+                      AND SourceOrderId=@OrderId AND Status=N'Prepared')
                 SELECT 1 ResultCode,CAST(NULL AS uniqueidentifier) OrderClaimId,
                        CAST(NULL AS uniqueidentifier) DeviceId;
             ELSE
             BEGIN
                 UPDATE dbo.OrderClaims
                 SET ReleasedAt=@Now
-                WHERE OrderId=@OrderId AND ReleasedAt IS NULL
+                WHERE OrderId=@OrderId AND ReleasedAt IS NULL AND CheckoutDocumentId IS NULL
                   AND (ExpiresAt<=@Now OR NOT EXISTS(
                     SELECT 1 FROM dbo.WorkSessions ownerSession
                     WHERE ownerSession.WorkSessionId=dbo.OrderClaims.WorkSessionId
                       AND ownerSession.Status=N'Open'));
 
                 SELECT TOP(1) @ExistingClaimId=OrderClaimId,
-                       @OwnerWorkSession=WorkSessionId,@OwnerDevice=DeviceId,@OwnerUser=UserId
+                       @OwnerWorkSession=WorkSessionId,@OwnerDevice=DeviceId,@OwnerUser=UserId,
+                       @ExistingGuarded=GuardedCheckout,@CheckoutDocumentId=CheckoutDocumentId
                 FROM dbo.OrderClaims WITH(UPDLOCK,HOLDLOCK)
                 WHERE OrderId=@OrderId AND ReleasedAt IS NULL;
 
                 IF @ExistingClaimId IS NOT NULL
-                   AND (@OwnerWorkSession<>@WorkSessionId OR @OwnerUser<>@UserId)
+                   AND (@OwnerWorkSession<>@WorkSessionId OR @OwnerUser<>@UserId OR @CheckoutDocumentId IS NOT NULL
+                        OR ISNULL(@OwnerDevice,'00000000-0000-0000-0000-000000000000')<>ISNULL(@DeviceId,'00000000-0000-0000-0000-000000000000'))
                     SELECT 2 ResultCode,@ExistingClaimId OrderClaimId,@OwnerDevice DeviceId;
                 ELSE
                 BEGIN
@@ -743,16 +760,17 @@ public sealed partial class SqlOrderStore(
                     BEGIN
                         INSERT dbo.OrderClaims(
                           OrderClaimId,BusinessId,WarehouseId,OrderId,WorkSessionId,
-                          DeviceId,UserId,ClaimedAt,ExpiresAt)
+                          DeviceId,UserId,ClaimedAt,ExpiresAt,GuardedCheckout)
                         SELECT @ClaimId,@BusinessId,
                           COALESCE(o.WarehouseId,TRY_CONVERT(uniqueidentifier,JSON_VALUE(
                             CASE WHEN ISJSON(o.CustomAttributesJson)=1 THEN o.CustomAttributesJson END,
                             '$.WarehouseId'))),
-                          @OrderId,@WorkSessionId,@DeviceId,@UserId,@Now,@ExpiresAt
+                          @OrderId,@WorkSessionId,@DeviceId,@UserId,@Now,@ExpiresAt,@GuardedCheckout
                         FROM dbo.Orders o
                         WHERE o.OrderId=@OrderId AND o.BusinessId=@BusinessId;
                         SET @ExistingClaimId=@ClaimId;
                         SET @OwnerDevice=@DeviceId;
+                        SET @ExistingGuarded=@GuardedCheckout;
                     END
                     ELSE
                         UPDATE dbo.OrderClaims SET ExpiresAt=@ExpiresAt
@@ -761,8 +779,8 @@ public sealed partial class SqlOrderStore(
                         UPDATE dbo.OrderClaims
                         SET ReleasedAt=@Now
                         WHERE BusinessId=@BusinessId AND WorkSessionId=@WorkSessionId
-                          AND UserId=@UserId AND OrderId<>@OrderId AND ReleasedAt IS NULL;
-                    SELECT 3 ResultCode,@ExistingClaimId OrderClaimId,@OwnerDevice DeviceId;
+                          AND UserId=@UserId AND OrderId<>@OrderId AND ReleasedAt IS NULL AND CheckoutDocumentId IS NULL;
+                    SELECT 3 ResultCode,@ExistingClaimId OrderClaimId,@OwnerDevice DeviceId,@ExistingGuarded GuardedCheckout;
                 END
             END;
             """;
@@ -773,6 +791,7 @@ public sealed partial class SqlOrderStore(
             P("@WorkSessionId", workSessionId), P("@DeviceId", actor.DeviceId),
             P("@UserId", actor.UserId), P("@Now", now), P("@ExpiresAt", expires),
             P("@ReleaseOtherClaims", releaseOtherClaims),
+            P("@GuardedCheckout", guardedCheckout && actor.DeviceId.HasValue),
             P("@CanEditReview", actor.Permissions.Contains(OrderPermissionCodes.Update) ||
                 actor.Permissions.Contains(OrderPermissionCodes.Review))
         ]);
@@ -784,6 +803,7 @@ public sealed partial class SqlOrderStore(
         var ownerDevice = resultCode == 3 && !reader.IsDBNull(2)
             ? reader.GetGuid(2)
             : (Guid?)null;
+        var ownerGuarded = resultCode == 3 && reader.GetBoolean(3);
         await reader.CloseAsync();
         if (resultCode != 3)
         {
@@ -799,7 +819,7 @@ public sealed partial class SqlOrderStore(
         }
         await transaction.CommitAsync(cancellationToken);
         return new OrderClaimSummary(
-            effectiveClaimId, workSessionId, ownerDevice, actor.UserId, expires, true);
+            effectiveClaimId, workSessionId, ownerDevice, actor.UserId, expires, true, ownerGuarded);
     }
 
     public async Task ReleaseClaimAsync(
@@ -807,33 +827,55 @@ public sealed partial class SqlOrderStore(
         Guid orderId,
         Guid workSessionId,
         bool onlyIfUnused,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? claimId = null,
+        Guid? unissuedCheckoutDocumentId = null)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.Serializable, cancellationToken);
-        var affected = await ExecuteAsync(connection, transaction, """
-            DECLARE @InUse bit=0;
+        await using var command = new SqlCommand("""
+            DECLARE @InUse bit=0,@Released bit=0,@ScopedOrder uniqueidentifier;
             IF @OnlyIfUnused=1
                 SELECT @InUse=CASE WHEN SourceOrderId=@OrderId THEN 1 ELSE 0 END
                 FROM dbo.SalesDrafts WITH(UPDLOCK,HOLDLOCK)
                 WHERE BusinessId=@BusinessId AND WorkSessionId=@WorkSessionId
                   AND UserId=@UserId AND Status=N'Active';
+            IF @UnissuedDocumentId IS NOT NULL
+                SELECT @ScopedOrder=OrderId FROM dbo.Orders WITH(UPDLOCK,HOLDLOCK)
+                WHERE OrderId=@OrderId AND BusinessId=@BusinessId;
             IF @InUse=0
+            BEGIN
                 UPDATE dbo.OrderClaims
                 SET ReleasedAt=@Now
                 WHERE OrderId=@OrderId AND BusinessId=@BusinessId
                   AND WorkSessionId=@WorkSessionId AND UserId=@UserId
-                  AND ReleasedAt IS NULL;
-            """,
-            [
+                  AND ReleasedAt IS NULL AND (@ClaimId IS NULL OR OrderClaimId=@ClaimId)
+                  AND (CheckoutDocumentId IS NULL OR (
+                       DeviceId=@DeviceId AND CheckoutDocumentId=@UnissuedDocumentId
+                       AND (GuardedCheckout=0 OR @ClaimId IS NOT NULL)
+                       AND NOT EXISTS(SELECT 1 FROM dbo.OrderInvoiceLinks WHERE OrderId=@OrderId)));
+                IF @@ROWCOUNT=1 SET @Released=1;
+            END;
+            IF @Released=0 AND @ScopedOrder IS NOT NULL AND @UnissuedDocumentId IS NOT NULL AND EXISTS(
+                SELECT 1 FROM dbo.OrderClaims claim
+                WHERE claim.OrderId=@OrderId AND claim.BusinessId=@BusinessId AND claim.DeviceId=@DeviceId
+                  AND claim.WorkSessionId=@WorkSessionId AND claim.UserId=@UserId AND claim.ReleasedAt IS NOT NULL
+                  AND ((claim.OrderClaimId=@ClaimId AND claim.CheckoutDocumentId IS NULL)
+                       OR (claim.CheckoutDocumentId=@UnissuedDocumentId
+                           AND (claim.OrderClaimId=@ClaimId OR claim.GuardedCheckout=0 AND @ClaimId IS NULL))))
+                SET @Released=1;
+            SELECT @Released;
+            """, connection, transaction);
+        command.Parameters.AddRange([
                 P("@Now", time.GetUtcNow()), P("@OrderId", orderId),
                 P("@BusinessId", actor.BusinessId), P("@WorkSessionId", workSessionId),
-                P("@UserId", actor.UserId), P("@OnlyIfUnused", onlyIfUnused)
-            ],
-            cancellationToken);
-        if (affected <= 0 && !onlyIfUnused)
+                P("@UserId", actor.UserId), P("@OnlyIfUnused", onlyIfUnused), P("@DeviceId", actor.DeviceId),
+                P("@ClaimId", claimId), P("@UnissuedDocumentId", unissuedCheckoutDocumentId)
+            ]);
+        var released = await command.ExecuteScalarAsync(cancellationToken) is true;
+        if (!released && !onlyIfUnused)
             throw new OrderConflictException(
                 "No existe una recuperación activa del pedido para esta sesión.");
         await transaction.CommitAsync(cancellationToken);
@@ -848,7 +890,7 @@ public sealed partial class SqlOrderStore(
             SET ReleasedAt=@Now
             WHERE BusinessId=@BusinessId
               AND WorkSessionId=@WorkSessionId AND UserId=@UserId
-              AND OrderId<>@RetainedOrderId AND ReleasedAt IS NULL;
+              AND OrderId<>@RetainedOrderId AND ReleasedAt IS NULL AND CheckoutDocumentId IS NULL;
             """,
             [
                 P("@Now", now), P("@BusinessId", businessId),
@@ -1050,7 +1092,8 @@ public sealed partial class SqlOrderStore(
             reader.GetDateTimeOffset(start + 4),
             actor.WorkSessionId is not null &&
             userId == actor.UserId &&
-            actor.WorkSessionId == workSessionId);
+            actor.WorkSessionId == workSessionId,
+            reader.GetBoolean(reader.GetOrdinal("GuardedCheckout")));
     }
 
     private static void AddContains(

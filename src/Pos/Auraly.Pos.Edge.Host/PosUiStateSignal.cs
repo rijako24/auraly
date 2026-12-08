@@ -9,6 +9,15 @@ namespace Auraly.Pos.Edge.Host;
 public sealed class PosUiStateSignal : IPosSynchronizationProgressSink
 {
     private readonly ConcurrentDictionary<Guid, Channel<string>> subscribers = new();
+    private long orderRecoveryRevision;
+
+    public long OrderRecoveryRevision => Interlocked.Read(ref orderRecoveryRevision);
+
+    public void PublishOrderRecoveryChange()
+    {
+        Interlocked.Increment(ref orderRecoveryRevision);
+        Publish();
+    }
 
     public (Guid SubscriptionId, ChannelReader<string> Reader) Subscribe()
     {

@@ -9,7 +9,6 @@ import {
   loadCommerceOrders,
   recoverCommerceOrder,
   releaseCommerceOrderClaim,
-  renewCommerceOrderClaim,
   validateCommerceOrderCredit,
   type CommerceOrderFilters,
   type InvoiceOrdersResponse,
@@ -103,7 +102,7 @@ import { cashDenominationCountHtml, printCashDenominationCount, printWorkSession
 import { cashMovementTicketHtml, printCashMovementTicket } from "./pos-cash-movement-print";
 import type { PortfolioPaymentReceipt } from "./pos-portfolio-payment-print";
 import {
-  workspaceSynchronizationStream,
+  workspaceSynchronizationMessage,
   shouldReconnectWorkspacePolicy,
 } from "./pos-workspace-synchronization";
 
@@ -149,6 +148,7 @@ type ReceiptRenderContext = Pick<
 
 type OnlineDraftLine = {
   lineId: string;
+  sourceOrderItemId?: string | null;
   productId: string;
   productCode: string;
   description: string;
@@ -193,6 +193,7 @@ type OnlineDraft = {
   taxAmount: number;
   payableAmount: number;
   sourceOrderId: string | null;
+  orderRecoveryClaimId?: string | null;
 };
 
 type OnlineProductPage = {
@@ -480,7 +481,8 @@ export class OnlinePosClient implements PosClient {
     return session;
   }
 
-  watchWarehousePolicy(onChanged: (allowsNegativeStock: boolean, mode?: string) => void, onCatalogChanged?: () => void) {
+  watchWarehousePolicy(onChanged: (allowsNegativeStock: boolean, mode?: string) => void,
+    onCatalogChanged?: () => void, onOrderClaimReleased?: (claimId: string) => void) {
     let stopped = false;
     let connecting = false;
     let socket: WebSocket | null = null;
@@ -529,9 +531,11 @@ export class OnlinePosClient implements PosClient {
           if (!stopped && socket === current) openedAt = Date.now();
         });
         current.addEventListener("message", (event: MessageEvent<string>) => {
-          const stream = workspaceSynchronizationStream(event.data);
-          if (stream === "Configuration") policyNotifier.notify();
-          else if (stream === "Catalog") catalogNotifier.notify();
+          const notice = workspaceSynchronizationMessage(event.data);
+          if (notice?.stream === "Configuration") policyNotifier.notify();
+          else if (notice?.stream === "Catalog") catalogNotifier.notify();
+          else if (notice?.stream === "OrderClaims" && notice.orderClaimId)
+            onOrderClaimReleased?.(notice.orderClaimId);
         });
         current.addEventListener("close", () => {
           if (stopped || socket !== current) return;
@@ -1430,14 +1434,6 @@ export class OnlinePosClient implements PosClient {
     return this.activeDraft();
   }
 
-  renewRecoveredOrder(orderId: string) {
-    return renewCommerceOrderClaim(
-      orderId,
-      this.context.workSessionId,
-      this.userId,
-    );
-  }
-
   releaseRecoveredOrder(orderId: string) {
     return releaseCommerceOrderClaim(
       orderId,
@@ -1717,6 +1713,7 @@ export class OnlinePosClient implements PosClient {
       taxAmount: draft.taxAmount,
       payableAmount: draft.payableAmount,
       sourceOrderId: draft.sourceOrderId,
+      orderRecoveryClaimId: draft.orderRecoveryClaimId,
     };
   }
 

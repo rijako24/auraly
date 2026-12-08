@@ -43,7 +43,8 @@ public sealed record PosDraftLineInput(
     decimal DocumentUnitCost = 0,
     bool AllowsDocumentCostOverride = false,
     decimal PromotionDiscount = 0,
-    decimal? PublicLineTotal = null);
+    decimal? PublicLineTotal = null,
+    Guid? SourceOrderItemId = null);
 
 public sealed record PosDraftLine(
     Guid LineId,
@@ -67,7 +68,8 @@ public sealed record PosDraftLine(
     int Position,
     bool IsPriceOverridden = false,
     decimal PromotionDiscount = 0,
-    decimal PublicLineTotal = 0)
+    decimal PublicLineTotal = 0,
+    Guid? SourceOrderItemId = null)
 {
     public decimal PublicUnitPrice => UnitPrice;
     public decimal Gross => Round(Quantity * UnitPrice);
@@ -95,7 +97,8 @@ public sealed record PosDraft(
     Guid? SourceOrderId = null,
     Guid? CustomerPartySiteId = null,
     IReadOnlyList<AppliedInvoiceCharge>? Charges = null,
-    string? SellerName = null)
+    string? SellerName = null,
+    Guid? OrderRecoveryClaimId = null)
 {
     public decimal UntaxedAmount => Lines.Sum(line => line.Net) + (Charges?.Sum(charge => charge.InvoicedUntaxedAmount) ?? 0);
     public decimal TaxAmount => Lines.Sum(line => line.Tax) + (Charges?.Sum(charge => charge.InvoicedTaxAmount) ?? 0);
@@ -196,6 +199,11 @@ public sealed partial class PosDraftStore
             command.CommandText = "ALTER TABLE PosDrafts ADD COLUMN SourceOrderId TEXT NULL;";
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (!columns.Contains("OrderRecoveryClaimId"))
+        {
+            command.CommandText = "ALTER TABLE PosDrafts ADD COLUMN OrderRecoveryClaimId TEXT NULL;";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
         if (!columns.Contains("CustomerPartySiteId"))
         {
             command.CommandText = "ALTER TABLE PosDrafts ADD COLUMN CustomerPartySiteId TEXT NULL;";
@@ -237,6 +245,11 @@ public sealed partial class PosDraftStore
         if (!columns.Contains("PromotionDiscount"))
         {
             command.CommandText = "ALTER TABLE PosDraftLines ADD COLUMN PromotionDiscount TEXT NOT NULL DEFAULT '0';";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        if (!columns.Contains("SourceOrderItemId"))
+        {
+            command.CommandText = "ALTER TABLE PosDraftLines ADD COLUMN SourceOrderItemId TEXT NULL;";
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         if (!columns.Contains("PublicLineTotal"))
@@ -337,15 +350,16 @@ public sealed partial class PosDraftStore
         PosDraftScope scope,
         Guid orderId,
         string orderNumber,
-        Guid customerId,
-        Guid customerPartySiteId,
+        Guid? customerId,
+        Guid? customerPartySiteId,
         string? observation,
         IReadOnlyList<PosDraftLineInput> lines,
-        CancellationToken cancellationToken = default, Guid? sellerId = null, string? sellerName = null)
+        CancellationToken cancellationToken = default, Guid? sellerId = null, string? sellerName = null,
+        Guid? orderRecoveryClaimId = null)
     {
         if (orderId == Guid.Empty || string.IsNullOrWhiteSpace(orderNumber) || customerId == Guid.Empty ||
-            customerPartySiteId == Guid.Empty || lines.Count == 0)
-            throw new ArgumentException("El pedido requiere identidad, cliente, sede y líneas.");
+            customerPartySiteId == Guid.Empty || customerId.HasValue != customerPartySiteId.HasValue || lines.Count == 0)
+            throw new ArgumentException("El pedido requiere identidad y líneas válidas. El cliente y su sede se informan juntos.");
         foreach (var line in lines) ValidateLine(line);
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = connection.BeginTransaction(IsolationLevel.Serializable);
@@ -383,11 +397,12 @@ public sealed partial class PosDraftStore
         await InsertActiveAsync(connection, transaction, draftId, scope, customerId, sellerId,
             customerPartySiteId, cancellationToken);
         await ExecuteAsync(connection, transaction, """
-            UPDATE PosDrafts SET SourceOrderId=@OrderId,Reference=@OrderNumber,Observation=@Observation,SellerName=@SellerName
+            UPDATE PosDrafts SET SourceOrderId=@OrderId,Reference=@OrderNumber,Observation=@Observation,
+                                 SellerName=@SellerName,OrderRecoveryClaimId=@ClaimId
             WHERE DraftId=@DraftId;
             """,
             [P("@OrderId", orderId), P("@OrderNumber", orderNumber.Trim()), P("@SellerName",sellerName),
-                P("@Observation", Normalize(observation)), P("@DraftId", draftId.Value)],
+                P("@Observation", Normalize(observation)), P("@DraftId", draftId.Value), P("@ClaimId", orderRecoveryClaimId)],
             cancellationToken);
         var imported = lines.Select((line, index) => new
         {
@@ -411,6 +426,7 @@ public sealed partial class PosDraftStore
             line.AllowsDocumentCostOverride,
             Position = index + 1,
             line.PromotionDiscount,
+            line.SourceOrderItemId,
             PublicLineTotal = line.PublicLineTotal ?? CloseLineTotal(
                 line.Quantity, line.UnitPrice, line.Discount, line.PromotionDiscount)
         }).ToArray();
@@ -419,7 +435,7 @@ public sealed partial class PosDraftStore
               LineId,DraftId,ProductId,ProductCode,Description,UnitCode,TaxCode,TaxRate,
               Quantity,BaseUnitPrice,UnitPrice,CurrencyCode,PriceSource,PriceChannelId,
               Discount,Note,AllowsFractionalSale,DocumentUnitCost,AllowsDocumentCostOverride,
-              Position,IsPriceOverridden,PromotionDiscount,PublicLineTotal)
+              Position,IsPriceOverridden,PromotionDiscount,PublicLineTotal,SourceOrderItemId)
             SELECT json_extract(value,'$.LineId'),@DraftId,json_extract(value,'$.ProductId'),
               json_extract(value,'$.ProductCode'),json_extract(value,'$.Description'),
               json_extract(value,'$.UnitCode'),json_extract(value,'$.TaxCode'),
@@ -430,7 +446,7 @@ public sealed partial class PosDraftStore
               json_extract(value,'$.Note'),json_extract(value,'$.AllowsFractionalSale'),
               json_extract(value,'$.DocumentUnitCost'),json_extract(value,'$.AllowsDocumentCostOverride'),
               json_extract(value,'$.Position'),0,json_extract(value,'$.PromotionDiscount'),
-              json_extract(value,'$.PublicLineTotal')
+              json_extract(value,'$.PublicLineTotal'),json_extract(value,'$.SourceOrderItemId')
             FROM json_each(@LinesJson);
             """,
             [P("@DraftId", draftId.Value), P("@LinesJson", JsonSerializer.Serialize(imported))],
@@ -600,11 +616,33 @@ public sealed partial class PosDraftStore
 
     public async Task CancelAsync(
         DraftId draftId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<PosDraft, Guid, CancellationToken, Task>? releaseUnissuedCheckout = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = connection.BeginTransaction(IsolationLevel.Serializable);
         await RequireActiveAsync(connection, transaction, draftId, cancellationToken);
+        if (releaseUnissuedCheckout is not null &&
+            (await ReadHeaderAsync(connection, transaction, draftId, cancellationToken)) is { SourceOrderId: not null } recovered)
+        {
+            await using var document = connection.CreateCommand();
+            document.Transaction = transaction;
+            document.CommandText = """
+                SELECT assignment.DocumentId,CASE WHEN issued.DocumentId IS NULL THEN 0 ELSE 1 END
+                FROM PosDraftDocuments assignment
+                LEFT JOIN IssuedSales issued ON issued.DocumentId IN(assignment.DocumentId,upper(assignment.DocumentId))
+                WHERE assignment.DraftId=@DraftId;
+                """;
+            document.Parameters.Add(P("@DraftId", draftId.Value));
+            await using var reader = await document.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                if (reader.GetBoolean(1)) throw new InvalidOperationException("La venta ya fue emitida y debe terminar de sincronizarse.");
+                var documentId = Guid.Parse(reader.GetString(0));
+                await reader.CloseAsync();
+                await releaseUnissuedCheckout(recovered, documentId, cancellationToken);
+            }
+        }
         var now = Now();
         await ExecuteAsync(connection, transaction, """
             DELETE FROM PosDraftLines WHERE DraftId=@DraftId;
@@ -623,6 +661,21 @@ public sealed partial class PosDraftStore
             ],
             cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<bool> DiscardReleasedOrderAsync(Guid claimId, CancellationToken cancellationToken = default,
+        Guid? workSessionId = null, Guid? userId = null)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE PosDrafts SET Status='Deleted',UpdatedAt=@Now
+            WHERE OrderRecoveryClaimId=@ClaimId AND Status='Active' AND IssuedAt IS NULL
+              AND (@WorkSessionId IS NULL OR WorkSessionId=@WorkSessionId AND UserId=@UserId);
+            """;
+        command.Parameters.AddRange([P("@ClaimId", claimId), P("@Now", Now()),
+            P("@WorkSessionId", workSessionId), P("@UserId", userId)]);
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     public async Task<PosDraft> AssignPartiesAsync(
@@ -1226,6 +1279,18 @@ public sealed partial class PosDraftStore
                 "The sale was already issued and is locked until its receipt is printed.");
     }
 
+    private const string DraftHeaderColumns = """
+        BusinessId,WarehouseId,DeviceId,WorkSessionId,UserId,CustomerId,SellerId,Status,
+        Name,Reference,Observation,CreatedAt,UpdatedAt,SourceOrderId,CustomerPartySiteId,SellerName,OrderRecoveryClaimId
+        """;
+
+    private const string DraftLineColumns = """
+        LineId,ProductId,ProductCode,Description,UnitCode,TaxCode,TaxRate,Quantity,
+        BaseUnitPrice,UnitPrice,CurrencyCode,PriceSource,PriceChannelId,Discount,Note,
+        AllowsFractionalSale,DocumentUnitCost,AllowsDocumentCostOverride,Position,
+        IsPriceOverridden,PromotionDiscount,PublicLineTotal,SourceOrderItemId
+        """;
+
     private static async Task<PosDraft?> ReadHeaderAsync(
         SqliteConnection connection,
         SqliteTransaction? transaction,
@@ -1234,9 +1299,8 @@ public sealed partial class PosDraftStore
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            SELECT BusinessId,WarehouseId,DeviceId,WorkSessionId,UserId,CustomerId,SellerId,Status,
-                   Name,Reference,Observation,CreatedAt,UpdatedAt,SourceOrderId,CustomerPartySiteId,SellerName
+        command.CommandText = $"""
+            SELECT {DraftHeaderColumns}
             FROM PosDrafts WHERE DraftId=@DraftId;
             """;
         command.Parameters.Add(P("@DraftId", draftId.Value));
@@ -1264,7 +1328,7 @@ public sealed partial class PosDraftStore
             DateTimeOffset.Parse(reader.GetString(12), CultureInfo.InvariantCulture),
             [],
             NullableGuid(reader, 13),
-            NullableGuid(reader, 14), SellerName: NullableString(reader, 15));
+            NullableGuid(reader, 14), SellerName: NullableString(reader, 15), OrderRecoveryClaimId: NullableGuid(reader, 16));
 
     private static async Task<IReadOnlyList<PosDraftLine>> ReadLinesAsync(
         SqliteConnection connection,
@@ -1274,11 +1338,8 @@ public sealed partial class PosDraftStore
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            SELECT line.LineId,line.ProductId,line.ProductCode,line.Description,line.UnitCode,line.TaxCode,line.TaxRate,line.Quantity,
-                   line.BaseUnitPrice,line.UnitPrice,line.CurrencyCode,line.PriceSource,line.PriceChannelId,
-                   line.Discount,line.Note,line.AllowsFractionalSale,line.DocumentUnitCost,line.AllowsDocumentCostOverride,line.Position,
-                   line.IsPriceOverridden,line.PromotionDiscount,line.PublicLineTotal
+        command.CommandText = $"""
+            SELECT {DraftLineColumns}
             FROM PosDraftLines line
             WHERE line.DraftId=@DraftId ORDER BY line.Position,line.LineId;
             """;
@@ -1313,7 +1374,7 @@ public sealed partial class PosDraftStore
                 reader.GetInt32(18),
                 reader.GetInt64(19) == 1,
                 Decimal(reader, 20),
-                Decimal(reader, 21));
+                Decimal(reader, 21), NullableGuid(reader, 22));
 
     private async Task TouchAsync(
         SqliteConnection connection,

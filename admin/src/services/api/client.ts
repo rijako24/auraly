@@ -29,7 +29,7 @@ class ApiClientError extends Error implements ApiError {
   statusCode: number;
   errors?: Record<string, string[]>;
 
-  constructor(message: string, statusCode: number, errors?: Record<string, string[]>) {
+  constructor(message: string, statusCode: number, errors?: Record<string, string[]>, readonly code?: string) {
     super(message);
     this.name = "ApiClientError";
     this.statusCode = statusCode;
@@ -235,11 +235,13 @@ class ApiClient {
       let message = publicFallback;
       let errors: Record<string, string[]> | undefined;
       let actionUrl: string | undefined;
+      let code: string | undefined;
       try {
         const body = await response.json();
         message = body.detail || body.message || message;
         errors = body.errors;
         actionUrl = body.actionUrl;
+        code = body.code || body.title;
       } catch {
         // HTTP reason phrases and proxy error pages are technical diagnostics.
         // Keep the Spanish public message and the original status code.
@@ -249,7 +251,7 @@ class ApiClient {
           && !window.location.pathname.startsWith("/dashboard/subscription")) {
         window.location.assign(actionUrl);
       }
-      throw new ApiClientError(message, response.status, errors);
+      throw new ApiClientError(message, response.status, errors, code);
     }
     if (response.status === 204) return undefined as T;
     return response.json();

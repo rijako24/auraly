@@ -15,7 +15,7 @@ const json = (route: Route, value: unknown, status = 200) => route.fulfill({
 
 async function setup(page: Page) {
   await page.context().addCookies([{ name: "auth_token", value: "restaurant-master-test",
-    url: "http://127.0.0.1:3000", httpOnly: true, sameSite: "Lax" }]);
+    url: test.info().project.use.baseURL!, httpOnly: true, sameSite: "Lax" }]);
   const user = { userId, tenantId, tenantKey: "E2E", username: "restaurant-test",
     email: "restaurant@test.local", firstName: "Prueba", lastName: "Restaurante",
     roles: ["Administrador"], permissions };
@@ -731,7 +731,7 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   const targetSite = "77777777-7777-7777-7777-777777777777";
   const orderId = "55555555-5555-5555-5555-555555555555";
   let detailReads = 0;
-  const defaultStatuses = "Available,PendingRestaurantAcceptance,RestaurantPreparing,RestaurantReadyForDelivery";
+  const defaultStatuses = "Available,PendingRestaurantAcceptance,InReview,RestaurantPreparing,RestaurantReadyForDelivery";
   const orderNumber = "PED02-00000001";
   const order = { orderId, businessId: targetSite, orderNumber, customerName: "Elena",
     status: "PendingRestaurantAcceptance", source: 3, currency: "COP", total: 25000, lineCount: 1,
@@ -741,7 +741,7 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
     { tenantId, businessId: targetSite, name: "Sede del pedido", timeZone: "America/Bogota" },
   ]));
   await page.route("**/execution-context/access**", route => json(route, {
-    tenantId, businessId: targetSite, roles: ["Administrador"], permissions: [...permissions, "orders.read", "orders.review"],
+    tenantId, businessId: targetSite, roles: ["Administrador"], permissions: [...permissions, "orders.read", "orders.review", "orders.update"],
   }));
   await page.route("**/commerce/v1/routes?**", route => json(route, {
     items: [], page: 1, pageSize: 100, totalCount: 0, totalPages: 0,
@@ -752,19 +752,40 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
       url.searchParams.get("statuses") === defaultStatuses;
     return json(route, { items: matches ? [order] : [], page: 1, pageSize: 20, totalCount: matches ? 1 : 0, hasMore: false });
   });
+  const initialDetail = { ...order, restaurantOrderMode: "Delivery", subtotal: 25000, discountTotal: 0,
+    customerPhone: "3005551999", deliveryAddress: "Calle 5",
+    lines: [{ orderItemId: "line-1", productName: "Bandeja paisa", quantity: 1,
+      unitPrice: 25000, lineTotal: 25000, reservedQuantity: 0, preparationNote: "Sin cebolla" }],
+    stockReview: [] as Array<{ orderItemId: string; pendingQuantity: number; availableQuantity: number; missingQuantity: number; productAvailable: boolean }> };
+  let currentDetail = initialDetail;
   await page.route(`**/commerce/v1/orders/${orderId}`, route => {
     detailReads++;
     expect(route.request().headers()["x-business-id"]).toBe(targetSite);
-    return json(route, { orderId, businessId: targetSite, orderNumber,
-      customerName: "Elena", status: "PendingRestaurantAcceptance", restaurantOrderMode: "Delivery",
-      source: 3, total: 25000, subtotal: 25000, discountTotal: 0, canInvoice: false,
-      customerPhone: "3005551999", deliveryAddress: "Calle 5", acceptanceVersion: "AAAAAAAAAAA=",
-      lines: [{ orderItemId: "line-1", productName: "Bandeja paisa", quantity: 1,
-        unitPrice: 25000, lineTotal: 25000, preparationNote: "Sin cebolla" }] });
+    return json(route, currentDetail);
+  });
+  let edits = 0;
+  await page.route(`**/commerce/v1/orders/${orderId}/restaurant-quantities`, route => {
+    const quantity = edits++ === 0 ? 0.875 : 0.5;
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().postDataJSON()).toEqual({
+      expectedVersion: currentDetail.acceptanceVersion, lines: [{ orderItemId: "line-1", quantity }],
+    });
+    const total = 25000 * quantity;
+    currentDetail = { ...currentDetail, acceptanceVersion: edits === 1 ? "BBBBBBBBBBB=" : "DDDDDDDDDDD=",
+      subtotal: total, total, stockReview: currentDetail.stockReview.map(issue => ({
+        ...issue, pendingQuantity: quantity, missingQuantity: 0,
+      })), lines: [{ ...currentDetail.lines[0], quantity, lineTotal: total }] };
+    return json(route, currentDetail);
   });
   await page.route(`**/commerce/v1/orders/${orderId}/accept-restaurant`, route => {
     expect(route.request().headers()["x-business-id"]).toBe(targetSite);
-    expect(route.request().postDataJSON()).toEqual({ expectedVersion: "AAAAAAAAAAA=" });
+    expect(route.request().postDataJSON()).toEqual({ expectedVersion: currentDetail.acceptanceVersion });
+    if (currentDetail.status === "PendingRestaurantAcceptance") {
+      const stockReview = [{ orderItemId: "line-1", pendingQuantity: 0.875, availableQuantity: 0.5, missingQuantity: 0.375, productAvailable: true }];
+      currentDetail = { ...currentDetail, status: "InReview", stockReview, acceptanceVersion: "CCCCCCCCCCC=" };
+      return json(route, { orderId, status: "InReview", canInvoice: false, acceptanceVersion: currentDetail.acceptanceVersion,
+        stockReview, reservations: [{ orderItemId: "line-1", reservedQuantity: 0 }] });
+    }
     return json(route, { orderId, status: "RestaurantPreparing", canInvoice: true,
       reservations: [{ orderItemId: "line-1", reservedQuantity: 1 }] });
   });
@@ -773,22 +794,86 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   await expect(detail.getByText("Sin cebolla")).toBeVisible();
   await expect(detail.locator("header").getByText("Calle 5")).toBeVisible();
   await expect(detail.locator("header").getByRole("link", { name: "3005551999" })).toHaveAttribute("href", "tel:3005551999");
-  await expect(detail.getByRole("button", { name: "Aceptar pedido" })).toBeVisible();
+  await detail.getByRole("button", { name: "Editar cantidades" }).click();
+  await expect(detail.getByRole("button", { name: "Aceptar pedido" })).toHaveCount(0);
+  await detail.getByRole("textbox", { name: "Cantidad de Bandeja paisa" }).fill("0,875");
+  await detail.getByRole("button", { name: "Guardar cambios" }).click();
+  await detail.getByRole("button", { name: "Aceptar pedido" }).click();
+  await expect(detail.getByText("Existencias insuficientes")).toBeVisible();
+  await expect(detail.getByText("0,375", { exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "Editar cantidades" }).click();
+  await detail.getByRole("textbox", { name: "Cantidad de Bandeja paisa" }).fill("0,5");
+  await detail.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(detail.getByText("Pendiente de validar reserva")).toBeVisible();
+  await detail.getByRole("button", { name: "Volver a validar existencias" }).click();
+  await expect(detail.getByText("En preparación", { exact: true })).toBeVisible();
   await detail.getByRole("button", { name: "Cerrar detalle" }).click();
-  await page.getByRole("button", { name: `Aceptar ${orderNumber}` }).click();
   await expect(page.getByText("En preparación", { exact: true })).toBeVisible();
   await expect(page.getByRole("checkbox", { name: `Seleccionar ${orderNumber}` })).toBeEnabled();
   expect(detailReads).toBe(1);
 
   await page.getByRole("button", { name: /Filtros/ }).click();
-  await page.getByRole("button", { name: "Estado · 4 estados" }).click();
-  for (const label of ["Disponibles", "Por aceptar", "En preparación", "Listo para entregar"]) {
+  await page.getByRole("button", { name: "Estado · 5 estados" }).click();
+  for (const label of ["Disponibles", "Por aceptar", "Requieren revisión", "En preparación", "Listo para entregar"]) {
     await expect(page.getByRole("menuitemcheckbox", { name: label, exact: true })).toHaveAttribute("aria-checked", "true");
   }
   await page.getByRole("menuitemcheckbox", { name: "Por aceptar", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "Facturados", exact: true }).click();
   const filtered = page.waitForResponse(response => new URL(response.url()).searchParams.get("statuses") ===
-    "Available,RestaurantPreparing,RestaurantReadyForDelivery,Invoiced");
+    "Available,InReview,RestaurantPreparing,RestaurantReadyForDelivery,Invoiced");
   await page.getByRole("menuitem", { name: "Aplicar estados" }).click();
   expect((await filtered).ok()).toBe(true);
+});
+
+test("libera desde el detalle y conserva el estado de cocina", async ({ page }) => {
+  await setup(page);
+  const orderId = "55555555-5555-5555-5555-555555555555";
+  const claimId = "66666666-6666-6666-6666-666666666666";
+  const orderNumber = "PED01-00000008";
+  let releaseCount = 0;
+  const order: Record<string, unknown> = {
+    orderId, orderNumber, businessId, customerName: "Cliente de prueba", status: "RestaurantPreparing",
+    source: 3, currency: "COP", total: 25000, lineCount: 1, createdAt: new Date().toISOString(),
+    canInvoice: true, restaurantOrderMode: "Delivery", deliveryAddress: "Calle 5",
+    claim: { claimId, workSessionId: "session", deviceId: null, userId: "cashier", isOwnedByCurrentActor: false },
+  };
+  await page.route("**/execution-context/businesses", route => json(route, [
+    { tenantId, businessId, name: "Restaurante prueba", timeZone: "America/Bogota" },
+  ]));
+  await page.route("**/execution-context/access", route => json(route, {
+    tenantId, businessId, roles: ["Administrador"], permissions: [...permissions, "orders.read", "orders.recovery.release"],
+  }));
+  await page.route("**/commerce/v1/routes?**", route => json(route, {
+    items: [], page: 1, pageSize: 100, totalCount: 0, totalPages: 0,
+  }));
+  await page.route("**/commerce/v1/orders?**", route => json(route, {
+    items: [order], page: 1, pageSize: 20, totalCount: 1, hasMore: false,
+  }));
+  await page.route(`**/commerce/v1/orders/${orderId}`, route => json(route, {
+    ...order, subtotal: 25000, discountTotal: 0, lines: [
+      { orderItemId: "item", productName: "Bandeja de la casa", quantity: 1, unitPrice: 25000, lineTotal: 25000 },
+    ],
+  }));
+  await page.route(`**/commerce/v1/orders/${orderId}/claim/revoke`, route => {
+    expect(route.request().postDataJSON()).toEqual({ claimId, note: "La caja anterior quedó desocupada." });
+    releaseCount++;
+    order.claim = null;
+    return json(route, { orderId, claimId });
+  });
+  await page.goto(buildRestaurantStaffOrderPath(orderNumber, { orderId, tenantId, businessId })!);
+  const detail = page.getByRole("dialog", { name: `Pedido ${orderNumber}` });
+  await detail.getByRole("button", { name: "Liberar pedido" }).click();
+  const note = detail.getByRole("textbox", { name: "Observación opcional" });
+  await expect(note).toBeEmpty();
+  await expect(detail.getByText("En preparación al liberar")).toBeVisible();
+  await note.fill("La caja anterior quedó desocupada.");
+  for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1024 }, { width: 1366, height: 768 }]) {
+    await page.setViewportSize(viewport);
+    await detail.getByRole("button", { name: "Confirmar liberación" }).scrollIntoViewIfNeeded();
+    await detail.screenshot({ path: test.info().outputPath(`orders-release-${viewport.width}.png`) });
+  }
+  await detail.getByRole("button", { name: "Confirmar liberación" }).click();
+  await expect(detail.getByText("En preparación", { exact: true })).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Liberar pedido" })).toHaveCount(0);
+  expect(releaseCount).toBe(1);
 });

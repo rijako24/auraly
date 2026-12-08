@@ -29,11 +29,14 @@ export interface SearchableSelectProps {
   value?: string | string[];
   onChange: (value: string | string[]) => void;
   placeholder?: string;
+  ariaLabel?: string;
   searchPlaceholder?: string;
   emptyMessage?: string;
   isLoading?: boolean;
   isMulti?: boolean;
   disabled?: boolean;
+  wrapLabels?: boolean;
+  portalContainer?: HTMLElement;
   className?: string;
 }
 
@@ -42,11 +45,14 @@ export function SearchableSelect({
   value,
   onChange,
   placeholder = "Seleccionar...",
+  ariaLabel,
   searchPlaceholder = "Buscar...",
   emptyMessage = "Sin resultados.",
   isLoading = false,
   isMulti = false,
   disabled = false,
+  wrapLabels = false,
+  portalContainer,
   className,
 }: SearchableSelectProps) {
   const [open, setOpen] = React.useState(false);
@@ -81,16 +87,17 @@ export function SearchableSelect({
     selectedValues.includes(optionValue);
 
   return (
-    <Popover modal open={open} onOpenChange={setOpen}>
+    <Popover modal={!portalContainer} open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           variant="outline"
           role="combobox"
+          aria-label={ariaLabel}
           aria-expanded={open}
           disabled={disabled || isLoading}
           className={cn("w-full justify-between font-normal", className)}
         >
-          <span className="truncate">{displayLabel}</span>
+          <span className={wrapLabels ? "min-w-0 whitespace-normal break-words text-left" : "truncate"}>{displayLabel}</span>
           {isLoading ? (
             <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin" />
           ) : (
@@ -98,7 +105,7 @@ export function SearchableSelect({
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+      <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start" portalContainer={portalContainer}>
         <Command>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>
@@ -113,7 +120,7 @@ export function SearchableSelect({
                 >
                   <div
                     className={cn(
-                      "mr-2 flex h-4 w-4 items-center justify-center rounded-sm border border-primary",
+                      "mr-2 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border border-primary",
                       isSelected(option.value)
                         ? "bg-primary text-primary-foreground"
                         : "opacity-50 [&_svg]:invisible"
@@ -121,7 +128,7 @@ export function SearchableSelect({
                   >
                     <Check className="h-4 w-4" />
                   </div>
-                  {option.label}
+                  <span className="min-w-0 break-words">{option.label}</span>
                 </CommandItem>
               ))}
             </CommandGroup>

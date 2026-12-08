@@ -6,6 +6,7 @@ using System.Text.Json;
 using Auraly.Application.Sales;
 using Auraly.BuildingBlocks.Domain.Documents;
 using Auraly.Contracts.Fiscal;
+using Auraly.Contracts.Orders;
 using Auraly.Contracts.Sales;
 using Auraly.Commerce.Taxation.Contracts;
 using Auraly.Fiscal.Core;
@@ -26,6 +27,7 @@ public sealed partial class SqlOnlineSalesDraftStore
             IsolationLevel.ReadCommitted, cancellationToken);
         var state = await LockDraftAsync(
             connection, transaction, user, draftId, cancellationToken);
+        DemandRecoveryWasNotReleased(state);
         var draft = await ReadDraftAsync(
             connection, transaction, draftId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -169,7 +171,7 @@ public sealed partial class SqlOnlineSalesDraftStore
         DemandActiveVersion(state, request.ExpectedVersion);
         if (state.SourceOrderId is Guid sourceOrderId)
             await DemandOrderAsync(connection, transaction, user, state.BusinessId,
-                sourceOrderId, cancellationToken);
+                sourceOrderId, state.WorkSessionId, state.OrderRecoveryClaimId, cancellationToken);
         var draft = await ReadDraftAsync(
             connection, transaction, draftId, cancellationToken);
         if (draft.Lines.Count == 0)
@@ -492,11 +494,14 @@ public sealed partial class SqlOnlineSalesDraftStore
             FROM dbo.OrderClaims claim
             JOIN dbo.SalesDrafts draft ON draft.SourceOrderId=claim.OrderId
             WHERE draft.SalesDraftId=@DraftId
-              AND claim.ReleasedAt IS NULL;
+              AND claim.ReleasedAt IS NULL
+              AND claim.UserId=draft.UserId AND claim.WorkSessionId=draft.WorkSessionId
+              AND (draft.OrderRecoveryClaimId IS NULL OR claim.OrderClaimId=draft.OrderRecoveryClaimId);
 
             UPDATE draft
             SET Status=CASE WHEN @Status=N'Completed' THEN N'Consumed' ELSE N'Deleted' END,
                 SourceOrderId=CASE WHEN @Status=N'Completed' THEN SourceOrderId ELSE NULL END,
+                OrderRecoveryClaimId=NULL,
                 ConsumedAt=CASE WHEN @Status=N'Completed' THEN @Now ELSE NULL END,
                 DeletedAt=CASE WHEN @Status=N'FiscalConflict' THEN @Now ELSE NULL END,
                 UpdatedAt=@Now

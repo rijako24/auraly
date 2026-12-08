@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { consumeOrderRecoveryUrl, isOrderRecoveryWorkspace } from "./pos-order-recovery-url";
+import { buildOrderRecoveryUrl, consumeOrderRecoveryUrl, isOrderRecoveryWorkspace } from "./pos-order-recovery-url";
 
 test("consumes a recovery request once and preserves unrelated navigation state", () => {
   assert.deepEqual(
@@ -18,11 +18,17 @@ test("returns no recovery when the URL does not request one", () => {
 });
 
 test("restaurant order entry survives consuming the recovery URL and refreshing", () => {
-  const start = "https://dev.auraly.test/pos?recoverOrder=order-1";
+  const start = new URL(buildOrderRecoveryUrl("order-1", "RestaurantBar"), "https://dev.auraly.test").href;
   assert.equal(isOrderRecoveryWorkspace(start), true);
   const consumed = consumeOrderRecoveryUrl(start, true);
-  assert.deepEqual(consumed, { orderId: "order-1", nextUrl: "/pos?workspace=orders" });
+  assert.deepEqual(consumed, { orderId: "order-1", nextUrl: "/pos/restaurant/pedidos?workspace=orders" });
   assert.equal(isOrderRecoveryWorkspace(new URL(consumed.nextUrl, start).href), true);
   assert.equal(isOrderRecoveryWorkspace("https://dev.auraly.test/pos"), false);
   assert.equal(isOrderRecoveryWorkspace("https://dev.auraly.test/pos?workspace=change"), false);
+});
+
+test("recovers sales and store orders in the normal POS for their selected site", () => {
+  for (const mode of ["DirectSale", "Store"] as const) {
+    assert.equal(buildOrderRecoveryUrl("order-1", mode), "/pos?recoverOrder=order-1");
+  }
 });

@@ -1,5 +1,7 @@
 "use client";
 
+import { buildOrderRecoveryUrl } from "@/app/(pos)/pos/pos-order-recovery-url";
+
 import { PosCategoryPill as CategoryPill, PosProductTile as ProductTile, PosSaleItemCard } from "@/components/pos/pos-catalog-presentation";
 
 import Link from "next/link";
@@ -95,9 +97,6 @@ export function RestaurantPosWorkspace({ option }: {
   const [channelSearch, setChannelSearch] = useState("");
   const [channelSearchTerm, setChannelSearchTerm] = useState("");
   const [channelPage, setChannelPage] = useState(0);
-  const accountHeader = useRef<HTMLDivElement>(null);
-  const accountLines = useRef<HTMLDivElement>(null);
-  const accountFooter = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => setChannelSearchTerm(channelSearch.trim()), 180);
     return () => window.clearTimeout(timer);
@@ -316,34 +315,7 @@ export function RestaurantPosWorkspace({ option }: {
     }
     return [...grouped.values()];
   }, [draft]);
-  const firstGroupId = groups[0]?.items[0]?.additionId;
   const recoveryBlockedReason = captureRecoveryBlockedReason(groups.length);
-  const secondGroupId = groups[1]?.items[0]?.additionId;
-  useEffect(() => {
-    const lines = accountLines.current;
-    const header = accountHeader.current;
-    const footer = accountFooter.current;
-    const column = lines?.parentElement;
-    if (!lines || !header || !footer || !column) return;
-    const first = firstGroupId ? lines.children.item(0) : null;
-    const second = secondGroupId ? lines.children.item(1) : null;
-    const measure = () => {
-      const firstHeight = first?.getBoundingClientRect().height ?? 148;
-      const secondHeight = second?.getBoundingClientRect().height ?? firstHeight;
-      const style = getComputedStyle(lines);
-      const minimum = Math.ceil(firstHeight + secondHeight + Number.parseFloat(style.rowGap) +
-        Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom));
-      lines.style.minHeight = `${minimum}px`;
-      const columnMinimum = minimum + header.getBoundingClientRect().height +
-        footer.getBoundingClientRect().height + 2;
-      column.style.minHeight = `${columnMinimum}px`;
-      column.style.setProperty("--restaurant-account-min-height", `${columnMinimum}px`);
-    };
-    const observer = new ResizeObserver(measure);
-    for (const element of [first, second, header, footer]) if (element) observer.observe(element);
-    measure();
-    return () => observer.disconnect();
-  }, [openAccountId, firstGroupId, secondGroupId]);
   const estimatedTotal = groups.reduce((sum, group) => sum + group.amount, 0);
   const pendingCount = draft?.additions.filter((item) => item.status === "Pending").length ?? 0;
   const activeCancellations = cancellations.data?.filter((item) =>
@@ -924,8 +896,8 @@ export function RestaurantPosWorkspace({ option }: {
       {(tables.data?.totalCount ?? 0) > 100 && <div className="mt-7 flex justify-center gap-3"><Button variant="outline" disabled={tablePage === 1} onClick={() => setTablePage((page) => page - 1)}>Anterior</Button><span className="self-center text-sm">Página {tablePage}</span><Button variant="outline" disabled={tablePage * 100 >= (tables.data?.totalCount ?? 0)} onClick={() => setTablePage((page) => page + 1)}>Siguiente</Button></div>}
     </section> : <section className="mx-auto max-w-[1700px] p-3 sm:p-5">
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(300px,30%)_minmax(0,70%)]">
-        <aside className={`${mobileSection !== "account" ? "hidden lg:flex" : "flex"} h-auto min-h-0 min-w-0 flex-col self-start overflow-visible rounded-[2rem] border bg-card shadow-sm lg:sticky lg:top-[min(6rem,calc(100dvh_-_var(--restaurant-account-min-height,25rem)_-_2rem))] lg:h-[calc(100dvh-8rem)] lg:min-h-[25rem] lg:overflow-hidden`}>
-          <div ref={accountHeader} className="shrink-0 border-b p-4">
+        <aside aria-label="Cuenta de la mesa" className={`${mobileSection !== "account" ? "hidden lg:flex" : "flex"} h-auto min-h-0 min-w-0 flex-col self-start rounded-[2rem] border bg-card shadow-sm lg:sticky lg:top-24 lg:h-[calc(100dvh-8rem)] lg:overflow-y-auto`}>
+          <div className="shrink-0 border-b p-4">
             <div className="flex min-w-0 items-center justify-between gap-2"><div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1"><h2 className="max-w-full truncate text-xl font-bold" title={`Mesa ${selectedTable?.code}`}>Mesa {selectedTable?.code}</h2><p className="truncate text-xs font-semibold text-primary">{selectedTable?.roomId ? roomNames.get(selectedTable.roomId) : "Cuenta abierta"}</p></div>{permissions.includes("orders.read") && <Button variant="outline" className="h-10 shrink-0 gap-2 rounded-xl px-3" aria-label="Ver pedidos" disabled={busy || !!pendingSend} onClick={() => setOrdersOpen(true)}><ClipboardList className="h-4 w-4"/>Pedidos</Button>}</div>
             <div className="mt-2 flex items-center justify-between gap-2"><div className="min-w-0 flex-1">
               <p className="truncate text-sm font-normal">Mesero: {draft.account.responsibleUserName || (draft.account.responsibleUserId === connectedUser?.userId ? [connectedUser?.firstName, connectedUser?.lastName].filter(Boolean).join(" ") || connectedUser?.username : "Mesero asignado")}</p>
@@ -937,12 +909,12 @@ export function RestaurantPosWorkspace({ option }: {
               {draft.account.customerPriceChannelLocked && <p className="col-span-2 text-xs text-muted-foreground">Este canal lo define el cliente seleccionado.</p>}
             </div>
           </div>
-          <div ref={accountLines} role="region" aria-label="Productos de la mesa" className="flex min-h-[328px] flex-1 flex-col gap-2 p-3 sm:p-4 lg:overflow-y-auto lg:overscroll-contain">{!groups.length && <div className="grid min-h-52 place-items-center text-center text-muted-foreground"><div><Coffee className="mx-auto h-8 w-8"/><p className="mt-3 text-sm">Toca un producto para empezar el pedido.</p></div></div>}
+          <div role="region" aria-label="Productos de la mesa" className="flex min-h-[328px] shrink-0 grow flex-col gap-2 p-3 sm:p-4">{!groups.length && <div className="grid min-h-52 place-items-center text-center text-muted-foreground"><div><Coffee className="mx-auto h-8 w-8"/><p className="mt-3 text-sm">Toca un producto para empezar el pedido.</p></div></div>}
             {groups.map((group, index) => <PosSaleItemCard data-sale-item key={`${group.productId}-${index}`}><div className="flex items-start justify-between gap-2"><div><strong className="text-base">{group.name}</strong><p className="mt-0.5 text-xs text-muted-foreground">{group.contributors.join(", ")}</p><p className={`mt-1 text-xs font-medium ${"text-muted-foreground"}`}>{group.sentQuantity > 0 && `${group.sentQuantity} enviadas · `}{group.pendingQuantity > 0 ? `${group.pendingQuantity} pendientes · ${group.stationName ?? "Sin estación"}` : group.sentQuantity > 0 ? group.stationName ?? "Estación no disponible" : "Sin comanda · se cobra directamente"}</p></div><span className="font-semibold">{money.format(group.amount)}</span></div>
               <div className="mt-3 flex items-center justify-between"><span className="text-sm font-semibold">{group.quantity} {group.quantity === 1 ? "unidad" : "unidades"}</span>{canAdd && <div className="flex items-center gap-2">{group.stationId === null && <Button aria-label={`Quitar uno de ${group.name}`} variant="outline" size="icon" className="h-11 w-11 rounded-xl" disabled={busy || !!pendingSend} onClick={() => { const direct = group.items.filter((item) => item.status === "Direct"); const lastDirect = direct.filter((item) => item.quantity > (item.coveredQuantity ?? 0)).at(-1) ?? direct.at(-1); if (lastDirect) void mutateProduct(group.productId, "remove", lastDirect.additionId); }}><Minus className="h-5 w-5"/></Button>}<Button aria-label={`Agregar uno de ${group.name}`} size="icon" className="h-11 w-11 rounded-xl" disabled={busy || !!pendingSend} onClick={() => void mutateProduct(group.productId, "plus")}><Plus className="h-5 w-5"/></Button></div>}</div>
               {group.stationId !== null && <div className="mt-3 space-y-2 border-t pt-3">{group.items.map((item, itemIndex) => <div key={item.additionId} className="flex items-start justify-between gap-2 rounded-xl bg-muted/50 px-3 py-2 text-sm"><div className="min-w-0"><p className="font-semibold">{item.quantity} × {group.name} <span className="font-normal text-muted-foreground">· {item.status === "Sent" ? "Enviada" : "Pendiente"}</span></p>{item.preparationNote && <p className="mt-1 whitespace-pre-wrap text-primary"><MessageSquareText className="mr-1 inline h-4 w-4"/>{item.preparationNote}</p>}{cancellationsByAddition.get(item.additionId) && <p className="mt-1 text-xs font-bold text-red-700 dark:text-red-300">Cancelación en revisión</p>}</div>{item.status === "Pending" && canAdd ? <div className="flex shrink-0 flex-wrap justify-end gap-2"><Button size="sm" variant="outline" className="min-h-10 rounded-xl" disabled={busy || !!pendingSend} onClick={() => { setNoteAdditionId(item.additionId); setNoteText(item.preparationNote ?? ""); }}><MessageSquareText className="mr-1 h-4 w-4"/>{item.preparationNote ? "Editar" : "Observación"} <span className="sr-only">de la unidad {itemIndex + 1}</span></Button><Button size="icon" variant="outline" className="h-10 w-10 rounded-xl border-rose-200 text-rose-700 hover:bg-rose-50 hover:text-rose-800 dark:border-rose-900 dark:text-rose-300" aria-label={`Eliminar producto pendiente ${group.name}, incorporación ${itemIndex + 1}`} title="Eliminar producto pendiente" disabled={busy || !!pendingSend} onClick={() => void mutateProduct(group.productId, "remove", item.additionId)}><Trash2 className="h-5 w-5"/></Button></div> : item.status === "Sent" && canAdd && !cancellationsByAddition.has(item.additionId) && <Button size="sm" variant="outline" className="min-h-10 shrink-0 rounded-xl" disabled={busy || !!pendingSend} onClick={() => { setCancelAdditionId(item.additionId); setCancelQuantity(1); setCancelReasonCode(""); setCancelExplanation(""); setCancelRequestId(null); }}>Corregir</Button>}</div>)}</div>}
               {group.sentQuantity > 0 && group.pendingQuantity === 0 && canAdd && <p className="mt-2 text-xs text-muted-foreground">Toca + para agregar más y enviar una nueva comanda.</p>}{group.pending.length > 0 && canAdd && <Button className="mt-3 min-h-12 w-full rounded-xl bg-teal-600 font-bold text-white shadow-sm transition hover:bg-teal-700 hover:shadow-md dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400" disabled={busy || !!pendingSend && pendingSend.additionId !== group.pending[0].additionId} onClick={() => void sendPending(group.pending[0].additionId)}><ChefHat className="mr-2 h-5 w-5"/>{group.pending.length > 1 ? `Enviar 1 de ${group.pending.length} cantidades pendientes` : "Enviar este producto"}</Button>}</PosSaleItemCard>)}</div>
-          <div ref={accountFooter} className="shrink-0 border-t bg-card p-4">
+          <div className="shrink-0 border-t bg-card p-4 lg:sticky lg:bottom-0 lg:z-10">
             <div className="flex items-center justify-between text-sm"><span className="text-muted-foreground">Consumo estimado</span><strong className="text-2xl">{money.format(estimatedTotal)}</strong></div>
             {canAdd && (pendingCount > 0 || pendingSend) && <Button className="mt-4 min-h-14 w-full rounded-2xl bg-teal-700 text-base font-bold text-white shadow-md shadow-teal-900/15 hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400" disabled={busy || !!pendingSend?.additionId} onClick={() => void sendPending()}><ChefHat className="mr-2 h-5 w-5"/>{pendingSend ? "Reintentar envío" : `Enviar pendientes · ${pendingCount}`}</Button>}
             {activeCancellations.length > 0 && <div className="mt-4 rounded-xl border border-amber-400/60 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-100"><p className="font-bold">{activeCancellations.length} cancelación(es) por resolver</p><p className="mt-1">La factura queda en espera hasta confirmar el consumo.</p><Button size="sm" variant="outline" className="mt-2" disabled={busy} onClick={() => void refreshCancellations()}>Actualizar estado</Button></div>}
@@ -981,7 +953,7 @@ export function RestaurantPosWorkspace({ option }: {
             ? async (order) => {
               if (recoveryBlockedReason) throw new Error(recoveryBlockedReason);
               backToTables();
-              router.push(`/pos?workspace=orders&recoverOrder=${encodeURIComponent(order.orderId)}`);
+              router.push(buildOrderRecoveryUrl(order.orderId, "RestaurantBar"));
             }
             : undefined}/>}
       </SheetContent>

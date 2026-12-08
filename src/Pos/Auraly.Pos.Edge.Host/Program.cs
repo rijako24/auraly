@@ -338,7 +338,8 @@ public static class PosEdgeHostApplication
             sp.GetRequiredService<PosSynchronizationEventLog>(),
             sp.GetRequiredService<PosEnrollmentRevocationHandler>(),
             tenantId,
-            runtime.BusinessId.Value));
+            runtime.BusinessId.Value,
+            sp.GetRequiredService<PosDraftStore>()));
         builder.Services.AddHostedService<PosEventDrivenSynchronizationHostedService>();
         builder.Services.AddSingleton(sp => new RestaurantCommandPrintReceiver(
             sp.GetRequiredService<HttpClient>(), credentials,
@@ -1222,36 +1223,48 @@ public static class PosEdgeHostApplication
             }));
         edge.MapPut("/orders/{orderId:guid}", async (Guid orderId, JsonElement request,
             PosOrdersServerClient server, PosCustomerOutboxUploader customers,
-            PosLocalSessionAccessor sessions, CancellationToken ct) =>
+            PosDraftStore drafts, PosLocalSessionAccessor sessions, CancellationToken ct) =>
             await ServerOrderResult(async () =>
             {
                 var user = RequiredOrderUser(sessions, OrderPermissionCodes.Update, OrderPermissionCodes.Review);
                 await EnsureOrderCustomerUploadedAsync(request, customers, ct);
-                return await server.SendAsync(HttpMethod.Put,
-                    $"api/commerce/v1/seller-orders/{orderId:D}", request, user, ct);
+                try
+                {
+                    return await server.SendAsync(HttpMethod.Put,
+                        $"api/commerce/v1/seller-orders/{orderId:D}", request, user, ct);
+                }
+                catch (PosOrdersServerException error) when (error.Code == OrderRecoveryLostException.Code)
+                {
+                    if (request.TryGetProperty("orderRecoveryClaimId", out var claim) &&
+                        claim.ValueKind == JsonValueKind.String && claim.TryGetGuid(out var claimId))
+                        await drafts.DiscardReleasedOrderAsync(claimId, ct, user.WorkSessionId, user.UserId);
+                    throw;
+                }
             }));
         edge.MapPost("/orders/{orderId:guid}/recover", async (Guid orderId,
-            JsonElement request, PosOrdersServerClient server, PosDraftStore drafts,
+            PosOrdersServerClient server, PosDraftStore drafts,
             PosEdgeRuntimeContext context, PosLocalSessionAccessor sessions, CancellationToken ct) =>
             await ServerOrderResult(async () =>
             {
                 var user = RequiredOrderUser(sessions, OrderPermissionCodes.Recover);
                 var json = await server.SendAsync(HttpMethod.Post,
-                    $"api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery", request,
+                    $"api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery",
+                    JsonSerializer.SerializeToElement(new { workSessionId = user.WorkSessionId,
+                        userId = user.UserId, guardedCheckout = true }),
                     user, ct);
                 var prepared = JsonSerializer.Deserialize<EdgePreparedOrderRecovery>(json.GetRawText(),
                     new JsonSerializerOptions(JsonSerializerDefaults.Web))
                     ?? throw new PosOrdersServerException(502, "InvalidOrderResponse",
                         "El servidor devolvió un pedido inválido.");
                 var order = prepared.Order;
-                if (!order.CustomerId.HasValue || !order.PartySiteId.HasValue ||
-                    order.Lines.Any(line => !line.ProductId.HasValue))
-                    throw new PosOrdersServerException(409, "InvalidOrderSnapshot",
-                        "El pedido no conserva cliente, sede o productos válidos.");
                 try
                 {
+                    if ((!order.CustomerId.HasValue || !order.PartySiteId.HasValue) && order.Source != 3 ||
+                        order.Lines.Any(line => !line.ProductId.HasValue))
+                        throw new PosOrdersServerException(409, "InvalidOrderSnapshot",
+                            "El pedido no conserva cliente, sede o productos válidos.");
                     return await drafts.ImportOrderAsync(context.ScopeFor(user), order.OrderId,
-                        order.OrderNumber, order.CustomerId.Value, order.PartySiteId.Value, order.Notes,
+                        order.OrderNumber, order.CustomerId, order.PartySiteId, order.Notes,
                         order.Lines.Select(line =>
                         {
                             var promotion = string.Equals(line.PriceSource, "Promotion",
@@ -1265,8 +1278,10 @@ public static class PosEdgeHostApplication
                                 AllowsFractionalSale: line.Quantity != decimal.Truncate(line.Quantity),
                                 DocumentUnitCost: line.DocumentUnitCost,
                                 PromotionDiscount: promotion ? line.DiscountAmount : 0m,
-                                PublicLineTotal: line.LineTotal);
-                        }).ToArray(), ct, order.SellerId, order.SellerName);
+                                PublicLineTotal: line.LineTotal,
+                                SourceOrderItemId: order.Source == 3 ? line.OrderItemId : null);
+                        }).ToArray(), ct, order.SellerId, order.SellerName,
+                        order.Claim is { GuardedCheckout: true } claim ? claim.ClaimId : null);
                 }
                 catch (Exception importError)
                 {
@@ -1551,6 +1566,7 @@ public static class PosEdgeHostApplication
             Guid draftId,
             HttpContext http,
             PosDraftStore drafts,
+            PosOrdersServerClient ordersServer,
             PosEdgeRuntimeContext context,
             PosSensitiveActionAuthorizer authorizer,
             PosLocalSessionAccessor sessions,
@@ -1562,7 +1578,17 @@ public static class PosEdgeHostApplication
                 http.Request.Headers["X-Auraly-Approval-Id"],
                 http.Request.Headers["X-Auraly-Operation-Id"],
                 http.Request.Headers["X-Auraly-Supervisor-Secret"], ct);
-            await drafts.CancelAsync(new DraftId(draftId), ct);
+            try
+            {
+                var active = await drafts.GetAsync(new DraftId(draftId), ct);
+                if (active?.Scope != context.ScopeFor(user)) return Results.Forbid();
+                await drafts.CancelAsync(new DraftId(draftId), ct, async (recovered, documentId, token) =>
+                    await ordersServer.ReleaseUnissuedCheckoutAsync(recovered, documentId, user, token));
+            }
+            catch (PosOrdersServerException error)
+            {
+                return Results.Problem(error.Message, statusCode: error.StatusCode, title: error.Code);
+            }
             var result = await drafts.GetOrCreateActiveAsync(context.ScopeFor(user), ct);
             await authorizer.CompleteAsync(authorization, ct);
             return Results.Ok(result);
@@ -1883,10 +1909,17 @@ public static class PosEdgeHostApplication
             try
             {
                 var last = monitor ? ReadDesktopServiceStatus(context.RequestServices, enrolled) : "ready";
+                var orderRecoveryRevision = uiState.OrderRecoveryRevision;
                 await context.Response.WriteAsync($"event: state\ndata: {last}\n\n", ct);
                 await context.Response.Body.FlushAsync(ct);
                 await foreach (var _ in reader.ReadAllAsync(ct))
                 {
+                    var revision = uiState.OrderRecoveryRevision;
+                    if (!monitor && revision != orderRecoveryRevision)
+                    {
+                        orderRecoveryRevision = revision;
+                        await context.Response.WriteAsync("event: order-recovery\ndata: order-recovery\n\n", ct);
+                    }
                     var next = monitor ? ReadDesktopServiceStatus(context.RequestServices, enrolled) : "changed";
                     if (monitor && next == last) continue;
                     last = next;

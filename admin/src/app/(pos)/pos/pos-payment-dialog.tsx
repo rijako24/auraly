@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import type { PaymentMethodCatalogSnapshot } from "@/services/api/payment-methods";
 import { CardPaymentDetailsDialog, TransferPaymentDetailsDialog } from "@/components/payments/payment-details-dialogs";
+import { PaymentTypeButtons } from "@/components/payments/payment-type-buttons";
 import { focusPaymentEvidence } from "@/components/payments/use-payment-evidence-focus";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
@@ -25,6 +26,7 @@ import {
   handlePosPaymentAmountEnter,
   paymentTotalForCollection,
   PosPaymentSettlement,
+  shouldReplacePaymentMethod,
 } from "./pos-payment-settlement";
 import {
   formatMoneyDraft,
@@ -261,7 +263,7 @@ export function PosPaymentDialog({
     const active = activePaymentId
       ? payments.find((payment) => payment.id === activePaymentId)
       : null;
-    if (requestedMethod && (settlement.missing <= 0 || payments.length >= (effectiveMaximum ?? Number.POSITIVE_INFINITY))) {
+    if (requestedMethod && shouldReplacePaymentMethod(settlement.missing, payments.length, effectiveMaximum)) {
       const current = active ?? payments[0];
       if (!current) return;
       const updated = selectOnlyForm({ ...current, methodCode: requestedMethod, paymentMethodId: null,
@@ -493,20 +495,11 @@ export function PosPaymentDialog({
         </section>
         {effectiveMaximum === 1 && <p className="mt-3 text-sm text-slate-500">Para varias facturas se usa un solo medio de pago.</p>}
 
-        <div className={`mt-5 grid grid-cols-2 gap-2 ${portfolioDirection ? "sm:grid-cols-4" : "md:grid-cols-3 xl:grid-cols-5"}`}>
-          {methods.map((method) => (
-            <button
-              key={method.code}
-              type="button"
-              onClick={() => addPayment(method.code)}
-              disabled={busy || !catalogReady || !settlementConfigurationLoaded || !forms.some(form => form.methodCode === method.code)}
-              className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-slate-300 px-3 py-2 text-left text-sm font-semibold outline-none transition hover:border-teal-500 hover:bg-teal-50 focus:ring-2 focus:ring-teal-600/20 disabled:opacity-45"
-            >
-              <span className="min-w-0 whitespace-normal leading-tight">{method.label}</span>
-              {method.shortcut&&<span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{method.shortcut}</span>}
-            </button>
-          ))}
-        </div>
+        <PaymentTypeButtons
+          className={`mt-5 ${portfolioDirection ? "sm:grid-cols-4" : "md:grid-cols-3 xl:grid-cols-5"}`}
+          methods={methods.map(method => ({ ...method, disabled: busy || !catalogReady || !settlementConfigurationLoaded || !forms.some(form => form.methodCode === method.code) }))}
+          onSelect={addPayment}
+        />
         {paymentMethods.isLoading && (
           <p className="mt-3 text-sm text-slate-500">Cargando medios de pago...</p>
         )}

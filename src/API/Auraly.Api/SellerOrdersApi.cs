@@ -4,6 +4,7 @@ using System.Text.Json;
 using Auraly.Application.Inventory;
 using Auraly.BuildingBlocks.Domain.Money;
 using Auraly.Contracts.Inventory;
+using Auraly.Contracts.Orders;
 using Auraly.Domain.Inventory;
 using Auraly.Infrastructure.Persistence;
 using Microsoft.Data.SqlClient;
@@ -19,9 +20,13 @@ public static class SellerOrdersApi
         decimal DiscountAmount = 0m,
         string? PriceSource = null,
         decimal? DocumentUnitCost = null,
-        string? Description = null);
-    public sealed record UpdateSellerOrderRequest(Guid CustomerId, Guid PartySiteId, string? Notes, string IdempotencyKey, IReadOnlyCollection<SellerOrderLineInput> Lines,
-        Guid? WorkSessionId = null, Guid? SellerId = null);
+        string? Description = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Guid? SourceOrderItemId = null);
+    public sealed record UpdateSellerOrderRequest(Guid? CustomerId, Guid? PartySiteId, string? Notes, string IdempotencyKey, IReadOnlyCollection<SellerOrderLineInput> Lines,
+        Guid? WorkSessionId = null, Guid? SellerId = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Guid? OrderRecoveryClaimId = null);
     public sealed record CreateSellerOrderRequest(Guid BusinessId, Guid WarehouseId, Guid CustomerId,
         Guid PartySiteId, Guid? RouteId, Guid? RouteStopId, bool CapturedOffline, string? Notes,
         string IdempotencyKey, IReadOnlyCollection<SellerOrderLineInput> Lines, Guid? SellerId = null,
@@ -55,6 +60,7 @@ public static class SellerOrdersApi
         catch (SellerOrderForbiddenException error) { return Results.Problem(error.Message,statusCode:403); }
         catch (SellerOrderValidationException error) { return Results.Problem(error.Message,statusCode:400); }
         catch (SellerOrderConflictException error) { return Results.Problem(error.Message,statusCode:409); }
+        catch (OrderRecoveryLostException error) { return Results.Problem(error.Message,statusCode:409,title:OrderRecoveryLostException.Code); }
         catch (SqlException error) when (error.Number is >= 51300 and <= 51304)
         { return Results.Problem(error.Message,statusCode:error.Number==51300?400:409); }
     }
@@ -120,17 +126,35 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             await transaction.CommitAsync(token);
             return result;
         }
+        if (request.WorkSessionId is Guid sessionId)
+            await SellerOrderReviewPersistence.DemandRecoveryClaimAsync(connection, transaction, orderId,
+                actor.TenantId, actor.BusinessId, actor.UserId, sessionId, request.OrderRecoveryClaimId, token);
         var editable=await SellerOrderReviewPersistence.FindEditableAsync(connection,transaction,orderId,actor.BusinessId,actor.UserId,request.WorkSessionId,token)
             ?? throw new SellerOrderConflictException("El pedido no existe, no te pertenece, ya fue facturado o no conserva su configuración de bodega.");
         var editableAt=timing.ElapsedMilliseconds;
+        var isPublicRestaurantOrder = editable.IsPublicRestaurantOrder;
+        if (isPublicRestaurantOrder && (!request.WorkSessionId.HasValue || !request.OrderRecoveryClaimId.HasValue))
+            throw new OrderRecoveryLostException();
         if(request.SellerId==Guid.Empty || !canFullyEdit && request.SellerId is not null && request.SellerId!=editable.SellerId)
             throw new SellerOrderForbiddenException("El permiso de revisión no permite cambiar el vendedor del pedido.");
-        if(editable.Status is not (2 or 5))throw new SellerOrderConflictException("Solo se puede editar un pedido disponible o en revisión que todavía no haya sido facturado.");
+        if(editable.Status is not (2 or 5) && !(isPublicRestaurantOrder && editable.Status == 4))
+            throw new SellerOrderConflictException("Solo se puede editar un pedido disponible o en revisión que todavía no haya sido facturado.");
         var number=editable.Number;var customerId=request.CustomerId;var warehouseId=editable.WarehouseId;var ordersWarehouseId=editable.OrdersWarehouseId;
         var selectedPartySiteId=request.PartySiteId;
-        if(selectedPartySiteId==Guid.Empty)
+        if(selectedPartySiteId==Guid.Empty || customerId.HasValue != selectedPartySiteId.HasValue ||
+            (!isPublicRestaurantOrder && !selectedPartySiteId.HasValue))
             throw new SellerOrderValidationException("Selecciona la sede del cliente para actualizar el pedido.");
         var requested=NormalizeOrderLines(request.Lines);
+        var originalsById = editable.Lines.ToDictionary(line => line.OrderItemId);
+        var submittedOriginals = requested.Where(line => line.SourceOrderItemId.HasValue).ToArray();
+        if (isPublicRestaurantOrder && (submittedOriginals.Select(line => line.SourceOrderItemId).Distinct().Count() != submittedOriginals.Length ||
+            submittedOriginals.Any(line => !originalsById.TryGetValue(line.SourceOrderItemId!.Value, out var original) || original.ProductId != line.ProductId)))
+            throw new SellerOrderValidationException("Los renglones recuperados deben corresponder a los productos del pedido.");
+        Dictionary<int,int> retainedPositions = isPublicRestaurantOrder ? submittedOriginals.ToDictionary(
+            line => originalsById[line.SourceOrderItemId!.Value].Position, line => line.Position) : [];
+        EditableSellerOrderLine? OriginalFor(NormalizedOrderLine input) => isPublicRestaurantOrder
+            ? input.SourceOrderItemId is Guid id ? originalsById.GetValueOrDefault(id) : null
+            : editable.Lines.SingleOrDefault(original => original.Position == input.Position);
         if(!canFullyEdit)
         {
             if(customerId!=editable.CustomerId||selectedPartySiteId!=editable.PartySiteId)
@@ -138,7 +162,7 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             if(editable.Status!=5)
             {
                 var unchanged=requested.Length==editable.Lines.Count&&requested.All(input=>
-                    editable.Lines.SingleOrDefault(original=>original.Position==input.Position) is { } original
+                    OriginalFor(input) is { } original
                     && input.ProductId==original.ProductId && input.Quantity==original.Quantity);
                 if(!unchanged)
                     throw new SellerOrderConflictException("El permiso de revisión solo permite resolver pedidos con faltantes de inventario.");
@@ -160,12 +184,12 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
         var lines=new List<OrderLine>();var position=0;
         try
         {
-            var metadataOnly=editable.Status==2
+            var metadataOnly=(editable.Status==2 || isPublicRestaurantOrder && editable.Status==4)
                 && editable.Lines.All(original=>!original.ManageStock||original.ReservedQuantity==original.Quantity)
                 && customerId==editable.CustomerId
                 && selectedPartySiteId==editable.PartySiteId
                 && requested.Length==editable.Lines.Count
-                && requested.All(input=>editable.Lines.SingleOrDefault(original=>original.Position==input.Position) is { } original
+                && requested.All(input=>OriginalFor(input) is { } original && input.Position == original.Position
                     && input.ProductId==original.ProductId
                     && input.Quantity==original.Quantity
                     && input.UnitPrice==original.UnitPrice
@@ -185,9 +209,11 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
                     orderId,timing.ElapsedMilliseconds,openedAt,editableAt-openedAt,metadataUpdatedAt-editableAt,metadataCommittedAt-metadataUpdatedAt);
                 return metadataResult;
             }
-            var context=await LoadContextAsync(connection,transaction,actor,actor.BusinessId,warehouseId,customerId,selectedPartySiteId,token);
+            var context = customerId is Guid linkedCustomerId && selectedPartySiteId is Guid linkedSiteId
+                ? await LoadContextAsync(connection, transaction, actor, actor.BusinessId, warehouseId, linkedCustomerId, linkedSiteId, token)
+                : null;
             var contextAt=timing.ElapsedMilliseconds;
-            if(context.OrdersWarehouseId!=ordersWarehouseId)throw new SellerOrderConflictException("El cliente seleccionado no comparte la bodega de pedidos configurada para este pedido.");
+            if(context is not null && context.OrdersWarehouseId!=ordersWarehouseId)throw new SellerOrderConflictException("El cliente seleccionado no comparte la bodega de pedidos configurada para este pedido.");
             var factsInput=requested.Concat(editable.Lines
                 .Where(original=>requested.All(input=>input.ProductId!=original.ProductId))
                 .Select(original=>new NormalizedOrderLine(
@@ -201,12 +227,12 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             foreach(var input in requested)
             {
                 var line=resolvedLines[input.ProductId];
-                var original=editable.Lines.SingleOrDefault(value=>value.Position==input.Position);
+                var original=OriginalFor(input);
                 var preserveCommercialValues=!canFullyEdit&&original is not null;
                 var unitPrice=preserveCommercialValues?original!.UnitPrice:input.UnitPrice!.Value;
                 var isGenericProduct=original?.IsGenericProductSnapshot??line.IsGenericProductSnapshot;
                 var discountAmount=preserveCommercialValues?original!.DiscountAmount:input.DiscountAmount;
-                if(!preserveCommercialValues)
+                if(!preserveCommercialValues && (!isPublicRestaurantOrder || unitPrice != original?.UnitPrice))
                     unitPrice=MonetaryRounding.CeilingLineUnitPrice(unitPrice);
                 var priceSource=preserveCommercialValues?original!.PriceSource:NormalizePriceSource(input.PriceSource);
                 var gross=MonetaryRounding.RoundLineAmount(unitPrice*input.Quantity);
@@ -245,12 +271,14 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             lines=lines.Select(line=>
             {
                 var allocation=allocationByPosition[line.Position];
-                var canReserve=context.SourceWarehouseAllowsNegativeStock||allocation.CanReserve;
+                var canReserve=(isPublicRestaurantOrder ? editable.SourceAllowsNegativeStock : context!.SourceWarehouseAllowsNegativeStock)||allocation.CanReserve;
                 if(line.ManageStock&&!canReserve)
                     warnings.Add($"{line.Name} ({line.Code}): solicitadas {line.Quantity:N3}, disponibles {InventoryDemandResolver.InProductUnits(allocation.AvailableInventoryQuantity,line.InventoryFactor):N3}.");
                 return line with{Available=allocation.AvailableInventoryQuantity,CanReserve=canReserve};
             }).ToList();
             var review=warnings.Count>0;
+            if (review && isPublicRestaurantOrder)
+                throw new SellerOrderConflictException("El pedido conserva su reserva anterior. " + string.Join(" ", warnings));
             var total=lines.Sum(line=>line.LineTotal);
             var desiredReservations=lines.Where(line=>line.ManageStock&&line.CanReserve)
                 .GroupBy(line=>line.ProductId)
@@ -271,9 +299,20 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             var key=request.IdempotencyKey.Trim();
             if(releases.Length>0)await TransferAsync(identity,$"seller-order-edit-release:{orderId:N}:{key}",DeterministicGuid($"seller-order-edit-release:{orderId:N}:{key}"),ordersWarehouseId,warehouseId,$"Liberación de reserva del pedido {number}",releases,connection,transaction,token);
             if(reservations.Length>0)await TransferAsync(identity,$"seller-order-edit-reserve:{orderId:N}:{key}",DeterministicGuid($"seller-order-edit-reserve:{orderId:N}:{key}"),warehouseId,ordersWarehouseId,$"Nueva reserva del pedido {number}",reservations,connection,transaction,token);
-            await SellerOrderReviewPersistence.ReplaceAsync(connection,transaction,orderId,actor.BusinessId,customerId,context.PartySiteId,context.Name,context.Identification,context.Email,context.Phone,context.Address,request.Notes,total,DeterministicGuid($"seller-order-edit:{orderId:N}:{key}"),
-                review?5:2,review?"StockReview":"InventoryTransferAccepted",review,
-                lines.Select(line=>new SellerOrderReplacementLine(line.ProductId,line.Code,line.Name,line.UnitCode,line.Quantity,line.UnitPrice,line.DocumentUnitCost,line.DiscountAmount,line.LineTotal,line.TaxAmount,JsonSerializer.Serialize(new{line.PriceSource,line.TaxCode,line.TaxRate,Available=InventoryDemandResolver.InProductUnits(line.Available,line.InventoryFactor),ReservedQuantity=line.ManageStock&&line.CanReserve?line.Quantity:0m,LinePosition=line.Position}),line.IsGenericProductSnapshot)).ToArray(),
+            await SellerOrderReviewPersistence.ReplaceAsync(connection,transaction,orderId,actor.BusinessId,customerId,context?.PartySiteId,context?.Name,context?.Identification,context?.Email,context?.Phone,context?.Address,request.Notes,total,DeterministicGuid($"seller-order-edit:{orderId:N}:{key}"),
+                review?5:isPublicRestaurantOrder?editable.Status:2,review?"StockReview":"InventoryTransferAccepted",review,
+                lines.Select((line, index) =>
+                {
+                    var original = isPublicRestaurantOrder ? OriginalFor(requested[index]) : null;
+                    int? parentPosition = original?.ParentPosition is int parent && retainedPositions.TryGetValue(parent, out var retained)
+                        ? retained : null;
+                    return new SellerOrderReplacementLine(line.ProductId,line.Code,line.Name,line.UnitCode,line.Quantity,
+                        line.UnitPrice,line.DocumentUnitCost,line.DiscountAmount,line.LineTotal,line.TaxAmount,
+                        JsonSerializer.Serialize(new{line.PriceSource,line.TaxCode,line.TaxRate,
+                            Available=InventoryDemandResolver.InProductUnits(line.Available,line.InventoryFactor),
+                            ReservedQuantity=line.ManageStock&&line.CanReserve?line.Quantity:0m,LinePosition=line.Position}),
+                        line.IsGenericProductSnapshot,original?.OrderItemId,parentPosition);
+                }).ToArray(),
                 actor.UserId,request.WorkSessionId,token,request.SellerId);
             var replacedAt=timing.ElapsedMilliseconds;
             var result=await CompleteAsync(new(orderId,number,review?"InReview":"Confirmed",total,review,warnings));
@@ -457,7 +496,7 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
 
     private static async Task<IReadOnlyDictionary<Guid,OrderLine>> ResolveProductFactsAsync(
         SqlConnection connection,SqlTransaction transaction,Guid businessId,Guid warehouseId,
-        Guid customerId,IReadOnlyCollection<NormalizedOrderLine> inputs,
+        Guid? customerId,IReadOnlyCollection<NormalizedOrderLine> inputs,
         CancellationToken token)
     {
         var lines=new Dictionary<Guid,OrderLine>();
@@ -491,7 +530,7 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             DeterministicGuid($"seller-order-line:{index+1}:{line.ProductId:N}"),
             index+1,line.ProductId,line.Quantity,line.UnitPrice,line.DiscountAmount,
             NormalizePriceSource(line.PriceSource),line.Description,
-            line.DocumentUnitCost)).ToArray();
+            line.DocumentUnitCost,line.SourceOrderItemId)).ToArray();
     }
     private static string NormalizePriceSource(string? value)=>value switch
     {
@@ -514,7 +553,7 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
     private sealed record NormalizedOrderLine(
         Guid LineId,int Position,Guid ProductId,decimal Quantity,decimal? UnitPrice,
         decimal DiscountAmount,string PriceSource,string? Description,
-        decimal? DocumentUnitCost);
+        decimal? DocumentUnitCost,Guid? SourceOrderItemId = null);
     private sealed record SellerCatalogCandidate(
         Guid ProductId,string ProductCode,string? Reference,string Name,string UnitCode,
         decimal QuantityOnHand,bool ManageStock,decimal DocumentUnitCost);

@@ -5,6 +5,8 @@ CREATE TABLE [dbo].[OrderClaims] (
     [OrderId] UNIQUEIDENTIFIER NOT NULL,
     [WorkSessionId] UNIQUEIDENTIFIER NOT NULL,
     [DeviceId] UNIQUEIDENTIFIER NULL,
+    [GuardedCheckout] BIT NOT NULL CONSTRAINT [DF_OrderClaims_GuardedCheckout] DEFAULT 0,
+    [CheckoutDocumentId] UNIQUEIDENTIFIER NULL,
     [UserId] UNIQUEIDENTIFIER NOT NULL,
     [ClaimedAt] DATETIMEOFFSET(7) NOT NULL,
     [ExpiresAt] DATETIMEOFFSET(7) NOT NULL,
@@ -17,7 +19,8 @@ CREATE TABLE [dbo].[OrderClaims] (
     CONSTRAINT [FK_OrderClaims_WorkSessions] FOREIGN KEY ([WorkSessionId]) REFERENCES [dbo].[WorkSessions] ([WorkSessionId]),
     CONSTRAINT [FK_OrderClaims_Devices] FOREIGN KEY ([DeviceId]) REFERENCES [dbo].[EnrolledDevices] ([DeviceId]),
     CONSTRAINT [FK_OrderClaims_Users] FOREIGN KEY ([UserId]) REFERENCES [dbo].[AppUsers] ([UserId]),
-    CONSTRAINT [CK_OrderClaims_Expiration] CHECK ([ExpiresAt] > [ClaimedAt])
+    CONSTRAINT [CK_OrderClaims_Expiration] CHECK ([ExpiresAt] > [ClaimedAt]),
+    CONSTRAINT [CK_OrderClaims_DeviceCheckout] CHECK (([GuardedCheckout]=0 AND [CheckoutDocumentId] IS NULL) OR [DeviceId] IS NOT NULL)
 );
 GO
 

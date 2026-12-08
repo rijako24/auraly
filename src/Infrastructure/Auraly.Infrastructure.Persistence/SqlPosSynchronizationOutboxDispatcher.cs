@@ -184,9 +184,10 @@ public sealed class SqlPosSynchronizationOutboxDispatcher(
                     o.AvailableThroughCursor,
                     o.OccurredAt,
                     o.TargetDeviceId,
+                    CASE WHEN o.Stream=N'OrderClaims' THEN o.EntityId END AS OrderClaimId,
                     ROW_NUMBER() OVER
                     (
-                        PARTITION BY o.Stream,o.TargetDeviceId
+                        PARTITION BY o.Stream,o.TargetDeviceId,CASE WHEN o.Stream=N'OrderClaims' THEN o.EntityId END
                         ORDER BY o.AvailableThroughCursor DESC
                     ) AS Position
                 FROM dbo.PosSynchronizationOutboxMessages o
@@ -196,10 +197,10 @@ public sealed class SqlPosSynchronizationOutboxDispatcher(
                   AND o.PublishedAt IS NULL
             )
             SELECT TOP(@Take) NotificationId,TenantId,BusinessId,Stream,
-                   AvailableThroughCursor,OccurredAt,TargetDeviceId
+                   AvailableThroughCursor,OccurredAt,TargetDeviceId,OrderClaimId
             FROM Pending
             WHERE Position=1
-            ORDER BY Stream,TargetDeviceId;
+            ORDER BY Stream,TargetDeviceId,AvailableThroughCursor;
             """;
         command.Parameters.AddRange([
             new SqlParameter("@TenantId", System.Data.SqlDbType.UniqueIdentifier)
@@ -218,7 +219,8 @@ public sealed class SqlPosSynchronizationOutboxDispatcher(
                 reader.GetString(3),
                 reader.GetInt64(4),
                 reader.GetFieldValue<DateTimeOffset>(5),
-                reader.IsDBNull(6) ? null : reader.GetGuid(6)));
+                reader.IsDBNull(6) ? null : reader.GetGuid(6),
+                reader.IsDBNull(7) ? null : reader.GetGuid(7)));
         }
         return values;
     }
@@ -238,11 +240,12 @@ public sealed class SqlPosSynchronizationOutboxDispatcher(
                 LastError=NULL
             FROM dbo.PosSynchronizationOutboxMessages pending
             INNER JOIN OPENJSON(@Sent) WITH
-              (Stream nvarchar(32), AvailableThroughCursor bigint, TargetDeviceId uniqueidentifier) sent
+              (Stream nvarchar(32), AvailableThroughCursor bigint, TargetDeviceId uniqueidentifier, OrderClaimId uniqueidentifier) sent
               ON sent.Stream=pending.Stream
               AND pending.AvailableThroughCursor<=sent.AvailableThroughCursor
               AND (pending.TargetDeviceId=sent.TargetDeviceId
                 OR pending.TargetDeviceId IS NULL AND sent.TargetDeviceId IS NULL)
+              AND (sent.Stream<>N'OrderClaims' OR pending.EntityId=sent.OrderClaimId)
             WHERE pending.BusinessId=@BusinessId AND pending.PublishedAt IS NULL;
             """;
         command.Parameters.AddRange([
@@ -250,7 +253,7 @@ public sealed class SqlPosSynchronizationOutboxDispatcher(
             Parameter("@BusinessId", businessId),
             new SqlParameter("@Sent", System.Data.SqlDbType.NVarChar, -1)
                 { Value = JsonSerializer.Serialize(sent.Select(value =>
-                    new { value.Stream, value.AvailableThroughCursor, value.TargetDeviceId })) }
+                    new { value.Stream, value.AvailableThroughCursor, value.TargetDeviceId, value.OrderClaimId })) }
         ]);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

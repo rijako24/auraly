@@ -1186,7 +1186,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             WHERE BusinessId=@BusinessId AND ProductId=@ExtraProductId;
             INSERT dbo.InventoryBalances(BusinessId,WarehouseId,ProductId,QuantityOnHand,AverageUnitCost,
                 InventoryValue,LastProcessingSequence,UpdatedAt)
-            VALUES(@BusinessId,@WarehouseId,@ProductId,1,8000,8000,0,SYSDATETIMEOFFSET()),
+            VALUES(@BusinessId,@WarehouseId,@ProductId,2,8000,16000,0,SYSDATETIMEOFFSET()),
                   (@BusinessId,@WarehouseId,@ExtraProductId,1,3000,3000,0,SYSDATETIMEOFFSET());
             UPDATE dbo.Businesses SET OrderSalesWarehouseId=@WarehouseId,RestaurantOrdersWhatsAppNumber=@Number
             OUTPUT deleted.OrderSalesWarehouseId,deleted.RestaurantOrdersWhatsAppNumber,@PreviousNegative WHERE BusinessId=@BusinessId;
@@ -1359,14 +1359,42 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             using var mismatch = await visitor.PostAsJsonAsync(path, draft with { Name = "Otro cliente" });
             Assert.Equal(HttpStatusCode.Conflict, mismatch.StatusCode);
 
-            var acceptance = new AcceptRestaurantOrderRequest(Assert.Single(list.Items).AcceptanceVersion!);
+            using var readOnly = fixture.CreateAdminClient("orders.read");
+            var quantityPath = $"{orderPath}/restaurant-quantities";
+            var edit = new UpdateRestaurantOrderQuantitiesRequest(pending.AcceptanceVersion!, [new(line.OrderItemId, 0.875m)]);
+            using var deniedEdit = await readOnly.PutAsJsonAsync(quantityPath, edit);
+            Assert.Equal(HttpStatusCode.Forbidden, deniedEdit.StatusCode);
+            var startedEdit = Stopwatch.GetTimestamp();
+            OrderDetail updatedPending;
+            using (var editCommands = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+                commandFilter: command => command.Parameters.Contains("@OrderId") &&
+                    Equals(command.Parameters["@OrderId"].Value, receipt.OrderId)))
+            using (var savedEdit = await staff.PutAsJsonAsync(quantityPath, edit))
+            {
+                Assert.True(savedEdit.IsSuccessStatusCode, await savedEdit.Content.ReadAsStringAsync());
+                Assert.Equal(4, editCommands.Count);
+                updatedPending = (await savedEdit.Content.ReadFromJsonAsync<OrderDetail>())!;
+            }
+            output.WriteLine("Edición local de cantidades de un pedido: {0:F0} ms.",
+                Stopwatch.GetElapsedTime(startedEdit).TotalMilliseconds);
+            Assert.Equal("PendingRestaurantAcceptance", updatedPending.Status);
+            Assert.Equal(47750.01m, updatedPending.Total);
+            Assert.Equal(0.875m, Assert.Single(updatedPending.Lines, item => item.OrderItemId == line.OrderItemId).Quantity);
+            Assert.All(updatedPending.Lines, item => Assert.Equal(0m, item.ReservedQuantity));
+            using var staleEdit = await staff.PutAsJsonAsync(quantityPath, edit);
+            Assert.Equal(HttpStatusCode.Conflict, staleEdit.StatusCode);
+            using var restoredEdit = await staff.PutAsJsonAsync(quantityPath,
+                new UpdateRestaurantOrderQuantitiesRequest(updatedPending.AcceptanceVersion!, [new(line.OrderItemId, 1.375m)]));
+            Assert.True(restoredEdit.IsSuccessStatusCode, await restoredEdit.Content.ReadAsStringAsync());
+            var restoredPending = (await restoredEdit.Content.ReadFromJsonAsync<OrderDetail>())!;
+            Assert.Equal(receipt.Total, restoredPending.Total);
+            var acceptance = new AcceptRestaurantOrderRequest(restoredPending.AcceptanceVersion!);
             var stationConfigurationPath = $"/api/commerce/v1/restaurant/stations/{stationId:D}/command-configuration";
             var stationConfiguration = (await admin.GetFromJsonAsync<RestaurantCommandConfiguration>(stationConfigurationPath))!;
             using (var updatedStation = await admin.PutAsJsonAsync(stationConfigurationPath,
                 new UpdateRestaurantCommandConfigurationRequest("Cocina del menú", "Both", fixture.DeviceId,
                     "COCINA-MENU", stationConfiguration.RowVersion)))
                 updatedStation.EnsureSuccessStatusCode();
-            using var readOnly = fixture.CreateAdminClient("orders.read");
             using var blocked = await readOnly.PostAsJsonAsync($"{orderPath}/accept-restaurant", acceptance);
             Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
             using var shortage = await staff.PostAsJsonAsync($"{orderPath}/accept-restaurant", acceptance);
@@ -1374,9 +1402,38 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             var review = (await shortage.Content.ReadFromJsonAsync<RestaurantOrderAcceptance>())!;
             Assert.Equal("InReview", review.Status);
             Assert.False(review.CanInvoice);
-            Assert.All(review.Reservations, reserved => Assert.Equal(0, reserved.ReservedQuantity));
+            Assert.Equal(1.375m, Assert.Single(review.Reservations, reserved => reserved.OrderItemId == line.OrderItemId).ReservedQuantity);
+            var firstExtra = Assert.Single(restoredPending.Lines, item => item.ProductId == excludedProductId);
+            Assert.Equal(new RestaurantOrderStockIssue(firstExtra.OrderItemId, 1.375m, 1m, 0.375m, true),
+                Assert.Single(review.StockReview!));
+            Assert.Equal(review.StockReview, (await staff.GetFromJsonAsync<OrderDetail>(orderPath))!.StockReview);
+            Assert.Equal("InReview", (await ListActiveAsync(receipt.OrderNumber))!.Status);
             using var kitchen = fixture.CreateAdminClient("restaurant.commands.read", "restaurant.commands.manage");
             var commandPath = $"/api/commerce/v1/restaurant/command-cards?stationId={stationId:D}";
+            Assert.Empty((await kitchen.GetFromJsonAsync<RestaurantCommandBoardPage>(commandPath))!.Items);
+
+            await using var balance = new SqlCommand("""
+                SELECT balance.QuantityOnHand FROM dbo.InventoryBalances balance
+                WHERE balance.BusinessId=@BusinessId AND balance.WarehouseId=@WarehouseId AND balance.ProductId=@ProductId;
+                """, connection);
+            balance.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+            balance.Parameters.AddWithValue("@WarehouseId", fixture.WarehouseId);
+            balance.Parameters.AddWithValue("@ProductId", productId);
+            Assert.Equal(0.625m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
+            using var adjusted = await staff.PutAsJsonAsync(quantityPath,
+                new UpdateRestaurantOrderQuantitiesRequest(review.AcceptanceVersion!, [new(line.OrderItemId, 0.875m)]));
+            Assert.True(adjusted.IsSuccessStatusCode, await adjusted.Content.ReadAsStringAsync());
+            var adjustedReview = (await adjusted.Content.ReadFromJsonAsync<OrderDetail>())!;
+            Assert.Equal("InReview", adjustedReview.Status);
+            Assert.Equal(0.875m, Assert.Single(adjustedReview.Lines, item => item.OrderItemId == line.OrderItemId).ReservedQuantity);
+            Assert.Equal(1.125m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
+            Assert.Equal(firstExtra.OrderItemId, Assert.Single(adjustedReview.StockReview!).OrderItemId);
+            using var increase = await staff.PutAsJsonAsync(quantityPath,
+                new UpdateRestaurantOrderQuantitiesRequest(adjustedReview.AcceptanceVersion!, [new(line.OrderItemId, 1.375m)]));
+            Assert.True(increase.IsSuccessStatusCode, await increase.Content.ReadAsStringAsync());
+            var readyToCheck = (await increase.Content.ReadFromJsonAsync<OrderDetail>())!;
+            Assert.Equal("InReview", readyToCheck.Status);
+            Assert.Equal(1.125m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
             Assert.Empty((await kitchen.GetFromJsonAsync<RestaurantCommandBoardPage>(commandPath))!.Items);
 
             await using (var allowNegative = new SqlCommand("UPDATE dbo.Warehouses SET AllowNegativeStockSales=1 WHERE WarehouseId=@WarehouseId;", connection))
@@ -1393,7 +1450,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                     command.CommandText.Contains("JSON_VALUE(item.RawPayloadJson,'$.ReservedQuantity')", StringComparison.Ordinal) ||
                     command.CommandText.Contains("dbo.DocumentSeries", StringComparison.Ordinal) ||
                     command.CommandText == "dbo.DocumentProcessingPayloadGet"))
-            using (var accepted = await staff.PostAsJsonAsync($"{orderPath}/accept-restaurant", new AcceptRestaurantOrderRequest(review.AcceptanceVersion!)))
+            using (var accepted = await staff.PostAsJsonAsync($"{orderPath}/accept-restaurant", new AcceptRestaurantOrderRequest(readyToCheck.AcceptanceVersion!)))
             {
                 Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
                 Assert.Equal(2, acceptanceReads.Count);
@@ -1458,14 +1515,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             Assert.Equal(line.OrderItemId, preparation.AdditionId);
             Assert.Equal("Sin cebolla", preparation.PreparationNote);
 
-            await using var balance = new SqlCommand("""
-                SELECT balance.QuantityOnHand FROM dbo.InventoryBalances balance
-                WHERE balance.BusinessId=@BusinessId AND balance.WarehouseId=@WarehouseId AND balance.ProductId=@ProductId;
-                """, connection);
-            balance.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
-            balance.Parameters.AddWithValue("@WarehouseId", fixture.WarehouseId);
-            balance.Parameters.AddWithValue("@ProductId", productId);
-            Assert.Equal(-0.375m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
+            Assert.Equal(0.625m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
 
             var sessionId = await fixture.OpenWebWorkSessionAsync();
             var recoverBeforeAccept = await RecoverAsync(nextReceipt.OrderId, await OpenDraftAsync());
@@ -1549,7 +1599,62 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             Assert.True(ready.CanInvoice);
             Assert.Equal("RestaurantReadyForDelivery", (await ListActiveAsync(nextReceipt.OrderNumber))!.Status);
 
-            Assert.Equal(-1.750m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
+            Assert.Equal(-0.750m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
+            using (var recovery = await RecoverAsync(nextReceipt.OrderId, await OpenDraftAsync()))
+                Assert.True(recovery.IsSuccessStatusCode, await recovery.Content.ReadAsStringAsync());
+            var editable = await OpenDraftAsync();
+            var originalMain = Assert.Single(ready.Lines, item => item.ProductId == productId);
+            var recoveredMain = Assert.Single(editable.Lines, item => item.ProductId == productId);
+            Assert.Equal(originalMain.OrderItemId, recoveredMain.SourceOrderItemId);
+            Assert.Equal(storedExtra.OrderItemId,
+                Assert.Single(editable.Lines, item => item.ProductId == excludedProductId).SourceOrderItemId);
+            var savedOrderPath = $"/api/commerce/v1/seller-orders/{nextReceipt.OrderId:D}";
+            var save = new Auraly.Api.SellerOrdersApi.UpdateSellerOrderRequest(null, null, "Recoger con cuidado",
+                $"resave-menu-{nextReceipt.OrderId:N}",
+                [new(productId, 0.875m, recoveredMain.PublicUnitPrice, PriceSource: recoveredMain.PriceSource,
+                    DocumentUnitCost: recoveredMain.DocumentUnitCost, Description: recoveredMain.Description,
+                    SourceOrderItemId: recoveredMain.SourceOrderItemId)],
+                WorkSessionId: sessionId, OrderRecoveryClaimId: editable.OrderRecoveryClaimId);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var saved = await staff.PutAsJsonAsync(savedOrderPath, save);
+                Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+                var updated = (await saved.Content.ReadFromJsonAsync<Auraly.Api.SellerOrdersApi.SellerOrderResult>())!;
+                Assert.Equal(nextReceipt.OrderId, updated.OrderId);
+                Assert.Equal(nextReceipt.OrderNumber, updated.OrderNumber);
+            }
+            var savedDetail = (await staff.GetFromJsonAsync<OrderDetail>(nextOrderPath))!;
+            Assert.Equal(ready.CustomerName, savedDetail.CustomerName);
+            Assert.Equal(ready.CustomerPhone, savedDetail.CustomerPhone);
+            Assert.Equal(ready.DeliveryAddress, savedDetail.DeliveryAddress);
+            Assert.Null(savedDetail.Claim);
+            Assert.Equal("RestaurantReadyForDelivery", savedDetail.Status);
+            var savedLine = Assert.Single(savedDetail.Lines);
+            Assert.Equal(originalMain.OrderItemId, savedLine.OrderItemId);
+            Assert.Equal(0.875m, savedLine.Quantity);
+            Assert.Equal(-0.250m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
+            await using (var previousCommands = new SqlCommand("""
+                SELECT COUNT(*) FROM sales.RestaurantCommandLines commandLine
+                WHERE commandLine.OrderId=@OrderId AND commandLine.OrderItemId IN(@Main,@Extra);
+                """, connection))
+            {
+                previousCommands.Parameters.AddWithValue("@OrderId", nextReceipt.OrderId);
+                previousCommands.Parameters.AddWithValue("@Main", originalMain.OrderItemId);
+                previousCommands.Parameters.AddWithValue("@Extra", storedExtra.OrderItemId);
+                Assert.Equal(2, (int)(await previousCommands.ExecuteScalarAsync())!);
+            }
+            using (var clear = new HttpRequestMessage(HttpMethod.Post,
+                $"/api/commerce/v1/pos/drafts/{editable.DraftId:D}/complete-order")
+                { Content = JsonContent.Create(new CompleteOnlineSalesOrderDraftRequest(nextReceipt.OrderId, editable.Version)) })
+            {
+                clear.Headers.Add("Idempotency-Key", $"complete-resave-menu-{nextReceipt.OrderId:N}");
+                using var cleared = await staff.SendAsync(clear);
+                Assert.True(cleared.IsSuccessStatusCode, await cleared.Content.ReadAsStringAsync());
+                var nextDraft = (await cleared.Content.ReadFromJsonAsync<OnlineSalesDraft>())!;
+                Assert.NotEqual(editable.DraftId, nextDraft.DraftId);
+                Assert.Null(nextDraft.SourceOrderId);
+                Assert.Empty(nextDraft.Lines);
+            }
             for (var attempt=0;attempt<2;attempt++)
             {
                 using var cancel=new HttpRequestMessage(HttpMethod.Post,$"{nextOrderPath}/cancel")
@@ -1558,13 +1663,13 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 using var response=await staff.SendAsync(cancel);
                 Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
             }
-            Assert.Equal(-0.375m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
+            Assert.Equal(0.625m, Assert.IsType<decimal>(await balance.ExecuteScalarAsync()));
             Assert.Null(await ListActiveAsync(nextReceipt.OrderNumber));
             var cancelled=(await kitchen.GetFromJsonAsync<RestaurantCommandBoardPage>($"{commandPath}&state=Cancelled"))!;
             Assert.Single(cancelled.Items,item=>item.TableCode==nextReceipt.OrderNumber);
 
             async Task<OrderListItem?> ListActiveAsync(string number,
-                string statuses = "Available,PendingRestaurantAcceptance,RestaurantPreparing,RestaurantReadyForDelivery")
+                string statuses = "Available,PendingRestaurantAcceptance,InReview,RestaurantPreparing,RestaurantReadyForDelivery")
             {
                 var active = (await staff.GetFromJsonAsync<OrderPage>(
                     $"/api/commerce/v1/orders?orderNumber={number}&statuses={Uri.EscapeDataString(statuses)}&page=1&pageSize=20"))!;
@@ -1579,11 +1684,15 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 }).ToArray();
                 try
                 {
+                    var sqlFailures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                    using var observe = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+                        onCommandError: (failed, error) => sqlFailures.Enqueue(error is SqlException sqlError
+                            ? $"SQL {sqlError.Number} en {failed.CommandType}: {sqlError.Message}" : error.Message));
                     var started = Stopwatch.GetTimestamp();
                     var capturedOrders = await Task.WhenAll(submissions.Append(submissions[0]).Select(async submission =>
                     {
                         using var response = await visitor.PostAsJsonAsync(path, submission);
-                        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+                        Assert.True(response.IsSuccessStatusCode, $"{await response.Content.ReadAsStringAsync()}\n{string.Join("\n", sqlFailures)}");
                         return (await response.Content.ReadFromJsonAsync<PublicRestaurantOrderReceipt>())!;
                     }));
                     Assert.Equal(capturedOrders[0], capturedOrders[^1]);

@@ -273,6 +273,30 @@ npm --prefix admin run build
 
 Ejecutar primero pruebas enfocadas y luego ampliar proporcionalmente al riesgo. Nunca afirmar que un check paso si no se ejecuto; reportar bloqueo, comando y causa.
 
+### Validación funcional y visual de interfaces antes de DEV
+
+Recorrer en la aplicación los flujos modificados desde sus entradas normales.
+Revisar el resultado renderizado en escritorio, tablet y teléfono cuando la
+superficie soporte esos tamaños. En una aplicación instalada, incluir esa
+superficie cuando el cambio afecte su comportamiento o distribución.
+
+- Usar datos representativos de la operación, incluidos nombres largos, listas
+  extensas, importes y cantidades decimales donde correspondan.
+- Comprobar que el orden, la ubicación y la densidad facilitan completar el
+  flujo. Revisar legibilidad, alineación, desbordamientos, desplazamiento,
+  navegación táctil y por teclado y acceso a la acción principal.
+- Ejercitar los estados relevantes de carga, éxito, error, ausencia de datos y
+  permisos. Verificar el resultado funcional al guardar, cancelar o volver a
+  entrar cuando el flujo contemple esas acciones.
+- Registrar vista, tamaño de pantalla, escenario y resultado. Conservar
+  capturas o trazas cuando ayuden a verificar un hallazgo. Corregir los
+  defectos observados y repetir la validación afectada.
+
+La revisión de la interfaz renderizada y la auditoría técnica tipo PR son
+controles de la misma regresión previa a DEV. La auditoría recorre el diff
+completo, sigue el flujo hasta sus fuentes de verdad y corrige cualquier
+duplicación, ruta paralela o regresión que detecte.
+
 ### Regresión previa a DEV y correcciones posteriores
 
 1. Completar la implementación y las pruebas locales de los flujos modificados.

@@ -33,6 +33,7 @@ public sealed partial class SqlOnlineSalesDraftStore
               SELECT item.OrderId,item.BusinessId,SUM(item.LineTotal)+MAX(requested.AdditionalAmount) RequestedAmount
               FROM dbo.OrderItems item
               JOIN Requested requested ON requested.OrderId=item.OrderId
+              WHERE item.RemovedAt IS NULL
               GROUP BY item.OrderId,item.BusinessId
             ), Eligible AS (
               SELECT o.CustomerId,

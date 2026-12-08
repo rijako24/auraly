@@ -76,14 +76,10 @@ public sealed partial class PosDraftStore
         if (ids.Count > 200) throw new ArgumentOutOfRangeException(nameof(ids));
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            SELECT BusinessId,WarehouseId,DeviceId,WorkSessionId,UserId,CustomerId,SellerId,Status,
-              Name,Reference,Observation,CreatedAt,UpdatedAt,SourceOrderId,CustomerPartySiteId,SellerName,DraftId
+        command.CommandText = $"""
+            SELECT {DraftHeaderColumns},DraftId
             FROM PosDrafts WHERE DraftId IN (SELECT value FROM json_each(@Ids));
-            SELECT LineId,ProductId,ProductCode,Description,UnitCode,TaxCode,TaxRate,Quantity,
-              BaseUnitPrice,UnitPrice,CurrencyCode,PriceSource,PriceChannelId,Discount,Note,
-              AllowsFractionalSale,DocumentUnitCost,AllowsDocumentCostOverride,Position,
-              IsPriceOverridden,PromotionDiscount,PublicLineTotal,DraftId
+            SELECT {DraftLineColumns},DraftId
             FROM PosDraftLines WHERE DraftId IN (SELECT value FROM json_each(@Ids)) ORDER BY Position,LineId;
             SELECT DraftId,SelectionJson FROM PosDraftCharges
             WHERE DraftId IN (SELECT value FROM json_each(@Ids)) ORDER BY AppliedChargeId;
@@ -93,13 +89,14 @@ public sealed partial class PosDraftStore
         var headers = new Dictionary<DraftId, PosDraft>();
         while (await reader.ReadAsync(ct))
         {
-            var id = new DraftId(Guid.Parse(reader.GetString(16)));
+            var id = new DraftId(Guid.Parse(reader.GetString(reader.GetOrdinal("DraftId"))));
             headers.Add(id, ReadHeader(id, reader));
         }
         var lines = headers.ToDictionary(x => x.Key, _ => new List<PosDraftLine>());
         var selections = headers.ToDictionary(x => x.Key, _ => new List<InvoiceChargeSelection>());
         await reader.NextResultAsync(ct);
-        while (await reader.ReadAsync(ct)) lines[new(Guid.Parse(reader.GetString(22)))].Add(ReadLine(reader));
+        var draftIdOrdinal = reader.GetOrdinal("DraftId");
+        while (await reader.ReadAsync(ct)) lines[new(Guid.Parse(reader.GetString(draftIdOrdinal)))].Add(ReadLine(reader));
         await reader.NextResultAsync(ct);
         while (await reader.ReadAsync(ct)) selections[new(Guid.Parse(reader.GetString(0)))].Add(ReadSelection(reader.GetString(1)));
         return ids.Where(headers.ContainsKey).Select(id => new StoredDraft(headers[id] with

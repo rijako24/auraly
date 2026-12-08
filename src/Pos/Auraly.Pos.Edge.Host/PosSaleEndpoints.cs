@@ -178,6 +178,7 @@ internal static class PosSaleHostModule
             PosSynchronizationSignal synchronization,
             PosDraftStore drafts,
             PosCreditServerClient creditServer,
+            PosOrdersServerClient ordersServer,
             PosSensitiveActionAuthorizer authorizer,
             PosLocalSessionAccessor sessions,
             CancellationToken ct) =>
@@ -285,7 +286,8 @@ internal static class PosSaleHostModule
                                 .ToHashSet(StringComparer.Ordinal),
                         credit,
                         session.DisplayName, CostCenterId: runtime.CostCenter.CostCenterId),
-                    ct);
+                    ct, async (draft, documentId, token) =>
+                        await ordersServer.PrepareRecoveredCheckoutAsync(draft, documentId.Value, session, token));
                 if (authorization is not null)
                     await authorizer.CompleteAsync(authorization, ct);
                 synchronization.Signal(PosSynchronizationTrigger.LocalOutbox);
@@ -294,6 +296,16 @@ internal static class PosSaleHostModule
                 // drawer must not turn a successful sale into a 409.
                 cashDrawer.TryOpen();
                 return Results.Ok(result);
+            }
+            catch (PosOrdersServerException error)
+            {
+                if (error.Code == Auraly.Contracts.Orders.OrderRecoveryLostException.Code &&
+                    (await drafts.GetAsync(new DraftId(draftId), ct))?.OrderRecoveryClaimId is { } claimId)
+                {
+                    var session = sessions.Required();
+                    await drafts.DiscardReleasedOrderAsync(claimId, ct, session.WorkSessionId, session.UserId);
+                }
+                return Results.Problem(error.Message, statusCode: error.StatusCode, title: error.Code);
             }
             catch (InvalidOperationException error)
             {
