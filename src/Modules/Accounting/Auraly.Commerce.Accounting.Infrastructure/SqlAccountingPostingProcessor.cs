@@ -2952,7 +2952,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         decimal Untaxed, decimal Tax, decimal Total, decimal Cost,
         IReadOnlyList<(string Category, decimal Amount)> Settlements,
         bool IsReturn, bool IsPurchase, bool IsPayablePayment, bool IsReceivablePayment,
-        bool IsCashMovement = false, bool CashIsIn = false, Guid? CashCounterpartAccountId = null,
+        bool IsCashMovement = false, bool CashIsIn = false,
         Guid? DirectExpenseAccountId = null,
         IReadOnlyList<ManualLineSpec>? DirectLines = null,
         IReadOnlyList<CategoryLineSpec>? DirectCategoryLines = null,
@@ -2965,7 +2965,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         decimal RestaurantLossCost = 0m, Guid? SupplierCreditOpeningDocumentId = null,
         Guid? CustomerCreditOpeningDocumentId = null, Guid? OriginalPositionAccountId = null,
         decimal SupplierDiscountAdjustment = 0m, Guid? OriginalInputVatAccountId = null,
-        ManualLineSpec? ExpenseCashPayment = null)
+        ManualLineSpec? ExpenseCashPayment = null, Guid? CashCounterpartAccountId = null)
     {
         public IReadOnlySet<string> RequiredCategories
         {
@@ -3270,7 +3270,7 @@ public sealed partial class SqlAccountingPostingProcessor(
             Guid accountId, IReadOnlyList<Auraly.Contracts.Expenses.ExpenseLineSnapshot>? lines = null,
             IReadOnlyList<(Guid AccountId, decimal Amount)>? manualWithholdingCredits = null,ManualLineSpec? cashPayment = null) =>
                 new($"Gasto {number}", party, untaxed, vat,
-                    total, 0, settlements, false, true, false, false, false, false, accountId,
+                    total, 0, settlements, false, true, false, false, DirectExpenseAccountId: accountId,
                     ExpenseLines: lines, ManualWithholdingCredits: manualWithholdingCredits,ExpenseCashPayment:cashPayment);
         public static FinancialFacts ExpenseCancellation(string number, Guid party,
             IReadOnlyList<ManualLineSpec> lines) =>
@@ -3322,7 +3322,7 @@ public sealed partial class SqlAccountingPostingProcessor(
             string number, bool isIn, decimal amount, string? counterpart, Guid? counterpartAccountId) =>
             new($"{(isIn ? "Ingreso" : "Egreso")} de caja {number}", null, 0, 0,
                 amount, 0, counterpart is null ? [] : [(counterpart, amount)],
-                false, false, false, false, true, isIn, counterpartAccountId);
+                false, false, false, false, IsCashMovement: true, CashIsIn: isIn, CashCounterpartAccountId: counterpartAccountId);
         public static FinancialFacts RestaurantTip(
             string description, string? paymentCategory, decimal amount, bool reverse, Guid? paymentAccountId = null) =>
             new(description, null, 0, 0, 0, 0, [], false, false, false, false,

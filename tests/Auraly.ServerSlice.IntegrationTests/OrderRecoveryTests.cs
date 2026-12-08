@@ -1889,19 +1889,15 @@ public sealed class OrderRecoveryTests(
     public async Task Enrolled_checkout_and_supervisor_release_exclude_each_other()
     {
         var orderId = Guid.NewGuid();
-        var sessionId = Guid.NewGuid();
+        var sessionId = fixture.WorkSessionId;
         await ExecuteAsync("""
-            INSERT dbo.WorkSessions(WorkSessionId,TenantId,BusinessId,UserId,DeviceId,OpenedAt,LastActivityAt,Status)
-            VALUES(@SessionId,@TenantId,@BusinessId,@UserId,@DeviceId,SYSDATETIMEOFFSET(),SYSDATETIMEOFFSET(),N'Open');
             INSERT dbo.Orders(OrderId,BusinessId,Source,FulfillmentMode,Status,WarehouseId,
               CustomerNameSnapshot,Currency,Subtotal,DiscountTotal,Total,CustomerConfirmed,ExternalDocumentNumber,CreatedAt)
             VALUES(@OrderId,@BusinessId,0,0,2,@WarehouseId,N'Cliente prueba',N'COP',1000,0,1000,1,N'PED-EDGE-GUARD',SYSUTCDATETIME());
             INSERT dbo.OrderItems(OrderItemId,OrderId,BusinessId,ProductId,ProductNameSnapshot,Quantity,UnitPrice,DocumentUnitCost,LineTotal,CreatedAt)
             VALUES(NEWID(),@OrderId,@BusinessId,@ProductId,N'Producto de prueba',1,1000,0,1000,SYSUTCDATETIME());
-            """, new("@OrderId", orderId), new("@SessionId", sessionId), new("@TenantId", fixture.TenantId),
-            new("@BusinessId", fixture.BusinessId), new("@UserId", fixture.UserId), new("@DeviceId", fixture.DeviceId),
+            """, new("@OrderId", orderId), new("@BusinessId", fixture.BusinessId),
             new("@WarehouseId", fixture.WarehouseId), new("@ProductId", fixture.ProductId));
-        try
         {
             using var device = fixture.CreateClient();
             device.DefaultRequestHeaders.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
@@ -1953,11 +1949,6 @@ public sealed class OrderRecoveryTests(
                     new ReleaseOrderClaimRequest(sessionId, fixture.UserId, second.ClaimId, prepared.DocumentId));
                 Assert.True(safeRelease.IsSuccessStatusCode, await safeRelease.Content.ReadAsStringAsync());
             }
-        }
-        finally
-        {
-            await ExecuteAsync("UPDATE dbo.WorkSessions SET Status=N'Closed',ClosedAt=SYSDATETIMEOFFSET() WHERE WorkSessionId=@SessionId;",
-                new SqlParameter("@SessionId", sessionId));
         }
     }
 

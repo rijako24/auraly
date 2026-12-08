@@ -1680,11 +1680,15 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 }).ToArray();
                 try
                 {
+                    var sqlFailures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                    using var observe = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+                        onCommandError: (failed, error) => sqlFailures.Enqueue(error is SqlException sqlError
+                            ? $"SQL {sqlError.Number} en {failed.CommandType}: {sqlError.Message}" : error.Message));
                     var started = Stopwatch.GetTimestamp();
                     var capturedOrders = await Task.WhenAll(submissions.Append(submissions[0]).Select(async submission =>
                     {
                         using var response = await visitor.PostAsJsonAsync(path, submission);
-                        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+                        Assert.True(response.IsSuccessStatusCode, $"{await response.Content.ReadAsStringAsync()}\n{string.Join("\n", sqlFailures)}");
                         return (await response.Content.ReadFromJsonAsync<PublicRestaurantOrderReceipt>())!;
                     }));
                     Assert.Equal(capturedOrders[0], capturedOrders[^1]);
