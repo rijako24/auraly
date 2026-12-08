@@ -288,6 +288,8 @@ public sealed class DatabaseUpgradeMigrationTests
     [InlineData("DELETE FROM dbo.UserRoles;", false)]
     [InlineData("DELETE p FROM [dbo].[Permissions] AS p;", false)]
     [InlineData("UPDATE p SET Resource=N'new' FROM dbo.Permissions AS p;", false)]
+    [InlineData("UPDATE dbo.Businesses SET IsActive=0;\nGO\nDELETE p FROM [dbo].[Permissions] AS p;", false)]
+    [InlineData("UPDATE dbo.Businesses SET IsActive=0;\nGO\nDELETE FROM dbo.UserRoles;", false)]
     [InlineData("SELECT N'GO\nGO';\nGO\nSELECT 2;", true, true)]
     [InlineData("UPDATE dbo.Businesses SET IsActive=0;", false, true)]
     [InlineData("EXEC(N'SELECT 1');", false, true)]
@@ -318,6 +320,27 @@ public sealed class DatabaseUpgradeMigrationTests
             }
         }
         finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Release_sql_allows_the_new_order_permission_in_a_separate_batch_from_accounting_updates()
+    {
+        var root = FindRepositoryRoot();
+        var helper = Path.Combine(root, "infrastructure", "azure", "AuralyReleaseDatabaseScripts.ps1");
+        var release = Path.Combine(root, "database", "Auraly.Database", "Scripts", "Releases", "0.1.1-rc74");
+        using var result = JsonDocument.Parse(await RunPowerShellAsync("""
+            param([string]$Entry,[string]$Release)
+            $ErrorActionPreference = 'Stop'
+            . $Entry
+            $batches = @(Read-AuralyReleaseSql -Path (Join-Path $Release 'post.sql'))
+            @{batches=$batches} | ConvertTo-Json -Compress
+            """, helper, release));
+        var batches = result.RootElement.GetProperty("batches").EnumerateArray()
+            .Select(batch => batch.GetString()!).ToArray();
+        var permissionBatch = Assert.Single(batches, batch => batch.Contains("INSERT dbo.Permissions", StringComparison.Ordinal));
+        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM dbo.Permissions", permissionBatch, StringComparison.Ordinal);
+        Assert.Contains(batches, batch => batch.Contains("UPDATE reason SET CounterpartAccountId", StringComparison.Ordinal));
+        Assert.DoesNotContain("UPDATE reason", permissionBatch, StringComparison.Ordinal);
     }
 
     [Fact]

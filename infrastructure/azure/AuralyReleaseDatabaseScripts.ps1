@@ -32,22 +32,26 @@ function Read-AuralyReleaseSql {
     if ($sql -match '(?i)\b(?:AppRoles|RolePermissions|UserRoles|TenantBootstrapAdministratorProvision|RestaurantWaiterRoleEnsure)\b') {
         throw "El script $Path referencia datos de acceso administrados por Identidad."
     }
-    if ($sql -match '(?i)\bPermissions\b' -and
-        $structure -match '(?i)\b(?:UPDATE|DELETE|MERGE|TRUNCATE|ALTER|DROP)\b') {
-        throw "El script $Path debe conservar las definiciones de permisos existentes."
-    }
     if ($ReadOnly -and $structure -match '(?i)\b(?:INSERT|UPDATE|DELETE|MERGE|INTO|CREATE|ALTER|DROP|TRUNCATE|EXEC(?:UTE)?|GRANT|DENY|REVOKE|USE|DBCC|BACKUP|RESTORE|OPENROWSET|OPENDATASOURCE)\b') {
         throw "La comprobación de corte $Path debe ser de solo lectura."
     }
 
+    $separators = @([regex]::Matches($structure, '(?im)^[ \t]*GO[ \t]*\r?$'))
+    $separators += [pscustomobject]@{ Index = $sql.Length; Length = 0 }
     $offset = 0
-    foreach ($separator in [regex]::Matches($structure, '(?im)^[ \t]*GO[ \t]*\r?$')) {
-        $batch = $sql.Substring($offset, $separator.Index - $offset)
+    foreach ($separator in $separators) {
+        $length = $separator.Index - $offset
+        $batch = $sql.Substring($offset, $length)
+        $batchStructure = $structure.Substring($offset, $length)
+        # Additions to the permission catalog have their own batch. Batches
+        # that reference it may not modify existing definitions.
+        if ($batch -match '(?i)\bPermissions\b' -and
+            $batchStructure -match '(?i)\b(?:UPDATE|DELETE|MERGE|TRUNCATE|ALTER|DROP|EXEC(?:UTE)?)\b') {
+            throw "El script $Path debe conservar las definiciones de permisos existentes."
+        }
         if (-not [string]::IsNullOrWhiteSpace($batch)) { $batch }
         $offset = $separator.Index + $separator.Length
     }
-    $tail = $sql.Substring($offset)
-    if (-not [string]::IsNullOrWhiteSpace($tail)) { $tail }
 }
 
 function Confirm-AuralyReleaseCutover {

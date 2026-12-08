@@ -66,6 +66,14 @@ if (-not $AllowDirty -and $gitStatus) {
 $commit = (& git -C $repoRoot rev-parse HEAD).Trim()
 $commitTimestampText = (& git -C $repoRoot show -s --format=%cI $commit).Trim()
 $commitTimestamp = [DateTimeOffset]::Parse($commitTimestampText).ToUniversalTime()
+$databaseScriptPaths = [ordered]@{}
+foreach ($phase in 'cutover', 'pre', 'post') {
+    $source = Join-Path $repoRoot "database/Auraly.Database/Scripts/Releases/$Version/$phase.sql"
+    if (Test-Path -LiteralPath $source -PathType Leaf) {
+        $null = Read-AuralyReleaseSql -Path $source -ReadOnly:($phase -eq 'cutover')
+        $databaseScriptPaths[$phase] = $source
+    }
+}
 $temporaryToken = [guid]::NewGuid().ToString('N').Substring(0, 12)
 # Next.js standalone output contains deeply nested route segments. Keep the
 # staging root intentionally short so WiX never reaches the classic MAX_PATH
@@ -335,14 +343,10 @@ try {
         -Destination (Join-Path $releasePath "auraly-database-$Version.dacpac")
 
     $databaseScripts = [ordered]@{}
-    foreach ($phase in 'cutover', 'pre', 'post') {
-        $source = Join-Path $repoRoot "database/Auraly.Database/Scripts/Releases/$Version/$phase.sql"
-        if (Test-Path -LiteralPath $source -PathType Leaf) {
-            $null = Read-AuralyReleaseSql -Path $source -ReadOnly:($phase -eq 'cutover')
-            $artifactName = "auraly-database-$phase-$Version.sql"
-            Copy-Item -LiteralPath $source -Destination (Join-Path $releasePath $artifactName)
-            $databaseScripts[$phase] = $artifactName
-        }
+    foreach ($phase in $databaseScriptPaths.Keys) {
+        $artifactName = "auraly-database-$phase-$Version.sql"
+        Copy-Item -LiteralPath $databaseScriptPaths[$phase] -Destination (Join-Path $releasePath $artifactName)
+        $databaseScripts[$phase] = $artifactName
     }
 
     $artifacts = Get-ChildItem -LiteralPath $releasePath -File |
