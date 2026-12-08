@@ -371,7 +371,9 @@ public sealed record PosSaleUploadRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     Guid? SellerId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    Guid? CostCenterId = null);
+    Guid? CostCenterId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    Guid? OrderRecoveryClaimId = null);
 
 public sealed record PosSaleUploadResponse(
     Guid ReceiptId,

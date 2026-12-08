@@ -339,7 +339,24 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
     await expect(page.getByRole("dialog", { name: /Datos de la/ })).toHaveCount(0);
   } else await expect(page.getByRole("dialog", { name: /Datos de la/ })).toHaveCount(0);
   if (paymentCode === "Cash") {
-    for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 }, { width: 1918, height: 866 }]) {
+    const actions = page.getByRole("toolbar", { name: "Acciones de pedidos", exact: true });
+    const selectionStyle = (element: Element) => ({
+      width: element.getBoundingClientRect().width,
+      height: element.getBoundingClientRect().height,
+      radius: parseFloat(getComputedStyle(element).borderTopLeftRadius),
+    });
+    const selectAllStyle = await actions.getByRole("checkbox", { name: "Seleccionar", exact: true }).evaluate(selectionStyle);
+    const orderCheckboxStyle = await page.getByRole("checkbox", { name: "Seleccionar PED-001", exact: true }).evaluate(selectionStyle);
+    expect(selectAllStyle).toEqual(orderCheckboxStyle);
+    expect(selectAllStyle.radius).toBeGreaterThanOrEqual(selectAllStyle.width / 2);
+    await expect(actions.getByRole("button", { name: "Factura electrónica", exact: true })).toHaveText("Factura electrónica");
+    await expect(actions.getByRole("button", { name: "Comprobante de venta", exact: true })).toHaveText("Comprobante de venta");
+    await expect(actions.getByRole("button", { name: "Imprimir (3)" })).toContainText("Imprimir");
+    await expect(actions.getByRole("button", { name: "Configurar plantillas e impresoras" })).toBeVisible();
+    await expect(actions.getByRole("button", { name: "De contado", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(invoiceAction).toHaveText("Facturar (3)");
+    for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1024 },
+      { width: 1366, height: 768 }, { width: 1918, height: 866 }]) {
       await page.setViewportSize(viewport);
       await printToggle.scrollIntoViewIfNeeded();
       await expectNoHorizontalOverflow(page.getByRole("toolbar", { name: "Acciones de pedidos", exact: true }));
@@ -357,9 +374,13 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
       expect(bounds!.x).toBeGreaterThanOrEqual(0);
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      if (viewport.width === 1918) {
-        const documentBox = await page.getByRole("button", { name: "Comprobante de venta", exact: true }).boundingBox();
-        expect(Math.abs(documentBox!.y - bounds!.y)).toBeLessThan(8);
+      if (viewport.width >= 1366) {
+        const toolbar = page.getByRole("toolbar", { name: "Acciones de pedidos", exact: true });
+        const centers = await toolbar.locator("button").evaluateAll(buttons => buttons.map(button => {
+          const box = button.getBoundingClientRect();
+          return box.top + box.height / 2;
+        }));
+        expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(2);
       }
       await page.screenshot({ path: test.info().outputPath(`orders-print-icon-${viewport.width}.png`), fullPage: true });
     }

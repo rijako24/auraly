@@ -42,3 +42,6 @@ export function posOperationErrorMessage(
   if (status === 503) return "La bodega exige validar inventario y no hay conexión";
   return "No fue posible acceder a los servicios locales del equipo";
 }
+export function isOrderRecoveryLost(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "OrderRecoveryLost";
+}

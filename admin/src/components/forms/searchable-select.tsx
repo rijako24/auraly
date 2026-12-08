@@ -36,6 +36,7 @@ export interface SearchableSelectProps {
   isMulti?: boolean;
   disabled?: boolean;
   wrapLabels?: boolean;
+  portalContainer?: HTMLElement;
   className?: string;
 }
 
@@ -51,6 +52,7 @@ export function SearchableSelect({
   isMulti = false,
   disabled = false,
   wrapLabels = false,
+  portalContainer,
   className,
 }: SearchableSelectProps) {
   const [open, setOpen] = React.useState(false);
@@ -85,7 +87,7 @@ export function SearchableSelect({
     selectedValues.includes(optionValue);
 
   return (
-    <Popover modal open={open} onOpenChange={setOpen}>
+    <Popover modal={!portalContainer} open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           variant="outline"
@@ -103,7 +105,7 @@ export function SearchableSelect({
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+      <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start" portalContainer={portalContainer}>
         <Command>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>

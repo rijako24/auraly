@@ -2,7 +2,6 @@
 
 import {
   Check,
-  Banknote,
   CreditCard,
   ChevronDown,
   ChevronLeft,
@@ -15,13 +14,16 @@ import {
   PackageSearch,
   Pencil,
   Printer,
+  PrinterCheck,
   Receipt,
   ReceiptText,
   RotateCcw,
   Search,
+  Settings,
   SlidersHorizontal,
   Trash2,
   UserRound,
+  LockOpen,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -34,10 +36,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DatePicker } from "@/components/ui/date-picker";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { PartyRoleSelect } from "@/components/parties/party-role-select";
 import {
   Select,
@@ -54,6 +58,7 @@ import {
   type OrderCreditValidationIssue,
   type OrderInvoiceChargeSelection,
   type RestaurantOrderAcceptance,
+  type RestaurantOrderQuantity,
 } from "@/services/orders/commerce-orders-client";
 import type { InvoiceChargePage } from "@/services/api/invoice-charges";
 import { OrderHttpError, orderOperationErrorMessage } from "@/services/orders/order-http-error";
@@ -83,6 +88,10 @@ const money = new Intl.NumberFormat("es-CO", {
   currency: "COP",
   maximumFractionDigits: 0,
 });
+const stockQuantity = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 });
+const toolbarTab = "min-h-7 rounded-lg px-2.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-teal-700 disabled:opacity-60";
+const toolbarTabActive = "bg-teal-50 text-teal-900 ring-1 ring-inset ring-teal-200";
+const toolbarTabInactive = "text-slate-600 hover:bg-slate-50";
 
 type OrdersWorkspaceProps = {
   timeZone?: string;
@@ -103,6 +112,8 @@ type OrdersWorkspaceProps = {
   onRetryEmission?: (orderId: string) => Promise<void>;
   onCancelOrder?: (order: CommerceOrderListItem) => Promise<void>;
   onAcceptRestaurantOrder?: (orderId: string, expectedVersion: string) => Promise<RestaurantOrderAcceptance>;
+  onUpdateRestaurantQuantities?: (orderId: string, expectedVersion: string, lines: RestaurantOrderQuantity[]) => Promise<CommerceOrderDetail>;
+  onReleaseOccupiedOrder?: (orderId: string, claimId: string, note: string) => Promise<{ orderId: string; claimId: string }>;
   onConfirmReview?: (order: CommerceOrderDetail, lines: ReviewOrderLineInput[]) => Promise<void>;
   onEditOrder?: (order: CommerceOrderDetail) => void;
   onPrintSelected?: (orders: CommerceOrderListItem[]) => Promise<{ printedCount: number }>;
@@ -170,6 +181,8 @@ export function OrdersWorkspace({
   onRetryEmission,
   onCancelOrder,
   onAcceptRestaurantOrder,
+  onUpdateRestaurantQuantities,
+  onReleaseOccupiedOrder,
   onConfirmReview,
   onEditOrder,
   onPrintSelected,
@@ -207,6 +220,8 @@ export function OrdersWorkspace({
   const [selectingAll, setSelectingAll] = useState(false);
   const [detail, setDetail] = useState<CommerceOrderDetail | null>(null);
   const [acceptanceError, setAcceptanceError] = useState("");
+  const [quantityEdits, setQuantityEdits] = useState<Record<string, string> | null>(null);
+  const [releaseNote, setReleaseNote] = useState<string | null>(null);
   const openedLink = useRef<string | null>(null);
   const [reviewing, setReviewing] = useState<CommerceOrderDetail | null>(null);
   const [cancelling, setCancelling] = useState<CommerceOrderListItem | null>(null);
@@ -410,6 +425,8 @@ export function OrdersWorkspace({
     setAcceptanceError("");
     try {
       setDetail(await loadDetail(orderId));
+      setQuantityEdits(null);
+      setReleaseNote(null);
     } catch (caught) {
       setError(orderOperationErrorMessage(caught, "No fue posible abrir el pedido."));
     } finally {
@@ -438,6 +455,7 @@ export function OrdersWorkspace({
       setDetail(current => current?.orderId === accepted.orderId ? {
         ...current,
         ...updateRow(current),
+        stockReview: accepted.stockReview,
         lines: current.lines.map(line => ({
           ...line, reservedQuantity: reservations.get(line.orderItemId) ?? line.reservedQuantity,
         })),
@@ -456,6 +474,56 @@ export function OrdersWorkspace({
       if (fromDetail) setAcceptanceError(message);
       else setError(message);
     } finally { setWorking(false); }
+  }
+
+  async function saveRestaurantQuantities(order: CommerceOrderDetail) {
+    if (!quantityEdits || !order.acceptanceVersion || !onUpdateRestaurantQuantities || working) return;
+    const entries = Object.entries(quantityEdits);
+    if (entries.some(([, value]) => !/^\d+(?:[.,]\d{1,3})?$/.test(value.trim()))) {
+      setAcceptanceError("Escribe cantidades válidas con hasta tres decimales.");
+      return;
+    }
+    const lines = entries.map(([orderItemId, value]) => ({ orderItemId, quantity: Number(value.trim().replace(",", ".")) }));
+    setWorking(true);
+    setAcceptanceError("");
+    try {
+      const updated = await onUpdateRestaurantQuantities(order.orderId, order.acceptanceVersion, lines);
+      setDetail(updated);
+      setQuantityEdits(null);
+      setData(current => current ? {
+        ...current,
+        items: current.items.map(item => item.orderId === updated.orderId ? {
+          ...item, total: updated.total, lineCount: updated.lines.length, acceptanceVersion: updated.acceptanceVersion,
+        } : item),
+      } : current);
+      setNotice("Cantidades guardadas.");
+    } catch (caught) {
+      setAcceptanceError(orderOperationErrorMessage(caught, "No fue posible guardar las cantidades."));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  const stockReviewByLine = useMemo(() =>
+    new Map(detail?.stockReview?.map(issue => [issue.orderItemId, issue])), [detail?.stockReview]);
+
+  async function releaseOccupiedOrder(order: CommerceOrderDetail) {
+    if (!order.claim || releaseNote === null || !onReleaseOccupiedOrder || working) return;
+    setWorking(true);
+    setAcceptanceError("");
+    try {
+      const result = await onReleaseOccupiedOrder(order.orderId, order.claim.claimId, releaseNote);
+      const release = <T extends CommerceOrderListItem>(item: T): T =>
+        item.orderId === result.orderId && item.claim?.claimId === result.claimId ? { ...item, claim: null } : item;
+      setDetail(current => current && release(current));
+      setData(current => current && { ...current, items: current.items.map(release) });
+      setReleaseNote(null);
+      setNotice(`Se liberó la recuperación de ${order.orderNumber}.`);
+    } catch (caught) {
+      setAcceptanceError(orderOperationErrorMessage(caught, "No fue posible liberar el pedido."));
+    } finally {
+      setWorking(false);
+    }
   }
 
   async function recover(order: CommerceOrderListItem) {
@@ -823,16 +891,17 @@ export function OrdersWorkspace({
 
       <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
         {!compact && (
-          <div role="toolbar" aria-label="Acciones de pedidos" className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/80 px-3 py-3 md:px-4">
-            <div className="contents">
-              <label className="flex w-full shrink-0 items-center gap-2 text-sm font-medium text-slate-700 md:w-auto">
+          <div role="toolbar" aria-label="Acciones de pedidos" className="@container border-b border-slate-200 bg-slate-50/80 px-3 py-2 md:px-4">
+            <div className="flex flex-wrap items-center gap-2 min-[1340px]:flex-nowrap">
+            <div className="flex shrink-0 items-center gap-2">
+              <label className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-slate-700">
                 <Checkbox
                   checked={allMatchingSelected ? true : selected.size > 0 ? "indeterminate" : false}
                   disabled={selectingAll}
                   onCheckedChange={() => void toggleSelectAllMatching()}
-                  className="h-5 w-5 rounded-md"
+                  className="h-5 w-5 rounded-full"
                 />
-                {selectingAll ? "Seleccionando…" : "Seleccionar"}
+                <span>Seleccionar</span>
               </label>
               <Button
                 type="button"
@@ -840,68 +909,63 @@ export function OrdersWorkspace({
                 size="sm"
                 disabled={!selectedOrders.length || working || selectingAll || !onPrintSelected}
                 onClick={() => void printSelected()}
-                className="border-teal-200 bg-white text-teal-800 hover:bg-teal-50"
+                aria-label={`Imprimir (${selectedOrders.length})`}
+                title={`Imprimir pedidos seleccionados (${selectedOrders.length})`}
+                className="h-8 gap-1.5 border-sky-200 bg-sky-50 px-2.5 text-sky-800 hover:bg-sky-100"
               >
-                {working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Printer className="mr-2 h-4 w-4" />}
-                Imprimir ({selectedOrders.length})
+                <Printer className="h-4 w-4" aria-hidden="true" />
+                <span>Imprimir</span>
+                {selectedOrders.length > 0 && <span className="tabular-nums">{selectedOrders.length}</span>}
               </Button>
-              <div className="ml-auto w-full min-w-0 sm:w-[20rem]">
-                <div
-                  className="grid w-full min-w-0 grid-cols-1 rounded-xl border border-slate-200 bg-white p-1 sm:grid-cols-2"
-                  aria-label="Tipo de documento para los pedidos seleccionados"
-                >
+              {onConfigurePrinting && (
+                <Button type="button" variant="outline" size="icon"
+                  title="Configurar plantillas e impresoras"
+                  aria-label="Configurar plantillas e impresoras"
+                  className="h-8 w-8 shrink-0 text-slate-600"
+                  onClick={onConfigurePrinting}>
+                  <Settings className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+            <div className="flex min-h-9 w-full max-w-full shrink-0 items-stretch rounded-xl border border-slate-200 bg-white p-1 sm:w-auto"
+              role="group" aria-label="Tipo de documento para los pedidos seleccionados">
                   <button
                     type="button"
+                    aria-label="Factura electrónica"
+                    title="Factura electrónica"
                     aria-pressed={documentType === "SalesInvoice"}
                     onClick={() => setDocumentType("SalesInvoice")}
-                    className={`min-h-8 rounded-lg px-2.5 text-xs font-semibold transition ${
-                      documentType === "SalesInvoice"
-                        ? "bg-teal-700 text-white shadow-sm"
-                        : "text-slate-600 hover:bg-slate-50"
-                    }`}
+                    className={`${toolbarTab} flex-1 sm:whitespace-nowrap ${documentType === "SalesInvoice" ? toolbarTabActive : toolbarTabInactive}`}
                   >
                     Factura electrónica
                   </button>
                   <button
                     type="button"
+                    aria-label="Comprobante de venta"
+                    title="Comprobante de venta"
                     aria-pressed={documentType === "SalesReceipt"}
                     onClick={() => setDocumentType("SalesReceipt")}
-                    className={`min-h-8 rounded-lg px-2.5 text-xs font-semibold transition ${
-                      documentType === "SalesReceipt"
-                        ? "bg-teal-700 text-white shadow-sm"
-                        : "text-slate-600 hover:bg-slate-50"
-                    }`}
+                    className={`${toolbarTab} flex-1 sm:whitespace-nowrap ${documentType === "SalesReceipt" ? toolbarTabActive : toolbarTabInactive}`}
                   >
                     Comprobante de venta
                   </button>
-                </div>
-              </div>
             </div>
-            <div className="contents">
-              <div className="contents">
-                {onConfigurePrinting && (
-                  <Button type="button" variant="outline" size="icon"
-                    title="Configurar plantillas e impresoras"
-                    aria-label="Configurar plantillas e impresoras"
-                    onClick={onConfigurePrinting}>
-                    <Printer className="h-4 w-4" />
-                  </Button>
-                )}
-                <div className="grid h-9 w-full shrink-0 grid-cols-2 rounded-xl border border-slate-200 bg-white p-1 shadow-sm sm:w-auto" aria-label="Condición de pago">
+                <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 min-[1340px]:flex-1 min-[1340px]:flex-nowrap">
+                <div className="flex h-9 shrink-0 rounded-xl border border-slate-200 bg-white p-1" role="group" aria-label="Condición de pago">
                   <button type="button" aria-pressed={paymentMethodCode === "Cash"}
                     disabled={working || selectingAll}
                     onClick={() => setPaymentMethodCode("Cash")}
-                    className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${paymentMethodCode === "Cash" ? "bg-emerald-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}>
-                    <Banknote className="h-3.5 w-3.5" />De contado
+                    className={`${toolbarTab} whitespace-nowrap ${paymentMethodCode === "Cash" ? toolbarTabActive : toolbarTabInactive}`}>
+                    De contado
                   </button>
                   <button type="button" aria-pressed={paymentMethodCode === "Credit"}
                     disabled={working || selectingAll}
                     onClick={() => setPaymentMethodCode("Credit")}
-                    className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${paymentMethodCode === "Credit" ? "bg-amber-500 text-amber-950" : "text-slate-600 hover:bg-slate-50"}`}>
-                    <CreditCard className="h-3.5 w-3.5" />Crédito
+                    className={`${toolbarTab} whitespace-nowrap ${paymentMethodCode === "Credit" ? toolbarTabActive : toolbarTabInactive}`}>
+                    Crédito
                   </button>
                 </div>
-                {onInvoiceSelected && <div className="w-full min-w-0 sm:w-44"><PagedEntitySelect<PaymentMethod>
+                {onInvoiceSelected && <div className="w-36 max-w-full shrink-0 sm:w-44 min-[1340px]:min-w-24 min-[1340px]:max-w-48 min-[1340px]:flex-[1_1_9rem]" title={paymentForm?.name}><PagedEntitySelect<PaymentMethod>
                   queryKey={["payment-method-choices", tenantId, businessId, "OrderReceipts", paymentMethodCode]}
                   preload={paymentMethodCode === "Credit"} autoSelectSingle={paymentMethodCode === "Credit"}
                   value={paymentForm?.paymentMethodId ?? ""}
@@ -920,33 +984,31 @@ export function OrdersWorkspace({
                   searchPlaceholder="Buscar forma de pago…" disabled={working || selectingAll || !connected}
                 /></div>}
                 {paymentMethodCode === "Cash" && paymentForm && ["DebitCard","CreditCard","Transfer"].includes(paymentForm.methodCode) &&
-                  <Button type="button" variant="outline" size="sm" disabled={working || selectingAll || !connected}
-                    onClick={() => openPaymentDetails(paymentForm, paymentDetails)}>Datos del pago</Button>}
+                  <Button type="button" variant="outline" size="icon" disabled={working || selectingAll || !connected}
+                    className="h-8 w-8 shrink-0" title="Datos del pago" aria-label="Datos del pago"
+                    onClick={() => openPaymentDetails(paymentForm, paymentDetails)}><CreditCard className="h-4 w-4" /></Button>}
 
+                <div className="flex max-w-full shrink-0 items-center gap-2">
                 <Button type="button" variant="outline" size="icon" disabled={working}
                   aria-label="Imprimir al facturar" title="Imprimir al facturar" aria-pressed={printAfterInvoice}
                   onClick={() => setPrintAfterInvoice(value => !value)}
-                  className={`h-9 w-9 shrink-0 rounded-xl ${printAfterInvoice ? "border-teal-600 bg-teal-700 text-white hover:bg-teal-800 hover:text-white" : "border-slate-200 bg-white text-slate-700 hover:border-teal-300 hover:bg-teal-50"}`}>
-                  <Printer className="h-4 w-4" aria-hidden="true" />
+                  className={`h-8 w-8 shrink-0 rounded-lg ${printAfterInvoice ? "border-teal-600 bg-teal-700 text-white hover:bg-teal-800 hover:text-white" : "border-slate-200 bg-white text-slate-700 hover:border-teal-300 hover:bg-teal-50"}`}>
+                  <PrinterCheck className="h-4 w-4" aria-hidden="true" />
                 </Button>
                 <Button
                   type="button"
                   disabled={!selectedOrders.length || working || selectingAll || !onInvoiceSelected}
                   onClick={() => void invoiceSelected(paymentMethodCode)}
-                  className="min-w-48 flex-1 whitespace-nowrap bg-teal-700 text-white hover:bg-teal-800 sm:min-w-0 sm:flex-none sm:w-auto"
+                  size="sm"
+                  className="h-8 shrink-0 gap-1.5 whitespace-nowrap bg-teal-700 px-2.5 text-xs text-white hover:bg-teal-800"
+                  aria-label={`${documentType === "SalesInvoice" ? "Facturar" : "Emitir"} ${paymentMethodCode === "Credit" ? "a crédito" : "de contado"} (${selectedOrders.length})`}
                 >
                   {working ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <Receipt className="mr-2 h-4 w-4" />
+                    <Receipt className="h-4 w-4" />
                   )}
-                  {documentType === "SalesInvoice"
-                    ? paymentMethodCode === "Credit"
-                      ? "Facturar a crédito"
-                      : "Facturar de contado"
-                    : paymentMethodCode === "Credit"
-                      ? "Emitir a crédito"
-                      : "Emitir de contado"} ({selectedOrders.length})
+                  {documentType === "SalesInvoice" ? "Facturar" : "Emitir"} ({selectedOrders.length})
                 </Button>
                 <Button
                   type="button"
@@ -954,13 +1016,14 @@ export function OrdersWorkspace({
                   size="icon"
                   disabled={!selectedOrders.length || working || selectingAll || !onInvoiceSelected || !onLoadInvoiceCharges}
                   onClick={() => setChargeDialogOpen(true)}
-                  className="col-span-2 h-10 w-10 justify-self-end border-teal-300 text-teal-800 hover:bg-teal-50 sm:col-span-1 sm:justify-self-auto"
+                  className="h-8 w-8 shrink-0 border-teal-300 text-teal-800 hover:bg-teal-50"
                   title={`Facturar ${selectedOrders.length} ${selectedOrders.length === 1 ? "pedido" : "pedidos"} con cargo`}
                   aria-label={`Facturar ${selectedOrders.length} ${selectedOrders.length === 1 ? "pedido" : "pedidos"} con cargo`}
                 >
                   <ReceiptText className="h-4 w-4" />
                 </Button>
               </div>
+            </div>
             </div>
           </div>
         )}
@@ -998,7 +1061,7 @@ export function OrdersWorkspace({
                           });
                           setAllMatchingSelected(false);
                         }}
-                        className="h-5 w-5 rounded-md"
+                        className="h-5 w-5 rounded-full"
                         aria-label={`Seleccionar ${order.orderNumber}`}
                       />
                     )}
@@ -1144,21 +1207,22 @@ export function OrdersWorkspace({
       />}
 
       {detail && (
-        <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-950/55 p-4 backdrop-blur-sm">
-          <section
-            role="dialog"
-            aria-modal="true"
+        <Dialog open onOpenChange={(open) => { if (!open && !working) setDetail(null); }}>
+          <DialogContent
             aria-label={`Pedido ${detail.orderNumber}`}
-            className="max-h-[88dvh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+            aria-describedby={undefined}
+            showClose={false}
+            overlayClassName="bg-slate-950/55 backdrop-blur-sm"
+            className="max-h-[88dvh] w-[calc(100%_-_2rem)] max-w-3xl gap-0 overflow-y-auto rounded-2xl bg-white p-0 shadow-2xl sm:rounded-2xl"
           >
             <header className="relative shrink-0 border-b border-slate-200 px-4 py-4 sm:px-5">
               <div className="pr-10">
                 <p className="text-xs font-bold uppercase tracking-[0.16em] text-teal-700">
                   {detail.restaurantOrderMode ? restaurantOrderModeLabels[detail.restaurantOrderMode] : "Pedido comercial"}
                 </p>
-                <h3 className="mt-1 font-mono text-xl font-black text-slate-950">
-                  {detail.orderNumber}
-                </h3>
+                <DialogTitle className="mt-1 font-mono text-xl font-black text-slate-950">
+                  <span className="sr-only">Pedido </span>{detail.orderNumber}
+                </DialogTitle>
                 {detail.restaurantOrderMode && <p className="mt-1 text-sm font-semibold text-teal-800">
                   {getOrderAvailability({ ...detail, claim: null }).label}
                 </p>}
@@ -1169,7 +1233,7 @@ export function OrdersWorkspace({
                   El IVA se determinará únicamente al facturar.
                 </p>
               </div>
-              <Button type="button" variant="ghost" size="icon" className="absolute right-3 top-3" aria-label="Cerrar detalle" onClick={() => setDetail(null)}>
+              <Button type="button" variant="ghost" size="icon" className="absolute right-3 top-3" aria-label="Cerrar detalle" disabled={working} onClick={() => setDetail(null)}>
                 <X className="h-5 w-5" />
               </Button>
               {detail.restaurantOrderMode && (
@@ -1180,7 +1244,10 @@ export function OrdersWorkspace({
             </header>
             <div className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_280px]">
               <div className="space-y-2">
-                {detail.lines.map((line) => (
+                {quantityEdits && <p className="text-sm text-slate-600">Usa 0 para retirar un producto y sus adicionales. El total se actualiza al guardar.</p>}
+                {detail.lines.map((line) => {
+                  const issue = stockReviewByLine.get(line.orderItemId);
+                  return (
                   <article key={line.orderItemId} className="rounded-xl border border-slate-200 p-3">
                     <div className="flex items-start justify-between gap-4">
                       <div>
@@ -1196,8 +1263,31 @@ export function OrdersWorkspace({
                       {line.discountAmount > 0 && ` · Descuento ${money.format(line.discountAmount)}`}
                     </p>
                     {line.preparationNote && <p className="mt-2 text-sm text-slate-700">{line.preparationNote}</p>}
+                    {issue && <div className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-amber-950">
+                      <p className="text-xs font-semibold">{!issue.productAvailable ? "Producto fuera de catálogo o inactivo"
+                        : issue.missingQuantity > 0 ? "Existencias insuficientes" : "Pendiente de validar reserva"}</p>
+                      <dl className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-xs sm:grid-cols-4">
+                        {[
+                          ["Pedidas", line.quantity], ["Reservadas", line.reservedQuantity],
+                          ["Disponibles", issue.availableQuantity], ["Faltan", issue.missingQuantity],
+                        ].map(([label, quantity]) => <div key={label}>
+                          <dt>{label}</dt><dd className="font-bold tabular-nums">{stockQuantity.format(Number(quantity))}</dd>
+                        </div>)}
+                      </dl>
+                    </div>}
+                    {quantityEdits && <div className="mt-3 flex items-center gap-2">
+                      <Label htmlFor={`order-quantity-${line.orderItemId}`}>Cantidad</Label>
+                      <Input id={`order-quantity-${line.orderItemId}`} aria-label={`Cantidad de ${line.productName}`}
+                        className="w-24 text-right tabular-nums" inputMode="decimal" disabled={working}
+                        value={quantityEdits[line.orderItemId] ?? String(line.quantity)}
+                        onChange={event => {
+                          const value = event.target.value;
+                          setQuantityEdits(current => current && { ...current, [line.orderItemId]: value });
+                        }} />
+                    </div>}
                   </article>
-                ))}
+                  );
+                })}
               </div>
               <aside className="space-y-4">
                 {!detail.restaurantOrderMode && <div className="rounded-xl bg-slate-50 p-4">
@@ -1231,7 +1321,36 @@ export function OrdersWorkspace({
                   Al facturar se aplicarán los impuestos vigentes y se generará una factura independiente.
                 </div>
                 {acceptanceError && <p role="alert" className="text-sm text-red-700">{acceptanceError}</p>}
-                {onAcceptRestaurantOrder && detail.acceptanceVersion && (
+                {onReleaseOccupiedOrder && detail.claim && (!detail.claim.deviceId || detail.claim.guardedCheckout) && (
+                  releaseNote === null
+                    ? <Button type="button" variant="outline" className="w-full" disabled={working}
+                        onClick={() => { setAcceptanceError(""); setReleaseNote(""); }}>
+                        <LockOpen className="h-4 w-4" />Liberar pedido
+                      </Button>
+                    : <div className="space-y-2 rounded-xl border border-slate-200 p-3">
+                        <p className="text-sm font-semibold">{getOrderAvailability({ ...detail, claim: null }).label} al liberar</p>
+                        <Label htmlFor="release-order-note">Observación opcional</Label>
+                        <Textarea id="release-order-note" value={releaseNote} maxLength={500} disabled={working}
+                          onChange={event => setReleaseNote(event.target.value)} />
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <Button type="button" variant="ghost" size="sm" disabled={working}
+                            onClick={() => { setReleaseNote(null); setAcceptanceError(""); }}>Cancelar</Button>
+                          <Button type="button" size="sm" disabled={working}
+                            onClick={() => void releaseOccupiedOrder(detail)}>{working ? "Liberando…" : "Confirmar liberación"}</Button>
+                        </div>
+                      </div>
+                )}
+                {quantityEdits ? <div className="grid gap-2">
+                  <Button type="button" disabled={working || !Object.keys(quantityEdits).length}
+                    onClick={() => void saveRestaurantQuantities(detail)}>{working ? "Guardando…" : "Guardar cambios"}</Button>
+                  <Button type="button" variant="outline" disabled={working}
+                    onClick={() => { setQuantityEdits(null); setAcceptanceError(""); }}>Cancelar edición</Button>
+                </div> : onUpdateRestaurantQuantities && detail.acceptanceVersion &&
+                  <Button type="button" variant="outline" className="w-full" disabled={working}
+                    onClick={() => { setQuantityEdits({}); setAcceptanceError(""); }}>
+                    <Pencil className="mr-2 h-4 w-4" />Editar cantidades
+                  </Button>}
+                {onAcceptRestaurantOrder && detail.acceptanceVersion && !quantityEdits && (
                   <Button type="button" className="w-full" disabled={working} onClick={() => void acceptRestaurantOrder(detail, true)}>
                     {working ? "Validando pedido…" : detail.status === "InReview" ? "Volver a validar existencias" : "Aceptar pedido"}
                   </Button>
@@ -1271,8 +1390,8 @@ export function OrdersWorkspace({
                 )}
               </aside>
             </div>
-          </section>
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       {cancelling && (
@@ -1387,9 +1506,9 @@ function FilterField({ label, children }: { label: string; children: React.React
 const orderStatusOptions = [
   ["Available", "Disponibles"],
   ["PendingRestaurantAcceptance", "Por aceptar"],
+  ["InReview", "Requieren revisión"],
   ["RestaurantPreparing", "En preparación"],
   ["RestaurantReadyForDelivery", "Listo para entregar"],
-  ["InReview", "Requieren revisión"],
   ["Invoiced", "Facturados"],
   ["ProcessingEmission", "Procesando emisión"],
   ["EmissionFailed", "Con error de emisión"],

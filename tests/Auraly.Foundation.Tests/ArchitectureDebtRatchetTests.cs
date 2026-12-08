@@ -414,7 +414,7 @@ public sealed class ArchitectureDebtRatchetTests
     }
 
     [Fact]
-    public void Seller_orders_require_the_explicit_customer_site_across_web_and_pos()
+    public void Seller_orders_require_the_explicit_customer_site_except_for_recovered_public_orders()
     {
         var sellerApi = File.ReadAllText(Path.Combine(
             RepositoryRoot, "src", "API", "Auraly.Api", "SellerOrdersApi.cs"));
@@ -431,7 +431,11 @@ public sealed class ArchitectureDebtRatchetTests
             "CreateSellerOrderRequest(Guid BusinessId, Guid WarehouseId, Guid CustomerId,\n        Guid PartySiteId",
             sellerApi.Replace("\r\n", "\n"), StringComparison.Ordinal);
         Assert.Contains(
-            "UpdateSellerOrderRequest(Guid CustomerId, Guid PartySiteId",
+            "UpdateSellerOrderRequest(Guid? CustomerId, Guid? PartySiteId",
+            sellerApi, StringComparison.Ordinal);
+        Assert.Contains("(!isPublicRestaurantOrder && !selectedPartySiteId.HasValue)", sellerApi,
+            StringComparison.Ordinal);
+        Assert.Contains("isPublicRestaurantOrder && (!request.WorkSessionId.HasValue || !request.OrderRecoveryClaimId.HasValue)",
             sellerApi, StringComparison.Ordinal);
         Assert.Contains("if (!draft.customerPartySiteId)", posSave,
             StringComparison.Ordinal);

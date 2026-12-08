@@ -7,6 +7,7 @@ import {
   handlePosPaymentAmountEnter,
   splitCreditCheckout,
   shouldShowCashChange,
+  shouldReplacePaymentMethod,
 } from "./pos-payment-settlement";
 
 describe("administrative and configured settlement", () => {
@@ -73,6 +74,14 @@ describe("chooseAdditionalPaymentMethod", () => {
       "DebitCard",
     );
   });
+});
+
+it("replaces the active payment when covered or at the row limit", () => {
+  assert.equal(shouldReplacePaymentMethod(0.0001, 1, 10), false);
+  assert.equal(shouldReplacePaymentMethod(0, 1, 10), true);
+  assert.equal(shouldReplacePaymentMethod(-1, 1, 10), true);
+  assert.equal(shouldReplacePaymentMethod(30, 10, 10), true);
+  assert.equal(shouldReplacePaymentMethod(30, 10), false);
 });
 
 describe("splitCreditCheckout", () => {

@@ -15,6 +15,7 @@ public static class PosSynchronizationStreams
     public const string DeviceEnrollment = "DeviceEnrollment";
     public const string RestaurantCommands = "RestaurantCommands";
     public const string RestaurantCommandPrint = "RestaurantCommandPrint";
+    public const string OrderClaims = "OrderClaims";
 }
 
 public static class PosSynchronizationGroups
@@ -46,7 +47,9 @@ public sealed record PosSynchronizationInvalidation(
     string Stream,
     long AvailableThroughCursor,
     DateTimeOffset OccurredAt,
-    Guid? TargetDeviceId = null);
+    Guid? TargetDeviceId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? OrderClaimId = null);
 
 public interface IPosSynchronizationPushGateway
 {

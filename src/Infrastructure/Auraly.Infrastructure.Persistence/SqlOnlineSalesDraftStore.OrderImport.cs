@@ -20,7 +20,8 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
         var payload = string.Join(
             "|",
             request.Lines.Select(line =>
-                $"{line.ProductId:D}:{Invariant(line.Quantity)}:{Invariant(line.PublicUnitPrice)}:{Invariant(line.DiscountAmount)}:{Invariant(line.PublicLineTotal)}:{NormalizePriceSource(line.PriceSource)}:{Invariant(line.DocumentUnitCost)}:{line.IsGenericProductSnapshot}"));
+                $"{line.ProductId:D}:{Invariant(line.Quantity)}:{Invariant(line.PublicUnitPrice)}:{Invariant(line.DiscountAmount)}:{Invariant(line.PublicLineTotal)}:{NormalizePriceSource(line.PriceSource)}:{Invariant(line.DocumentUnitCost)}:{line.IsGenericProductSnapshot}"
+                + (line.SourceOrderItemId is { } itemId ? $":{itemId:D}" : string.Empty)));
         var requestHash = Hash(
             $"{operation}|{draftId:D}|{request.SourceOrderId:D}|{request.CustomerId:D}|{request.PartySiteId:D}|{request.ExpectedVersion}|{payload}");
 
@@ -56,12 +57,14 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
                 [P("@DraftId", draftId)],
                 cancellationToken);
 
-        await DemandOrderAsync(
+        var claimId = await DemandOrderAsync(
             connection,
             transaction,
             user,
             state.BusinessId,
             request.SourceOrderId,
+            state.WorkSessionId,
+            request.OrderRecoveryClaimId,
             cancellationToken);
         if (request.CustomerId is not null)
         {
@@ -99,6 +102,7 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
                 PublicLineTotal = Money(line.PublicLineTotal),
                 DocumentUnitCost = line.DocumentUnitCost,
                 line.IsGenericProductSnapshot,
+                line.SourceOrderItemId,
                 CurrencyCode = request.Currency,
                 PriceSource = NormalizePriceSource(line.PriceSource),
                 Position = index + 1
@@ -111,12 +115,12 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
             INSERT dbo.SalesDraftLines(
               SalesDraftLineId,SalesDraftId,ProductId,ProductCode,Description,
               UnitCode,TaxCode,TaxRate,Quantity,BaseUnitPrice,UnitPrice,PublicUnitPrice,PublicLineTotal,DocumentUnitCost,
-              CurrencyCode,PriceSource,IsGenericProductSnapshot,DiscountAmount,PromotionDiscountAmount,Position)
+              CurrencyCode,PriceSource,IsGenericProductSnapshot,DiscountAmount,PromotionDiscountAmount,Position,SourceOrderItemId)
             SELECT input.LineId,@DraftId,input.ProductId,input.ProductCode,input.Description,
                    input.UnitCode,input.TaxCode,input.TaxRate,input.Quantity,input.BaseUnitPrice,
                    input.UnitPrice,input.PublicUnitPrice,input.PublicLineTotal,input.DocumentUnitCost,input.CurrencyCode,input.PriceSource,
                    input.IsGenericProductSnapshot,
-                   input.DiscountAmount,input.PromotionDiscountAmount,input.Position
+                   input.DiscountAmount,input.PromotionDiscountAmount,input.Position,input.SourceOrderItemId
             FROM OPENJSON(@LinesJson) WITH(
               LineId uniqueidentifier '$.LineId',ProductId uniqueidentifier '$.ProductId',
               ProductCode nvarchar(64) '$.ProductCode',Description nvarchar(250) '$.Description',
@@ -129,7 +133,7 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
               IsGenericProductSnapshot bit '$.IsGenericProductSnapshot',
               PriceSource nvarchar(64) '$.PriceSource',DiscountAmount decimal(18,2) '$.DiscountAmount',
               PromotionDiscountAmount decimal(18,2) '$.PromotionDiscountAmount',
-              Position int '$.Position') input;
+              Position int '$.Position',SourceOrderItemId uniqueidentifier '$.SourceOrderItemId') input;
             """,
             [P("@DraftId", draftId), P("@LinesJson", System.Text.Json.JsonSerializer.Serialize(importedLines))],
             cancellationToken);
@@ -142,11 +146,18 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
             INNER JOIN dbo.WorkSessions staleSession
               ON staleSession.WorkSessionId=staleDraft.WorkSessionId
             WHERE staleDraft.SourceOrderId=@OrderId
+              AND staleDraft.BusinessId=@BusinessId
               AND staleDraft.SalesDraftId<>@DraftId
-              AND staleSession.Status<>N'Open';
+              AND staleDraft.Status IN(N'Active',N'Temporary')
+              AND (staleSession.Status<>N'Open' OR NOT EXISTS (
+                  SELECT 1 FROM dbo.OrderClaims ownerClaim
+                  WHERE ownerClaim.OrderId=@OrderId AND ownerClaim.ReleasedAt IS NULL
+                    AND ownerClaim.WorkSessionId=staleDraft.WorkSessionId AND ownerClaim.UserId=staleDraft.UserId
+                    AND (staleDraft.OrderRecoveryClaimId IS NULL OR ownerClaim.OrderClaimId=staleDraft.OrderRecoveryClaimId)));
 
             UPDATE dbo.SalesDrafts
             SET CustomerId=@CustomerId,CustomerPartySiteId=@PartySiteId,SourceOrderId=@OrderId,
+                OrderRecoveryClaimId=@ClaimId,
                 SellerId=(SELECT source.SellerId FROM dbo.Orders source WHERE source.OrderId=@OrderId AND source.BusinessId=@BusinessId),
                 Reference=@Reference,UpdatedAt=@Now
             WHERE SalesDraftId=@DraftId;
@@ -154,7 +165,7 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
             [
                 P("@CustomerId", request.CustomerId),
                 P("@PartySiteId", request.PartySiteId),
-                P("@OrderId", request.SourceOrderId), P("@BusinessId", state.BusinessId),
+                P("@OrderId", request.SourceOrderId), P("@BusinessId", state.BusinessId), P("@ClaimId", claimId),
                 P("@Reference", request.OrderNumber.Trim()),
                 P("@Now", time.GetUtcNow()),
                 P("@DraftId", draftId)
@@ -205,23 +216,30 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
     private static decimal Money(decimal value) =>
         MonetaryRounding.RoundLineAmount(value);
 
-    private static async Task DemandOrderAsync(
+    private static async Task<Guid> DemandOrderAsync(
         SqlConnection connection,
         SqlTransaction transaction,
         OnlineSalesUserIdentity user,
         Guid businessId,
         Guid orderId,
+        Guid workSessionId,
+        Guid? expectedClaimId,
         CancellationToken ct)
     {
-        const string sql = """
-            SELECT o.Status,o.CustomerConfirmed,link.DocumentId
-            FROM dbo.Orders o WITH(UPDLOCK,HOLDLOCK)
-            LEFT JOIN dbo.OrderInvoiceLinks link ON link.OrderId=o.OrderId
-            WHERE o.OrderId=@OrderId AND o.BusinessId=@BusinessId;
+        const string sql = $"""
+            DECLARE @PreviousDraft uniqueidentifier;
+            SELECT @PreviousDraft=SalesDraftId FROM dbo.SalesDrafts WITH(UPDLOCK,HOLDLOCK)
+            WHERE SourceOrderId=@OrderId AND BusinessId=@BusinessId;
+            SELECT orders.Status,orders.CustomerConfirmed,link.DocumentId,claim.OrderClaimId
+            FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
+            LEFT JOIN dbo.OrderInvoiceLinks link ON link.OrderId=orders.OrderId
+            {SqlOrderStore.OwnedRecoveryClaimJoin}
+            WHERE orders.OrderId=@OrderId AND orders.BusinessId=@BusinessId;
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddRange([
-            P("@OrderId", orderId), P("@BusinessId", businessId)
+            P("@OrderId", orderId), P("@BusinessId", businessId), P("@SessionId", workSessionId),
+            P("@UserId", user.UserId), P("@ClaimId", expectedClaimId)
         ]);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -231,10 +249,10 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
         var canEditReview = status == 5 &&
             (user.Permissions.Contains(OrderPermissionCodes.Update) ||
              user.Permissions.Contains(OrderPermissionCodes.Review));
-        if (!reader.GetBoolean(1) ||
+        if (reader.IsDBNull(3) || !reader.GetBoolean(1) ||
             (status is not (2 or 4) && !canEditReview) ||
             !reader.IsDBNull(2))
-            throw new OnlineSalesDraftValidationException(
-                "El pedido ya no está disponible para facturar o corregir.");
+            throw new OrderRecoveryLostException();
+        return reader.GetGuid(3);
     }
 }

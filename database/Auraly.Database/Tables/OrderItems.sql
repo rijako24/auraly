@@ -21,6 +21,7 @@ CREATE TABLE [dbo].[OrderItems] (
     [RawPayloadJson] NVARCHAR(MAX) NULL,
     [CreatedAt] DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
     [UpdatedAt] DATETIME2 NULL,
+    [RemovedAt] DATETIME2 NULL,
     [RowVersion] ROWVERSION NOT NULL,
     CONSTRAINT [UQ_OrderItems_Order_Id] UNIQUE ([OrderId],[OrderItemId]),
     CONSTRAINT [FK_OrderItems_Orders] FOREIGN KEY ([OrderId])

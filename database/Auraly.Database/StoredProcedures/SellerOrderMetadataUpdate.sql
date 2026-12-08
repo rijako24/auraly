@@ -29,7 +29,7 @@ BEGIN
         UpdatedAt = SYSUTCDATETIME()
     WHERE OrderId = @OrderId
       AND BusinessId = @BusinessId
-      AND Status IN (2, 5)
+      AND (Status IN (2, 5) OR (Source=3 AND Status=4))
       AND NOT EXISTS (
           SELECT 1
           FROM dbo.OrderInvoiceLinks link

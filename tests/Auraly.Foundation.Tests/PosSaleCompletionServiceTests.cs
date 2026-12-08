@@ -107,6 +107,40 @@ public sealed class PosSaleCompletionServiceTests
         });
     }
 
+    [Fact]
+    public async Task Rejected_recovery_does_not_commit_local_number_or_outbox_and_retry_uses_same_document()
+    {
+        await WithFixtureAsync(async fixture =>
+        {
+            var orderId = Guid.NewGuid();
+            var claimId = Guid.NewGuid();
+            var itemId = Guid.NewGuid();
+            var draft = await fixture.Drafts.ImportOrderAsync(fixture.Scope, orderId, "PED-GUARD", null, null, null,
+                [new(new ProductId(Guid.NewGuid()), "P", "Producto", "EA", "01", 19m, 1m,
+                    10000m, 10000m, "COP", "Captured", SourceOrderItemId: itemId)], orderRecoveryClaimId: claimId);
+            Assert.Equal(itemId, (await fixture.Drafts.GetAsync(draft.DraftId))!.Lines.Single().SourceOrderItemId);
+            DocumentId? preparedId = null;
+            await Assert.ThrowsAsync<IOException>(() => fixture.CompleteAsync(draft.DraftId,
+                prepareRecoveredOrder: (recovered, documentId, _) =>
+                {
+                    Assert.Equal(claimId, recovered.OrderRecoveryClaimId);
+                    preparedId = documentId;
+                    throw new IOException("El servidor todavía no confirma la emisión.");
+                }));
+            Assert.Empty(await fixture.Sales.GetPendingOutboxAsync());
+            Assert.Equal(PosDraftStatus.Active, (await fixture.Drafts.GetAsync(draft.DraftId))!.Status);
+            var completed = await fixture.CompleteAsync(draft.DraftId, prepareRecoveredOrder: (_, id, _) =>
+            {
+                Assert.Equal(preparedId, id);
+                return Task.CompletedTask;
+            });
+            Assert.Equal("VTA03-00000100", completed.IssuedSale.DocumentNumber);
+            Assert.Equal(claimId, completed.IssuedSale.Upload.OrderRecoveryClaimId);
+            Assert.Single(await fixture.Sales.GetPendingOutboxAsync());
+            Assert.False(await fixture.Drafts.DiscardReleasedOrderAsync(claimId));
+        });
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -612,7 +646,8 @@ public sealed class PosSaleCompletionServiceTests
             PosSaleCreditTerms? credit = null,
             IReadOnlySet<string>? permissions = null,
             string documentType = PosSaleDocumentTypes.Invoice,
-            string customerIdentification = "222222222", Guid? costCenterId = null) =>
+            string customerIdentification = "222222222", Guid? costCenterId = null,
+            Func<PosDraft, DocumentId, CancellationToken, Task>? prepareRecoveredOrder = null) =>
             new PosSaleCompletionService(Drafts, Issuance, Sales, Printer).CompleteAsync(
                 draftId,
                 new CompletePosSaleCommand(
@@ -628,7 +663,8 @@ public sealed class PosSaleCompletionServiceTests
                     80,
                     Permissions: permissions,
                     Credit: credit,
-                    DocumentType: documentType, CostCenterId:costCenterId));
+                    DocumentType: documentType, CostCenterId:costCenterId),
+                prepareRecoveredOrder: prepareRecoveredOrder);
     }
 
     private sealed class RecordingPrinter : IPosReceiptPrinter

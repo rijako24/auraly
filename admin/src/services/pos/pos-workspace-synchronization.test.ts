@@ -5,6 +5,7 @@ import {
   isWorkspacePolicySynchronizationMessage,
   shouldReconnectWorkspacePolicy,
   workspaceSynchronizationStream,
+  workspaceSynchronizationMessage,
 } from "./pos-workspace-synchronization";
 
 test("recognizes only configuration invalidations", () => {
@@ -16,6 +17,15 @@ test("recognizes only configuration invalidations", () => {
     type: "message",
     data: { stream: "Catalog" },
   })), false);
+});
+
+test("identifica la recuperación liberada sin convertir avisos de otros flujos en eventos de pedidos", () => {
+  assert.deepEqual(workspaceSynchronizationMessage(JSON.stringify({
+    type: "message", data: { Stream: "OrderClaims", OrderClaimId: "claim-a" },
+  })), { stream: "OrderClaims", orderClaimId: "claim-a" });
+  assert.deepEqual(workspaceSynchronizationMessage(JSON.stringify({
+    type: "message", data: { Stream: "Configuration" },
+  })), { stream: "Configuration", orderClaimId: null });
 });
 
 test("does not retry workspace negotiation after authentication is rejected", () => {

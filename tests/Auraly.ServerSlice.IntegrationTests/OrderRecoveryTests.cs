@@ -1516,9 +1516,8 @@ public sealed class OrderRecoveryTests(
             duplicateRequest.Headers.Add("Idempotency-Key",
                 $"stale-order-draft-{Guid.NewGuid():N}");
             using var duplicateResponse = await client.SendAsync(duplicateRequest);
-            Assert.Equal(System.Net.HttpStatusCode.BadRequest, duplicateResponse.StatusCode);
-            Assert.Contains("ya no está disponible", await duplicateResponse.Content.ReadAsStringAsync(),
-                StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
+            Assert.Contains(OrderRecoveryLostException.Code, await duplicateResponse.Content.ReadAsStringAsync());
             Assert.Equal(0, await ScalarAsync<int>(
                 "SELECT COUNT(*) FROM dbo.OnlineSalesCheckoutReceipts WHERE SalesDraftId=@DraftId",
                 new SqlParameter("@DraftId", staleDraft.DraftId)));
@@ -1818,6 +1817,46 @@ public sealed class OrderRecoveryTests(
             await ActiveClaimOrderIdsAsync(userId, workSession.WorkSessionId));
         var switchedDraft = await OpenDraftAsync(client, workSession.WorkSessionId);
         Assert.Equal(secondOrderId, switchedDraft.SourceOrderId);
+        var claimId = Assert.IsType<Guid>(switchedDraft.OrderRecoveryClaimId);
+        var releasePath = $"/api/commerce/v1/orders/{secondOrderId:D}/claim/revoke";
+        var release = new ReleaseOccupiedOrderRequest(claimId, "Prueba con dos sesiones");
+        using var rejected = await client.PostAsJsonAsync(releasePath, release);
+        Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+        using var supervisor = fixture.CreateAdminClient(OrderPermissionCodes.Read, OrderPermissionCodes.ReleaseRecovery);
+        using var released = await supervisor.PostAsJsonAsync(releasePath, release);
+        Assert.True(released.IsSuccessStatusCode, await released.Content.ReadAsStringAsync());
+        var available = (await supervisor.GetFromJsonAsync<OrderDetail>($"/api/commerce/v1/orders/{secondOrderId:D}"))!;
+        Assert.Equal("Available", available.Status);
+        Assert.Null(available.Claim);
+        Assert.Equal(12_000m, available.Total);
+
+        using var checkout = new HttpRequestMessage(HttpMethod.Post,
+            $"/api/commerce/v1/pos/drafts/{switchedDraft.DraftId:D}/complete")
+        {
+            Content = JsonContent.Create(new CompleteOnlineSalesDraftRequest(
+                switchedDraft.Version, [new OnlineSalesPayment("Cash", switchedDraft.PayableAmount, null)]))
+        };
+        checkout.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
+        using var outdated = await client.SendAsync(checkout);
+        Assert.Equal(HttpStatusCode.Conflict, outdated.StatusCode);
+        Assert.Contains(OrderRecoveryLostException.Code, await outdated.Content.ReadAsStringAsync());
+        using var attemptedSave = fixture.CreateUserClient(userId, OrderPermissionCodes.Update);
+        using var outdatedSave = await attemptedSave.PutAsJsonAsync($"/api/commerce/v1/seller-orders/{secondOrderId:D}",
+            new SellerOrdersApi.UpdateSellerOrderRequest(Guid.NewGuid(), Guid.NewGuid(), null,
+                Guid.NewGuid().ToString("N"), [new(fixture.ProductId, 1, 12_000)],
+                WorkSessionId: workSession.WorkSessionId, OrderRecoveryClaimId: claimId));
+        Assert.Equal(HttpStatusCode.Conflict, outdatedSave.StatusCode);
+        Assert.Contains(OrderRecoveryLostException.Code, await outdatedSave.Content.ReadAsStringAsync());
+        var empty = await OpenDraftAsync(client, workSession.WorkSessionId);
+        Assert.Empty(empty.Lines);
+        Assert.NotEqual(switchedDraft.DraftId, empty.DraftId);
+        await RecoverAsync(client, userId, workSession.WorkSessionId, secondOrderId, empty);
+        var acquiredAgain = await OpenDraftAsync(client, workSession.WorkSessionId);
+        Assert.NotEqual(claimId, acquiredAgain.OrderRecoveryClaimId);
+        using var replayRelease = await supervisor.PostAsJsonAsync(releasePath, release);
+        Assert.True(replayRelease.IsSuccessStatusCode, await replayRelease.Content.ReadAsStringAsync());
+        var stillOccupied = (await supervisor.GetFromJsonAsync<OrderDetail>($"/api/commerce/v1/orders/{secondOrderId:D}"))!;
+        Assert.Equal(acquiredAgain.OrderRecoveryClaimId, stillOccupied.Claim?.ClaimId);
 
         await ExecuteAsync(
             "UPDATE dbo.WorkSessions SET Status=N'Closed',ClosedAt=SYSDATETIMEOFFSET() WHERE WorkSessionId=@WorkSessionId;",
@@ -1844,6 +1883,82 @@ public sealed class OrderRecoveryTests(
             await ActiveClaimOrderIdsAsync(
                 replacementUserId,
                 replacementSession.WorkSessionId));
+    }
+
+    [Fact]
+    public async Task Enrolled_checkout_and_supervisor_release_exclude_each_other()
+    {
+        var orderId = Guid.NewGuid();
+        var sessionId = Guid.NewGuid();
+        await ExecuteAsync("""
+            INSERT dbo.WorkSessions(WorkSessionId,TenantId,BusinessId,UserId,DeviceId,OpenedAt,LastActivityAt,Status)
+            VALUES(@SessionId,@TenantId,@BusinessId,@UserId,@DeviceId,SYSDATETIMEOFFSET(),SYSDATETIMEOFFSET(),N'Open');
+            INSERT dbo.Orders(OrderId,BusinessId,Source,FulfillmentMode,Status,WarehouseId,
+              CustomerNameSnapshot,Currency,Subtotal,DiscountTotal,Total,CustomerConfirmed,ExternalDocumentNumber,CreatedAt)
+            VALUES(@OrderId,@BusinessId,0,0,2,@WarehouseId,N'Cliente prueba',N'COP',1000,0,1000,1,N'PED-EDGE-GUARD',SYSUTCDATETIME());
+            INSERT dbo.OrderItems(OrderItemId,OrderId,BusinessId,ProductId,ProductNameSnapshot,Quantity,UnitPrice,DocumentUnitCost,LineTotal,CreatedAt)
+            VALUES(NEWID(),@OrderId,@BusinessId,@ProductId,N'Producto de prueba',1,1000,0,1000,SYSUTCDATETIME());
+            """, new("@OrderId", orderId), new("@SessionId", sessionId), new("@TenantId", fixture.TenantId),
+            new("@BusinessId", fixture.BusinessId), new("@UserId", fixture.UserId), new("@DeviceId", fixture.DeviceId),
+            new("@WarehouseId", fixture.WarehouseId), new("@ProductId", fixture.ProductId));
+        try
+        {
+            using var device = fixture.CreateClient();
+            device.DefaultRequestHeaders.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
+            device.DefaultRequestHeaders.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);
+            device.DefaultRequestHeaders.Add("X-Auraly-User-Id", fixture.UserId.ToString("D"));
+            device.DefaultRequestHeaders.Add("X-Auraly-Business-Id", fixture.BusinessId.ToString("D"));
+            device.DefaultRequestHeaders.Add("X-Auraly-Work-Session-Id", sessionId.ToString("D"));
+            using var supervisor = fixture.CreateAdminClient(OrderPermissionCodes.Read, OrderPermissionCodes.ReleaseRecovery, OrderPermissionCodes.Cancel);
+            var route = $"/api/commerce/v1/orders/{orderId:D}";
+            async Task<OrderClaimSummary> ClaimAsync()
+            {
+                using var claimed = await device.PostAsJsonAsync($"{route}/claim", new ClaimOrderRequest(sessionId, fixture.UserId, GuardedCheckout: true));
+                Assert.True(claimed.IsSuccessStatusCode, await claimed.Content.ReadAsStringAsync());
+                var claim = (await claimed.Content.ReadFromJsonAsync<OrderClaimSummary>())!;
+                Assert.True(claim.GuardedCheckout);
+                return claim;
+            }
+
+            var first = await ClaimAsync();
+            using (var released = await supervisor.PostAsJsonAsync($"{route}/claim/revoke", new ReleaseOccupiedOrderRequest(first.ClaimId)))
+                Assert.True(released.IsSuccessStatusCode, await released.Content.ReadAsStringAsync());
+            var prepared = new PrepareRecoveredOrderCheckoutRequest(sessionId, fixture.UserId, first.ClaimId, Guid.NewGuid());
+            using (var outdated = await device.PostAsJsonAsync($"{route}/claim/prepare-checkout", prepared))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, outdated.StatusCode);
+                Assert.Contains(OrderRecoveryLostException.Code, await outdated.Content.ReadAsStringAsync());
+            }
+
+            var second = await ClaimAsync();
+            prepared = prepared with { ClaimId = second.ClaimId };
+            for (var retry = 0; retry < 2; retry++)
+            {
+                using var accepted = await device.PostAsJsonAsync($"{route}/claim/prepare-checkout", prepared);
+                Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
+            }
+            await ExecuteAsync("UPDATE dbo.OrderClaims SET ClaimedAt=DATEADD(minute,-20,SYSDATETIMEOFFSET()),ExpiresAt=DATEADD(minute,-10,SYSDATETIMEOFFSET()) WHERE OrderClaimId=@ClaimId;",
+                new SqlParameter("@ClaimId", second.ClaimId));
+            using var blockedRelease = await supervisor.PostAsJsonAsync($"{route}/claim/revoke", new ReleaseOccupiedOrderRequest(second.ClaimId));
+            Assert.Equal(HttpStatusCode.Conflict, blockedRelease.StatusCode);
+            using var blockedReplacement = await device.PostAsJsonAsync($"{route}/claim/prepare-checkout", prepared with { DocumentId = Guid.NewGuid() });
+            Assert.Equal(HttpStatusCode.Conflict, blockedReplacement.StatusCode);
+            using var ordinaryRelease = await device.PostAsJsonAsync($"{route}/claim/release", new ReleaseOrderClaimRequest(sessionId, fixture.UserId));
+            Assert.Equal(HttpStatusCode.Conflict, ordinaryRelease.StatusCode);
+            var occupied = (await supervisor.GetFromJsonAsync<OrderDetail>(route))!;
+            Assert.Equal(second.ClaimId, occupied.Claim?.ClaimId);
+            for (var retry = 0; retry < 2; retry++)
+            {
+                using var safeRelease = await device.PostAsJsonAsync($"{route}/claim/release",
+                    new ReleaseOrderClaimRequest(sessionId, fixture.UserId, second.ClaimId, prepared.DocumentId));
+                Assert.True(safeRelease.IsSuccessStatusCode, await safeRelease.Content.ReadAsStringAsync());
+            }
+        }
+        finally
+        {
+            await ExecuteAsync("UPDATE dbo.WorkSessions SET Status=N'Closed',ClosedAt=SYSDATETIMEOFFSET() WHERE WorkSessionId=@SessionId;",
+                new SqlParameter("@SessionId", sessionId));
+        }
     }
 
     [Fact]

@@ -36,6 +36,7 @@ test("builds the complete replacement from only the lines that remain in the rec
   const lines = buildPosOrderUpdateLines([
     {
       productId: { value: "kept-product" },
+      sourceOrderItemId: "kept-order-item",
       description: "Nombre editado",
       quantity: 7,
       unitPrice: 8_000,
@@ -62,6 +63,7 @@ test("builds the complete replacement from only the lines that remain in the rec
   assert.deepEqual(lines, [
     {
       productId: "kept-product",
+      sourceOrderItemId: "kept-order-item",
       description: "Nombre editado",
       quantity: 7,
       unitPrice: 8_000,

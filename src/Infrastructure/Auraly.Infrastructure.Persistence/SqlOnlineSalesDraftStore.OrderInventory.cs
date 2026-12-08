@@ -56,7 +56,7 @@ public sealed partial class SqlOnlineSalesDraftStore
             SELECT o.Status,o.WarehouseId,
                    COALESCE(NULLIF(o.ExternalDocumentNumber,N''),
                             CONCAT(N'PED-',LEFT(CONVERT(nvarchar(36),o.OrderId),8))),
-                   CASE WHEN link.OrderId IS NOT NULL OR (o.Source=3 AND EXISTS(
+                   CASE WHEN link.OrderId IS NOT NULL OR claim.CheckoutDocumentId IS NOT NULL OR (o.Source=3 AND EXISTS(
                      SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt WHERE receipt.SourceOrderId=o.OrderId
                        AND receipt.BusinessId=o.BusinessId AND receipt.Status=N'Prepared')) THEN 1 ELSE 0 END,
                    claim.WorkSessionId,claim.UserId,o.Source
@@ -65,11 +65,11 @@ public sealed partial class SqlOnlineSalesDraftStore
               ON business.BusinessId=o.BusinessId AND business.TenantId=@TenantId
             LEFT JOIN dbo.OrderInvoiceLinks link ON link.OrderId=o.OrderId
             OUTER APPLY (
-              SELECT TOP(1) active.WorkSessionId,active.UserId
+              SELECT TOP(1) active.WorkSessionId,active.UserId,active.CheckoutDocumentId
               FROM dbo.OrderClaims active WITH(UPDLOCK,HOLDLOCK)
               WHERE active.OrderId=o.OrderId
                 AND active.ReleasedAt IS NULL
-                AND active.ExpiresAt>@Now
+                AND (active.ExpiresAt>@Now OR active.CheckoutDocumentId IS NOT NULL)
               ORDER BY active.ClaimedAt DESC
             ) claim
             WHERE o.OrderId=@OrderId AND o.BusinessId=@BusinessId;
@@ -213,7 +213,8 @@ public sealed partial class SqlOnlineSalesDraftStore
             INNER JOIN dbo.Products product WITH(UPDLOCK,HOLDLOCK)
               ON product.ProductId=item.ProductId
              AND product.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=item.BusinessId)
-            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND (product.ManageStock=1 OR orders.Source=3)
+            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
+              AND (product.ManageStock=1 OR orders.Source=3)
             GROUP BY item.ProductId
             HAVING SUM(COALESCE(
                      TRY_CONVERT(DECIMAL(19,6),JSON_VALUE(

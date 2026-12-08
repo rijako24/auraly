@@ -123,7 +123,7 @@ public sealed partial class SqlRestaurantAccountStore
                        TODATETIMEOFFSET(item.CreatedAt,'+00:00')
                 FROM dbo.OrderItems item
                 JOIN dbo.AppUsers actor ON actor.UserId=@UserId AND actor.TenantId=@TenantId
-                WHERE item.BusinessId=@BusinessId AND item.OrderId=@OrderId
+                WHERE item.BusinessId=@BusinessId AND item.OrderId=@OrderId AND item.RemovedAt IS NULL
             ) input
             LEFT JOIN sales.RestaurantProductRoutes route
               ON route.BusinessId=@BusinessId AND route.ProductId=input.ProductId

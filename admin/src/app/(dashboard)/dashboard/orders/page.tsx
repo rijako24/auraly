@@ -12,6 +12,8 @@ import {
   cancelCommerceOrder,
   retryCommerceOrderEmission,
   acceptCommerceRestaurantOrder,
+  updateCommerceRestaurantQuantities,
+  releaseOccupiedCommerceOrder,
   type CommerceOrderDetail,
 } from "@/services/orders/commerce-orders-client";
 import {
@@ -28,6 +30,7 @@ import { useBusinessContextStore } from "@/stores/business-context-store";
 import { routesApi, type SalesRouteListItem } from "@/services/api/routes";
 import { tenantsApi } from "@/services/api/tenants";
 import { PosPrinterDialog } from "@/app/(pos)/pos/pos-printer-dialog";
+import { buildOrderRecoveryUrl } from "@/app/(pos)/pos/pos-order-recovery-url";
 import { PosEdgeClient, readEdgeTokenFromLaunch, readEdgeUserSession } from "@/services/pos/pos-edge-client";
 import { sellerOrdersApi } from "@/services/api/seller-orders";
 import { resolvePosExecutionMode } from "@/services/pos/pos-launch-session";
@@ -187,12 +190,14 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
       <OrdersWorkspace
         key={ordersRevision}
         showHeader={false}
-        initialStatus="Available,PendingRestaurantAcceptance,RestaurantPreparing,RestaurantReadyForDelivery"
+        initialStatus="Available,PendingRestaurantAcceptance,InReview,RestaurantPreparing,RestaurantReadyForDelivery"
         initialOrderId={initialOrderId}
         routeOptions={routeOptions.map((route) => ({ routeId: route.routeId, name: route.name }))}
         loadPage={loadCommerceOrders}
         loadDetail={loadCommerceOrder}
         onAcceptRestaurantOrder={user?.permissions?.includes("orders.review") ? acceptCommerceRestaurantOrder : undefined}
+        onUpdateRestaurantQuantities={user?.permissions?.includes("orders.update") ? updateCommerceRestaurantQuantities : undefined}
+        onReleaseOccupiedOrder={user?.permissions?.includes("orders.recovery.release") ? releaseOccupiedCommerceOrder : undefined}
         onRetryEmission={async (orderId) => {
           await retryCommerceOrderEmission(orderId);
         }}
@@ -229,8 +234,8 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
         onRecover={
           workspace && user?.permissions?.includes("orders.recover")
             ? async (order) => {
-                await selectSalesWorkspace(workspace);
-                router.push(`/pos?recoverOrder=${encodeURIComponent(order.orderId)}`);
+                const context = await selectSalesWorkspace(workspace);
+                router.push(buildOrderRecoveryUrl(order.orderId, context.pointOfSaleMode));
               }
             : undefined
         }

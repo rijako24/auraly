@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using Auraly.Pos.Edge.Infrastructure;
+using Auraly.Contracts.Orders;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Auraly.Pos.Edge.Host;
@@ -11,6 +12,33 @@ public sealed class PosOrdersServerClient(HttpClient http, PosDeviceCredentials 
     public Task<JsonElement> SendAsync(HttpMethod method, string path, JsonElement? body,
         PosLocalUserSession user, CancellationToken token, string? idempotencyKey = null) =>
         SendCoreAsync(method, path, body, user, token, idempotencyKey, "Pedidos");
+
+    public Task<JsonElement> PrepareRecoveredCheckoutAsync(PosDraft draft, Guid documentId,
+        PosLocalUserSession user, CancellationToken ct) => SendCheckoutAsync(draft.SourceOrderId!.Value, "prepare-checkout",
+        new PrepareRecoveredOrderCheckoutRequest(user.WorkSessionId, user.UserId, draft.OrderRecoveryClaimId, documentId), user, ct);
+
+    public Task<JsonElement> ReleaseUnissuedCheckoutAsync(PosDraft draft, Guid documentId,
+        PosLocalUserSession user, CancellationToken ct) => SendCheckoutAsync(draft.SourceOrderId!.Value, "release",
+        new ReleaseOrderClaimRequest(user.WorkSessionId, user.UserId, draft.OrderRecoveryClaimId, documentId), user, ct);
+
+    private async Task<JsonElement> SendCheckoutAsync<T>(Guid orderId, string action, T request,
+        PosLocalUserSession user, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // The caller is holding the local transaction that owns the document number.
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            return await SendAsync(HttpMethod.Post, $"api/commerce/v1/orders/{orderId:D}/claim/{action}",
+                JsonSerializer.SerializeToElement(request, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                user, deadline.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new PosOrdersServerException(503, "OrdersUnavailable",
+                "Auraly no confirmó el estado del pedido. Reintenta la misma operación.");
+        }
+    }
 
     public async Task<JsonElement> SendConfigurationAsync(HttpMethod method, string path, JsonElement? body,
         PosLocalUserSession user, CancellationToken token)

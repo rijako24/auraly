@@ -157,7 +157,7 @@ import {
 } from "./pos-order-save-availability";
 import { consumeOrderRecoveryUrl, isOrderRecoveryWorkspace } from "./pos-order-recovery-url";
 import { completedOrderRecoveryPresentation } from "./pos-order-recovery-presentation";
-import { isOnlinePosTransportFailure, posOperationErrorMessage } from "./pos-operation-error";
+import { isOnlinePosTransportFailure, isOrderRecoveryLost, posOperationErrorMessage } from "./pos-operation-error";
 import { capturedLineAfterAddition, shouldOpenGenericProductPricing } from "./pos-capture-presentation";
 import { capturePosFunctionShortcut, isPosCashDrawerShortcut, isPosDenominationCalculatorShortcut, POS_ACTION_SHORTCUTS } from "./pos-function-shortcut";
 import { parsePosBarcodeCapture, submitPosCaptureOnEnter } from "./pos-barcode-capture";
@@ -513,14 +513,39 @@ export default function PosPage() {
   const storeLinesContent = useRef<HTMLDivElement>(null);
   const isStore = client?.mode === "online" && workstation.pointOfSaleMode === "Store";
   const isRestaurantOrder = client?.mode === "online" && workstation.pointOfSaleMode === "RestaurantBar";
+  const usesProductCatalog = isStore || isRestaurantOrder;
   const customerPending = Boolean(draft?.customerId && !selectedCustomer);
   const recoveryBlockedReason = captureRecoveryBlockedReason(draft?.lines.length ?? 0);
+  const recoveredDraftState = useRef({ draft, busy });
+  recoveredDraftState.current = { draft, busy };
+  const checkingRecoveredDraft = useRef(false);
+  const pendingRecoveryChange = useRef<string | null>(null);
+  const refreshReleasedDraft = useCallback(async (pos: PosClient, expectedDraftId: string) => {
+    if (checkingRecoveredDraft.current) return;
+    checkingRecoveredDraft.current = true;
+    try {
+      const current = await pos.activeDraft();
+      if (current.draftId.value === expectedDraftId ||
+          recoveredDraftState.current.draft?.draftId.value !== expectedDraftId) return;
+      setDraft(current);
+      setSelectedCustomer(null);
+      setSelectedLineId(null);
+      setScan("");
+      setPaymentOpen(false);
+      setSaleSettlement(null);
+      setConfirmation(null);
+      setError("El pedido cambió o fue liberado. Vuelve a recuperarlo para continuar.");
+      setMessage("Recuperación liberada");
+    } finally {
+      checkingRecoveredDraft.current = false;
+    }
+  }, []);
   const firstStoreLineId = draft?.lines[0]?.lineId;
   const secondStoreLineId = draft?.lines[1]?.lineId;
   useEffect(() => {
     const viewport = storeLinesViewport.current;
     const content = storeLinesContent.current;
-    if (!isStore || !viewport || !content) return;
+    if (!usesProductCatalog || !viewport || !content) return;
     const capture = viewport.parentElement;
     if (!capture) return;
     const scanner = capture.children.item(0);
@@ -551,7 +576,7 @@ export default function PosPage() {
     if (footer) observer.observe(footer);
     measure();
     return () => observer.disconnect();
-  }, [isStore, edgeReady, firstStoreLineId, secondStoreLineId]);
+  }, [usesProductCatalog, edgeReady, firstStoreLineId, secondStoreLineId]);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<
     | { kind: "line"; lineId: string; productName: string; revalidateInventory: boolean }
@@ -627,6 +652,14 @@ export default function PosPage() {
     ));
     setMessage("Revisa la novedad");
   }, [client?.mode]);
+
+  useEffect(() => {
+    if (!client || busy || !pendingRecoveryChange.current) return;
+    const expectedDraftId = pendingRecoveryChange.current;
+    pendingRecoveryChange.current = null;
+    if (draft?.draftId.value === expectedDraftId)
+      void refreshReleasedDraft(client, expectedDraftId).catch(showError);
+  }, [busy, client, draft?.draftId.value, refreshReleasedDraft, showError]);
 
   const getOrderClient = useCallback(async () => {
     if (!client) throw new Error("El punto de venta no está disponible.");
@@ -761,7 +794,8 @@ export default function PosPage() {
             preloadedBootstrap = await loadSalesWorkspaceBootstrap();
             onlineSiteSelected = preloadedBootstrap.options.some(option =>
               option.businessId === selectedBusinessId &&
-              (option.pointOfSaleMode === "Store" || option.pointOfSaleMode === "RestaurantBar"));
+              (isOrderRecoveryWorkspace(window.location.href) ||
+                option.pointOfSaleMode === "Store" || option.pointOfSaleMode === "RestaurantBar"));
           }
           if (resolvePosExecutionMode(true, health, onlineSiteSelected) === "edge") {
             recoverableLocalNumbering.current = health.recoverableLocalNumbering === true;
@@ -1100,8 +1134,14 @@ export default function PosPage() {
 
     const startLiveState = () => {
       if (!active || stopLiveState) return;
+      const onRecoveryChanged = (claimId?: string) => {
+        const current = recoveredDraftState.current;
+        if (!current.draft?.orderRecoveryClaimId || (claimId && current.draft.orderRecoveryClaimId !== claimId)) return;
+        if (current.busy) pendingRecoveryChange.current = current.draft.draftId.value;
+        else void refreshReleasedDraft(client, current.draft.draftId.value).catch(showError);
+      };
       stopLiveState = client instanceof PosEdgeClient
-        ? client.watchLocalState(() => void connect())
+        ? client.watchLocalState(() => void connect(), onRecoveryChanged)
         : client instanceof OnlinePosClient
           ? client.watchWarehousePolicy((allowsNegativeStock, mode) => {
               setWorkstation((current) => ({
@@ -1110,7 +1150,9 @@ export default function PosPage() {
                 pointOfSaleMode: mode ?? current.pointOfSaleMode,
               }));
               void queryClient.invalidateQueries({ queryKey: ["pos-store-products"] });
-            }, () => { void queryClient.invalidateQueries({ predicate: query => String(query.queryKey[0]).startsWith("pos-store-") }); })
+            }, () => {
+              void queryClient.invalidateQueries({ predicate: query => String(query.queryKey[0]).startsWith("pos-store-") });
+            }, onRecoveryChanged)
           : null;
     };
     void connect().finally(startLiveState);
@@ -1140,7 +1182,7 @@ export default function PosPage() {
       window.removeEventListener("offline", handleOffline);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [client, documentType, focusScanner, queryClient]);
+  }, [client, documentType, focusScanner, queryClient, refreshReleasedDraft, showError]);
 
   useEffect(() => {
     if (!client || !edgeReady || !draft || busy || typeof window === "undefined") return;
@@ -1178,35 +1220,6 @@ export default function PosPage() {
         focusScanner();
       });
   }, [busy, client, draft, edgeReady, focusScanner, isRestaurantOrder, recoverOrderOnline]);
-
-  useEffect(() => {
-    if (!client || !draft?.sourceOrderId || busy) return;
-    const orderId = draft.sourceOrderId;
-    const handleRenewalFailure = (caught: unknown) => {
-      setError(caught instanceof Error
-        ? caught.message
-        : "Se perdió la ocupación del pedido; recupéralo nuevamente antes de continuar.");
-      setMessage("El pedido ya no está ocupado por esta sesión");
-    };
-    let stopped = false;
-    let timer = window.setTimeout(async function renewAndSchedule() {
-      try {
-        await client.renewRecoveredOrder(orderId);
-        if (!stopped) timer = window.setTimeout(renewAndSchedule, 4 * 60 * 1000);
-      } catch (caught) {
-        if (!stopped) handleRenewalFailure(caught);
-      }
-    }, 4 * 60 * 1000);
-    const releaseOnPageExit = () => {
-      void client.releaseRecoveredOrder(orderId).catch(() => undefined);
-    };
-    window.addEventListener("pagehide", releaseOnPageExit);
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-      window.removeEventListener("pagehide", releaseOnPageExit);
-    };
-  }, [busy, client, draft?.sourceOrderId]);
 
   protectedActionHandlers.current = {
     discount: openDiscount,
@@ -1297,7 +1310,7 @@ export default function PosPage() {
 
   const saveOrder = useCallback(async () => {
     if (!client || !draft?.lines.length || busy) return;
-    if (orderSaveRequiresCustomerSelection(draft.customerId)) {
+    if (!draft.sourceOrderId && orderSaveRequiresCustomerSelection(draft.customerId)) {
       saveOrderAfterCustomerSelection.current = true;
       setError("Selecciona un cliente antes de guardar el pedido.");
       setMessage("El pedido necesita cliente");
@@ -1318,6 +1331,10 @@ export default function PosPage() {
       setOrdersRefreshVersion((current) => current + 1);
       setMessage(`${saved.order.orderNumber} ${wasRecovered ? "actualizado" : "guardado"}; inventario reservado en Pedidos`);
     } catch (caught) {
+      if (isOrderRecoveryLost(caught)) {
+        await refreshReleasedDraft(client, draft.draftId.value).catch(showError);
+        return;
+      }
       const detail = typeof caught === "object" && caught !== null && "message" in caught
         ? String((caught as { message: unknown }).message)
         : "No fue posible guardar el pedido.";
@@ -1327,7 +1344,7 @@ export default function PosPage() {
       setBusy(false);
       focusScanner();
     }
-  }, [busy, client, draft, focusScanner, saveDraftAsOnlineOrder]);
+  }, [busy, client, draft, focusScanner, refreshReleasedDraft, saveDraftAsOnlineOrder, showError]);
 
   const requestSaveOrder = useCallback(() => {
     if (!draft?.sourceOrderId) {
@@ -2712,6 +2729,10 @@ export default function PosPage() {
       );
     } catch (caught) {
       closePrintPreview(localPrintPreview);
+      if (isOrderRecoveryLost(caught)) {
+        await refreshReleasedDraft(client, draft.draftId.value).catch(showError);
+        return;
+      }
       showError(caught);
       if (caught instanceof Error && caught.message.toLocaleLowerCase("es-CO").includes("inventario")) {
         setPaymentOpen(false);
@@ -3330,14 +3351,14 @@ export default function PosPage() {
 
   const customerSelector = <button type="button" disabled={!salesReady || busy}
     onClick={() => setCustomerSearchOpen(true)} aria-label="Buscar cliente" title="Buscar cliente · F7"
-    className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-auraly-accent/40 bg-white/5 px-3 text-sm font-semibold transition hover:bg-white/10 disabled:opacity-40 ${isStore ? "h-11" : "h-10 justify-center"}`}>
+    className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-auraly-accent/40 bg-white/5 px-3 text-sm font-semibold transition hover:bg-white/10 disabled:opacity-40 ${usesProductCatalog ? "h-11" : "h-10 justify-center"}`}>
     <UserRound className="h-4 w-4 shrink-0" />
-    <span className="truncate">{isStore ? selectedCustomer?.name ?? (draft?.customerId ? "Cliente de la venta" : "Consumidor final") : "Buscar cliente"}</span>
-    <span className={`${isStore ? "ml-auto" : ""} shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs`}>{POS_ACTION_SHORTCUTS.customerSearch}</span>
+    <span className="truncate">{usesProductCatalog ? selectedCustomer?.name ?? (draft?.customerId ? "Cliente de la venta" : "Consumidor final") : "Buscar cliente"}</span>
+    <span className={`${usesProductCatalog ? "ml-auto" : ""} shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs`}>{POS_ACTION_SHORTCUTS.customerSearch}</span>
   </button>;
   const chargesAction = <button type="button" disabled={!draft?.lines.length || busy} onClick={() => setChargesOpen(true)}
     aria-label="Cargos de facturación" title="Cargos de facturación · Shift + F8"
-    className={`flex shrink-0 items-center justify-center rounded-xl border border-auraly-accent/40 bg-white/5 transition hover:bg-white/10 disabled:opacity-40 ${isStore ? "h-11 w-11" : "h-10 w-10"}`}>
+    className={`flex shrink-0 items-center justify-center rounded-xl border border-auraly-accent/40 bg-white/5 transition hover:bg-white/10 disabled:opacity-40 ${usesProductCatalog ? "h-11 w-11" : "h-10 w-10"}`}>
     <ReceiptText className="h-5 w-5" aria-hidden="true" />
   </button>;
 
@@ -3518,7 +3539,7 @@ export default function PosPage() {
                 businessId={workstation.businessId}
                 loadPaymentMethods={loadOrderPaymentMethods}
                 loadReferenceOptions={loadOrderReferenceOptions}
-                key={isStore || isRestaurantOrder ? "drawer-orders" : `compact-orders-${ordersRefreshVersion}`}
+                key={usesProductCatalog ? "drawer-orders" : `compact-orders-${ordersRefreshVersion}`}
                 compact
                 initialStatus="Available"
                 activeOrderId={draft?.sourceOrderId}
@@ -3552,11 +3573,15 @@ export default function PosPage() {
   );
 
   return (
-    <main className={`min-h-screen bg-[#eef3f3] text-slate-950 ${isStore ? "" : "xl:flex xl:h-dvh xl:min-h-0 xl:flex-col xl:overflow-hidden"}`}>
-      <header className={`flex min-h-14 shrink-0 items-center justify-between bg-auraly-background py-2.5 text-auraly-text shadow-lg ${isStore || isRestaurantOrder ? "flex-wrap gap-2 px-3 md:flex-nowrap md:gap-4 md:px-5" : "gap-4 px-5"}`}>
+    <main className={`min-h-screen bg-[#eef3f3] text-slate-950 ${usesProductCatalog ? "" : "xl:flex xl:h-dvh xl:min-h-0 xl:flex-col xl:overflow-hidden"}`}>
+      <header className={`flex min-h-14 shrink-0 items-center justify-between bg-auraly-background py-2.5 text-auraly-text shadow-lg ${usesProductCatalog ? "flex-wrap gap-2 px-3 md:flex-nowrap md:gap-4 md:px-5" : "gap-4 px-5"}`}>
         <div className="flex items-center gap-2">
           {isRestaurantOrder && <>
             <button type="button" aria-label="Volver a restaurante" title="Volver a restaurante" disabled={busy} onClick={() => router.push("/pos/restaurant")} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-sky-300/20 text-sky-100"><ArrowLeft className="h-4 w-4"/></button>
+            <div className="shrink-0 px-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-auraly-secondary">Restaurante y bar</p>
+              <h1 className="text-sm font-bold leading-tight text-white">Pedido sin mesa</h1>
+            </div>
             <button type="button" aria-label="Ver pedidos" title="Pedidos" disabled={busy} onClick={() => { setSidePanel("orders"); setStoreDocumentsOpen(true); }} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-sky-300/20 text-sky-100"><ClipboardList className="h-4 w-4"/></button>
           </>}
           {(canOpenAdministrativeMenu || client.mode === "edge") && (
@@ -3649,7 +3674,7 @@ export default function PosPage() {
             </button>
           )}
         </div>
-        <div className={`flex min-w-0 items-center gap-3 text-sm ${isStore ? "w-full md:w-auto" : ""}`}>
+        <div className={`flex min-w-0 items-center gap-3 text-sm ${usesProductCatalog ? "w-full md:w-auto" : ""}`}>
           <DesktopUpdateButton />
           {canChangeWorkspace ? (
             <button
@@ -3676,8 +3701,8 @@ export default function PosPage() {
               <span className="hidden lg:inline">Periféricos</span>
             </button>
           )}
-          <span className={`h-4 w-px bg-white/20 ${isStore ? "hidden sm:block" : ""}`} aria-hidden="true" />
-          <span className={`${isStore ? "hidden sm:flex" : "flex"} min-w-0 items-center gap-1.5 overflow-hidden text-auraly-secondary`}>
+          <span className={`h-4 w-px bg-white/20 ${usesProductCatalog ? "hidden sm:block" : ""}`} aria-hidden="true" />
+          <span className={`${usesProductCatalog ? "hidden sm:flex" : "flex"} min-w-0 items-center gap-1.5 overflow-hidden text-auraly-secondary`}>
             <UserRound className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{workstation.userDisplayName}</span>
           </span>
@@ -3691,9 +3716,9 @@ export default function PosPage() {
         </div>
       )}
 
-      <section className={`grid min-h-[calc(100dvh-3.5rem)] grid-cols-1 gap-3 p-3 ${isStore ? "md:h-[calc(100dvh-3.5rem)] md:min-h-min md:grid-cols-[minmax(330px,0.9fr)_minmax(0,2fr)]" : "xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_390px]"}`}>
-        <div className={isStore ? "flex min-h-min min-w-0 flex-col gap-3" : "contents"}>
-        <div className={`flex min-w-0 flex-col gap-3 ${isStore ? "min-h-0 flex-1" : "xl:min-h-0"}`}>
+      <section className={`grid min-h-[calc(100dvh-3.5rem)] grid-cols-1 gap-3 p-3 ${usesProductCatalog ? "md:h-[calc(100dvh-3.5rem)] md:min-h-min md:grid-cols-[minmax(330px,0.9fr)_minmax(0,2fr)]" : "xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_390px]"}`}>
+        <div className={usesProductCatalog ? "flex min-h-min min-w-0 flex-col gap-3" : "contents"}>
+        <div className={`flex min-w-0 flex-col gap-3 ${usesProductCatalog ? "min-h-0 flex-1" : "xl:min-h-0"}`}>
           <form
             onSubmit={capture}
             className={`relative shrink-0 overflow-hidden rounded-2xl border bg-white p-3 shadow-sm transition-all duration-300 ${scanRejection.phase !== "idle" ? "border-red-500 shadow-lg shadow-red-200/70 ring-4 ring-red-300/50" : "border-teal-900/10"} ${scanRejection.phase === "animating" ? "pos-scan-rejected" : ""}`}
@@ -3704,10 +3729,10 @@ export default function PosPage() {
             >
               <span className="flex items-center gap-2">
                 <Barcode className="h-5 w-5 text-teal-700" />
-                {isStore ? "Escanea un código" : "Escanea o escribe un código"}
+                {usesProductCatalog ? "Escanea un código" : "Escanea o escribe un código"}
               </span>
               {scanRejection.phase === "idle" ? (
-                <span className="shrink-0 text-xs font-normal text-slate-500">{isStore ? "Enter agrega" : "Enter para agregar"}</span>
+                <span className="shrink-0 text-xs font-normal text-slate-500">{usesProductCatalog ? "Enter agrega" : "Enter para agregar"}</span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-3 py-1 text-xs font-bold uppercase tracking-wide text-white shadow-sm">
                   <XCircle className="h-3.5 w-3.5" />
@@ -3745,19 +3770,19 @@ export default function PosPage() {
                 disabled={busy || !salesReady}
                 autoComplete="off"
                 inputMode="text"
-                className={`min-w-0 flex-1 ${isStore ? "h-11 px-3 text-base" : "h-14 px-4 text-xl tracking-wide"} rounded-xl border-2 font-semibold outline-none transition disabled:opacity-50 ${scanRejection.phase !== "idle" ? "border-red-600 bg-white text-red-950 focus:border-red-600 focus:ring-4 focus:ring-red-500/20" : "border-teal-700/25 bg-slate-50 focus:border-teal-600 focus:bg-white focus:ring-4 focus:ring-teal-600/10"}`}
-                placeholder={isStore ? "Código o referencia" : "Código de barras, interno o referencia"}
+                className={`min-w-0 flex-1 ${usesProductCatalog ? "h-11 px-3 text-base" : "h-14 px-4 text-xl tracking-wide"} rounded-xl border-2 font-semibold outline-none transition disabled:opacity-50 ${scanRejection.phase !== "idle" ? "border-red-600 bg-white text-red-950 focus:border-red-600 focus:ring-4 focus:ring-red-500/20" : "border-teal-700/25 bg-slate-50 focus:border-teal-600 focus:bg-white focus:ring-4 focus:ring-teal-600/10"}`}
+                placeholder={usesProductCatalog ? "Código o referencia" : "Código de barras, interno o referencia"}
                 aria-describedby="capture-state"
               />
               <button
                 type="submit"
                 disabled={!scan.trim() || busy || !salesReady}
-                title={isStore ? "Agregar producto · Enter" : undefined}
-                className={`${isStore ? "h-11 w-11 shrink-0" : "min-h-11 min-w-28 px-5"} rounded-xl bg-teal-700 font-semibold text-white transition hover:bg-teal-800 focus:outline-none focus:ring-4 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:opacity-50`}
+                title={usesProductCatalog ? "Agregar producto · Enter" : undefined}
+                className={`${usesProductCatalog ? "h-11 w-11 shrink-0" : "min-h-11 min-w-28 px-5"} rounded-xl bg-teal-700 font-semibold text-white transition hover:bg-teal-800 focus:outline-none focus:ring-4 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                {busy ? <Loader2 className="mx-auto animate-spin" /> : isStore ? <><Plus className="mx-auto h-5 w-5"/><span className="sr-only">Agregar</span></> : "Agregar"}
+                {busy ? <Loader2 className="mx-auto animate-spin" /> : usesProductCatalog ? <><Plus className="mx-auto h-5 w-5"/><span className="sr-only">Agregar</span></> : "Agregar"}
               </button>
-              {!isStore && <button
+              {!usesProductCatalog && <button
                 type="button"
                 onClick={() => { setPriceVerifierMode(false); setProductSearchOpen(true); }}
                 disabled={busy || !salesReady}
@@ -3790,19 +3815,19 @@ export default function PosPage() {
             </p>}
           </form>
 
-          <div className={isStore ? "relative shrink-0" : "contents"}>
-          <details open={isStore ? undefined : true} className="shrink-0 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
-            <summary className={isStore ? "relative cursor-pointer py-2 pl-2 pr-24 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500" : "hidden"}>Acciones de captura
-              {isStore && <span className="absolute inset-y-0 right-0 flex items-center gap-1">
+          <div className={usesProductCatalog ? "relative shrink-0" : "contents"}>
+          <details open={usesProductCatalog ? undefined : true} className="shrink-0 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+            <summary className={usesProductCatalog ? "relative cursor-pointer py-2 pl-2 pr-24 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500" : "hidden"}>Acciones de captura
+              {usesProductCatalog && <span className="absolute inset-y-0 right-0 flex items-center gap-1">
                 <button type="button" title="Ventas en espera" aria-label="Ver ventas en espera" className="flex h-8 min-w-9 items-center justify-center gap-1 rounded-lg border bg-slate-50 px-2 text-teal-800 hover:bg-teal-50" onClick={(event) => { event.preventDefault(); event.stopPropagation(); setSidePanel("temporaries"); setStoreDocumentsOpen(true); }}><Clock3 className="h-4 w-4"/>{temporaries.length > 0 && <span className="text-xs font-semibold">{temporaries.length}</span>}</button>
                 <button type="button" title="Pedidos" aria-label="Ver pedidos" className="grid h-8 w-9 place-items-center rounded-lg border bg-slate-50 text-teal-800 hover:bg-teal-50" onClick={(event) => { event.preventDefault(); event.stopPropagation(); setSidePanel("orders"); setStoreDocumentsOpen(true); }}><ClipboardList className="h-4 w-4"/></button>
               </span>}
             </summary>
           <div className="flex flex-wrap items-center justify-between gap-2" aria-label="Acciones de captura">
-            {!isStore && <p className="hidden pl-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500 sm:block">
+            {!usesProductCatalog && <p className="hidden pl-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500 sm:block">
               Acciones de captura
             </p>}
-            <div className={`grid w-full grid-cols-2 gap-2 ${isStore ? "" : "sm:ml-auto sm:w-auto xl:grid-cols-5"}`}>
+            <div className={`grid w-full grid-cols-2 gap-2 ${usesProductCatalog ? "" : "sm:ml-auto sm:w-auto xl:grid-cols-5"}`}>
               <button type="button" disabled={!draft?.lines.length || busy}
                 onClick={() => void openDiscount()}
                 className="flex h-11 items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 text-sm font-semibold text-amber-900 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400">
@@ -3845,11 +3870,11 @@ export default function PosPage() {
           </details>
           </div>
 
-          <div role={isStore ? "region" : undefined} aria-label={isStore ? "Productos de la venta" : undefined}
-            ref={isStore ? storeLinesViewport : undefined}
-            className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm ${isStore ? "min-h-[var(--store-lines-min-height,328px)] flex-1" : "min-h-[360px] flex-1 xl:min-h-0"}`}>
+          <div role={usesProductCatalog ? "region" : undefined} aria-label={usesProductCatalog ? "Productos de la venta" : undefined}
+            ref={usesProductCatalog ? storeLinesViewport : undefined}
+            className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm ${usesProductCatalog ? "min-h-[var(--store-lines-min-height,328px)] flex-1" : "min-h-[360px] flex-1 xl:min-h-0"}`}>
             <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-              {isStore ? <div ref={storeLinesContent} className="space-y-2 p-3">{draft?.lines.map(line => (
+              {usesProductCatalog ? <div ref={storeLinesContent} className="space-y-2 p-3">{draft?.lines.map(line => (
                 <PosSaleItemCard key={line.lineId} className={selectedLineId === line.lineId ? "ring-2 ring-primary/30" : ""}
                   ref={element => { if (element) lineRows.current.set(line.lineId, element); else lineRows.current.delete(line.lineId); }}>
                   <button type="button" className="flex w-full items-start justify-between gap-2 text-left" onClick={() => { setSelectedLineId(line.lineId); quantityInputs.current.get(line.lineId)?.focus(); }}>
@@ -3956,14 +3981,14 @@ export default function PosPage() {
             {!draft?.lines.length && (
               <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(13,148,136,0.10),transparent_52%)]" />
-                <div className={`relative grid shrink-0 ${isStore ? "h-12 w-12" : "h-20 w-20 shadow-[0_0_0_12px_rgba(20,184,166,0.05)]"} place-items-center rounded-full border border-teal-200 bg-teal-50`}>
+                <div className={`relative grid shrink-0 ${usesProductCatalog ? "h-12 w-12" : "h-20 w-20 shadow-[0_0_0_12px_rgba(20,184,166,0.05)]"} place-items-center rounded-full border border-teal-200 bg-teal-50`}>
                   <Barcode className="h-9 w-9 text-teal-700" />
                 </div>
-                <p className={`relative ${isStore ? "mt-3 text-base" : "mt-6 text-xl"} font-bold tracking-tight text-slate-900`}>Lista para vender</p>
+                <p className={`relative ${usesProductCatalog ? "mt-3 text-base" : "mt-6 text-xl"} font-bold tracking-tight text-slate-900`}>Lista para vender</p>
                 <p className="relative mt-1 max-w-md text-sm text-slate-500">
-                  {isStore ? "Selecciona un producto del catálogo o escanea su código." : "Escanea el primer producto o abre la búsqueda. El lector queda preparado para continuar sin usar el mouse."}
+                  {usesProductCatalog ? "Selecciona un producto del catálogo o escanea su código." : "Escanea el primer producto o abre la búsqueda. El lector queda preparado para continuar sin usar el mouse."}
                 </p>
-                <div className={isStore ? "hidden" : "relative mt-5 flex flex-wrap items-center justify-center gap-2 text-xs font-semibold"}>
+                <div className={usesProductCatalog ? "hidden" : "relative mt-5 flex flex-wrap items-center justify-center gap-2 text-xs font-semibold"}>
                   <span className="rounded-full border border-teal-200 bg-white px-3 py-1.5 text-teal-800">Lector activo</span>
                   <span className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-slate-700">Buscar producto · {POS_ACTION_SHORTCUTS.productSearch}</span>
                   <span className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-slate-700">
@@ -3980,10 +4005,10 @@ export default function PosPage() {
           </div>
         </div>
 
-        <aside className={`flex min-h-0 flex-col gap-3 ${isStore ? "shrink-0" : "xl:overflow-hidden"}`}>
-          <section className={`shrink-0 rounded-2xl bg-auraly-background ${isStore ? "p-3" : "p-4"} text-auraly-text shadow-lg ${showCashChange ? "xl:basis-[54%]" : ""}`}>
-            <div className={`flex items-center justify-between gap-2 ${isStore ? "mb-2" : "mb-3"}`}>
-              {isStore ? customerSelector : <div>
+        <aside className={`flex min-h-0 flex-col gap-3 ${usesProductCatalog ? "shrink-0" : "xl:overflow-hidden"}`}>
+          <section className={`shrink-0 rounded-2xl bg-auraly-background ${usesProductCatalog ? "p-3" : "p-4"} text-auraly-text shadow-lg ${showCashChange ? "xl:basis-[54%]" : ""}`}>
+            <div className={`flex items-center justify-between gap-2 ${usesProductCatalog ? "mb-2" : "mb-3"}`}>
+              {usesProductCatalog ? customerSelector : <div>
                 <p className="text-xs uppercase tracking-[0.16em] text-auraly-secondary">{isRestaurantOrder ? "Pedido sin mesa" : "Venta actual"}</p>
                 <p className="mt-1 text-sm font-medium">
                   {selectedCustomer?.name ?? (draft?.customerId ? "Cliente de la venta" : "Consumidor final")}
@@ -4006,13 +4031,13 @@ export default function PosPage() {
                   </p>
                 )}
               </div>}
-              {isStore && chargesAction}
+              {usesProductCatalog && chargesAction}
               <span className="shrink-0 rounded-lg bg-white/10 px-2 py-1 text-xs">
                 {draft?.lines.length ?? 0} líneas
               </span>
             </div>
-            {!isStore && <div className="mb-3 flex items-center gap-2">{customerSelector}{chargesAction}</div>}
-            {isStore && draft?.sourceOrderId && <p className="mb-2 text-xs font-semibold text-amber-200">Pedido recuperado · ocupado por esta sesión</p>}
+            {!usesProductCatalog && <div className="mb-3 flex items-center gap-2">{customerSelector}{chargesAction}</div>}
+            {usesProductCatalog && draft?.sourceOrderId && <p className="mb-2 text-xs font-semibold text-amber-200">Pedido recuperado · ocupado por esta sesión</p>}
             <button type="button" disabled={!canSelectSeller || !salesReady || busy || client?.mode==="edge"&&!sellerSelectionAvailable} onClick={() => setSellerSearchOpen(true)}
               aria-label="Seleccionar vendedor" title={client?.mode==="edge"&&!sellerSelectionAvailable?"Actualiza la aplicación de caja para seleccionar vendedor":"Seleccionar vendedor · Ctrl+V"}
               className="mb-2 flex w-full min-w-0 items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-left text-xs hover:bg-white/10 disabled:opacity-40">
@@ -4020,7 +4045,7 @@ export default function PosPage() {
               <span className="ml-auto shrink-0 text-auraly-secondary">Ctrl+V</span>
             </button>
             {(draft?.charges?.length ?? 0) > 0 && <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">{draft?.charges?.map(charge => <div key={charge.appliedChargeId} className="flex items-start justify-between gap-2"><div><b>{charge.name}</b><p className="text-auraly-secondary">{charge.invoicedAmount > 0 ? "Incluido en factura" : "Gasto"}</p></div><span className="whitespace-nowrap">{money.format(charge.amount)}</span></div>)}</div>}
-            <dl className={`space-y-2 text-sm ${isStore ? "mb-2" : ""}`}>
+            <dl className={`space-y-2 text-sm ${usesProductCatalog ? "mb-2" : ""}`}>
               <TotalRow label="Subtotal" value={draft?.untaxedAmount ?? 0} />
               <TotalRow label="Total impuestos" value={draft?.taxAmount ?? 0} />
               {(saleSettlement?.withholdingTotal ?? 0) > 0 && <>
@@ -4029,7 +4054,7 @@ export default function PosPage() {
               </>}
             </dl>
             <dl>
-              <div className={`border-t border-white/15 ${isStore ? "flex items-center justify-between gap-2 pt-2" : "pt-3"}`}>
+              <div className={`border-t border-white/15 ${usesProductCatalog ? "flex items-center justify-between gap-2 pt-2" : "pt-3"}`}>
                 <dt className="text-sm text-auraly-secondary">Neto por cobrar</dt>
                 <dd className="text-right text-3xl font-bold tracking-tight text-auraly-light">
                   {money.format(roundToNearestHundred(saleSettlement?.netAmount ?? draft?.payableAmount ?? 0))}
@@ -4061,7 +4086,7 @@ export default function PosPage() {
               >
                 <Save className="h-4 w-4 shrink-0" />
                 <span className="truncate">Pausar venta</span>
-                <span className={isStore ? "sr-only" : "shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs font-semibold"}>{POS_ACTION_SHORTCUTS.pauseSale}</span>
+                <span className={usesProductCatalog ? "sr-only" : "shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs font-semibold"}>{POS_ACTION_SHORTCUTS.pauseSale}</span>
               </button>}
 
               <button
@@ -4075,11 +4100,11 @@ export default function PosPage() {
               >
                 <ClipboardList className="h-4 w-4 shrink-0" />
                 <span className="truncate">{draft?.sourceOrderId ? "Guardar cambios" : "Guardar pedido"}</span>
-                <span className={isStore ? "sr-only" : "shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs font-semibold"}>{POS_ACTION_SHORTCUTS.saveOrder}</span>
+                <span className={usesProductCatalog ? "sr-only" : "shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs font-semibold"}>{POS_ACTION_SHORTCUTS.saveOrder}</span>
               </button>
             </div>
 
-            {isStore && showCashChange && lastSettlement && <div role="status" aria-live="assertive" className="relative mt-3 rounded-xl border border-emerald-300/30 bg-emerald-300/10 p-3 pr-10">
+            {usesProductCatalog && showCashChange && lastSettlement && <div role="status" aria-live="assertive" className="relative mt-3 rounded-xl border border-emerald-300/30 bg-emerald-300/10 p-3 pr-10">
               <button type="button" aria-label="Cerrar aviso de cambio" className="absolute right-2 top-2 rounded p-1" onClick={() => { setLastSettlement(null); focusScanner(); }}><X className="h-4 w-4"/></button>
               <p className="text-xs font-semibold text-emerald-100">Entregar al cliente</p><p className="text-xl font-bold">Cambio {money.format(lastSettlement.change)}</p>
               <button type="button" disabled={busy} className="mt-1 inline-flex items-center gap-2 text-xs underline" onClick={() => void reprintLastSale()}><Printer className="h-3 w-3"/>Reimprimir última factura</button>
@@ -4087,7 +4112,7 @@ export default function PosPage() {
 
           </section>
 
-          {!isStore && (showCashChange && lastSettlement ? (
+          {!usesProductCatalog && (showCashChange && lastSettlement ? (
             <section
               className="relative flex min-h-0 flex-1 overflow-hidden rounded-2xl border border-emerald-300 bg-emerald-50 p-4 shadow-sm"
               role="status"
@@ -4127,7 +4152,7 @@ export default function PosPage() {
           ) : !isRestaurantOrder ? pendingDocumentsPanel : null)}
         </aside>
         </div>
-        {isStore && <PosStoreCatalog key={`${workstation.businessId}:${workstation.warehouseId}`} client={client} scopeKey={`${workstation.businessId}:${workstation.warehouseId}`} customerId={draft?.customerId ?? null} completedSaleId={lastSettlement?.documentId ?? null} ready={salesReady && !!workstation.workSessionId} disabled={busy || !salesReady} onSelect={captureSelectedProduct} />}
+        {usesProductCatalog && <PosStoreCatalog key={`${workstation.businessId}:${workstation.warehouseId}`} client={client} scopeKey={`${workstation.businessId}:${workstation.warehouseId}`} customerId={draft?.customerId ?? null} completedSaleId={lastSettlement?.documentId ?? null} ready={salesReady && !!workstation.workSessionId} disabled={busy || !salesReady} onSelect={captureSelectedProduct} restaurant={isRestaurantOrder} />}
       </section>
 
       {(isStore || isRestaurantOrder) && <Sheet open={storeDocumentsOpen} onOpenChange={setStoreDocumentsOpen}>

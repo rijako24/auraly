@@ -13,7 +13,8 @@ public sealed record OnlineSalesOrderImportLine(
     decimal DocumentUnitCost,
     string TaxCode,
     decimal TaxRate,
-    bool IsGenericProductSnapshot = false);
+    bool IsGenericProductSnapshot = false,
+    Guid? SourceOrderItemId = null);
 
 public sealed record ImportOnlineSalesOrderRequest(
     Guid SourceOrderId,
@@ -22,4 +23,5 @@ public sealed record ImportOnlineSalesOrderRequest(
     string Currency,
     IReadOnlyList<OnlineSalesOrderImportLine> Lines,
     long ExpectedVersion,
-    Guid? PartySiteId = null);
+    Guid? PartySiteId = null,
+    Guid? OrderRecoveryClaimId = null);

@@ -53,6 +53,12 @@ Antes de crear una clase, servicio, flujo, handler, endpoint, tabla, configuraci
   pruebas y flujos afectados, conservando la evidencia de la base; no se repite
   toda la regresión por cada ajuste puntual. Aplicar la política de regresión
   previa a DEV de `docs/estandares-de-ingenieria.md`, sección 15.
+- Antes de desplegar un cambio de interfaz a DEV, recorrer los flujos afectados
+  en la aplicación y revisar visualmente sus vistas en los tamaños de pantalla
+  que soportan. Comprobar ubicación, espacio, lectura, desplazamiento y acceso
+  a las acciones con datos representativos. Registrar la evidencia, corregir
+  los hallazgos y repetir las comprobaciones afectadas. Completar también la
+  auditoría del diff tipo PR antes de autorizar el despliegue.
 - Trabajar siempre sobre el único checkout operativo, ya sea en la rama `main`
   o en una rama creada a partir de `main`. No crear `git worktree`, clones
   anidados ni copias paralelas del repositorio. Una tarea que requiera

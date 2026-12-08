@@ -232,12 +232,19 @@ public sealed class PosSaleCompletionService(
     public async Task<CompletePosSaleResult> CompleteAsync(
         DraftId draftId,
         CompletePosSaleCommand command,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<PosDraft, DocumentId, CancellationToken, Task>? prepareRecoveredOrder = null)
     {
         if (command.PaperWidthMillimeters is not (58 or 80))
             throw new ArgumentOutOfRangeException(nameof(command), "El ancho del recibo debe ser de 58 u 80 mm.");
         var draft = await drafts.GetAsync(draftId, ct)
             ?? throw new KeyNotFoundException("La venta activa no existe.");
+        if (draft.Scope.UserId != command.UserId || draft.Scope.WorkSessionId != command.Context.WorkSessionId ||
+            draft.Scope.DeviceId != command.Context.DeviceId || draft.Scope.BusinessId != command.Context.BusinessId ||
+            draft.Scope.WarehouseId != command.Context.WarehouseId)
+            throw new UnauthorizedAccessException("La venta activa pertenece a otra sesión de caja.");
+        if (draft.OrderRecoveryClaimId.HasValue && prepareRecoveredOrder is null)
+            throw new InvalidOperationException("La recuperación de este pedido requiere validación con Auraly.");
         if (command.Payments.Any(payment => !PortfolioPaymentMethods.IsSupported(payment.MethodCode)))
             throw new InvalidOperationException("Selecciona un medio de dinero válido. La cartera se registra mediante Crédito cliente.");
         if (draft.Status != PosDraftStatus.Active || draft.Lines.Count == 0)
@@ -337,8 +344,12 @@ public sealed class PosSaleCompletionService(
                 customer?.Name,
                 draft.CustomerPartySiteId, draft.Charges,
                 CustomerAddress: receiptCustomerSite?.AddressLine,
-                CustomerPhone: receiptCustomerSite?.Phone, SellerId:draft.SellerId, CostCenterId:command.CostCenterId),
-            ct);
+                CustomerPhone: receiptCustomerSite?.Phone, SellerId:draft.SellerId, CostCenterId:command.CostCenterId,
+                OrderRecoveryClaimId: draft.OrderRecoveryClaimId),
+            ct,
+            draft.SourceOrderId.HasValue && prepareRecoveredOrder is not null
+                ? token => prepareRecoveredOrder(draft, identity.DocumentId, token) : null,
+            recoveredDraftId: draftId);
         await issuance.MarkIssuedAsync(draftId, issued.DocumentId, ct);
         var immutable = issued.Upload;
         var payload = SalesInvoicePresentationMapper.From(immutable, null)

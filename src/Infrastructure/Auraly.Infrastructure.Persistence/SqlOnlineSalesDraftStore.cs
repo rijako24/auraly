@@ -43,7 +43,7 @@ public sealed partial class SqlOnlineSalesDraftStore(
 
         var draftId = await FindActiveAsync(
             connection, transaction, context.BusinessId,
-            context.WorkSessionId, user.UserId, cancellationToken);
+            context.WorkSessionId, user.UserId, cancellationToken, discardReassigned: true);
         if (draftId is null)
         {
             draftId = ids.NewId();
@@ -637,11 +637,14 @@ public sealed partial class SqlOnlineSalesDraftStore(
             SET ReleasedAt=@Now
             FROM dbo.OrderClaims claim
             JOIN dbo.SalesDrafts draft ON draft.SourceOrderId=claim.OrderId
-            WHERE draft.SalesDraftId=@DraftId AND claim.ReleasedAt IS NULL;
+            WHERE draft.SalesDraftId=@DraftId AND claim.ReleasedAt IS NULL
+              AND claim.WorkSessionId=draft.WorkSessionId AND claim.UserId=draft.UserId
+              AND (draft.OrderRecoveryClaimId IS NULL OR draft.OrderRecoveryClaimId=claim.OrderClaimId);
 
             UPDATE dbo.SalesDrafts
             SET Status=N'Deleted',
                 SourceOrderId=CASE WHEN @PreserveSourceOrder=1 THEN SourceOrderId ELSE NULL END,
+                OrderRecoveryClaimId=NULL,
                 DeletedAt=@Now,UpdatedAt=@Now,Version=Version+1
             WHERE SalesDraftId=@DraftId AND Version=@ExpectedVersion;
             """,
@@ -739,7 +742,7 @@ public sealed partial class SqlOnlineSalesDraftStore(
         command.Transaction = transaction;
         command.CommandText = """
             SELECT d.BusinessId,d.WarehouseId,d.WorkSessionId,d.Version,d.Status,
-                   d.CustomerId,w.AllowNegativeStockSales,d.SourceOrderId,d.CustomerPartySiteId
+                   d.CustomerId,w.AllowNegativeStockSales,d.SourceOrderId,d.CustomerPartySiteId,d.OrderRecoveryClaimId
             FROM dbo.SalesDrafts d WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.Businesses b ON b.BusinessId=d.BusinessId
             JOIN dbo.Warehouses w ON w.WarehouseId=d.WarehouseId
@@ -759,17 +762,24 @@ public sealed partial class SqlOnlineSalesDraftStore(
             reader.GetInt64(3), reader.GetString(4),
             reader.IsDBNull(5) ? null : reader.GetGuid(5),
             reader.GetBoolean(6),reader.IsDBNull(7) ? null : reader.GetGuid(7),
-            reader.IsDBNull(8) ? null : reader.GetGuid(8));
+            reader.IsDBNull(8) ? null : reader.GetGuid(8), reader.IsDBNull(9) ? null : reader.GetGuid(9));
     }
 
     private static void DemandActiveVersion(DraftState state, long expectedVersion)
     {
+        DemandRecoveryWasNotReleased(state);
         if (!string.Equals(state.Status, "Active", StringComparison.Ordinal))
             throw new OnlineSalesDraftValidationException(
                 "El borrador ya no está activo.");
         if (state.Version != expectedVersion)
             throw new OnlineSalesDraftConcurrencyException(
                 $"El borrador cambió. Versión actual: {state.Version}.");
+    }
+
+    private static void DemandRecoveryWasNotReleased(DraftState state)
+    {
+        if (state.Status == "Deleted" && state.OrderRecoveryClaimId.HasValue)
+            throw new OrderRecoveryLostException();
     }
 
     private async Task<long> AdvanceVersionAsync(
@@ -968,17 +978,32 @@ public sealed partial class SqlOnlineSalesDraftStore(
         Guid businessId,
         Guid workSessionId,
         Guid userId,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool discardReassigned = false)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            SELECT SalesDraftId FROM dbo.SalesDrafts WITH (UPDLOCK,HOLDLOCK)
+            DECLARE @ActiveDraft uniqueidentifier;
+            SELECT @ActiveDraft=SalesDraftId FROM dbo.SalesDrafts WITH (UPDLOCK,HOLDLOCK)
             WHERE BusinessId=@BusinessId AND WorkSessionId=@WorkSessionId
               AND UserId=@UserId AND Status=N'Active';
+            IF @DiscardReassigned=1 AND @ActiveDraft IS NOT NULL
+            BEGIN
+                UPDATE draft SET Status=N'Deleted',SourceOrderId=NULL,Version=Version+1,
+                    DeletedAt=SYSUTCDATETIME(),UpdatedAt=SYSUTCDATETIME()
+                FROM dbo.SalesDrafts draft
+                WHERE draft.SalesDraftId=@ActiveDraft AND draft.OrderRecoveryClaimId IS NOT NULL AND EXISTS(
+                    SELECT 1 FROM dbo.OrderClaims currentClaim
+                    WHERE currentClaim.OrderId=draft.SourceOrderId AND currentClaim.ReleasedAt IS NULL
+                      AND currentClaim.OrderClaimId<>draft.OrderRecoveryClaimId);
+                IF @@ROWCOUNT=1 SET @ActiveDraft=NULL;
+            END;
+            SELECT @ActiveDraft;
             """;
         command.Parameters.AddRange([
-            P("@BusinessId", businessId), P("@WorkSessionId", workSessionId), P("@UserId", userId)
+            P("@BusinessId", businessId), P("@WorkSessionId", workSessionId), P("@UserId", userId),
+            P("@DiscardReassigned", discardReassigned)
         ]);
         return await command.ExecuteScalarAsync(ct) is Guid value ? value : null;
     }
@@ -1261,7 +1286,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
         command.CommandText = """
             SELECT draft.SalesDraftId,draft.BusinessId,draft.WarehouseId,draft.WorkSessionId,draft.UserId,
                    draft.CustomerId,draft.SellerId,draft.Status,draft.Name,draft.Reference,draft.Observation,
-                   draft.Version,draft.UpdatedAt,draft.SourceOrderId,draft.CustomerPartySiteId,sellerParty.DisplayName
+                   draft.Version,draft.UpdatedAt,draft.SourceOrderId,draft.CustomerPartySiteId,sellerParty.DisplayName,
+                   draft.OrderRecoveryClaimId
             FROM dbo.SalesDrafts draft
             LEFT JOIN dbo.CommerceSellers seller ON seller.SellerId=draft.SellerId
             LEFT JOIN dbo.Parties sellerParty ON sellerParty.PartyId=seller.PartyId AND sellerParty.TenantId=seller.TenantId
@@ -1273,7 +1299,7 @@ public sealed partial class SqlOnlineSalesDraftStore(
                    line.PriceSource,line.DiscountAmount,line.DocumentUnitCost,
                    line.IsGenericProductSnapshot,
                    product.AllowsFractionalSale,
-                   line.PromotionDiscountAmount,line.PublicUnitPrice,line.PublicLineTotal
+                   line.PromotionDiscountAmount,line.PublicUnitPrice,line.PublicLineTotal,line.SourceOrderItemId
             FROM dbo.SalesDraftLines line
             JOIN OPENJSON(@DraftIdsJson) WITH(DraftId uniqueidentifier '$') input
               ON input.DraftId=line.SalesDraftId
@@ -1307,7 +1333,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
                 reader.GetFieldValue<DateTimeOffset>(12),
                 reader.IsDBNull(13) ? null : reader.GetGuid(13),
                 reader.IsDBNull(14) ? null : reader.GetGuid(14),
-                reader.IsDBNull(15) ? null : reader.GetString(15));
+                reader.IsDBNull(15) ? null : reader.GetString(15),
+                reader.IsDBNull(16) ? null : reader.GetGuid(16));
             lines[draftId] = [];
         }
         await reader.NextResultAsync(ct);
@@ -1330,7 +1357,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
                 taxRate, quantity, reader.GetDecimal(9), price,
                 reader.GetString(11), reader.GetString(12), discount,
                 reader.GetDecimal(14), reader.GetBoolean(15), reader.GetBoolean(16),
-                net, tax, total, promotionDiscount, publicUnitPrice, total));
+                net, tax, total, promotionDiscount, publicUnitPrice, total,
+                reader.IsDBNull(20) ? null : reader.GetGuid(20)));
         }
         var selections = headers.Keys.ToDictionary(id => id, _ => new List<InvoiceChargeSelection>());
         await reader.NextResultAsync(ct);
@@ -1349,7 +1377,7 @@ public sealed partial class SqlOnlineSalesDraftStore(
                 header.UpdatedAt, draftLines, draftLines.Sum(line => line.Net) + charges.Sum(x => x.InvoicedUntaxedAmount),
                 draftLines.Sum(line => line.Tax) + charges.Sum(x => x.InvoicedTaxAmount),
                 draftLines.Sum(line => line.Total) + charges.Sum(x => x.InvoicedAmount),
-                header.SourceOrderId,header.CustomerPartySiteId,charges,header.SellerName);
+                header.SourceOrderId,header.CustomerPartySiteId,charges,header.SellerName,header.OrderRecoveryClaimId);
         });
     }
 
@@ -1424,7 +1452,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
         Guid? CustomerId,
         bool WarehouseAllowsNegativeStock,
         Guid? SourceOrderId,
-        Guid? CustomerPartySiteId);
+        Guid? CustomerPartySiteId,
+        Guid? OrderRecoveryClaimId = null);
     private sealed record DraftLineMatch(Guid LineId, decimal Quantity);
     private sealed record FiscalLineAmounts(
         decimal UnitPrice,
@@ -1474,7 +1503,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
         DateTimeOffset UpdatedAt,
         Guid? SourceOrderId,
         Guid? CustomerPartySiteId,
-        string? SellerName);
+        string? SellerName,
+        Guid? OrderRecoveryClaimId);
 
     private static void DemandAllowedQuantity(bool allowsFractionalSale, decimal quantity)
     {

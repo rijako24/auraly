@@ -109,3 +109,14 @@ OUTER APPLY (
     SELECT MAX(AvailableThroughCursor) LastCursor FROM dbo.PosSynchronizationOutboxMessages WITH(UPDLOCK,HOLDLOCK)
     WHERE BusinessId=business.BusinessId AND Stream=N'Configuration') cursorValue
 ORDER BY business.BusinessId OPTION(LOOP JOIN,FORCE ORDER,MAXDOP 1);
+
+GO
+
+-- Register the new capability without changing any effective role grants.
+IF COL_LENGTH(N'dbo.SalesDrafts',N'OrderRecoveryClaimId') IS NULL
+    THROW 51844,N'El esquema publicado no contiene la recuperación del borrador de venta.',1;
+
+INSERT dbo.Permissions(PermissionId,Module,Action,Resource,Description,CreatedAt)
+SELECT NEWID(),N'Orders',N'ReleaseRecovery',N'orders.recovery.release',
+       N'Liberar un pedido ocupado por una caja',SYSUTCDATETIME()
+WHERE NOT EXISTS (SELECT 1 FROM dbo.Permissions WHERE Resource=N'orders.recovery.release');

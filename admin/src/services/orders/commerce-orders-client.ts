@@ -9,6 +9,7 @@ export type CommerceOrderClaim = {
   userId: string;
   expiresAt: string;
   isOwnedByCurrentActor: boolean;
+  guardedCheckout?: boolean;
 };
 
 export type CommerceOrderListItem = {
@@ -77,7 +78,18 @@ export type CommerceOrderDetail = CommerceOrderListItem & {
   warehouseId: string | null;
   sellerId?: string | null;
   sellerName?: string | null;
+  stockReview?: RestaurantOrderStockIssue[] | null;
 };
+
+export type RestaurantOrderStockIssue = {
+  orderItemId: string;
+  pendingQuantity: number;
+  availableQuantity: number;
+  missingQuantity: number;
+  productAvailable: boolean;
+};
+
+export type RestaurantOrderQuantity = { orderItemId: string; quantity: number };
 
 export type RestaurantOrderAcceptance = {
   orderId: string;
@@ -85,6 +97,7 @@ export type RestaurantOrderAcceptance = {
   canInvoice: boolean;
   acceptanceVersion?: string | null;
   reservations: { orderItemId: string; reservedQuantity: number }[];
+  stockReview?: RestaurantOrderStockIssue[] | null;
 };
 
 export type CommerceOrderPrintLine = {
@@ -204,6 +217,20 @@ export function acceptCommerceRestaurantOrder(orderId: string, expectedVersion: 
   });
 }
 
+export function updateCommerceRestaurantQuantities(orderId: string, expectedVersion: string, lines: RestaurantOrderQuantity[]) {
+  return orderRequest<CommerceOrderDetail>(`/api/commerce/v1/orders/${orderId}/restaurant-quantities`, {
+    method: "PUT",
+    body: JSON.stringify({ expectedVersion, lines }),
+  });
+}
+
+export function releaseOccupiedCommerceOrder(orderId: string, claimId: string, note: string) {
+  return orderRequest<{ orderId: string; claimId: string }>(`/api/commerce/v1/orders/${orderId}/claim/revoke`, {
+    method: "POST",
+    body: JSON.stringify({ claimId, note }),
+  });
+}
+
 export function recoverCommerceOrder(
   orderId: string,
   request: {
@@ -229,20 +256,6 @@ export function loadCommerceOrderPrintBatch(orderIds: string[]) {
     {
       method: "POST",
       body: JSON.stringify({ orderIds }),
-    },
-  );
-}
-
-export function renewCommerceOrderClaim(
-  orderId: string,
-  workSessionId: string,
-  userId: string,
-) {
-  return orderRequest<CommerceOrderClaim>(
-    `/api/commerce/v1/orders/${orderId}/claim`,
-    {
-      method: "POST",
-      body: JSON.stringify({ workSessionId, userId, leaseMinutes: 10 }),
     },
   );
 }

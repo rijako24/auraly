@@ -1,16 +1,18 @@
 using System.Data;
+using Auraly.Contracts.Orders;
 using Microsoft.Data.SqlClient;
 
 namespace Auraly.Infrastructure.Persistence;
 
 public sealed record EditableSellerOrder(
     string Number,
-    Guid CustomerId,
-    Guid PartySiteId,
+    Guid? CustomerId,
+    Guid? PartySiteId,
     int Status,
     Guid WarehouseId,
     Guid OrdersWarehouseId,
-    IReadOnlyList<EditableSellerOrderLine> Lines, Guid? SellerId = null);
+    IReadOnlyList<EditableSellerOrderLine> Lines, Guid? SellerId,
+    bool IsPublicRestaurantOrder, bool SourceAllowsNegativeStock);
 
 public sealed record EditableSellerOrderLine(
     int Position,
@@ -23,7 +25,7 @@ public sealed record EditableSellerOrderLine(
     decimal DocumentUnitCost,
     bool ManageStock,
     string Description,
-    bool IsGenericProductSnapshot);
+    bool IsGenericProductSnapshot, Guid OrderItemId, int? ParentPosition);
 
 public sealed record SellerOrderReplacementLine(
     Guid ProductId,
@@ -37,10 +39,38 @@ public sealed record SellerOrderReplacementLine(
     decimal LineTotal,
     decimal TaxAmount,
     string RawPayloadJson,
-    bool IsGenericProductSnapshot);
+    bool IsGenericProductSnapshot, Guid? SourceOrderItemId = null, int? ParentPosition = null);
 
 public static class SellerOrderReviewPersistence
 {
+    public static async Task DemandRecoveryClaimAsync(SqlConnection connection, SqlTransaction transaction,
+        Guid orderId, Guid tenantId, Guid businessId, Guid userId, Guid sessionId, Guid? claimId, CancellationToken ct)
+    {
+        await using var command = new SqlCommand($"""
+            SELECT 1
+            FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
+            JOIN dbo.Businesses site ON site.BusinessId=orders.BusinessId AND site.TenantId=@TenantId
+            {SqlOrderStore.OwnedRecoveryClaimJoin}
+            WHERE orders.OrderId=@OrderId AND orders.BusinessId=@BusinessId AND orders.Status IN(2,4,5)
+              AND ((@ClaimId IS NOT NULL AND claim.OrderClaimId IS NOT NULL) OR
+                   (@ClaimId IS NULL AND COALESCE(claim.GuardedCheckout,0)=0 AND NOT EXISTS(
+                       SELECT 1
+                       FROM dbo.OrderClaims previous
+                       JOIN dbo.AuditLogs audit ON audit.CorrelationId=
+                         CONCAT(N'order-recovery-release:',REPLACE(CONVERT(nvarchar(36),previous.OrderClaimId),N'-',N''))
+                        AND audit.BusinessId=previous.BusinessId AND audit.Action=N'Order.RecoveryReleased'
+                       WHERE previous.OrderId=orders.OrderId AND previous.BusinessId=orders.BusinessId
+                         AND previous.UserId=@UserId AND previous.WorkSessionId=@SessionId)))
+              AND NOT EXISTS(SELECT 1 FROM dbo.OrderInvoiceLinks WHERE OrderId=orders.OrderId);
+            """, connection, transaction);
+        command.Parameters.AddRange([
+            Parameter("@OrderId", orderId), Parameter("@BusinessId", businessId), Parameter("@TenantId", tenantId),
+            Parameter("@UserId", userId), Parameter("@SessionId", sessionId), Parameter("@ClaimId", claimId)
+        ]);
+        if (await command.ExecuteScalarAsync(ct) is null)
+            throw new OrderRecoveryLostException();
+    }
+
     public static async Task<EditableSellerOrder?> FindEditableAsync(
         SqlConnection connection,
         SqlTransaction transaction,
@@ -58,24 +88,29 @@ public static class SellerOrderReviewPersistence
             Parameter("@WorkSessionId", workSessionId)
         ]);
         string number;
-        Guid customerId;
-        Guid partySiteId;
+        Guid? customerId;
+        Guid? partySiteId;
         int status;
         Guid warehouseId;
         Guid ordersWarehouseId;
         Guid? sellerId;
+        bool isPublicRestaurantOrder;
+        bool sourceAllowsNegativeStock;
         var lines = new List<EditableSellerOrderLine>();
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(1) || reader.IsDBNull(2) || reader.IsDBNull(4) || reader.IsDBNull(5))
+            if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(4) || reader.IsDBNull(5))
                 return null;
             number = reader.GetString(0);
-            customerId = reader.GetGuid(1);
-            partySiteId = reader.GetGuid(2);
+            customerId = reader.IsDBNull(1) ? null : reader.GetGuid(1);
+            partySiteId = reader.IsDBNull(2) ? null : reader.GetGuid(2);
             status = reader.GetInt32(3);
             warehouseId = reader.GetGuid(4);
             ordersWarehouseId = reader.GetGuid(5);
             sellerId = reader.IsDBNull(6) ? null : reader.GetGuid(6);
+            isPublicRestaurantOrder = reader.GetInt32(7) == 3;
+            sourceAllowsNegativeStock = reader.GetBoolean(8);
+            if (!isPublicRestaurantOrder && (!customerId.HasValue || !partySiteId.HasValue)) return null;
             if (!await reader.NextResultAsync(cancellationToken))
                 return null;
             while (await reader.ReadAsync(cancellationToken))
@@ -91,11 +126,12 @@ public static class SellerOrderReviewPersistence
                     reader.GetDecimal(7),
                     reader.GetBoolean(8),
                     reader.GetString(9),
-                    reader.GetBoolean(10));
+                    reader.GetBoolean(10), reader.GetGuid(11), reader.IsDBNull(12) ? null : reader.GetInt32(12));
                 lines.Add(line);
             }
         }
-        return new EditableSellerOrder(number, customerId, partySiteId, status, warehouseId, ordersWarehouseId, lines, sellerId);
+        return new EditableSellerOrder(number, customerId, partySiteId, status, warehouseId, ordersWarehouseId, lines, sellerId,
+            isPublicRestaurantOrder, sourceAllowsNegativeStock);
     }
 
     public static async Task<string?> ReadMutationReceiptAsync(SqlConnection connection, SqlTransaction transaction,
@@ -146,13 +182,13 @@ public static class SellerOrderReviewPersistence
         SqlTransaction transaction,
         Guid orderId,
         Guid businessId,
-        Guid customerId,
-        Guid partySiteId,
-        string customerName,
+        Guid? customerId,
+        Guid? partySiteId,
+        string? customerName,
         string? customerIdentification,
         string? customerEmail,
         string? customerPhone,
-        string customerAddress,
+        string? customerAddress,
         string? notes,
         decimal total,
         Guid reservationTransferId,
@@ -198,7 +234,9 @@ public static class SellerOrderReviewPersistence
                     lineTotal = line.LineTotal,
                     taxAmount = line.TaxAmount,
                     isGenericProductSnapshot = line.IsGenericProductSnapshot,
-                    rawPayloadJson = line.RawPayloadJson
+                    rawPayloadJson = line.RawPayloadJson,
+                    sourceOrderItemId = line.SourceOrderItemId,
+                    parentPosition = line.ParentPosition
                 })))
             ]);
             await update.ExecuteNonQueryAsync(cancellationToken);

@@ -9,6 +9,7 @@ public static class OrderPermissionCodes
     public const string Update = "orders.update";
     public const string Review = "orders.review";
     public const string Recover = "orders.recover";
+    public const string ReleaseRecovery = "orders.recovery.release";
     public const string Invoice = "orders.invoice";
     public const string Cancel = "orders.cancel";
     public const string OverridePricing = "orders.override-pricing";
@@ -40,7 +41,21 @@ public sealed record OrderClaimSummary(
     Guid? DeviceId,
     Guid UserId,
     DateTimeOffset ExpiresAt,
-    bool IsOwnedByCurrentActor);
+    bool IsOwnedByCurrentActor,
+    bool GuardedCheckout = false);
+
+public sealed record ReleaseOccupiedOrderRequest(Guid ClaimId, string? Note = null);
+
+public sealed record ReleasedOccupiedOrder(Guid OrderId, Guid ClaimId);
+
+public sealed record PrepareRecoveredOrderCheckoutRequest(Guid WorkSessionId, Guid UserId,
+    Guid? ClaimId, Guid DocumentId);
+
+public sealed class OrderRecoveryLostException()
+    : Exception("El pedido cambió o fue liberado. Vuelve a recuperarlo para continuar.")
+{
+    public const string Code = "OrderRecoveryLost";
+}
 
 public sealed record OrderListItem(
     Guid OrderId,
@@ -124,7 +139,8 @@ public sealed record OrderDetail(
     Guid? PartySiteId = null,
     bool CustomerRequiresElectronicInvoice = false,
     [property: JsonIgnore] byte[]? SnapshotVersion = null, Guid? SellerId = null, string? SellerName = null,
-    string? RestaurantOrderMode = null)
+    string? RestaurantOrderMode = null,
+    IReadOnlyList<RestaurantOrderStockIssue>? StockReview = null)
 {
     public string? AcceptanceVersion { get; init; } =
         RestaurantOrderMode is not null && (Status is "PendingRestaurantAcceptance" or "InReview") && SnapshotVersion is not null
@@ -133,11 +149,19 @@ public sealed record OrderDetail(
 
 public sealed record AcceptRestaurantOrderRequest(string ExpectedVersion);
 
+public sealed record RestaurantOrderQuantity(Guid OrderItemId, decimal Quantity);
+
+public sealed record UpdateRestaurantOrderQuantitiesRequest(
+    string ExpectedVersion, IReadOnlyList<RestaurantOrderQuantity> Lines);
+
 public sealed record RestaurantOrderAcceptance(
     Guid OrderId, string Status, bool CanInvoice, IReadOnlyList<RestaurantOrderReservation> Reservations,
-    string? AcceptanceVersion = null);
+    string? AcceptanceVersion = null, IReadOnlyList<RestaurantOrderStockIssue>? StockReview = null);
 
 public sealed record RestaurantOrderReservation(Guid OrderItemId, decimal ReservedQuantity);
+
+public sealed record RestaurantOrderStockIssue(Guid OrderItemId, decimal PendingQuantity,
+    decimal AvailableQuantity, decimal MissingQuantity, bool ProductAvailable);
 
 public sealed record OrderPrintBatchRequest(IReadOnlyCollection<Guid> OrderIds);
 
@@ -169,11 +193,14 @@ public sealed record OrderPrintDocument(
 public sealed record ClaimOrderRequest(
     Guid WorkSessionId,
     Guid UserId,
-    int LeaseMinutes = 10);
+    int LeaseMinutes = 10,
+    bool GuardedCheckout = false);
 
 public sealed record ReleaseOrderClaimRequest(
     Guid WorkSessionId,
-    Guid UserId);
+    Guid UserId,
+    Guid? ClaimId = null,
+    Guid? UnissuedCheckoutDocumentId = null);
 
 public sealed record CancelOrderRequest(
     string Reason,

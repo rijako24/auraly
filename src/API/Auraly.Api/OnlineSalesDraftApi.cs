@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Auraly.Application.Authorization;
 using Auraly.Application.Sales;
 using Auraly.Contracts.Authorization;
+using Auraly.Contracts.Orders;
 using Auraly.Contracts.Sales;
 using Auraly.Pos.Printing;
 using QRCoder;
@@ -656,6 +657,10 @@ group.MapPost("/{draftId:guid}/items", async (
                 exception.Message,
                 statusCode: StatusCodes.Status409Conflict,
                 title: "SalesDraftVersionConflict");
+        }
+        catch (OrderRecoveryLostException exception)
+        {
+            return Results.Problem(exception.Message, statusCode: StatusCodes.Status409Conflict, title: OrderRecoveryLostException.Code);
         }
         catch (OnlineSalesDraftIdempotencyException exception)
         {

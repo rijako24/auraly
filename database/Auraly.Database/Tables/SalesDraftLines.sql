@@ -21,6 +21,7 @@ CREATE TABLE [dbo].[SalesDraftLines] (
     [PromotionDiscountAmount] DECIMAL(18, 2) NOT NULL CONSTRAINT [DF_SalesDraftLines_PromotionDiscount] DEFAULT 0,
     [Note] NVARCHAR(300) NULL,
     [Position] INT NOT NULL,
+    [SourceOrderItemId] UNIQUEIDENTIFIER NULL,
     CONSTRAINT [PK_SalesDraftLines] PRIMARY KEY ([SalesDraftLineId]),
     CONSTRAINT [FK_SalesDraftLines_SalesDrafts] FOREIGN KEY ([SalesDraftId])
         REFERENCES [dbo].[SalesDrafts] ([SalesDraftId]) ON DELETE CASCADE,

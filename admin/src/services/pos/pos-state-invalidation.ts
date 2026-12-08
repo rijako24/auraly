@@ -6,6 +6,10 @@ export function isChangedPosStateEvent(event: string) {
   return event.split("\n").some((line) => line.trim() === "data: changed");
 }
 
+export function isOrderRecoveryStateEvent(event: string) {
+  return event.split("\n").some((line) => line.trim() === "event: order-recovery");
+}
+
 export function posStateStreamReconnectDelay(attempt: number) {
   return realtimeReconnectDelay(attempt);
 }

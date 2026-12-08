@@ -92,9 +92,11 @@ public sealed class OrderRecoveryService(
                         line.DocumentUnitCost,
                         line.TaxCode,
                         line.TaxRate,
-                        line.IsGenericProductSnapshot)).ToArray(),
+                        line.IsGenericProductSnapshot,
+                        order.Source == 3 ? line.OrderItemId : null)).ToArray(),
                     request.ExpectedDraftVersion,
-                    order.PartySiteId),
+                    order.PartySiteId,
+                    order.Claim?.ClaimId),
                 idempotencyKey,
                 cancellationToken);
             importCompleted = true;
@@ -116,7 +118,8 @@ public sealed class OrderRecoveryService(
         Guid orderId,
         Guid workSessionId,
         Guid userId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool guardedCheckout = false)
     {
         if (workSessionId == Guid.Empty || userId == Guid.Empty)
             throw new OrderValidationException(
@@ -124,7 +127,7 @@ public sealed class OrderRecoveryService(
 
         var order = await orders.GetAsync(actor, orderId, cancellationToken);
         return await PrepareOrderAsync(
-            actor, order, workSessionId, userId, cancellationToken);
+            actor, order, workSessionId, userId, cancellationToken, guardedCheckout: guardedCheckout);
     }
 
     private async Task<PreparedOrderRecovery> PrepareOrderAsync(
@@ -133,7 +136,8 @@ public sealed class OrderRecoveryService(
         Guid workSessionId,
         Guid userId,
         CancellationToken cancellationToken,
-        bool replaceOtherClaim = false)
+        bool replaceOtherClaim = false,
+        bool guardedCheckout = false)
     {
         var canEditReview = order.Status == "InReview" &&
             (actor.Permissions.Contains(OrderPermissionCodes.Update) ||
@@ -154,14 +158,13 @@ public sealed class OrderRecoveryService(
         var claimAcquiredByThisAttempt = !targetWasAlreadyClaimedBySession;
         try
         {
-            var claimRequest = new ClaimOrderRequest(workSessionId, userId);
-            if (replaceOtherClaim)
-                await orders.ClaimReplacingOtherAsync(
-                    actor, order.OrderId, claimRequest, cancellationToken);
-            else if (!targetWasAlreadyClaimedBySession)
-                await orders.ClaimAsync(
-                    actor, order.OrderId, claimRequest, cancellationToken);
-            return new PreparedOrderRecovery(order, claimAcquiredByThisAttempt);
+            var claimRequest = new ClaimOrderRequest(workSessionId, userId, GuardedCheckout: guardedCheckout);
+            var claim = replaceOtherClaim
+                ? await orders.ClaimReplacingOtherAsync(actor, order.OrderId, claimRequest, cancellationToken)
+                : targetWasAlreadyClaimedBySession && (!guardedCheckout || order.Claim!.GuardedCheckout)
+                    ? order.Claim!
+                    : await orders.ClaimAsync(actor, order.OrderId, claimRequest, cancellationToken);
+            return new PreparedOrderRecovery(order with { Claim = claim }, claimAcquiredByThisAttempt);
         }
         catch when (claimAcquiredByThisAttempt)
         {

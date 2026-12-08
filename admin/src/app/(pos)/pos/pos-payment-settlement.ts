@@ -36,6 +36,10 @@ export function chooseAdditionalPaymentMethod(
   return methodCodes.find((code) => !usedMethodCodes.has(code));
 }
 
+export function shouldReplacePaymentMethod(missing: number, count: number, maximum = Infinity) {
+  return missing <= 0 || count >= maximum;
+}
+
 const precision = 100;
 const tolerance = 0.005;
 

@@ -1,4 +1,5 @@
 using Auraly.Contracts.Orders;
+using Auraly.Contracts.Authorization;
 using Auraly.Domain.Orders;
 using Auraly.Application.DocumentProcessing;
 
@@ -26,6 +27,9 @@ public interface IOrderStore
 
     Task<RestaurantOrderAcceptance> AcceptRestaurantOrderAsync(
         OrderActor actor, Guid orderId, byte[] expectedVersion, CancellationToken cancellationToken);
+    Task<OrderDetail> UpdateRestaurantOrderQuantitiesAsync(
+        OrderActor actor, Guid orderId, byte[] expectedVersion,
+        IReadOnlyList<RestaurantOrderQuantity> lines, CancellationToken cancellationToken);
 
     Task<IReadOnlyDictionary<Guid, OrderDetail>> GetBatchAsync(
         OrderActor actor,
@@ -43,14 +47,22 @@ public interface IOrderStore
         Guid workSessionId,
         int leaseMinutes,
         bool releaseOtherClaims,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool guardedCheckout = false);
 
     Task ReleaseClaimAsync(
         OrderActor actor,
         Guid orderId,
         Guid workSessionId,
         bool onlyIfUnused,
+        CancellationToken cancellationToken,
+        Guid? claimId = null,
+        Guid? unissuedCheckoutDocumentId = null);
+    Task<ReleasedOccupiedOrder> ReleaseOccupiedOrderAsync(
+        OrderActor actor, Guid orderId, ReleaseOccupiedOrderRequest request,
         CancellationToken cancellationToken);
+    Task PrepareRecoveredOrderCheckoutAsync(OrderActor actor, Guid orderId,
+        PrepareRecoveredOrderCheckoutRequest request, CancellationToken cancellationToken);
 
     Task<OrderEmissionRetry> PrepareEmissionRetryAsync(
         OrderActor actor,
@@ -103,12 +115,31 @@ public sealed class OrderService(
         OrderActor actor, Guid orderId, AcceptRestaurantOrderRequest request, CancellationToken ct)
     {
         Demand(actor, OrderPermissionCodes.Review);
+        return orders.AcceptRestaurantOrderAsync(actor, orderId, ParseRestaurantOrderVersion(orderId, request.ExpectedVersion), ct);
+    }
+
+    public Task<OrderDetail> UpdateRestaurantOrderQuantitiesAsync(
+        OrderActor actor, Guid orderId, UpdateRestaurantOrderQuantitiesRequest request, CancellationToken ct)
+    {
+        Demand(actor, OrderPermissionCodes.Update);
+        Demand(actor, OrderPermissionCodes.Read);
+        if (request.Lines is not { Count: > 0 and <= 840 } || request.Lines.Any(line =>
+            line is null || line.OrderItemId == Guid.Empty || line.Quantity is < 0 or > 2500 ||
+            decimal.Round(line.Quantity, 3) != line.Quantity) ||
+            request.Lines.Select(line => line.OrderItemId).Distinct().Count() != request.Lines.Count)
+            throw new OrderValidationException("Revisa las cantidades ingresadas. Usa hasta tres decimales y una cantidad por producto.");
+        return orders.UpdateRestaurantOrderQuantitiesAsync(actor, orderId,
+            ParseRestaurantOrderVersion(orderId, request.ExpectedVersion), request.Lines, ct);
+    }
+
+    private static byte[] ParseRestaurantOrderVersion(Guid orderId, string expectedVersion)
+    {
         var version = new byte[8];
-        if (orderId == Guid.Empty || request.ExpectedVersion is not { Length: 12 } ||
-            !Convert.TryFromBase64String(request.ExpectedVersion, version, out var written) ||
+        if (orderId == Guid.Empty || expectedVersion is not { Length: 12 } ||
+            !Convert.TryFromBase64String(expectedVersion, version, out var written) ||
             written != version.Length)
-            throw new OrderValidationException("Abre el detalle actualizado antes de aceptar el pedido.");
-        return orders.AcceptRestaurantOrderAsync(actor, orderId, version, ct);
+            throw new OrderValidationException("Abre el detalle actualizado antes de continuar con el pedido.");
+        return version;
     }
 
     internal Task<IReadOnlyDictionary<Guid, OrderDetail>> GetBatchAsync(
@@ -156,7 +187,7 @@ public sealed class OrderService(
             request.WorkSessionId,
             OrderRules.LeaseMinutes(request.LeaseMinutes),
             releaseOtherClaims: false,
-            cancellationToken);
+            cancellationToken, guardedCheckout: request.GuardedCheckout && actor.DeviceId.HasValue);
     }
 
     internal Task<OrderClaimSummary> ClaimReplacingOtherAsync(
@@ -184,12 +215,39 @@ public sealed class OrderService(
     {
         Demand(actor, OrderPermissionCodes.Recover);
         ValidateActorRequest(actor, orderId, request.WorkSessionId, request.UserId);
+        if (request.UnissuedCheckoutDocumentId.HasValue && !actor.DeviceId.HasValue)
+            throw new OrderForbiddenException("La preparación local debe descartarse en la caja que la inició.");
         return orders.ReleaseClaimAsync(
             actor,
             orderId,
             request.WorkSessionId,
             onlyIfUnused: false,
-            cancellationToken);
+            cancellationToken, request.ClaimId, request.UnissuedCheckoutDocumentId);
+    }
+
+    public Task<ReleasedOccupiedOrder> ReleaseOccupiedOrderAsync(
+        OrderActor actor, Guid orderId, ReleaseOccupiedOrderRequest request, CancellationToken ct)
+    {
+        Demand(actor, OrderPermissionCodes.Read);
+        Demand(actor, OrderPermissionCodes.ReleaseRecovery);
+        var note = request.Note?.Trim();
+        if (orderId == Guid.Empty || request.ClaimId == Guid.Empty || note?.Length > 500)
+            throw new OrderValidationException("Selecciona una recuperación y escribe una observación de hasta 500 caracteres.");
+        return orders.ReleaseOccupiedOrderAsync(actor, orderId,
+            request with { Note = string.IsNullOrEmpty(note) ? null : note }, ct);
+    }
+
+    public Task PrepareRecoveredOrderCheckoutAsync(OrderActor actor, Guid orderId,
+        PrepareRecoveredOrderCheckoutRequest request, CancellationToken cancellationToken)
+    {
+        Demand(actor, OrderPermissionCodes.Recover);
+        Demand(actor, CommercePermissionCodes.SalesCreate);
+        ValidateActorRequest(actor, orderId, request.WorkSessionId, request.UserId);
+        if (!actor.DeviceId.HasValue)
+            throw new OrderForbiddenException("La preparación local requiere una caja enrolada.");
+        if (request.DocumentId == Guid.Empty || request.ClaimId == Guid.Empty)
+            throw new OrderValidationException("La recuperación y el documento deben tener una identidad válida.");
+        return orders.PrepareRecoveredOrderCheckoutAsync(actor, orderId, request, cancellationToken);
     }
 
     internal Task ReleaseFailedRecoveryClaimAsync(
