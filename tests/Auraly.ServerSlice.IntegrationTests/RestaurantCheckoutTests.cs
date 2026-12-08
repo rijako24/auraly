@@ -1650,6 +1650,10 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 clear.Headers.Add("Idempotency-Key", $"complete-resave-menu-{nextReceipt.OrderId:N}");
                 using var cleared = await staff.SendAsync(clear);
                 Assert.True(cleared.IsSuccessStatusCode, await cleared.Content.ReadAsStringAsync());
+                var nextDraft = (await cleared.Content.ReadFromJsonAsync<OnlineSalesDraft>())!;
+                Assert.NotEqual(editable.DraftId, nextDraft.DraftId);
+                Assert.Null(nextDraft.SourceOrderId);
+                Assert.Empty(nextDraft.Lines);
             }
             for (var attempt=0;attempt<2;attempt++)
             {

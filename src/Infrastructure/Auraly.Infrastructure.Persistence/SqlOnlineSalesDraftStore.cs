@@ -612,7 +612,10 @@ public sealed partial class SqlOnlineSalesDraftStore(
                 JOIN dbo.SalesDrafts draft ON draft.SalesDraftId=@DraftId
                 WHERE completedOrder.OrderId=@OrderId
                   AND completedOrder.BusinessId=draft.BusinessId
-                  AND completedOrder.CustomerId=draft.CustomerId
+                  AND (completedOrder.CustomerId=draft.CustomerId OR (
+                    completedOrder.Source=3 AND draft.SourceOrderId=completedOrder.OrderId
+                    AND completedOrder.CustomerId IS NULL AND draft.CustomerId IS NULL
+                  ))
                   AND (
                     draft.SourceOrderId=completedOrder.OrderId
                     OR (
