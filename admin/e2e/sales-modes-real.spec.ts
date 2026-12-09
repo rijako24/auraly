@@ -150,11 +150,16 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
       const debit = settlement.paymentMethods.forms.find(form =>
         form.methodCode === "DebitCard" && form.isActive && form.useForSales);
       expect(debit).toBeTruthy();
-      await payment.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
+      await payment.getByRole("group", { name: "Tipos de pago", exact: true })
+        .getByRole("button", { name: "Tarjeta débito", exact: true }).click();
+      const details = page.getByRole("dialog", { name: "Datos de la tarjeta", exact: true });
+      await details.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
       await page.getByRole("option", { name: debit!.name === debit!.code ? debit!.name : `${debit!.name} · ${debit!.code}`, exact: true }).click();
-      await payment.getByRole("combobox", { name: "Franquicia", exact: true }).click();
+      await details.getByRole("combobox", { name: "Franquicia", exact: true }).click();
       await page.getByRole("option").first().click();
-      await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill(`MODE-${suffix}`);
+      await details.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill(`MODE-${suffix}`);
+      await details.getByRole("button", { name: "Guardar datos · Enter", exact: true }).click();
+      await expect(details).toBeHidden();
       await payment.getByLabel("Valor cobrado por consumo", { exact: true }).fill(String(priced!.unitPrice * 2));
       await payment.getByRole("button", { name: "Sin imprimir", exact: true }).click();
       const completed = page.waitForResponse(r => r.request().method() === "POST" && /\/restaurant\/accounts\/[^/]+\/complete$/.test(new URL(r.url()).pathname));
@@ -209,7 +214,8 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
     console.info(`${mode}: recuperación, edición y actualización del pedido verificadas`);
     await page.goto("/dashboard/orders");
     await page.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true }).click();
-    await expect(page).toHaveURL(/\/pos(?:\?|$)/, { timeout: 30_000 });
+    const recoveryUrl = mode === "RestaurantBar" ? /\/pos\/restaurant\/pedidos(?:\?|$)/ : /\/pos(?:\?|$)/;
+    await expect(page).toHaveURL(recoveryUrl, { timeout: 30_000 });
     await expect(quantity).toHaveValue("2", { timeout: 30_000 });
     await page.reload(); await expect(quantity).toHaveValue("2", { timeout: 30_000 });
     documents.push(await finishCash(page, context, priced!.unitPrice * 2));
