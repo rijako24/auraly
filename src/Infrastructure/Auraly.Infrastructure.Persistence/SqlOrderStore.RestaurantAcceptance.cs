@@ -22,7 +22,7 @@ public sealed partial class SqlOrderStore
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.Serializable, cancellationToken);
         var (order, lines) = await ReadRestaurantOrderForAcceptanceAsync(
-            actor, orderId, connection, transaction, cancellationToken);
+            actor, orderId, time.GetUtcNow(), connection, transaction, cancellationToken);
         var inReview = order.Status == (int)OrderStatus.SyncFailed;
         var hasExpectedVersion = order.Version.AsSpan().SequenceEqual(expectedVersion);
         if (order.Status is (int)OrderStatus.Confirmed or (int)OrderStatus.Synced ||
@@ -33,7 +33,8 @@ public sealed partial class SqlOrderStore
                 order.ProcessingStatus, order.JobStatus), OrderRules.CanInvoice(order.Status, true, order.HasInvoice),
                 lines.Select(line => new RestaurantOrderReservation(line.Demand.LineId, line.ReservedQuantity)).ToArray(),
                 inReview ? Convert.ToBase64String(order.Version) : null,
-                inReview ? DescribeRestaurantOrderStock(lines) : null);
+                inReview ? DescribeRestaurantOrderStock(lines) : null,
+                !inReview && order.IsRestaurantSite && !order.HasInvoice ? Convert.ToBase64String(order.Version) : null);
         }
         if ((!inReview && order.Status != (int)OrderStatus.PendingRestaurantAcceptance) || order.HasInvoice || !hasExpectedVersion)
             throw new OrderConflictException("El pedido cambió. Abre el detalle actualizado.");
@@ -118,14 +119,14 @@ public sealed partial class SqlOrderStore
             P("@Reservations", JsonSerializer.Serialize(reservations))
         ]);
         int status;
-        string? acceptanceVersion;
+        string version;
         try
         {
             await using var reader = await save.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
                 throw new OrderConflictException("El pedido cambió. Abre el detalle actualizado.");
             status = reader.GetInt32(0);
-            acceptanceVersion = needsReview ? Convert.ToBase64String(reader.GetFieldValue<byte[]>(1)) : null;
+            version = Convert.ToBase64String(reader.GetFieldValue<byte[]>(1));
         }
         catch (SqlException error) when (error.Number == 51304)
         {
@@ -134,12 +135,14 @@ public sealed partial class SqlOrderStore
         await transaction.CommitAsync(cancellationToken);
         if (!needsReview)
             await synchronization.DispatchPendingAsync(actor.TenantId, actor.BusinessId, CancellationToken.None);
-        return new(orderId, OrderRules.CanonicalStatus(status, false), !needsReview, reservations, acceptanceVersion,
-            needsReview ? DescribeRestaurantOrderStock(lines, reservationsByItem) : null);
+        return new(orderId, OrderRules.CanonicalStatus(status, false), !needsReview, reservations, needsReview ? version : null,
+            needsReview ? DescribeRestaurantOrderStock(lines, reservationsByItem) : null,
+            !needsReview && order.IsRestaurantSite ? version : null);
     }
 
     private static async Task<(RestaurantOrderForAcceptance Order, IReadOnlyList<RestaurantOrderStock> Lines)> ReadRestaurantOrderForAcceptanceAsync(
-        OrderActor actor, Guid orderId, SqlConnection connection, SqlTransaction transaction, CancellationToken ct)
+        OrderActor actor, Guid orderId, DateTimeOffset now, SqlConnection connection, SqlTransaction transaction, CancellationToken ct,
+        bool editing = false)
     {
         const string sql = """
             SELECT orders.Status,orders.RowVersion,orders.WarehouseId,orders.OrdersWarehouseId,
@@ -147,7 +150,14 @@ public sealed partial class SqlOrderStore
                    document.ProcessingStatus,job.Status,CAST(COALESCE(source.AllowNegativeStockSales,0) AS bit),
                    CAST(CASE WHEN source.WarehouseId IS NOT NULL AND pending.WarehouseId IS NOT NULL THEN 1 ELSE 0 END AS bit),
                    CASE WHEN orders.Status IN(2,4) AND link.OrderId IS NULL
-                        THEN sales.RestaurantOrderKitchenStatus(orders.BusinessId,orders.OrderId) ELSE orders.Status END
+                        THEN sales.RestaurantOrderKitchenStatus(orders.BusinessId,orders.OrderId) ELSE orders.Status END,
+                   CAST(CASE WHEN business.IsActive=1 AND business.PointOfSaleMode=N'RestaurantBar' THEN 1 ELSE 0 END AS bit),
+                   CAST(CASE WHEN @Editing=1 AND (EXISTS(SELECT 1 FROM dbo.OrderClaims claim WITH(UPDLOCK,HOLDLOCK)
+                           WHERE claim.OrderId=orders.OrderId AND claim.ReleasedAt IS NULL
+                             AND (claim.ExpiresAt>@Now OR claim.CheckoutDocumentId IS NOT NULL))
+                        OR EXISTS(SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt
+                           WHERE receipt.BusinessId=orders.BusinessId AND receipt.SourceOrderId=orders.OrderId AND receipt.Status=N'Prepared'))
+                        THEN 1 ELSE 0 END AS bit)
             FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
             JOIN dbo.Businesses business
               ON business.BusinessId=orders.BusinessId AND business.TenantId=@TenantId
@@ -165,14 +175,16 @@ public sealed partial class SqlOrderStore
             """ + "\n" + RestaurantStockLinesSql;
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddRange([
-            P("@OrderId", orderId), P("@BusinessId", actor.BusinessId), P("@TenantId", actor.TenantId)
+            P("@OrderId", orderId), P("@BusinessId", actor.BusinessId), P("@TenantId", actor.TenantId),
+            P("@Now", now), P("@Editing", editing)
         ]);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
             throw new OrderNotFoundException("El pedido de restaurante no existe en esta sede.");
         var order = new RestaurantOrderForAcceptance(reader.GetInt32(0), reader.GetFieldValue<byte[]>(1),
             reader.GetGuid(2), reader.GetGuid(3), reader.GetString(4), reader.GetBoolean(5),
-            NullableString(reader, 6), NullableString(reader, 7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetInt32(10));
+            NullableString(reader, 6), NullableString(reader, 7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetInt32(10),
+            reader.GetBoolean(11), reader.GetBoolean(12));
         await reader.NextResultAsync(ct);
         return (order, await ReadRestaurantStockLinesAsync(reader, ct));
     }
@@ -187,7 +199,7 @@ public sealed partial class SqlOrderStore
                    TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.LinePosition')),
                    TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.ParentLine')),
                    item.UnitPrice,item.DiscountAmount,
-                   COALESCE(TRY_CONVERT(decimal(9,4),JSON_VALUE(item.RawPayloadJson,'$.TaxRate')),0)
+                   COALESCE(TRY_CONVERT(decimal(9,4),JSON_VALUE(item.RawPayloadJson,'$.TaxRate')),0),item.ProductNameSnapshot
             FROM dbo.OrderItems item
             JOIN dbo.Orders orders ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
             LEFT JOIN dbo.Products product ON product.ProductId=item.ProductId AND product.TenantId=@TenantId
@@ -213,7 +225,7 @@ public sealed partial class SqlOrderStore
                 reader.GetDecimal(4), reader.GetDecimal(2), reader.GetBoolean(6)), reader.GetDecimal(5),
                 reader.GetBoolean(7), reader.GetDecimal(8), reader.GetBoolean(9),
                 reader.IsDBNull(10) ? null : reader.GetInt32(10), reader.IsDBNull(11) ? null : reader.GetInt32(11),
-                reader.GetDecimal(12), reader.GetDecimal(13), reader.GetDecimal(14)));
+                reader.GetDecimal(12), reader.GetDecimal(13), reader.GetDecimal(14), reader.GetString(15)));
         }
         return lines;
     }
@@ -251,11 +263,11 @@ public sealed partial class SqlOrderStore
     private sealed record RestaurantOrderForAcceptance(
         int Status, byte[] Version, Guid WarehouseId, Guid OrdersWarehouseId, string Number,
         bool HasInvoice, string? ProcessingStatus, string? JobStatus, bool AllowsNegativeStock, bool HasAvailableWarehouses,
-        int DisplayStatus);
+        int DisplayStatus, bool IsRestaurantSite, bool HasActiveCheckout);
 
     private sealed record RestaurantOrderStock(
         InventoryDemandLine Demand, decimal OnHand, bool IsAvailable, decimal ReservedQuantity,
-        bool AllowsFractional, int? Position, int? ParentPosition, decimal UnitPrice, decimal Discount, decimal TaxRate);
+        bool AllowsFractional, int? Position, int? ParentPosition, decimal UnitPrice, decimal Discount, decimal TaxRate, string Name);
 
     private async Task TransferRestaurantOrderStockAsync(OrderActor actor, string key,
         DispatchWarehouseTransferRequest request, SqlConnection connection, SqlTransaction transaction, CancellationToken ct)

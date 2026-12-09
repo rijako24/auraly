@@ -32,7 +32,7 @@ export type RestaurantMenuOptionGroup = {
 };
 
 type PublicRestaurantMenuOptionGroup = Omit<RestaurantMenuOptionGroup, "productIds"> & {
-  options: { productId: string; name: string }[];
+  options: { productId: string; name: string; referencePrice?: number; currencyCode?: string }[];
 };
 
 export type RestaurantDigitalMenuView = {

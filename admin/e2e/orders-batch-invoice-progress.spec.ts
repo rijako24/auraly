@@ -374,6 +374,19 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
       expect(bounds!.x).toBeGreaterThanOrEqual(0);
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      const selection = actions.getByRole("group", { name: "Selección e impresión" });
+      const billing = actions.getByRole("group", { name: "Facturación de pedidos" });
+      await expect(selection.getByRole("button", { name: "Configurar plantillas e impresoras" })).toBeVisible();
+      await expect(billing.getByRole("button", { name: "Factura electrónica", exact: true })).toBeVisible();
+      const toolbarBox = (await actions.boundingBox())!;
+      const selectionBox = (await selection.boundingBox())!;
+      const invoiceBox = (await invoiceAction.boundingBox())!;
+      const chargeBox = (await billing.getByRole("button", { name: "Facturar 3 pedidos con cargo" }).boundingBox())!;
+      const leftInset = selectionBox.x - toolbarBox.x;
+      const rightInset = toolbarBox.x + toolbarBox.width - chargeBox.x - chargeBox.width;
+      expect(Math.abs(leftInset - rightInset)).toBeLessThanOrEqual(1);
+      expect(invoiceBox.y).toBe(chargeBox.y);
+      expect(chargeBox.x - invoiceBox.x - invoiceBox.width).toBeLessThanOrEqual(8);
       if (viewport.width >= 1366) {
         const toolbar = page.getByRole("toolbar", { name: "Acciones de pedidos", exact: true });
         const centers = await toolbar.locator("button").evaluateAll(buttons => buttons.map(button => {

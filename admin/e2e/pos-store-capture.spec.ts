@@ -122,6 +122,9 @@ test("Tiendas reutiliza el borrador, la captura, las cantidades y el cobro de ve
   expect(await charges.innerText()).toBe("");
   for (const viewport of [{ width: 1280, height: 720 }, { width: 1536, height: 864 }, { width: 1024, height: 768 }, { width: 938, height: 868 }]) {
     await page.setViewportSize(viewport);
+    const header = page.getByRole("banner", { name: "Barra del punto de venta" });
+    await expect(header).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     const quantity = page.getByRole("spinbutton", { name: "Cantidad de Camiseta negra M" });
     await expect(quantity).toBeInViewport();
     await expect(catalog.getByRole("button", { name: "Agregar Camiseta negra M", exact: true })).toBeInViewport();

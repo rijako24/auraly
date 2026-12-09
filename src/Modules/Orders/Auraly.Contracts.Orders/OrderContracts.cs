@@ -146,6 +146,9 @@ public sealed record OrderDetail(
     public string? AcceptanceVersion { get; init; } =
         RestaurantOrderMode is not null && (Status is "PendingRestaurantAcceptance" or "InReview") && SnapshotVersion is not null
             ? Convert.ToBase64String(SnapshotVersion) : null;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? QuantityEditVersion { get; init; }
 }
 
 public sealed record AcceptRestaurantOrderRequest(string ExpectedVersion);
@@ -157,7 +160,8 @@ public sealed record UpdateRestaurantOrderQuantitiesRequest(
 
 public sealed record RestaurantOrderAcceptance(
     Guid OrderId, string Status, bool CanInvoice, IReadOnlyList<RestaurantOrderReservation> Reservations,
-    string? AcceptanceVersion = null, IReadOnlyList<RestaurantOrderStockIssue>? StockReview = null);
+    string? AcceptanceVersion = null, IReadOnlyList<RestaurantOrderStockIssue>? StockReview = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? QuantityEditVersion = null);
 
 public sealed record RestaurantOrderReservation(Guid OrderItemId, decimal ReservedQuantity);
 

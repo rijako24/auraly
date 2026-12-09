@@ -1,11 +1,9 @@
 "use client";
 
-import { buildOrderRecoveryUrl } from "@/app/(pos)/pos/pos-order-recovery-url";
 
 import { PosCategoryPill as CategoryPill, PosProductTile as ProductTile, PosSaleItemCard } from "@/components/pos/pos-catalog-presentation";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, CakeSlice, ChefHat, CircleCheck, Clock3,
@@ -21,8 +19,7 @@ import { Button } from "@/components/ui/button";
 import { PosCustomerSearchDialog } from "@/app/(pos)/pos/pos-customer-search-dialog";
 import { partiesApi } from "@/services/api/parties";
 import { OrdersWorkspace } from "@/components/orders/orders-workspace";
-import { captureRecoveryBlockedReason } from "@/components/orders/order-availability";
-import { loadCommerceOrders, loadCommerceOrder } from "@/services/orders/commerce-orders-client";
+import { acceptCommerceRestaurantOrder, loadCommerceOrders, loadCommerceOrder, updateCommerceRestaurantQuantities } from "@/services/orders/commerce-orders-client";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -73,7 +70,6 @@ export function RestaurantPosWorkspace({ option }: {
   option: SalesWorkspaceOption & { workSessionId?: string };
 }) {
   const permissions = useAuthStore((state) => state.user?.permissions ?? []);
-  const router = useRouter();
   const connectedUser = useAuthStore((state) => state.user);
   const canAttend = permissions.includes("restaurant.attend");
   const canOpenWithoutWaiter = permissions.includes(
@@ -315,7 +311,6 @@ export function RestaurantPosWorkspace({ option }: {
     }
     return [...grouped.values()];
   }, [draft]);
-  const recoveryBlockedReason = captureRecoveryBlockedReason(groups.length);
   const estimatedTotal = groups.reduce((sum, group) => sum + group.amount, 0);
   const pendingCount = draft?.additions.filter((item) => item.status === "Pending").length ?? 0;
   const activeCancellations = cancellations.data?.filter((item) =>
@@ -944,18 +939,12 @@ export function RestaurantPosWorkspace({ option }: {
     </section>}
     <Sheet open={ordersOpen} onOpenChange={setOrdersOpen}>
       <SheetContent className="flex min-h-0 w-full flex-col p-4 sm:max-w-xl">
-        <SheetHeader className="pr-8"><SheetTitle>Pedidos</SheetTitle><SheetDescription>Consulta y recupera un pedido para facturarlo sin mesa.</SheetDescription></SheetHeader>
+        <SheetHeader className="pr-8"><SheetTitle>Pedidos</SheetTitle><SheetDescription>Consulta los pedidos de esta sede.</SheetDescription></SheetHeader>
         {ordersOpen && <OrdersWorkspace compact showHeader={false} initialStatus="Available"
           businessId={option.businessId} timeZone={option.timeZone}
           loadPage={loadCommerceOrders} loadDetail={loadCommerceOrder}
-          recoveryBlockedReason={recoveryBlockedReason}
-          onRecover={permissions.includes("orders.recover") && permissions.includes("sales.create")
-            ? async (order) => {
-              if (recoveryBlockedReason) throw new Error(recoveryBlockedReason);
-              backToTables();
-              router.push(buildOrderRecoveryUrl(order.orderId, "RestaurantBar"));
-            }
-            : undefined}/>}
+          onAcceptRestaurantOrder={permissions.includes("orders.review") ? acceptCommerceRestaurantOrder : undefined}
+          onUpdateRestaurantQuantities={permissions.includes("orders.update") ? updateCommerceRestaurantQuantities : undefined} />}
       </SheetContent>
     </Sheet>
     {customerOpen && <PosCustomerSearchDialog busy={busy} connected requireSite={false}

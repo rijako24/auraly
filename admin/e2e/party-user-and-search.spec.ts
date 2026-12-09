@@ -196,6 +196,28 @@ test("muestra el motivo del servidor si el permiso cambia antes de guardar el te
   await expect(dialog.getByRole("checkbox", { name: "Sede norte" })).not.toBeChecked();
 });
 
+test("la ficha conserva los roles visibles y bloquea cambios si no puede consultar los permisos", async ({ page, baseURL }) => {
+  await workspace(page, baseURL!, true, 2);
+  let available = false;
+  await page.route("**/users/access-role-options?**", route => available
+    ? route.fallback()
+    : route.fulfill({ status: 503, json: { status: 503, title: "Servicio temporalmente no disponible" } }));
+  await page.goto("/dashboard/parties");
+  await page.getByRole("button", { name: "Editar", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: /^Usuario/ }).click();
+  await expect(dialog.getByRole("alert")).toContainText("No se pudo consultar en qué sedes puedes cambiar los roles.");
+  const primary = dialog.getByRole("checkbox", { name: "Sede principal" });
+  const north = dialog.getByRole("checkbox", { name: "Sede norte" });
+  await expect(primary).toBeChecked();
+  await expect(primary).toBeDisabled();
+  await expect(north).toBeDisabled();
+  available = true;
+  await dialog.getByRole("button", { name: "Reintentar" }).click();
+  await expect(north).toBeEnabled();
+  await expect(primary).toBeChecked();
+});
+
 for (const width of [1366, 390]) {
   test(`tercero muestra y guarda el nombre de usuario sin cambiar contraseña ${width}`, async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width, height: 844 });
@@ -208,6 +230,9 @@ for (const width of [1366, 390]) {
     await expect(dialog.getByRole("heading", { name: "Clave de autorización", exact: true })).toBeVisible();
     await expect(dialog.getByText(/independiente de la contraseña de acceso y se puede revocar/)).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Revocar al guardar" })).toBeVisible();
+    await expect(dialog.getByLabel("Nueva clave", { exact: true })).toBeEditable();
+    await expect(dialog.getByLabel("Confirmar clave", { exact: true })).toBeEditable();
+    await expect(dialog.getByRole("combobox", { name: "Vigencia" })).toBeEnabled();
     await expect(username).toHaveValue("elias.beltran");
     await username.fill(" ");
     await dialog.getByRole("button", { name: "Guardar tercero", exact: true }).click();

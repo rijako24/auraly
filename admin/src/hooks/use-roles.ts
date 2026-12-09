@@ -37,7 +37,7 @@ export function useUserAccessRoleOptions(userId: string | undefined, enabled = t
   const actorId = useAuthStore(state => state.user?.userId);
   return useQuery({
     queryKey: [...roleKeys.all, "user-access", tenantId, businessId, actorId, userId],
-    queryFn: () => usersApi.accessRoleOptions(userId),
+    queryFn: ({ signal }) => usersApi.accessRoleOptions(userId, signal),
     enabled,
   });
 }

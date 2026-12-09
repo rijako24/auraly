@@ -6,7 +6,6 @@ import type { PaymentMethod, PaymentMethodQuery } from "@/services/api/payment-m
 
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowDownToLine,
   ArrowUpFromLine,
   Banknote,
@@ -512,8 +511,7 @@ export default function PosPage() {
   const storeLinesViewport = useRef<HTMLDivElement>(null);
   const storeLinesContent = useRef<HTMLDivElement>(null);
   const isStore = client?.mode === "online" && workstation.pointOfSaleMode === "Store";
-  const isRestaurantOrder = client?.mode === "online" && workstation.pointOfSaleMode === "RestaurantBar";
-  const usesProductCatalog = isStore || isRestaurantOrder;
+  const usesProductCatalog = isStore;
   const customerPending = Boolean(draft?.customerId && !selectedCustomer);
   const recoveryBlockedReason = captureRecoveryBlockedReason(draft?.lines.length ?? 0);
   const recoveredDraftState = useRef({ draft, busy });
@@ -615,8 +613,7 @@ export default function PosPage() {
   });
   // Online commands own their connectivity result: attempt the canonical API
   // and show its real error instead of blocking on a stale health snapshot.
-  const salesReady = client?.mode === "online"
-    ? Boolean(client) && (!isRestaurantOrder || Boolean(draft?.sourceOrderId)) : edgeReady;
+  const salesReady = client?.mode === "online" || edgeReady;
 
   const revealLine = useCallback((lineId: string | null) => {
     if (!lineId) return;
@@ -736,7 +733,7 @@ export default function PosPage() {
   useEffect(() => {
     // The store drawer owns its order page only while open; no hidden counter
     // requests or auxiliary page are needed for its icon-only entry point.
-    if (isStore || isRestaurantOrder) return;
+    if (isStore) return;
     if (!client || !orderTimeZone) {
       setOrdersCount(0);
       return;
@@ -752,7 +749,7 @@ export default function PosPage() {
         if (active) setOrdersCount(0);
       });
     return () => { active = false; };
-  }, [client, isStore, isRestaurantOrder, loadOrders, ordersRefreshVersion, sidePanel, orderTimeZone]);
+  }, [client, isStore, loadOrders, ordersRefreshVersion, sidePanel, orderTimeZone]);
 
   useEffect(() => {
     let active = true;
@@ -883,7 +880,7 @@ export default function PosPage() {
           (option) => salesWorkspaceKey(option.businessId, option.warehouseId) === remembered,
         ) ?? (available.every(option => option.pointOfSaleMode === "RestaurantBar") ? available[0] : undefined);
         if (selected) {
-          if (selected.pointOfSaleMode === "RestaurantBar" && !isOrderRecoveryWorkspace(window.location.href)) {
+          if (selected.pointOfSaleMode === "RestaurantBar") {
             queryClient.setQueryData(salesWorkspaceBootstrapHandoffKey(serverBootstrap.tenantId, serverBootstrap.userId), serverBootstrap);
             router.replace("/pos/restaurant");
             return;
@@ -1186,7 +1183,7 @@ export default function PosPage() {
 
   useEffect(() => {
     if (!client || !edgeReady || !draft || busy || typeof window === "undefined") return;
-    const recoveryRequest = consumeOrderRecoveryUrl(window.location.href, isRestaurantOrder);
+    const recoveryRequest = consumeOrderRecoveryUrl(window.location.href);
     const orderId = recoveryRequest.orderId;
     if (!orderId || recoveredOrderFromUrl.current === orderId) return;
     recoveredOrderFromUrl.current = orderId;
@@ -1219,7 +1216,7 @@ export default function PosPage() {
         setBusy(false);
         focusScanner();
       });
-  }, [busy, client, draft, edgeReady, focusScanner, isRestaurantOrder, recoverOrderOnline]);
+  }, [busy, client, draft, edgeReady, focusScanner, recoverOrderOnline]);
 
   protectedActionHandlers.current = {
     discount: openDiscount,
@@ -1297,7 +1294,6 @@ export default function PosPage() {
   }, [busy, client, draft, focusScanner, refreshTemporaries]);
 
   const requestPauseSale = useCallback(async () => {
-    if (isRestaurantOrder) return;
     const customerName = temporaryNameForCustomer(selectedCustomer);
     if (!customerName) {
       setTemporaryName("");
@@ -1306,7 +1302,7 @@ export default function PosPage() {
       return;
     }
     await persistTemporary(customerName, "");
-  }, [isRestaurantOrder, persistTemporary, selectedCustomer]);
+  }, [persistTemporary, selectedCustomer]);
 
   const saveOrder = useCallback(async () => {
     if (!client || !draft?.lines.length || busy) return;
@@ -1708,17 +1704,9 @@ export default function PosPage() {
 
   async function captureValue(value: string, requestedQuantity?: number): Promise<boolean> {
     if (!client || !value || busy) return false;
-    if (isRestaurantOrder && !draft?.sourceOrderId) {
-      setError("Recupera un pedido para continuar o vuelve a Restaurante.");
-      return false;
-    }
     if (!salesReady) {
-      setError(
-        client.mode === "online"
-          ? "No hay conexi\u00f3n con Auraly. La venta en l\u00ednea requiere conexi\u00f3n con el servidor."
-          : "Los servicios locales del equipo no est\u00e1n disponibles. El producto no fue agregado.",
-      );
-      setMessage(client.mode === "online" ? "Esperando conexi\u00f3n con Auraly" : "Esperando servicios del equipo");
+      setError("Los servicios locales del equipo no están disponibles. El producto no fue agregado.");
+      setMessage("Esperando servicios del equipo");
       focusScanner();
       return false;
     }
@@ -2540,7 +2528,6 @@ export default function PosPage() {
 
   async function openPayment() {
     if (!client || !draft?.lines.length || busy) return;
-    if (isRestaurantOrder && !draft.sourceOrderId) return;
     if (customerPending) {
       setError("Selecciona el cliente de la venta antes de cobrar.");
       return;
@@ -2669,9 +2656,7 @@ export default function PosPage() {
       setPaymentOpen(false);
       setSaleSettlement(null);
 
-      const nextAction = isRestaurantOrder
-        ? "Recupera otro pedido o vuelve a Restaurante."
-        : "Nueva venta lista.";
+      const nextAction = "Nueva venta lista.";
       const printAfterCompletedSale = async () => {
         try {
           if (result.printCompletion) {
@@ -3051,7 +3036,7 @@ export default function PosPage() {
 
   async function activateOnline(option: SalesWorkspaceOption, initialDocumentType: PosSaleDocumentType) {
     setSetupError(null);
-    if (option.pointOfSaleMode === "RestaurantBar" && !isOrderRecoveryWorkspace(window.location.href)) {
+    if (option.pointOfSaleMode === "RestaurantBar") {
       rememberSalesWorkspace(option);
       rememberSalesCostCenter(option);
       window.localStorage.setItem("selected_business_id", option.businessId);
@@ -3446,9 +3431,9 @@ export default function PosPage() {
             <div
               role="tablist"
               aria-label="Documentos pendientes"
-              className={`mb-4 grid gap-1 rounded-xl bg-slate-100 p-1 ${isRestaurantOrder ? "grid-cols-1" : "grid-cols-2"}`}
+              className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
             >
-              {!isRestaurantOrder && <button
+              <button
                 type="button"
                 role="tab"
                 aria-selected={sidePanel === "temporaries"}
@@ -3464,7 +3449,7 @@ export default function PosPage() {
                 <span className="rounded-full bg-teal-50 px-2 py-0.5 text-xs text-teal-800">
                   {temporaries.length}
                 </span>
-              </button>}
+              </button>
               <button
                 type="button"
                 role="tab"
@@ -3484,7 +3469,7 @@ export default function PosPage() {
               </button>
             </div>
 
-            {sidePanel === "temporaries" && !isRestaurantOrder ? (
+            {sidePanel === "temporaries" ? (
               <div className="min-h-0 flex-1 overflow-auto">
                 <div className="mb-3">
                   <p className="font-semibold text-slate-900">Ventas en espera</p>
@@ -3572,18 +3557,19 @@ export default function PosPage() {
           </section>
   );
 
+  const headerControlTone = isStore
+    ? "border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-slate-950"
+    : "border-white/10 text-auraly-secondary hover:bg-white/10 hover:text-white";
+  const cashControlTones = isStore
+    ? { session: "border-slate-200 text-slate-700 hover:bg-slate-50", incoming: "border-slate-200 text-emerald-800 hover:bg-emerald-50", outgoing: "border-slate-200 text-amber-800 hover:bg-amber-50" }
+    : { session: "border-sky-300/20 text-sky-200 hover:bg-sky-300/10 hover:text-white", incoming: "border-emerald-300/20 text-emerald-200 hover:bg-emerald-300/10 hover:text-white", outgoing: "border-amber-300/20 text-amber-200 hover:bg-amber-300/10 hover:text-white" };
+
   return (
     <main className={`min-h-screen bg-[#eef3f3] text-slate-950 ${usesProductCatalog ? "" : "xl:flex xl:h-dvh xl:min-h-0 xl:flex-col xl:overflow-hidden"}`}>
-      <header className={`flex min-h-14 shrink-0 items-center justify-between bg-auraly-background py-2.5 text-auraly-text shadow-lg ${usesProductCatalog ? "flex-wrap gap-2 px-3 md:flex-nowrap md:gap-4 md:px-5" : "gap-4 px-5"}`}>
-        <div className="flex items-center gap-2">
-          {isRestaurantOrder && <>
-            <button type="button" aria-label="Volver a restaurante" title="Volver a restaurante" disabled={busy} onClick={() => router.push("/pos/restaurant")} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-sky-300/20 text-sky-100"><ArrowLeft className="h-4 w-4"/></button>
-            <div className="shrink-0 px-1">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-auraly-secondary">Restaurante y bar</p>
-              <h1 className="text-sm font-bold leading-tight text-white">Pedido sin mesa</h1>
-            </div>
-            <button type="button" aria-label="Ver pedidos" title="Pedidos" disabled={busy} onClick={() => { setSidePanel("orders"); setStoreDocumentsOpen(true); }} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-sky-300/20 text-sky-100"><ClipboardList className="h-4 w-4"/></button>
-          </>}
+      <header role="banner" aria-label="Barra del punto de venta" className={`flex min-h-14 shrink-0 items-center justify-between py-2.5 ${isStore
+        ? "flex-wrap gap-2 border-b border-slate-200 bg-white px-3 text-slate-950 shadow-sm md:gap-4 md:px-5 xl:flex-nowrap"
+        : "gap-4 bg-auraly-background px-5 text-auraly-text shadow-lg"}`}>
+        <div className={`flex items-center gap-2 ${isStore ? "min-w-0 flex-wrap" : ""}`}>
           {(canOpenAdministrativeMenu || client.mode === "edge") && (
             <PosExitMenuButton
               target={posAdministrativeMenuTarget(cloudAuthenticated && (
@@ -3591,6 +3577,7 @@ export default function PosPage() {
               ))}
               localOnly={client.mode === "edge" && (!canOpenAdministrativeMenu || !serverConnected)}
               disabled={busy}
+              tone={headerControlTone}
               onLocalLogout={() => void logoutLocal()}
             />
           )}
@@ -3598,8 +3585,9 @@ export default function PosPage() {
             ok={serverConnected}
             label={serverConnected ? "Conectado con Auraly" : "Modo sin conexión"}
             network
+            light={isStore}
           />
-          <InventoryPolicyChip allowsNegativeStock={workstation.warehouseAllowsNegativeStockSales} />
+          <InventoryPolicyChip allowsNegativeStock={workstation.warehouseAllowsNegativeStockSales} light={isStore} />
           <div className="flex items-center gap-1" aria-label="Atajos de caja">
             <button
               type="button"
@@ -3608,7 +3596,7 @@ export default function PosPage() {
               disabled={busy}
               title={`Cerrar sesión de venta (${POS_ACTION_SHORTCUTS.closeSession})`}
               aria-keyshortcuts={POS_ACTION_SHORTCUTS.closeSession}
-              className="flex h-8 items-center gap-1.5 rounded-full border border-sky-300/20 px-3 text-xs font-semibold text-sky-200 transition hover:bg-sky-300/10 hover:text-white disabled:opacity-40"
+              className={`flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition disabled:opacity-40 ${cashControlTones.session}`}
             >
               <Banknote className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Cerrar sesión de venta</span>
@@ -3620,7 +3608,7 @@ export default function PosPage() {
               disabled={busy || !workstation.workSessionId}
               title="Registrar entrada de dinero (Ctrl+E)"
               aria-keyshortcuts="Control+E"
-              className="flex h-8 items-center gap-1.5 rounded-full border border-emerald-300/20 px-3 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-300/10 hover:text-white disabled:opacity-40"
+              className={`flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition disabled:opacity-40 ${cashControlTones.incoming}`}
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Entrada de dinero</span>
@@ -3632,7 +3620,7 @@ export default function PosPage() {
               disabled={busy || !workstation.workSessionId}
               title="Registrar salida de dinero (Ctrl+S)"
               aria-keyshortcuts="Control+S"
-              className="flex h-8 items-center gap-1.5 rounded-full border border-amber-300/20 px-3 text-xs font-semibold text-amber-200 transition hover:bg-amber-300/10 hover:text-white disabled:opacity-40"
+              className={`flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition disabled:opacity-40 ${cashControlTones.outgoing}`}
             >
               <ArrowUpFromLine className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Salida de dinero</span>
@@ -3645,7 +3633,7 @@ export default function PosPage() {
               onClick={() => setSynchronizationEventsOpen(true)}
               title={synchronizationTitle}
               aria-label={synchronizationTitle}
-              className={`flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${synchronization.failed || synchronization.pendingCount > 0 ? "border-amber-300/40 text-amber-200" : "border-white/10 text-auraly-secondary hover:bg-white/10 hover:text-white"}`}
+              className={`flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${synchronization.failed || synchronization.pendingCount > 0 ? isStore ? "border-amber-200 bg-amber-50 text-amber-800" : "border-amber-300/40 text-amber-200" : headerControlTone}`}
             >
               <RotateCcw className={`h-3.5 w-3.5 ${synchronization.inProgress ? "animate-spin" : ""}`} />
               <span>{synchronization.inProgress
@@ -3667,7 +3655,7 @@ export default function PosPage() {
               onClick={() => void logoutOnlineUser()}
               disabled={busy}
               title="Cerrar sesión"
-              className="flex h-8 items-center gap-1.5 rounded-lg border border-white/10 px-2.5 text-xs font-semibold text-auraly-secondary transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+              className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:opacity-40 ${headerControlTone}`}
             >
               <LogOut className="h-4 w-4" />
               <span className="hidden lg:inline">Cerrar sesión</span>
@@ -3682,7 +3670,7 @@ export default function PosPage() {
               onClick={() => void changeOnlineWorkspace()}
               disabled={busy}
               title="Cambiar sede, bodega o documento predeterminado"
-              className="flex min-w-0 h-8 items-center gap-1.5 rounded-lg border border-white/10 px-2.5 text-sm font-bold tracking-tight text-auraly-secondary transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+              className={`flex min-w-0 h-8 items-center gap-1.5 rounded-lg border px-2.5 text-sm font-bold tracking-tight transition disabled:opacity-40 ${headerControlTone}`}
               aria-label="Cambiar ubicación del punto de venta"
             >
               <span className="min-w-0 truncate">{workstation.businessName || "Sede"} · {workstation.warehouseName || "Bodega"}</span>
@@ -3695,14 +3683,14 @@ export default function PosPage() {
               onClick={() => setPrinterOpen(true)}
               disabled={busy}
               title="Configurar impresora, cajón y balanza"
-              className="flex h-8 items-center gap-1.5 rounded-lg border border-white/10 px-2.5 text-xs font-semibold text-auraly-secondary transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+              className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:opacity-40 ${headerControlTone}`}
             >
               <Printer className="h-4 w-4" />
               <span className="hidden lg:inline">Periféricos</span>
             </button>
           )}
-          <span className={`h-4 w-px bg-white/20 ${usesProductCatalog ? "hidden sm:block" : ""}`} aria-hidden="true" />
-          <span className={`${usesProductCatalog ? "hidden sm:flex" : "flex"} min-w-0 items-center gap-1.5 overflow-hidden text-auraly-secondary`}>
+          <span className={`h-4 w-px ${isStore ? "hidden bg-slate-200 sm:block" : "bg-white/20"}`} aria-hidden="true" />
+          <span className={`min-w-0 items-center gap-1.5 overflow-hidden ${isStore ? "hidden text-slate-700 sm:flex" : "flex text-auraly-secondary"}`}>
             <UserRound className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{workstation.userDisplayName}</span>
           </span>
@@ -4009,7 +3997,7 @@ export default function PosPage() {
           <section className={`shrink-0 rounded-2xl bg-auraly-background ${usesProductCatalog ? "p-3" : "p-4"} text-auraly-text shadow-lg ${showCashChange ? "xl:basis-[54%]" : ""}`}>
             <div className={`flex items-center justify-between gap-2 ${usesProductCatalog ? "mb-2" : "mb-3"}`}>
               {usesProductCatalog ? customerSelector : <div>
-                <p className="text-xs uppercase tracking-[0.16em] text-auraly-secondary">{isRestaurantOrder ? "Pedido sin mesa" : "Venta actual"}</p>
+                <p className="text-xs uppercase tracking-[0.16em] text-auraly-secondary">Venta actual</p>
                 <p className="mt-1 text-sm font-medium">
                   {selectedCustomer?.name ?? (draft?.customerId ? "Cliente de la venta" : "Consumidor final")}
                 </p>
@@ -4076,8 +4064,8 @@ export default function PosPage() {
               <span className="rounded bg-black/10 px-2 py-0.5 text-xs font-semibold">{POS_ACTION_SHORTCUTS.payment}</span>
             </button>
 
-            <div className={`mt-2 grid gap-2 ${isRestaurantOrder ? "grid-cols-1" : "grid-cols-2"}`}>
-              {!isRestaurantOrder && <button
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <button
                 type="button"
                 disabled={!draft?.lines.length || Boolean(draft?.sourceOrderId) || busy}
                 onClick={() => void requestPauseSale()}
@@ -4087,7 +4075,7 @@ export default function PosPage() {
                 <Save className="h-4 w-4 shrink-0" />
                 <span className="truncate">Pausar venta</span>
                 <span className={usesProductCatalog ? "sr-only" : "shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs font-semibold"}>{POS_ACTION_SHORTCUTS.pauseSale}</span>
-              </button>}
+              </button>
 
               <button
                 type="button"
@@ -4149,15 +4137,15 @@ export default function PosPage() {
                 </p>
               </div>
             </section>
-          ) : !isRestaurantOrder ? pendingDocumentsPanel : null)}
+          ) : pendingDocumentsPanel)}
         </aside>
         </div>
-        {usesProductCatalog && <PosStoreCatalog key={`${workstation.businessId}:${workstation.warehouseId}`} client={client} scopeKey={`${workstation.businessId}:${workstation.warehouseId}`} customerId={draft?.customerId ?? null} completedSaleId={lastSettlement?.documentId ?? null} ready={salesReady && !!workstation.workSessionId} disabled={busy || !salesReady} onSelect={captureSelectedProduct} restaurant={isRestaurantOrder} />}
+        {usesProductCatalog && <PosStoreCatalog key={`${workstation.businessId}:${workstation.warehouseId}`} client={client} scopeKey={`${workstation.businessId}:${workstation.warehouseId}`} customerId={draft?.customerId ?? null} completedSaleId={lastSettlement?.documentId ?? null} ready={salesReady && !!workstation.workSessionId} disabled={busy || !salesReady} onSelect={captureSelectedProduct} />}
       </section>
 
-      {(isStore || isRestaurantOrder) && <Sheet open={storeDocumentsOpen} onOpenChange={setStoreDocumentsOpen}>
+      {isStore && <Sheet open={storeDocumentsOpen} onOpenChange={setStoreDocumentsOpen}>
         <SheetContent className="flex w-full min-h-0 flex-col p-4 sm:max-w-xl" onCloseAutoFocus={event => { event.preventDefault(); focusScanner(); }}>
-          <SheetHeader className="pr-8"><SheetTitle>{isRestaurantOrder ? "Pedidos" : "Ventas y pedidos"}</SheetTitle><SheetDescription>{isRestaurantOrder ? "Recupera un pedido para facturarlo sin mesa." : "Recupera una venta en espera o un pedido para continuar en esta caja."}</SheetDescription></SheetHeader>
+          <SheetHeader className="pr-8"><SheetTitle>Ventas y pedidos</SheetTitle><SheetDescription>Recupera una venta en espera o un pedido para continuar en esta caja.</SheetDescription></SheetHeader>
           {storeDocumentsOpen && pendingDocumentsPanel}
         </SheetContent>
       </Sheet>}
@@ -4602,12 +4590,17 @@ export default function PosPage() {
   );
 }
 
-function InventoryPolicyChip({ allowsNegativeStock }: { allowsNegativeStock: boolean }) {
+function posHeaderStatusTone(ok: boolean, light: boolean) {
+  if (light) return ok ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800";
+  return ok ? "bg-emerald-400/15 text-emerald-100" : "bg-amber-400/15 text-amber-100";
+}
+
+function InventoryPolicyChip({ allowsNegativeStock, light = false }: { allowsNegativeStock: boolean; light?: boolean }) {
   const presentation = posInventoryPolicyPresentation(allowsNegativeStock);
   return <span
     title={presentation.detail}
     aria-label={presentation.label}
-    className={`relative flex h-8 w-8 items-center justify-center rounded-full ${allowsNegativeStock ? "bg-amber-400/15 text-amber-100" : "bg-emerald-400/15 text-emerald-100"}`}
+    className={`relative flex h-8 w-8 items-center justify-center rounded-full ${posHeaderStatusTone(!allowsNegativeStock, light)}`}
   >
     <Package className="h-4 w-4" aria-hidden="true" />
     {allowsNegativeStock && <span aria-hidden="true" className="absolute h-px w-5 rotate-45 rounded-full bg-current" />}
@@ -4619,19 +4612,19 @@ function StatusChip({
   ok,
   label,
   network = false,
+  light = false,
 }: {
   ok: boolean;
   label: string;
   network?: boolean;
+  light?: boolean;
 }) {
   const Icon = network ? (ok ? Wifi : WifiOff) : ok ? CheckCircle2 : AlertTriangle;
   return (
     <span
       title={label}
       aria-label={label}
-      className={`flex h-8 w-8 items-center justify-center rounded-full ${
-        ok ? "bg-emerald-400/15 text-emerald-100" : "bg-amber-400/15 text-amber-100"
-      }`}
+      className={`flex h-8 w-8 items-center justify-center rounded-full ${posHeaderStatusTone(ok, light)}`}
     >
       <Icon className="h-4 w-4" aria-hidden="true" />
       <span className="sr-only">{label}</span>

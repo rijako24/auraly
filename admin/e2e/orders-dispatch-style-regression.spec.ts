@@ -40,6 +40,23 @@ for (const viewport of viewports) {
         }));
         expect(boxes).toHaveLength(2);
         expect(boxes[0].right).toBeLessThanOrEqual(boxes[1].left + 1);
+
+        await page.getByRole("button", { name: /^Filtros/ }).click();
+        await page.getByRole("button", { name: "Estado · 5 estados" }).click();
+        const statuses = page.getByRole("dialog", { name: "Estados del pedido" });
+        const pending = statuses.getByRole("checkbox", { name: "Por aceptar", exact: true });
+        await expect(pending).toBeChecked();
+        await statuses.getByText("Por aceptar", { exact: true }).click();
+        await expect(pending).not.toBeChecked();
+        await statuses.screenshot({ path: test.info().outputPath(`Estados-${viewport.width}.png`) });
+        const filtered = page.waitForResponse(response => {
+          const url = new URL(response.url());
+          return response.request().method() === "GET" && url.pathname === "/api/commerce/v1/orders" &&
+            url.searchParams.get("statuses") === "Available,InReview,RestaurantPreparing,RestaurantReadyForDelivery";
+        });
+        await statuses.getByRole("button", { name: "Aplicar estados" }).click();
+        expect((await filtered).ok()).toBe(true);
+        await expect(page.getByRole("button", { name: "Estado · 4 estados" })).toBeVisible();
       }
       const heading = page.locator("main h1").filter({ hasText: view.title });
       await expect(heading).toHaveCount(1);

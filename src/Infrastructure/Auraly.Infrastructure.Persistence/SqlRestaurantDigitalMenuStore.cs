@@ -473,14 +473,14 @@ public sealed partial class SqlRestaurantDigitalMenuStore(
             SELECT page.ProductId,page.Name,page.PublicDescription,page.Amount,page.CurrencyCode,image.MediaUrl,page.CanOrder,
                    CASE WHEN page.OptionGroupsJson IS NOT NULL THEN (
                      SELECT groupRow.GroupId,groupRow.Name,groupRow.Minimum,groupRow.Maximum,
-                       JSON_QUERY((SELECT choice.ProductId,choice.Name
+                       JSON_QUERY((SELECT choice.ProductId,choice.Name,choicePrice.Amount ReferencePrice,choicePrice.CurrencyCode
                          FROM OPENJSON(groupRow.ProductIds) optionId
                          JOIN dbo.Products choice ON choice.ProductId=TRY_CONVERT(uniqueidentifier,optionId.[value]) AND choice.TenantId=page.TenantId
                            AND choice.IsActive=1 AND choice.IsIngredient=0 AND choice.IsGenericProduct=0 AND choice.IsWeighable=0
                          LEFT JOIN sales.RestaurantDigitalMenuProducts selected
                            ON selected.BusinessId=page.ContentBusinessId AND selected.TenantId=page.TenantId
                           AND selected.ProductId=choice.ProductId
-                         CROSS APPLY(SELECT TOP(1) price.Amount FROM dbo.ProductPrices price
+                         CROSS APPLY(SELECT TOP(1) price.Amount,price.CurrencyCode FROM dbo.ProductPrices price
                            WHERE price.BusinessId=page.BusinessId AND price.ProductId=choice.ProductId
                              AND price.IsActive=1 AND price.ValidFrom<=SYSDATETIMEOFFSET()
                              AND (price.ValidUntil IS NULL OR price.ValidUntil>SYSDATETIMEOFFSET())

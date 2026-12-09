@@ -24,6 +24,8 @@ import {
   Trash2,
   UserRound,
   LockOpen,
+  Minus,
+  Plus,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -91,6 +93,14 @@ const stockQuantity = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 
 const toolbarTab = "min-h-7 rounded-lg px-2.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-teal-700 disabled:opacity-60";
 const toolbarTabActive = "bg-teal-50 text-teal-900 ring-1 ring-inset ring-teal-200";
 const toolbarTabInactive = "text-slate-600 hover:bg-slate-50";
+const restaurantOrderQuantityLimit = 2500;
+
+function parseRestaurantOrderQuantity(input: string) {
+  const value = input.trim();
+  if (!/^\d+(?:[.,]\d{1,3})?$/.test(value)) return null;
+  const quantity = Number(value.replace(",", "."));
+  return quantity <= restaurantOrderQuantityLimit ? quantity : null;
+}
 
 type OrdersWorkspaceProps = {
   timeZone?: string;
@@ -454,6 +464,7 @@ export function OrdersWorkspace({
       setDetail(current => current?.orderId === accepted.orderId ? {
         ...current,
         ...updateRow(current),
+        quantityEditVersion: accepted.quantityEditVersion,
         stockReview: accepted.stockReview,
         lines: current.lines.map(line => ({
           ...line, reservedQuantity: reservations.get(line.orderItemId) ?? line.reservedQuantity,
@@ -475,18 +486,32 @@ export function OrdersWorkspace({
     } finally { setWorking(false); }
   }
 
+  function changeRestaurantQuantity(orderItemId: string, value: string | null) {
+    setQuantityEdits(current => {
+      if (!current) return current;
+      const next = { ...current };
+      if (value === null) delete next[orderItemId];
+      else next[orderItemId] = value;
+      return next;
+    });
+  }
+
   async function saveRestaurantQuantities(order: CommerceOrderDetail) {
-    if (!quantityEdits || !order.acceptanceVersion || !onUpdateRestaurantQuantities || working) return;
-    const entries = Object.entries(quantityEdits);
-    if (entries.some(([, value]) => !/^\d+(?:[.,]\d{1,3})?$/.test(value.trim()))) {
-      setAcceptanceError("Escribe cantidades válidas con hasta tres decimales.");
-      return;
+    const version = order.quantityEditVersion ?? order.acceptanceVersion;
+    if (!quantityEdits || !version || !onUpdateRestaurantQuantities || working) return;
+    const lines: RestaurantOrderQuantity[] = [];
+    for (const [orderItemId, value] of Object.entries(quantityEdits)) {
+      const quantity = parseRestaurantOrderQuantity(value);
+      if (quantity === null) {
+        setAcceptanceError("Escribe cantidades entre 0 y 2.500 con hasta tres decimales.");
+        return;
+      }
+      lines.push({ orderItemId, quantity });
     }
-    const lines = entries.map(([orderItemId, value]) => ({ orderItemId, quantity: Number(value.trim().replace(",", ".")) }));
     setWorking(true);
     setAcceptanceError("");
     try {
-      const updated = await onUpdateRestaurantQuantities(order.orderId, order.acceptanceVersion, lines);
+      const updated = await onUpdateRestaurantQuantities(order.orderId, version, lines);
       setDetail(updated);
       setQuantityEdits(null);
       setData(current => current ? {
@@ -890,9 +915,8 @@ export function OrdersWorkspace({
 
       <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
         {!compact && (
-          <div role="toolbar" aria-label="Acciones de pedidos" className="@container border-b border-slate-200 bg-slate-50/80 px-3 py-2 md:px-4">
-            <div className="flex flex-wrap items-center gap-2 min-[1340px]:flex-nowrap">
-            <div className="flex shrink-0 items-center gap-2">
+          <div role="toolbar" aria-label="Acciones de pedidos" className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/80 px-3 py-2 md:px-4 min-[1340px]:flex-nowrap">
+            <div role="group" aria-label="Selección e impresión" className="flex shrink-0 items-center gap-2">
               <label className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-slate-700">
                 <Checkbox
                   checked={allMatchingSelected ? true : selected.size > 0 ? "indeterminate" : false}
@@ -926,6 +950,8 @@ export function OrdersWorkspace({
                 </Button>
               )}
             </div>
+            <div role="group" aria-label="Facturación de pedidos"
+              className="ml-auto flex w-full min-w-0 max-w-full flex-wrap items-center justify-end gap-2 sm:w-auto min-[1340px]:flex-nowrap">
             <div className="flex min-h-9 w-full max-w-full shrink-0 items-stretch rounded-xl border border-slate-200 bg-white p-1 sm:w-auto"
               role="group" aria-label="Tipo de documento para los pedidos seleccionados">
                   <button
@@ -949,7 +975,7 @@ export function OrdersWorkspace({
                     Comprobante de venta
                   </button>
             </div>
-                <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 min-[1340px]:flex-1 min-[1340px]:flex-nowrap">
+                <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 min-[1340px]:flex-nowrap">
                 <div className="flex h-9 shrink-0 rounded-xl border border-slate-200 bg-white p-1" role="group" aria-label="Condición de pago">
                   <button type="button" aria-pressed={paymentMethodCode === "Cash"}
                     disabled={working || selectingAll}
@@ -964,7 +990,7 @@ export function OrdersWorkspace({
                     Crédito
                   </button>
                 </div>
-                {onInvoiceSelected && <div className="w-36 max-w-full shrink-0 sm:w-44 min-[1340px]:min-w-24 min-[1340px]:max-w-48 min-[1340px]:flex-[1_1_9rem]" title={paymentForm?.name}><PagedEntitySelect<PaymentMethod>
+                {onInvoiceSelected && <div className="w-36 max-w-full shrink-0 md:w-40 xl:w-44 min-[1340px]:min-w-20 min-[1340px]:shrink" title={paymentForm?.name}><PagedEntitySelect<PaymentMethod>
                   queryKey={["payment-method-choices", tenantId, businessId, "OrderReceipts", paymentMethodCode]}
                   preload={paymentMethodCode === "Credit"} autoSelectSingle={paymentMethodCode === "Credit"}
                   value={paymentForm?.paymentMethodId ?? ""}
@@ -1120,9 +1146,9 @@ export function OrdersWorkspace({
                           className="h-9 gap-1.5 bg-teal-700 px-2.5 text-white hover:bg-teal-800">
                           <Check className="h-4 w-4" aria-hidden="true" />Aceptar
                         </Button>
-                      ) : <button
+                      ) : onRecover ? <button
                         type="button"
-                        disabled={!availability.canRecover || !onRecover || working || Boolean(recoveryBlockedReason)}
+                        disabled={!availability.canRecover || working || Boolean(recoveryBlockedReason)}
                         onClick={() => void recover(order)}
                         className="flex h-9 min-w-9 items-center justify-center gap-2 rounded-lg bg-teal-50 px-2 text-sm font-bold text-teal-800 transition hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-40 sm:px-3"
                         title={recoveryBlockedReason ?? `${availability.actionLabel} ${order.orderNumber}`}
@@ -1130,7 +1156,7 @@ export function OrdersWorkspace({
                       >
                         <RotateCcw className="h-4 w-4" />
                         <span className="hidden sm:inline">{availability.actionLabel}</span>
-                      </button>}
+                      </button> : null}
                       {onCancelOrder && ["Available", "InReview", "PendingRestaurantAcceptance", "RestaurantPreparing", "RestaurantReadyForDelivery"].includes(order.status) && (
                         <button
                           type="button"
@@ -1243,9 +1269,12 @@ export function OrdersWorkspace({
             </header>
             <div className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_280px]">
               <div className="space-y-2">
-                {quantityEdits && <p className="text-sm text-slate-600">Usa 0 para retirar un producto y sus adicionales. El total se actualiza al guardar.</p>}
+                {quantityEdits && <p className="text-sm text-slate-600">Al quitar un producto también se retiran sus adicionales. El total se actualiza al guardar.</p>}
                 {detail.lines.map((line) => {
                   const issue = stockReviewByLine.get(line.orderItemId);
+                  const draftQuantity = quantityEdits?.[line.orderItemId] ?? String(line.quantity);
+                  const quantity = parseRestaurantOrderQuantity(draftQuantity);
+                  const removing = quantityEdits !== null && quantity === 0;
                   return (
                   <article key={line.orderItemId} className="rounded-xl border border-slate-200 p-3">
                     <div className="flex items-start justify-between gap-4">
@@ -1274,15 +1303,33 @@ export function OrdersWorkspace({
                         </div>)}
                       </dl>
                     </div>}
-                    {quantityEdits && <div className="mt-3 flex items-center gap-2">
+                    {quantityEdits && <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
                       <Label htmlFor={`order-quantity-${line.orderItemId}`}>Cantidad</Label>
-                      <Input id={`order-quantity-${line.orderItemId}`} aria-label={`Cantidad de ${line.productName}`}
-                        className="w-24 text-right tabular-nums" inputMode="decimal" disabled={working}
-                        value={quantityEdits[line.orderItemId] ?? String(line.quantity)}
-                        onChange={event => {
-                          const value = event.target.value;
-                          setQuantityEdits(current => current && { ...current, [line.orderItemId]: value });
-                        }} />
+                      <div className="flex shrink-0 items-center rounded-lg border bg-background">
+                        <Button type="button" variant="ghost" size="icon" className="size-10 rounded-r-none"
+                          aria-label={`Disminuir ${line.productName}`} disabled={working || quantity === null || quantity <= 1}
+                          onClick={() => quantity !== null && changeRestaurantQuantity(line.orderItemId, String(Number((quantity - 1).toFixed(3))))}>
+                          <Minus size={16} aria-hidden />
+                        </Button>
+                        <Input id={`order-quantity-${line.orderItemId}`} aria-label={`Cantidad de ${line.productName}`}
+                          className="h-10 w-20 rounded-none border-y-0 px-1 text-center text-base tabular-nums shadow-none"
+                          inputMode="decimal" disabled={working} value={draftQuantity}
+                          onChange={event => changeRestaurantQuantity(line.orderItemId, event.target.value)} />
+                        <Button type="button" variant="ghost" size="icon" className="size-10 rounded-l-none"
+                          aria-label={`Aumentar ${line.productName}`}
+                          disabled={working || quantity === null || removing || quantity + 1 > restaurantOrderQuantityLimit}
+                          onClick={() => quantity !== null && changeRestaurantQuantity(line.orderItemId, String(Number((quantity + 1).toFixed(3))))}>
+                          <Plus size={16} aria-hidden />
+                        </Button>
+                      </div>
+                      <Button type="button" variant="outline" size="icon" disabled={working}
+                        className={`size-10 shrink-0 ${removing ? "" : "text-destructive hover:bg-destructive/10 hover:text-destructive"}`}
+                        title={removing ? "Restaurar cantidad original" : "Quitar al guardar"}
+                        aria-label={`${removing ? "Restaurar" : "Quitar"} ${line.productName}`}
+                        onClick={() => changeRestaurantQuantity(line.orderItemId, removing ? null : "0")}>
+                        {removing ? <RotateCcw size={16} aria-hidden /> : <Trash2 size={16} aria-hidden />}
+                      </Button>
+                      {removing && <span role="status" className="text-xs font-medium text-destructive">Se quitará al guardar</span>}
                     </div>}
                   </article>
                   );
@@ -1344,7 +1391,7 @@ export function OrdersWorkspace({
                     onClick={() => void saveRestaurantQuantities(detail)}>{working ? "Guardando…" : "Guardar cambios"}</Button>
                   <Button type="button" variant="outline" disabled={working}
                     onClick={() => { setQuantityEdits(null); setAcceptanceError(""); }}>Cancelar edición</Button>
-                </div> : onUpdateRestaurantQuantities && detail.acceptanceVersion &&
+                </div> : onUpdateRestaurantQuantities && (detail.quantityEditVersion || detail.acceptanceVersion) &&
                   <Button type="button" variant="outline" className="w-full" disabled={working}
                     onClick={() => { setQuantityEdits({}); setAcceptanceError(""); }}>
                     <Pencil className="mr-2 h-4 w-4" />Editar cantidades

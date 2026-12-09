@@ -309,7 +309,12 @@ export function PublicRestaurantMenu({ code, access = "menu", preview = false, p
                   const selected = picked.find(choice => choice.productId === option.productId);
                   const quantity = selected ? (selected.quantity ?? 1) : 0;
                   return <div key={option.productId} className="flex min-h-11 items-center justify-between gap-3 rounded-lg bg-muted/50 py-1 pl-2.5 pr-1.5 text-sm">
-                    <span className="min-w-0 break-words">{option.name}</span>
+                    <div className="min-w-0">
+                      <p className="break-words font-medium">{option.name}</p>
+                      {option.referencePrice != null && option.currencyCode && <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
+                        {formatCurrency(option.referencePrice, option.currencyCode, 2)} por unidad
+                      </p>}
+                    </div>
                     <div className="flex shrink-0 items-center rounded-md border bg-card" role="group" aria-label={`Cantidad de ${option.name} por plato`}>
                       <Button type="button" variant="ghost" size="icon" className="size-9 rounded-r-none" aria-label={`Quitar una unidad de ${option.name}`}
                         disabled={quantity === 0} onClick={() => changeOptionQuantity(group.groupId, option.productId, quantity - 1)}><Minus size={15} aria-hidden /></Button>

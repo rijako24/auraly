@@ -1260,6 +1260,8 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             Assert.True(publicProduct.AllowsFractionalSale);
             var choice = Assert.Single(Assert.Single(publicProduct.OptionGroups!).Options);
             Assert.Equal(excludedProductId, choice.ProductId);
+            Assert.Equal(22000.01m, choice.ReferencePrice);
+            Assert.Equal("COP", choice.CurrencyCode);
 
             var sameOption = new PublicRestaurantOptionSelection(groupId, excludedProductId, 1);
             PublicRestaurantOrderLine[] WithOptions(params PublicRestaurantOptionSelection[] options) =>
@@ -1459,6 +1461,27 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             output.WriteLine("Aceptación local de un pedido con adicional: {0:F0} ms.",
                 Stopwatch.GetElapsedTime(acceptanceStart).TotalMilliseconds);
             Assert.Equal("RestaurantPreparing", result.Status);
+            Assert.NotNull(result.QuantityEditVersion);
+            using (var sentLine = await staff.PutAsJsonAsync(quantityPath,
+                new UpdateRestaurantOrderQuantitiesRequest(result.QuantityEditVersion!, [new(line.OrderItemId, 0.875m)])))
+                Assert.Equal(HttpStatusCode.Conflict, sentLine.StatusCode);
+            using (var directExtra = await staff.PutAsJsonAsync(quantityPath,
+                new UpdateRestaurantOrderQuantitiesRequest(result.QuantityEditVersion!, [new(firstExtra.OrderItemId, 0.875m)])))
+            {
+                Assert.True(directExtra.IsSuccessStatusCode, await directExtra.Content.ReadAsStringAsync());
+                var reduced = (await directExtra.Content.ReadFromJsonAsync<OrderDetail>())!;
+                Assert.Equal("RestaurantPreparing", reduced.Status);
+                Assert.Equal(0.875m, Assert.Single(reduced.Lines, item => item.OrderItemId == firstExtra.OrderItemId).ReservedQuantity);
+                Assert.NotEqual(result.QuantityEditVersion, reduced.QuantityEditVersion);
+                using var staleEdit = await staff.PutAsJsonAsync(quantityPath,
+                    new UpdateRestaurantOrderQuantitiesRequest(result.QuantityEditVersion!, [new(firstExtra.OrderItemId, 1.375m)]));
+                Assert.Equal(HttpStatusCode.Conflict, staleEdit.StatusCode);
+                using var restored = await staff.PutAsJsonAsync(quantityPath,
+                    new UpdateRestaurantOrderQuantitiesRequest(reduced.QuantityEditVersion!, [new(firstExtra.OrderItemId, 1.375m)]));
+                Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
+                Assert.Equal(1.375m, Assert.Single((await restored.Content.ReadFromJsonAsync<OrderDetail>())!.Lines,
+                    item => item.OrderItemId == firstExtra.OrderItemId).ReservedQuantity);
+            }
             using (var device = fixture.CreateClient())
             using (var claimRequest = new HttpRequestMessage(HttpMethod.Post, "/api/pos/v1/restaurant/print-jobs/claim"))
             {

@@ -32,11 +32,11 @@ export function UserAccessEditor({ userId, original, value, onChange, canAdd, ca
   const hadGlobal = original.some(grant => grant.roleId === roleId && grant.businessId === null);
   const selected = new Set(value.filter(grant => grant.roleId === roleId).map(grant => grant.businessId));
   const previouslySelected = new Set(original.filter(grant => grant.roleId === roleId).map(grant => grant.businessId));
-  const role = options.get(roleId);
+  const role = isError ? undefined : options.get(roleId);
   const assignAt = new Set(role?.assignAt);
   const removeAt = new Set(role?.removeAt);
   const canEdit = canAdd || canRemove;
-  const roleUnavailable = canAdd && data && !!role?.isActive && assignAt.size === 0;
+  const roleUnavailable = canAdd && !!role?.isActive && assignAt.size === 0;
 
   function change(businessId: string | null, checked: boolean) {
     onChange(checked ? [...value, { roleId, businessId }]
@@ -78,7 +78,7 @@ export function UserAccessEditor({ userId, original, value, onChange, canAdd, ca
             if (selected.has(id) !== alreadyAssigned) return false;
             return alreadyAssigned ? !canRemove || !removeAt.has(id) : !canAdd || !assignAt.has(id);
           }}
-          reason={id => canEdit && data && !global && selected.has(id) === previouslySelected.has(id) &&
+          reason={id => canEdit && role && !global && selected.has(id) === previouslySelected.has(id) &&
             (selected.has(id) ? canRemove && !removeAt.has(id) : canAdd && !assignAt.has(id))
             ? "Sin autorización en esta sede" : undefined}
           onChange={change} />

@@ -160,7 +160,14 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
     onOpenChange(next);
   }
 
-  const mainQuoteLines = quote?.lines.filter(line => !line.parentLine);
+  const mainQuoteLines = useMemo(() => {
+    const entries = new Map<number, { product: PublicRestaurantQuote["lines"][number]; extras: PublicRestaurantQuote["lines"] }>();
+    quote?.lines.forEach((line, index) => {
+      if (line.parentLine == null) entries.set(index + 1, { product: line, extras: [] });
+      else entries.get(line.parentLine)?.extras.push(line);
+    });
+    return Array.from(entries.values());
+  }, [quote]);
   const locked = busy || Boolean(pendingRequest);
 
   return <Dialog open={open} onOpenChange={changeOpen}>
@@ -196,10 +203,19 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
             </Tabs> : <p className="flex items-center gap-2 text-sm font-medium">{isDelivery ? <MapPin size={16} aria-hidden /> : <Store size={16} aria-hidden />}{isDelivery ? "Domicilio" : "Recogida en el local"}</p>}
             {!lines.length ? <p className="py-5 text-sm text-muted-foreground">Agrega un producto de la carta.</p> : <>
               <ul className="divide-y rounded-xl border" aria-label="Productos en el pedido">
-                {lines.map((line, index) => <li key={line.id} className="space-y-2.5 p-3">
+                {lines.map((line, index) => {
+                  const pricedLine = mainQuoteLines[index];
+                  const extras = pricedLine ? pricedLine.extras.map(extra => ({
+                    name: extra.name, quantity: extra.quantity, total: extra.lineTotal,
+                  })) : (line.options ?? []).map(option => ({
+                    name: line.product.optionGroups?.find(group => group.groupId === option.groupId)
+                      ?.options.find(choice => choice.productId === option.productId)?.name,
+                    quantity: line.quantity * (option.quantity ?? 1), total: null,
+                  }));
+                  return <li key={line.id} className="space-y-2.5 p-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold leading-snug">{line.product.name}</p>
-                      {mainQuoteLines?.[index] && <p className="mt-1 text-sm tabular-nums text-muted-foreground">{formatCurrency(mainQuoteLines[index].lineTotal, quote!.currency, 2)}</p>}
+                      {quote && pricedLine && <p className="mt-1 text-sm tabular-nums text-muted-foreground">{formatCurrency(pricedLine.product.lineTotal, quote.currency, 2)}</p>}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <div className="flex items-center rounded-lg border">
@@ -216,11 +232,14 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
                         onClick={() => { setSubmitMessage(""); onLinesChange(lines.filter(item => item.id !== line.id)); }}><Trash2 size={16} /></Button>
                     </div>
                   </div>
-                  {!!line.options?.length && <ul className="space-y-0.5 text-xs text-muted-foreground">{line.options.map(option =>
-                    <li key={`${option.groupId}-${option.productId}`}>
-                      <span className="tabular-nums">{(line.quantity * (option.quantity ?? 1)).toLocaleString("es-CO", { maximumFractionDigits: 3 })} × </span>
-                      {line.product.optionGroups?.find(group => group.groupId === option.groupId)?.options.find(choice => choice.productId === option.productId)?.name}
-                    </li>)}</ul>}
+                  {!!extras.length && <ul aria-label={`Adicionales de ${line.product.name}`} className="space-y-1 rounded-lg bg-muted/40 px-2.5 py-2 text-sm">
+                    {extras.map((extra, position) => <li key={`${extra.name}-${position}`} className="flex items-baseline justify-between gap-3">
+                      <span className="min-w-0 break-words text-muted-foreground">
+                        {extra.quantity.toLocaleString("es-CO", { maximumFractionDigits: 3 })} × {extra.name}
+                      </span>
+                      {quote && extra.total !== null && <span className="shrink-0 font-medium tabular-nums">{formatCurrency(extra.total, quote.currency, 2)}</span>}
+                    </li>)}
+                  </ul>}
                   {!!line.product.optionGroups?.length && <Button type="button" variant="outline" size="sm" aria-haspopup="dialog"
                     aria-label={`Editar adicionales de ${line.product.name}`} className="min-h-10 gap-1.5 text-primary hover:text-primary"
                     onClick={event => { setSubmitMessage(""); onEditOptions(line, event.currentTarget); }}>
@@ -235,7 +254,8 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
                       ? [{ ...item, quantity: Number((item.quantity - 1).toFixed(3)) }, { ...item, id: crypto.randomUUID(), quantity: 1, note: "" }]
                       : [item]));
                   }}>Separar una porción</Button>}
-                </li>)}
+                </li>;
+                })}
               </ul>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-sm font-medium">Nombre<Input className="mt-1 min-h-11 text-base" autoComplete="name" required maxLength={150}

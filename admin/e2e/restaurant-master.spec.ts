@@ -361,15 +361,18 @@ test("el menú registra un solo pedido aunque se pierda la respuesta y abre el W
       return json(route, { items: [{ productId, name: productName, description: productDescription,
         price: unitPrice, currencyCode: "COP", canOrder: true, allowsFractionalSale: true, imageUrl: productImageUrl,
         optionGroups: [{ groupId, name: "Acompañamientos", minimum: 0, maximum: 1,
-          options: [{ productId: extraId, name: "Papas artesanales" }] }] }], hasMore: false });
+          options: [{ productId: extraId, name: "Papas artesanales", referencePrice: extraPrice, currencyCode: "COP" }] }] }], hasMore: false });
     }
     if (path.endsWith("/orders/quote")) {
       const [line] = route.request().postDataJSON().lines;
       const lineTotal = Math.round(unitPrice * line.quantity * 100) / 100;
       const extra = line.options?.find((option: { productId: string; quantity?: number }) => option.productId === extraId);
+      const extraQuantity = extra ? (extra.quantity ?? 1) * line.quantity : 0;
+      const extraTotal = Math.round(extraPrice * extraQuantity * 100) / 100;
       return json(route, { version: (extra ? "B" : "A").repeat(64),
-        total: lineTotal + (extra ? extraPrice * (extra.quantity ?? 1) * line.quantity : 0), currency: "COP",
-        lines: [{ ...line, name: productName, unitPrice, lineTotal }] });
+        total: lineTotal + extraTotal, currency: "COP",
+        lines: [{ ...line, name: productName, unitPrice, lineTotal }, ...(extra ? [{ productId: extraId,
+          name: "Papas artesanales", quantity: extraQuantity, unitPrice: extraPrice, lineTotal: extraTotal, parentLine: 1 }] : [])] });
     }
     if (path.endsWith("/orders")) {
       submissions.push(route.request().postDataJSON());
@@ -412,6 +415,7 @@ test("el menú registra un solo pedido aunque se pierda la respuesta y abre el W
   await expect(product.getByRole("img", { name: `Foto de ${productName}` })).toHaveAttribute("src", productImageUrl);
   await expect(product.getByRole("img", { name: `Foto de ${productName}` })).toHaveCSS("object-fit", "cover");
   await expect(product.getByText(productDescription)).toBeVisible();
+  await expect(product.getByText(/\$\s*3\.500,25 por unidad/)).toBeVisible();
   await page.screenshot({ path: info.outputPath("ficha-plato-movil.png"), animations: "disabled" });
   await product.getByRole("button", { name: "Agregar al pedido" }).click();
   await expect(page.getByRole("link", { name: "Hecho por Auraly" })).toHaveAttribute("href", "https://www.auralyapp.co/");
@@ -423,12 +427,16 @@ test("el menú registra un solo pedido aunque se pierda la respuesta y abre el W
   const removeExtra = product.getByRole("button", { name: "Quitar una unidad de Papas artesanales" });
   await optionEditor.click();
   await expect(product.getByRole("img", { name: `Foto de ${productName}` })).toBeVisible();
+  await expect(product.getByText(/\$\s*3\.500,25 por unidad/)).toBeVisible();
   await addExtra.click();
   await addExtra.click();
   await expect(product.getByRole("group", { name: "Cantidad de Papas artesanales por plato" }).getByRole("status")).toHaveText("2");
   await product.getByRole("button", { name: "Guardar adicionales" }).click();
   await expect(cart.getByText("2 × Papas artesanales")).toBeVisible();
   await expect(totalDisplay).toHaveText(/^Total de productos\s*\$\s*32\.001$/);
+  const extras = cart.getByRole("list", { name: `Adicionales de ${productName}` });
+  await expect(extras.getByText(/\$\s*7\.000,5/)).toBeVisible();
+  await page.screenshot({ path: info.outputPath("pedido-adicional-valor-movil.png"), animations: "disabled" });
   await optionEditor.click();
   await removeExtra.click();
   await removeExtra.click();
@@ -735,15 +743,18 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   const defaultStatuses = "Available,PendingRestaurantAcceptance,InReview,RestaurantPreparing,RestaurantReadyForDelivery";
   const orderNumber = "PED02-00000001";
   const order = { orderId, businessId: targetSite, orderNumber, customerName: "Elena",
-    status: "PendingRestaurantAcceptance", source: 3, currency: "COP", total: 25000, lineCount: 1,
+    status: "PendingRestaurantAcceptance", source: 3, currency: "COP", total: 33500, lineCount: 2,
     createdAt: new Date().toISOString(), canInvoice: false, acceptanceVersion: "AAAAAAAAAAA=" };
   await page.route("**/execution-context/businesses**", route => json(route, [
     { tenantId, businessId, name: "Sede inicial", timeZone: "America/Bogota" },
     { tenantId, businessId: targetSite, name: "Sede del pedido", timeZone: "America/Bogota" },
   ]));
   await page.route("**/execution-context/access**", route => json(route, {
-    tenantId, businessId: targetSite, roles: ["Administrador"], permissions: [...permissions, "orders.read", "orders.review", "orders.update"],
+    tenantId, businessId: targetSite, roles: ["Administrador"], permissions: [...permissions, "orders.read", "orders.review", "orders.update", "orders.recover"],
   }));
+  await page.route("**/pos/workspace/options**", route => json(route, [
+    { businessId: targetSite, warehouseId: "99999999-9999-9999-9999-999999999999", businessName: "Sede del pedido", pointOfSaleMode: "RestaurantBar" },
+  ]));
   await page.route("**/commerce/v1/routes?**", route => json(route, {
     items: [], page: 1, pageSize: 100, totalCount: 0, totalPages: 0,
   }));
@@ -754,12 +765,14 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
       url.searchParams.get("statuses") === defaultStatuses;
     return json(route, { items: matches ? [order] : [], page: 1, pageSize: 20, totalCount: matches ? 1 : 0, hasMore: false });
   });
-  const initialDetail = { ...order, restaurantOrderMode: "Delivery", subtotal: 25000, discountTotal: 0,
+  const initialDetail = { ...order, restaurantOrderMode: "Delivery", subtotal: 33500, discountTotal: 0,
     customerPhone: "3005551999", deliveryAddress: "Calle 5",
     lines: [{ orderItemId: "line-1", productName: "Bandeja paisa", quantity: 1,
-      unitPrice: 25000, lineTotal: 25000, reservedQuantity: 0, preparationNote: "Sin cebolla" }],
+      unitPrice: 25000, lineTotal: 25000, reservedQuantity: 0, preparationNote: "Sin cebolla" },
+    { orderItemId: "line-2", productName: "Limonada natural", quantity: 1,
+      unitPrice: 8500, lineTotal: 8500, reservedQuantity: 0, preparationNote: "" }],
     stockReview: [] as Array<{ orderItemId: string; pendingQuantity: number; availableQuantity: number; missingQuantity: number; productAvailable: boolean }> };
-  let currentDetail = initialDetail;
+  let currentDetail: typeof initialDetail & { quantityEditVersion?: string } = initialDetail;
   await page.route(`**/commerce/v1/orders/${orderId}`, route => {
     detailReads++;
     expect(route.request().headers()["x-business-id"]).toBe(targetSite);
@@ -767,14 +780,17 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   });
   let edits = 0;
   await page.route(`**/commerce/v1/orders/${orderId}/restaurant-quantities`, route => {
-    const quantity = edits++ === 0 ? 0.875 : 0.5;
+    const quantity = [0.875, 0.5, 1.5][edits++];
     expect(route.request().method()).toBe("PUT");
     expect(route.request().postDataJSON()).toEqual({
-      expectedVersion: currentDetail.acceptanceVersion, lines: [{ orderItemId: "line-1", quantity }],
+      expectedVersion: currentDetail.quantityEditVersion ?? currentDetail.acceptanceVersion, lines: edits === 1
+        ? [{ orderItemId: "line-1", quantity }, { orderItemId: "line-2", quantity: 0 }]
+        : [{ orderItemId: "line-1", quantity }],
     });
     const total = 25000 * quantity;
-    currentDetail = { ...currentDetail, acceptanceVersion: edits === 1 ? "BBBBBBBBBBB=" : "DDDDDDDDDDD=",
-      subtotal: total, total, stockReview: currentDetail.stockReview.map(issue => ({
+    currentDetail = { ...currentDetail, acceptanceVersion: edits === 1 ? "BBBBBBBBBBB=" : edits === 2 ? "DDDDDDDDDDD=" : "",
+      quantityEditVersion: edits === 3 ? "FFFFFFFFFFF=" : undefined,
+      subtotal: total, total, lineCount: 1, stockReview: currentDetail.stockReview.map(issue => ({
         ...issue, pendingQuantity: quantity, missingQuantity: 0,
       })), lines: [{ ...currentDetail.lines[0], quantity, lineTotal: total }] };
     return json(route, currentDetail);
@@ -788,7 +804,8 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
       return json(route, { orderId, status: "InReview", canInvoice: false, acceptanceVersion: currentDetail.acceptanceVersion,
         stockReview, reservations: [{ orderItemId: "line-1", reservedQuantity: 0 }] });
     }
-    return json(route, { orderId, status: "RestaurantPreparing", canInvoice: true,
+    currentDetail = { ...currentDetail, status: "RestaurantPreparing", acceptanceVersion: "", quantityEditVersion: "EEEEEEEEEEE=" };
+    return json(route, { orderId, status: "RestaurantPreparing", canInvoice: true, quantityEditVersion: currentDetail.quantityEditVersion,
       reservations: [{ orderItemId: "line-1", reservedQuantity: 1 }] });
   });
   await page.goto(buildRestaurantStaffOrderPath(orderNumber, { orderId, tenantId, businessId: targetSite })!);
@@ -798,8 +815,22 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   await expect(detail.locator("header").getByRole("link", { name: "3005551999" })).toHaveAttribute("href", "tel:3005551999");
   await detail.getByRole("button", { name: "Editar cantidades" }).click();
   await expect(detail.getByRole("button", { name: "Aceptar pedido" })).toHaveCount(0);
-  await detail.getByRole("textbox", { name: "Cantidad de Bandeja paisa" }).fill("0,875");
+  const editableQuantity = detail.getByRole("textbox", { name: "Cantidad de Bandeja paisa" });
+  await editableQuantity.fill("0,875");
+  await detail.getByRole("button", { name: "Aumentar Bandeja paisa" }).click();
+  await expect(editableQuantity).toHaveValue("1.875");
+  await detail.getByRole("button", { name: "Disminuir Bandeja paisa" }).click();
+  await expect(editableQuantity).toHaveValue("0.875");
+  await detail.getByRole("button", { name: "Quitar Bandeja paisa" }).click();
+  await expect(editableQuantity).toHaveValue("0");
+  await expect(detail.getByRole("status").filter({ hasText: "Se quitará al guardar" })).toBeVisible();
+  await detail.getByRole("button", { name: "Restaurar Bandeja paisa" }).click();
+  await expect(editableQuantity).toHaveValue("1");
+  await editableQuantity.fill("0,875");
+  await detail.getByRole("button", { name: "Quitar Limonada natural" }).click();
+  await detail.screenshot({ path: info.outputPath("editar-pedido-cantidades.png") });
   await detail.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(detail.getByText("Limonada natural", { exact: true })).toHaveCount(0);
   await detail.getByRole("button", { name: "Aceptar pedido" }).click();
   await expect(detail.getByText("Existencias insuficientes")).toBeVisible();
   await expect(detail.getByText("0,375", { exact: true })).toBeVisible();
@@ -809,8 +840,15 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   await expect(detail.getByText("Pendiente de validar reserva")).toBeVisible();
   await detail.getByRole("button", { name: "Volver a validar existencias" }).click();
   await expect(detail.getByText("En preparación", { exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "Editar cantidades" }).click();
+  await detail.getByRole("button", { name: "Aumentar Bandeja paisa" }).click();
+  await expect(editableQuantity).toHaveValue("1.5");
+  await detail.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(detail.getByRole("button", { name: "Editar cantidades" })).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Aceptar pedido" })).toHaveCount(0);
   await detail.getByRole("button", { name: "Cerrar detalle" }).click();
   await expect(page.getByText("En preparación", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: `Recuperar ${orderNumber}` })).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: `Seleccionar ${orderNumber}` })).toBeEnabled();
   expect(detailReads).toBe(1);
 
@@ -827,6 +865,12 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   await expect(statusFilter.getByRole("checkbox", { name: "Por aceptar", exact: true })).not.toBeChecked();
   await page.keyboard.press("Escape");
   await expect(statusTrigger).toBeFocused();
+
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await statusTrigger.click();
+  await expect(statusFilter.getByRole("checkbox", { name: "Por aceptar", exact: true })).toBeChecked();
+  await statusFilter.screenshot({ path: info.outputPath("estados-pedidos-tablet.png") });
+  await page.keyboard.press("Escape");
 
   await page.setViewportSize({ width: 390, height: 700 });
   await statusTrigger.click();

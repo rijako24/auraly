@@ -232,10 +232,11 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
             : undefined
         }
         onRecover={
-          workspace && user?.permissions?.includes("orders.recover")
+          workspace && workspace.pointOfSaleMode !== "RestaurantBar" && user?.permissions?.includes("orders.recover")
             ? async (order) => {
                 const context = await selectSalesWorkspace(workspace);
-                router.push(buildOrderRecoveryUrl(order.orderId, context.pointOfSaleMode));
+                if (context.pointOfSaleMode === "RestaurantBar") throw new Error("Edita este pedido desde Pedidos.");
+                router.push(buildOrderRecoveryUrl(order.orderId));
               }
             : undefined
         }

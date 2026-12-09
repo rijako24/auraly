@@ -45,8 +45,8 @@ export const usersApi = {
   list: (params?: Partial<PagedRequest> & { tenantId?: string }) =>
     apiClient.get<PagedResponse<AppUser>>("/users", withPagedDefaults(params)),
   getById: (id: string) => apiClient.get<AppUser>(`/users/${id}`),
-  accessRoleOptions: (userId?: string) =>
-    apiClient.get<UserAccessRoleOption[]>("/users/access-role-options", { userId }, { cache: "no-store" }),
+  accessRoleOptions: (userId?: string, signal?: AbortSignal) =>
+    apiClient.get<UserAccessRoleOption[]>("/users/access-role-options", { userId }, { cache: "no-store", signal }),
   create: (data: CreateUserInput) => saveUserAccess(apiClient.post<AppUser>("/users", data)),
   update: (id: string, data: Partial<AppUser>) => apiClient.put<AppUser>(`/users/${id}`, data),
   resetPassword: (id: string, password: string) => apiClient.post(`/users/${id}/reset-password`, { password }),

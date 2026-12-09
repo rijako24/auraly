@@ -66,6 +66,7 @@ export type CommerceOrderLine = {
 };
 
 export type CommerceOrderDetail = CommerceOrderListItem & {
+  quantityEditVersion?: string | null;
   businessId: string;
   customerEmail: string | null;
   deliveryAddress: string | null;
@@ -96,6 +97,7 @@ export type RestaurantOrderAcceptance = {
   status: string;
   canInvoice: boolean;
   acceptanceVersion?: string | null;
+  quantityEditVersion?: string | null;
   reservations: { orderItemId: string; reservedQuantity: number }[];
   stockReview?: RestaurantOrderStockIssue[] | null;
 };
