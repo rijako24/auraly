@@ -196,6 +196,8 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
                     AND prepared.WorkSessionId=@WorkSessionId AND prepared.DeviceId=@DeviceId))
         """;
 
+    internal const short RecoveredOrderInventoryContractVersion = 3;
+
     private static async Task<(Guid SaleWarehouseId, Guid? ReturnFromWarehouseId)> ResolveInventoryWarehousesAsync(
         SqlDocumentProcessingSessionAccessor.Session session,
         PosSaleUploadRequest request,
@@ -204,10 +206,12 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
         if (request.SourceOrderId is null)
             return (request.WarehouseId, null);
 
-        const string sql = $"""
+        const string sql = """
             SELECT orders.OrdersWarehouseId,orders.WarehouseId,
-                   CONVERT(bit,CASE WHEN {RecoveredOrderCheckoutSql} THEN 1 ELSE 0 END),orders.ReleaseTransferId
+                   CONVERT(bit,CASE WHEN payload.ContractVersion=@RecoveredOrderVersion THEN 1 ELSE 0 END),orders.ReleaseTransferId
             FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
+            JOIN dbo.DocumentProcessingPayloads payload ON payload.DocumentId=@DocumentId
+              AND payload.DocumentType=@DocumentType AND payload.BusinessId=orders.BusinessId
             WHERE orders.OrderId=@SourceOrderId
               AND orders.BusinessId=@BusinessId
               AND orders.CustomerConfirmed=1
@@ -229,6 +233,8 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
         command.Parameters.AddWithValue("@SourceOrderId", request.SourceOrderId.Value);
         command.Parameters.AddWithValue("@BusinessId", request.BusinessId);
         command.Parameters.AddWithValue("@DocumentId", request.DocumentId);
+        command.Parameters.AddWithValue("@DocumentType", request.CommercialSnapshot.DocumentType);
+        command.Parameters.Add("@RecoveredOrderVersion", SqlDbType.SmallInt).Value = RecoveredOrderInventoryContractVersion;
         command.Parameters.AddWithValue("@DeviceId", request.DeviceId);
         command.Parameters.AddWithValue("@WorkSessionId", request.WorkSessionId);
         command.Parameters.AddWithValue("@UserId", request.SoldByUserId);

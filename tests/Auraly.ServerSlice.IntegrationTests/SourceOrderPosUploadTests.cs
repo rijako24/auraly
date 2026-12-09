@@ -377,7 +377,8 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
               (SELECT COUNT(*) FROM dbo.InventoryMovements
                WHERE DocumentId=@DocumentId AND MovementType IN (N'TransferIn',N'Sale') AND WarehouseId=@SalesWarehouseId),
               (SELECT CollectionMode FROM dbo.SalesDocuments WHERE DocumentId=@DocumentId),
-              (SELECT COUNT(*) FROM dbo.WorkSessionMovements WHERE DocumentId=@DocumentId);
+              (SELECT COUNT(*) FROM dbo.WorkSessionMovements WHERE DocumentId=@DocumentId),
+              (SELECT ContractVersion FROM dbo.DocumentProcessingPayloads WHERE DocumentId=@DocumentId);
             """;
         verify.Parameters.AddWithValue("@OrderId", orderId);
         verify.Parameters.AddWithValue("@DocumentId", sale.DocumentId);
@@ -394,6 +395,7 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
         Assert.Equal(recoveredInPos ? 3 : 0, reader.GetInt32(5));
         Assert.Equal(collectionMode.ToString(), reader.GetString(6));
         Assert.Equal(collectionMode == SaleCollectionMode.Session ? sale.Payments.Count : 0, reader.GetInt32(7));
+        Assert.Equal(recoveredInPos ? (short)3 : (short)2, reader.GetInt16(8));
     }
 
     private async Task AssertProcessingCompletedAsync(Guid documentId)

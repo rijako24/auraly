@@ -764,7 +764,7 @@ public sealed partial class SqlPosSaleServerStore(
         CancellationToken cancellationToken,
         bool validateAvailability)
     {
-        var composition = await ReadInventoryCompositionAsync(
+        var (composition, recoveredCheckout) = await ReadInventoryCompositionAsync(
             connection, transaction, command, validateAvailability, cancellationToken);
         const string sql = """
             DECLARE @Assigned TABLE (ProcessingSequence BIGINT NOT NULL);
@@ -792,7 +792,7 @@ public sealed partial class SqlPosSaleServerStore(
             )
             VALUES
             (
-                @DocumentId, @DocumentType, @BusinessId, 2,
+                @DocumentId, @DocumentType, @BusinessId, @ContractVersion,
                 @PayloadJson, @PayloadHash, @CreatedAt,
                 @Composition
             );
@@ -802,6 +802,8 @@ public sealed partial class SqlPosSaleServerStore(
         sqlCommand.Parameters.AddWithValue("@JobId", idGenerator.NewId());
         sqlCommand.Parameters.AddWithValue("@BusinessId", command.Request.BusinessId);
         sqlCommand.Parameters.Add("@Composition", SqlDbType.NVarChar, -1).Value = (object?)composition ?? DBNull.Value;
+        sqlCommand.Parameters.Add("@ContractVersion", SqlDbType.SmallInt).Value = recoveredCheckout
+            ? SqlPosSaleDocumentHandler.RecoveredOrderInventoryContractVersion : 2;
         sqlCommand.Parameters.AddWithValue("@DocumentId", command.Request.DocumentId);
         sqlCommand.Parameters.AddWithValue(
             "@DocumentType",
@@ -816,7 +818,7 @@ public sealed partial class SqlPosSaleServerStore(
         }
     }
 
-    private static async Task<string?> ReadInventoryCompositionAsync(
+    private static async Task<(string? Composition, bool RecoveredCheckout)> ReadInventoryCompositionAsync(
         SqlConnection connection, SqlTransaction transaction,
         StorePosSaleReceptionCommand command, bool validateAvailability,
         CancellationToken cancellationToken)
@@ -825,7 +827,9 @@ public sealed partial class SqlPosSaleServerStore(
             DECLARE @Composition nvarchar(max)=NULLIF((
                 SELECT frozen.* FROM inventory.SaleCompositionSnapshot(@TenantId,@DocumentId,@PayloadJson) frozen
                 ORDER BY frozen.LineNumber FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]');
-            DECLARE @ChangedOrder bit=0;
+            DECLARE @ChangedOrder bit=0,@RecoveredCheckout bit=0;
+            IF @SourceOrderId IS NOT NULL AND {SqlPosSaleDocumentHandler.RecoveredOrderCheckoutSql}
+                SET @RecoveredCheckout=1;
             IF EXISTS (SELECT 1 FROM dbo.OrderItems item
                 JOIN dbo.Orders orders ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId AND orders.Source=3
                 WHERE item.OrderId=@SourceOrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
@@ -839,13 +843,13 @@ public sealed partial class SqlPosSaleServerStore(
                     WHERE item.OrderId=@SourceOrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
                 )
                 SELECT @ChangedOrder=1 FROM differences
-                WHERE NOT {SqlPosSaleDocumentHandler.RecoveredOrderCheckoutSql}
+                WHERE @RecoveredCheckout=0
                 GROUP BY ProductId,Quantity HAVING SUM(Delta)<>0;
                 IF EXISTS (SELECT 1 FROM OPENJSON(@Composition) WITH(ReservedInOrder bit,ManageStock bit) frozen
                            WHERE frozen.ReservedInOrder=1 AND frozen.ManageStock=1)
                     SET @ChangedOrder=1;
             END;
-            SELECT @Composition,@ChangedOrder;
+            SELECT @Composition,@ChangedOrder,@RecoveredCheckout;
             -- Revalidate the frozen version only for a new online confirmation.
             -- Synchronization and recovery must preserve an already issued fact.
             IF @ValidateAvailability=1 AND @SourceMode=N'Online' AND @Composition IS NOT NULL
@@ -884,6 +888,7 @@ public sealed partial class SqlPosSaleServerStore(
         var composition = reader.IsDBNull(0) ? null : reader.GetString(0);
         if (reader.GetBoolean(1))
             throw new PosSaleInvalidException("Las cantidades o el control de inventario cambiaron. Revisa la reserva del pedido antes de facturar.");
+        var recoveredCheckout = reader.GetBoolean(2);
         if (await reader.NextResultAsync(cancellationToken))
         {
             var lines = new List<InventoryDemandLine>();
@@ -899,7 +904,7 @@ public sealed partial class SqlPosSaleServerStore(
                 demand.RequiredInventoryQuantity > available.GetValueOrDefault(demand.InventoryProductId)))
                 throw new PosSaleInvalidException("Inventario insuficiente para los ingredientes o componentes de la venta.");
         }
-        return composition;
+        return (composition, recoveredCheckout);
     }
 
     private static async Task EnsureAndLockBusinessCursorAsync(
