@@ -1567,10 +1567,12 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             await WaitForProcessedAsync(sale.DocumentId);
             await using (var invoiceInventory = new SqlCommand("""
                 SELECT orders.ReleaseTransferId,
-                       SUM(CASE WHEN movement.WarehouseId=orders.OrdersWarehouseId THEN 1 ELSE 0 END),COUNT(*)
+                       SUM(CASE WHEN movement.MovementType=N'Sale' AND movement.WarehouseId=orders.WarehouseId THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN movement.MovementType=N'TransferOut' AND movement.WarehouseId=orders.OrdersWarehouseId THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN movement.MovementType=N'TransferIn' AND movement.WarehouseId=orders.WarehouseId THEN 1 ELSE 0 END)
                 FROM dbo.Orders orders
                 JOIN dbo.InventoryMovements movement ON movement.BusinessId=orders.BusinessId
-                 AND movement.DocumentId=@DocumentId AND movement.MovementType=N'Sale'
+                 AND movement.DocumentId=@DocumentId
                 WHERE orders.OrderId=@OrderId AND orders.BusinessId=@BusinessId
                 GROUP BY orders.ReleaseTransferId;
                 """, connection))
@@ -1582,7 +1584,8 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 Assert.True(await movements.ReadAsync());
                 Assert.True(movements.IsDBNull(0));
                 Assert.Equal(2, movements.GetInt32(1));
-                Assert.Equal(movements.GetInt32(1), movements.GetInt32(2));
+                Assert.Equal(2, movements.GetInt32(2));
+                Assert.Equal(2, movements.GetInt32(3));
             }
             Assert.Null(await ListActiveAsync(receipt.OrderNumber));
 

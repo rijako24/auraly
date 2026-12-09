@@ -56,11 +56,17 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
             return;
         }
         await ValidateWorkSessionAsync(session, request, cancellationToken);
-        var inventoryWarehouseId = await ResolveInventoryWarehouseAsync(
+        var (inventoryWarehouseId, reservationWarehouseId) = await ResolveInventoryWarehousesAsync(
             session, request, cancellationToken);
         var inventory = await ReadSaleInventoryPlanAsync(session,request,inventoryWarehouseId,cancellationToken);
-        var inventoryResults = await _inventoryWriter.PostBatchAsync(session,inventory.Postings,cancellationToken);
-        await InsertSaleLinesAndCostsAsync(session,request,inventory.Postings,inventoryResults,inventory,cancellationToken);
+        var reservationReturn = reservationWarehouseId is Guid source
+            ? await PrepareRecoveredOrderReservationReturnAsync(session, request, source, inventory.Postings, cancellationToken)
+            : [];
+        IReadOnlyList<InventoryLedgerPosting> postings = reservationReturn.Count == 0 ? inventory.Postings :
+            [.. reservationReturn, .. inventory.Postings];
+        var inventoryResults = await _inventoryWriter.PostBatchAsync(session, postings, cancellationToken);
+        var salesResults = reservationReturn.Count == 0 ? inventoryResults : inventoryResults.Skip(reservationReturn.Count).ToArray();
+        await InsertSaleLinesAndCostsAsync(session,request,inventory.Postings,salesResults,inventory,cancellationToken);
 
         await SqlExpenseStore.AcceptInvoiceChargesAsync(session.Connection, session.Transaction,
             request, _taxation, _idGenerator, _timeProvider.GetUtcNow(), cancellationToken);
@@ -178,18 +184,31 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
         return command;
     }
 
-    private static async Task<Guid> ResolveInventoryWarehouseAsync(
+    internal const string RecoveredOrderCheckoutSql = """
+        (EXISTS(SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt
+                  JOIN dbo.SalesDrafts draft ON draft.SalesDraftId=receipt.SalesDraftId AND draft.BusinessId=@BusinessId
+                  WHERE receipt.BusinessId=@BusinessId AND receipt.DocumentId=@DocumentId
+                    AND receipt.Status IN(N'Prepared',N'Completed') AND draft.SourceOrderId=@SourceOrderId
+                    AND draft.UserId=@UserId AND draft.WorkSessionId=@WorkSessionId)
+         OR EXISTS(SELECT 1 FROM dbo.OrderClaims prepared
+                  WHERE prepared.OrderId=@SourceOrderId AND prepared.BusinessId=@BusinessId
+                    AND prepared.CheckoutDocumentId=@DocumentId AND prepared.UserId=@UserId
+                    AND prepared.WorkSessionId=@WorkSessionId AND prepared.DeviceId=@DeviceId))
+        """;
+
+    private static async Task<(Guid SaleWarehouseId, Guid? ReturnFromWarehouseId)> ResolveInventoryWarehousesAsync(
         SqlDocumentProcessingSessionAccessor.Session session,
         PosSaleUploadRequest request,
         CancellationToken cancellationToken)
     {
         if (request.SourceOrderId is null)
-            return request.WarehouseId;
+            return (request.WarehouseId, null);
 
-        const string sql = """
-            SELECT orders.OrdersWarehouseId
+        const string sql = $"""
+            SELECT orders.OrdersWarehouseId,orders.WarehouseId,
+                   CONVERT(bit,CASE WHEN {RecoveredOrderCheckoutSql} THEN 1 ELSE 0 END),orders.ReleaseTransferId
             FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
-            WHERE orders.OrderId=@OrderId
+            WHERE orders.OrderId=@SourceOrderId
               AND orders.BusinessId=@BusinessId
               AND orders.CustomerConfirmed=1
               AND orders.Status IN (2,4)
@@ -207,7 +226,7 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
               );
             """;
         await using var command = new SqlCommand(sql, session.Connection, session.Transaction);
-        command.Parameters.AddWithValue("@OrderId", request.SourceOrderId.Value);
+        command.Parameters.AddWithValue("@SourceOrderId", request.SourceOrderId.Value);
         command.Parameters.AddWithValue("@BusinessId", request.BusinessId);
         command.Parameters.AddWithValue("@DocumentId", request.DocumentId);
         command.Parameters.AddWithValue("@DeviceId", request.DeviceId);
@@ -215,10 +234,27 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
         command.Parameters.AddWithValue("@UserId", request.SoldByUserId);
         command.Parameters.Add("@ClaimId", System.Data.SqlDbType.UniqueIdentifier).Value =
             (object?)request.OrderRecoveryClaimId ?? DBNull.Value;
-        if (await command.ExecuteScalarAsync(cancellationToken) is not Guid warehouseId)
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
             throw new InvalidOperationException(
                 "El pedido de origen no tiene una reserva de inventario válida en la bodega PED.");
-        return warehouseId;
+        var pending = reader.GetGuid(0);
+        if (!reader.GetBoolean(2)) return (pending, null);
+        if (reader.IsDBNull(1) || reader.GetGuid(1) != request.WarehouseId || pending == request.WarehouseId)
+            throw new InvalidOperationException("La venta recuperada no pertenece a la bodega de origen del pedido.");
+        return (request.WarehouseId, reader.IsDBNull(3) ? pending : null);
+    }
+
+    private static async Task<IReadOnlyList<InventoryLedgerPosting>> PrepareRecoveredOrderReservationReturnAsync(
+        SqlDocumentProcessingSessionAccessor.Session session, PosSaleUploadRequest request, Guid source,
+        IReadOnlyList<InventoryLedgerPosting> salesPostings, CancellationToken cancellationToken)
+    {
+        var reserved = await SqlOnlineSalesDraftStore.ReadOrderReservationReleaseLinesAsync(session.Connection, session.Transaction,
+            request.SourceOrderId!.Value, request.BusinessId, cancellationToken);
+        var lastSaleLine = salesPostings.Count == 0 ? 0 : salesPostings.Max(line => line.LineNumber);
+        return SqlInventoryOperationProcessor.CreateTransferPostings(request.BusinessId, source, request.WarehouseId,
+            request.DocumentId, request.CommercialSnapshot.DocumentType, request.CommercialSnapshot.IssuedAt,
+            reserved.Select(line => (checked(lastSaleLine + line.LineNumber), line.ProductId, line.DispatchedQuantity)));
     }
 
     private async Task LinkSourceOrderAsync(

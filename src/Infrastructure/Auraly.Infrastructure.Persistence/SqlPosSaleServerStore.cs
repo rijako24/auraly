@@ -821,7 +821,7 @@ public sealed partial class SqlPosSaleServerStore(
         StorePosSaleReceptionCommand command, bool validateAvailability,
         CancellationToken cancellationToken)
     {
-        await using var query = new SqlCommand("""
+        await using var query = new SqlCommand($"""
             DECLARE @Composition nvarchar(max)=NULLIF((
                 SELECT frozen.* FROM inventory.SaleCompositionSnapshot(@TenantId,@DocumentId,@PayloadJson) frozen
                 ORDER BY frozen.LineNumber FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]');
@@ -838,7 +838,9 @@ public sealed partial class SqlPosSaleServerStore(
                     SELECT item.ProductId,item.Quantity,-1 FROM dbo.OrderItems item
                     WHERE item.OrderId=@SourceOrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
                 )
-                SELECT @ChangedOrder=1 FROM differences GROUP BY ProductId,Quantity HAVING SUM(Delta)<>0;
+                SELECT @ChangedOrder=1 FROM differences
+                WHERE NOT {SqlPosSaleDocumentHandler.RecoveredOrderCheckoutSql}
+                GROUP BY ProductId,Quantity HAVING SUM(Delta)<>0;
                 IF EXISTS (SELECT 1 FROM OPENJSON(@Composition) WITH(ReservedInOrder bit,ManageStock bit) frozen
                            WHERE frozen.ReservedInOrder=1 AND frozen.ManageStock=1)
                     SET @ChangedOrder=1;
@@ -871,6 +873,9 @@ public sealed partial class SqlPosSaleServerStore(
         query.Parameters.AddWithValue("@WarehouseId", command.Request.WarehouseId);
         query.Parameters.AddWithValue("@HasSourceOrder", command.Request.SourceOrderId is not null);
         query.Parameters.Add("@SourceOrderId", SqlDbType.UniqueIdentifier).Value = (object?)command.Request.SourceOrderId ?? DBNull.Value;
+        query.Parameters.AddWithValue("@UserId", command.Request.SoldByUserId);
+        query.Parameters.AddWithValue("@WorkSessionId", command.Request.WorkSessionId);
+        query.Parameters.AddWithValue("@DeviceId", command.Request.DeviceId);
         query.Parameters.AddWithValue("@ValidateAvailability", validateAvailability);
         query.Parameters.AddWithValue("@SourceMode", command.Request.SourceMode);
         query.Parameters.Add("@PayloadJson", SqlDbType.NVarChar, -1).Value = command.SnapshotJson;

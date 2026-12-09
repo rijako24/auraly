@@ -204,53 +204,8 @@ public sealed partial class SqlOnlineSalesDraftStore
         if (existingTransferId is not null)
             throw new OnlineSalesDraftConcurrencyException("El traslado de salida del pedido quedó en un estado inconsistente.");
 
-        const string productsSql = """
-            WITH released AS (
-            SELECT item.ProductId,product.TenantId,reservation.RecipeVersionId,reservation.Quantity,
-                   CASE WHEN correction.Quantity IS NULL THEN 0
-                     WHEN correction.Quantity>reservation.Quantity THEN reservation.Quantity ELSE correction.Quantity END Held
-            FROM dbo.OrderItems item WITH(UPDLOCK,HOLDLOCK)
-            INNER JOIN dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
-              ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
-            INNER JOIN dbo.Products product WITH(UPDLOCK,HOLDLOCK)
-              ON product.ProductId=item.ProductId
-             AND product.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=item.BusinessId)
-            LEFT JOIN sales.RestaurantCancellationRequests correction
-              ON correction.OrderItemId=item.OrderItemId AND correction.OrderId=item.OrderId
-             AND correction.BusinessId=item.BusinessId AND correction.Status=N'Requested'
-            CROSS APPLY (SELECT CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END Payload) jsonRow
-            CROSS APPLY (SELECT CASE WHEN orders.Source=3 THEN
-                   TRY_CONVERT(uniqueidentifier,JSON_VALUE(jsonRow.Payload,'$.ReservedRecipeVersionId')) END RecipeVersionId,
-                   COALESCE(TRY_CONVERT(decimal(19,6),JSON_VALUE(jsonRow.Payload,'$.ReservedQuantity')),
-                     CASE WHEN orders.Status=2 AND product.ManageStock=1 THEN item.Quantity ELSE 0 END) Quantity) reservation
-            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
-              AND (product.ManageStock=1 OR orders.Source=3)
-              AND reservation.Quantity>0
-            ), stock AS (
-                SELECT ProductId,Quantity-Held Quantity FROM released WHERE RecipeVersionId IS NULL
-                UNION ALL
-                SELECT component.InventoryProductId,
-                    ROUND(CONVERT(decimal(19,6),component.InventoryFactor)*released.Quantity,6)-
-                    ROUND(CONVERT(decimal(19,6),component.InventoryFactor)*released.Held,6)
-                FROM released CROSS APPLY inventory.ProductConsumption(TenantId,ProductId,0,RecipeVersionId) component
-                WHERE RecipeVersionId IS NOT NULL AND component.IsComponent=1
-            )
-            SELECT ProductId,CONVERT(decimal(19,6),SUM(Quantity)) FROM stock WHERE Quantity>0
-            GROUP BY ProductId ORDER BY ProductId;
-            """;
-        var inventoryLines = new List<(Guid ProductId, decimal Quantity)>();
-        await using (var command = new SqlCommand(productsSql, connection, transaction))
-        {
-            command.Parameters.AddWithValue("@BusinessId", businessId);
-            command.Parameters.AddWithValue("@OrderId", orderId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-                inventoryLines.Add((reader.GetGuid(0), reader.GetDecimal(1)));
-        }
-        var lines = inventoryLines
-            .Select((line, index) => new WarehouseTransferLineRequest(index + 1, line.ProductId, line.Quantity))
-            .ToArray();
-        if (lines.Length == 0)
+        var lines = await ReadOrderReservationReleaseLinesAsync(connection, transaction, orderId, businessId, cancellationToken);
+        if (lines.Count == 0)
         {
             await MarkOrderInventoryReleasedAsync(connection, transaction, orderId, businessId,
                 null, cancellationToken);
@@ -285,6 +240,57 @@ public sealed partial class SqlOnlineSalesDraftStore
         }
         await MarkOrderInventoryReleasedAsync(connection, transaction, orderId, businessId,
             transferId, cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyList<WarehouseTransferLineRequest>> ReadOrderReservationReleaseLinesAsync(
+        SqlConnection connection, SqlTransaction transaction, Guid orderId, Guid businessId, CancellationToken cancellationToken)
+    {
+        const string productsSql = """
+            WITH released AS (
+            SELECT item.ProductId,product.TenantId,reservation.RecipeVersionId,reservation.Quantity,
+                   CASE WHEN correction.Quantity IS NULL THEN 0
+                     WHEN correction.Quantity>reservation.Quantity THEN reservation.Quantity ELSE correction.Quantity END Held
+            FROM dbo.OrderItems item WITH(UPDLOCK,HOLDLOCK)
+            INNER JOIN dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
+              ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
+            INNER JOIN dbo.Products product WITH(UPDLOCK,HOLDLOCK)
+              ON product.ProductId=item.ProductId
+             AND product.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=item.BusinessId)
+            LEFT JOIN dbo.ProductLinks inventoryLink ON inventoryLink.TenantId=product.TenantId
+             AND inventoryLink.ChildProductId=product.ProductId AND inventoryLink.IsActive=1 AND inventoryLink.SharesInventory=1
+            LEFT JOIN sales.RestaurantCancellationRequests correction
+              ON correction.OrderItemId=item.OrderItemId AND correction.OrderId=item.OrderId
+             AND correction.BusinessId=item.BusinessId AND correction.Status=N'Requested'
+            CROSS APPLY (SELECT CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END Payload) jsonRow
+            CROSS APPLY (SELECT CASE WHEN orders.Source=3 THEN
+                   TRY_CONVERT(uniqueidentifier,JSON_VALUE(jsonRow.Payload,'$.ReservedRecipeVersionId')) END RecipeVersionId,
+                   COALESCE(TRY_CONVERT(decimal(19,6),JSON_VALUE(jsonRow.Payload,'$.ReservedQuantity')),
+                     CASE WHEN orders.Status=2 AND product.ManageStock=1 THEN item.Quantity ELSE 0 END) Quantity) reservation
+            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
+              AND (product.ManageStock=1 OR inventoryLink.ProductLinkId IS NOT NULL OR orders.Source=3)
+              AND reservation.Quantity>0
+            ), stock AS (
+                SELECT ProductId,Quantity-Held Quantity FROM released WHERE RecipeVersionId IS NULL
+                UNION ALL
+                SELECT component.InventoryProductId,
+                    ROUND(CONVERT(decimal(19,6),component.InventoryFactor)*released.Quantity,6)-
+                    ROUND(CONVERT(decimal(19,6),component.InventoryFactor)*released.Held,6)
+                FROM released CROSS APPLY inventory.ProductConsumption(TenantId,ProductId,0,RecipeVersionId) component
+                WHERE RecipeVersionId IS NOT NULL AND component.IsComponent=1
+            )
+            SELECT ProductId,CONVERT(decimal(19,6),SUM(Quantity)) FROM stock WHERE Quantity>0
+            GROUP BY ProductId ORDER BY ProductId;
+            """;
+        var inventoryLines = new List<WarehouseTransferLineRequest>();
+        await using (var command = new SqlCommand(productsSql, connection, transaction))
+        {
+            command.Parameters.AddWithValue("@BusinessId", businessId);
+            command.Parameters.AddWithValue("@OrderId", orderId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                inventoryLines.Add(new(inventoryLines.Count + 1, reader.GetGuid(0), reader.GetDecimal(1)));
+        }
+        return inventoryLines;
     }
 
     private static async Task MarkOrderInventoryReleasedAsync(

@@ -210,23 +210,32 @@ public sealed class SqlInventoryOperationProcessor(
         InventoryOperationDocumentPayload operation, Dictionary<(Guid, Guid), BalanceState> balances, CancellationToken cancellationToken)
     {
         var destination = operation.DestinationWarehouseId ?? throw new InvalidOperationException("The transfer destination is missing.");
-        var postings = new List<InventoryLedgerPosting>(operation.Lines.Count * 2);
         var lines = operation.Lines.OrderBy(line => line.LineNumber).ToArray();
-        foreach (var line in lines)
-        {
-            var sourcePosition = postings.Count;
-            postings.Add(new(operation.BusinessId, operation.WarehouseId, line.ProductId, operation.DocumentId,
-                operation.DocumentType, line.LineNumber, "TransferOut", -line.Quantity, null,
-                InventoryValuationMode.AverageCost, operation.OccurredAt));
-            postings.Add(new(operation.BusinessId, destination, line.ProductId, operation.DocumentId,
-                operation.DocumentType, line.LineNumber, "TransferIn", line.Quantity, null,
-                InventoryValuationMode.WeightedAverageReceipt, operation.OccurredAt, sourcePosition, OriginSourcePosition: sourcePosition));
-        }
+        var postings = CreateTransferPostings(operation.BusinessId, operation.WarehouseId, destination, operation.DocumentId,
+            operation.DocumentType, operation.OccurredAt, lines.Select(line => (line.LineNumber, line.ProductId, line.Quantity)));
         var results = await ApplyBatchAsync(session, postings, balances, cancellationToken);
         await UpdateLineResultsAsync(session, operation.DocumentId, lines.Select((line, index) =>
             new LineResult(line.LineNumber, results[index * 2 + 1].RecognizedUnitCost,
                 results[index * 2 + 1].ValueChange)).ToArray(), cancellationToken);
         return InventoryOperationRules.Money(results.Sum(result => result.ValueChange));
+    }
+
+    internal static IReadOnlyList<InventoryLedgerPosting> CreateTransferPostings(Guid businessId, Guid sourceWarehouseId,
+        Guid destinationWarehouseId, Guid documentId, string documentType, DateTimeOffset occurredAt,
+        IEnumerable<(int LineNumber, Guid ProductId, decimal Quantity)> lines)
+    {
+        var postings = new List<InventoryLedgerPosting>();
+        foreach (var line in lines)
+        {
+            var sourcePosition = postings.Count;
+            postings.Add(new(businessId, sourceWarehouseId, line.ProductId, documentId,
+                documentType, line.LineNumber, "TransferOut", -line.Quantity, null,
+                InventoryValuationMode.AverageCost, occurredAt));
+            postings.Add(new(businessId, destinationWarehouseId, line.ProductId, documentId,
+                documentType, line.LineNumber, "TransferIn", line.Quantity, null,
+                InventoryValuationMode.WeightedAverageReceipt, occurredAt, sourcePosition, OriginSourcePosition: sourcePosition));
+        }
+        return postings;
     }
 
     private async Task ProcessTransferDispatchAsync(
