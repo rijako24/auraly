@@ -205,18 +205,20 @@ export type RestaurantCommandCard = {
 
 export type RestaurantCancellation = {
   cancellationId: string;
-  accountId: string;
-  additionId: string;
+  accountId: string | null;
+  additionId: string | null;
+  orderId?: string | null;
+  orderItemId?: string | null;
   cardId: string;
   quantity: number;
-  reasonCode: string;
+  reasonCode: string | null;
   explanation: string;
   status: "Requested" | "Confirmed" | "Approved" | "Rejected";
   preparationState: "NotPrepared" | "Prepared" | "Partial" | null;
   requestedByUserId: string;
   requestedAt: string;
   rowVersion: string;
-  expectedAccountVersion: number;
+  expectedAccountVersion: number | null;
   consumedComponents: { productId: string; quantity: number }[] | null;
 };
 
@@ -261,7 +263,7 @@ export const restaurantAccountApi = {
   requestCancellation: (accountId: string, additionId: string,
     request: { cancellationId: string; quantity: number; reasonCode: string;
       explanation: string; expectedAccountVersion: number }, token?: string) =>
-    apiClient.post<RestaurantCancellation>(
+    apiClient.post<RestaurantCancellation & { accountId: string; additionId: string; expectedAccountVersion: number }>(
       `/commerce/v1/restaurant/accounts/${accountId}/additions/${additionId}/cancellations`,
       request, { headers: attentionHeaders(token) }),
   confirmCancellation: (cancellationId: string,

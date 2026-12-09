@@ -8,6 +8,7 @@ using Auraly.Application.Sales;
 using Auraly.Application.Inventory;
 using Auraly.BuildingBlocks.Domain.Identifiers;
 using Auraly.BuildingBlocks.Domain.Money;
+using Auraly.BuildingBlocks.Application.Synchronization;
 using Auraly.Contracts.Sales;
 using Auraly.Contracts.Fiscal;
 using Auraly.Contracts.Authorization;
@@ -24,7 +25,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
     IAuralyIdGenerator ids,
     TimeProvider time,
     SqlInventoryOperationStore inventoryOperations,
-    IMediaUrlResolver mediaUrls) : IOnlineSalesDraftStore, IOnlineSalesCheckoutStore,
+    IMediaUrlResolver mediaUrls,
+    IPosSynchronizationOutboxDispatcher synchronization) : IOnlineSalesDraftStore, IOnlineSalesCheckoutStore,
     IOnlineSalesHistoryStore, IOrderCancellationStore, IRestaurantProductCatalog
 {
     public async Task<OnlineSalesDraft> GetOrCreateActiveAsync(
@@ -675,6 +677,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
         var result = await ReadDraftAsync(
             connection, transaction, nextId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        if (cancellation?.HasKitchenCorrections == true)
+            await synchronization.DispatchPendingAsync(user.TenantId, state.BusinessId, CancellationToken.None);
         return result;
     }
 

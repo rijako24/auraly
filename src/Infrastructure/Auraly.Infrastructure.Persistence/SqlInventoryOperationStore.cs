@@ -417,7 +417,7 @@ public sealed class SqlInventoryOperationStore(
         InventoryUserIdentity user, string idempotencyKey,
         ConfirmInventoryDamageRequest request,
         SqlConnection connection, SqlTransaction transaction,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool allowOrdersWarehouse = false)
     {
         if (request.BusinessId != user.BusinessId ||
             !user.Permissions.Contains(InventoryPermissionCodes.Damage) ||
@@ -434,7 +434,7 @@ public sealed class SqlInventoryOperationStore(
             request.Lines.Select(line => new LineInput(line.LineNumber,
                 "DAMAGE", line.ProductId, line.Quantity, null, null, null)).ToArray(),
             Hash(request), null, request.Disposition, cancellationToken,
-            connection, transaction, processNow: true);
+            connection, transaction, processNow: true, allowOrdersWarehouse: allowOrdersWarehouse);
     }
 
     public Task<InventoryOperationAcceptance> ConfirmConversionAsync(InventoryUserIdentity user, string idempotencyKey, ConfirmProductConversionRequest request, CancellationToken cancellationToken) =>
@@ -526,7 +526,7 @@ public sealed class SqlInventoryOperationStore(
         CancellationToken cancellationToken,
         SqlConnection? enlistedConnection = null,
         SqlTransaction? enlistedTransaction = null,
-        bool processNow = false)
+        bool processNow = false, bool allowOrdersWarehouse = false)
     {
         await using var ownedConnection = enlistedConnection is null ? connections.Create() : null;
         var connection = enlistedConnection ?? ownedConnection!;
@@ -539,7 +539,11 @@ public sealed class SqlInventoryOperationStore(
         try
         {
             var replay = await TryReplayAsync(connection, transaction, user.BusinessId, documentId, idempotencyKey, requestHash, cancellationToken);
-            if (replay is not null) { await transaction.CommitAsync(cancellationToken); return replay; }
+            if (replay is not null)
+            {
+                if (ownedTransaction is not null) await transaction.CommitAsync(cancellationToken);
+                return replay;
+            }
             Guid? recipeVersionId = null;
             if (production is not null)
             {
@@ -552,7 +556,8 @@ public sealed class SqlInventoryOperationStore(
                 destinationWarehouseId = await LoadSystemWarehouseAsync(
                     connection, transaction, user.BusinessId, "AVE", cancellationToken);
             await ValidateScopeAsync(connection, transaction, user, documentType, warehouseId,
-                destinationWarehouseId, inputLines.Select(line => line.ProductId), cancellationToken);
+                destinationWarehouseId, inputLines.Select(line => line.ProductId), cancellationToken,
+                allowOrdersWarehouse: allowOrdersWarehouse);
             var reasonDescription = await LoadActiveReasonAsync(connection, transaction, user.BusinessId, documentType, reasonCode, cancellationToken);
             var products = (await LoadProductsAsync(connection, transaction, user.BusinessId, warehouseId, inputLines.Select(line => line.ProductId), cancellationToken)).ToDictionary(product => product.Id);
             if (production is not null)
@@ -967,13 +972,14 @@ public sealed class SqlInventoryOperationStore(
     private static async Task ValidateScopeAsync(SqlConnection connection, SqlTransaction transaction,
         InventoryUserIdentity user, string documentType, Guid warehouseId, Guid? destinationWarehouseId,
         IEnumerable<Guid> productIds, CancellationToken cancellationToken,
-        bool allowSystemWarehouses = false)
+        bool allowSystemWarehouses = false, bool allowOrdersWarehouse = false)
     {
         const string sql = """
             IF NOT EXISTS(SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
               THROW 51200,N'La sede no pertenece a la empresa autorizada.',1;
             IF NOT EXISTS(SELECT 1 FROM dbo.Warehouses WHERE WarehouseId=@WarehouseId AND BusinessId=@BusinessId
-              AND IsActive=1 AND (IsSystem=0 OR @AllowSystemWarehouses=1))
+              AND IsActive=1 AND (IsSystem=0 OR @AllowSystemWarehouses=1 OR
+                (@AllowOrdersWarehouse=1 AND @DocumentType=N'Damage' AND Code=N'PED')))
               THROW 51201,'Selecciona una bodega de inventario activa.',1;
             IF @Destination IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.Warehouses WHERE WarehouseId=@Destination AND BusinessId=@BusinessId
               AND IsActive=1 AND (IsSystem=0 OR @AllowSystemWarehouses=1 OR (@DocumentType=N'Damage' AND IsSystem=1 AND Code=N'AVE')))
@@ -998,6 +1004,7 @@ public sealed class SqlInventoryOperationStore(
         command.Parameters.AddWithValue("@WarehouseId", warehouseId);
         command.Parameters.AddWithValue("@Destination", (object?)destinationWarehouseId ?? DBNull.Value);
         command.Parameters.AddWithValue("@AllowSystemWarehouses", allowSystemWarehouses);
+        command.Parameters.AddWithValue("@AllowOrdersWarehouse", allowOrdersWarehouse);
         command.Parameters.AddWithValue("@Products", JsonSerializer.Serialize(productIds.Distinct()));
         try { await command.ExecuteNonQueryAsync(cancellationToken); }
         catch (SqlException exception) when (exception.Number is >= 51200 and <= 51203) { throw new InventoryValidationException(exception.Message); }

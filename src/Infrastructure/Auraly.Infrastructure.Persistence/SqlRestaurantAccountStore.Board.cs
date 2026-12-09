@@ -90,14 +90,27 @@ public sealed partial class SqlRestaurantAccountStore
                    cancellation.RowVersion,orderRow.RestaurantOrderMode,
                    orderRow.CustomerNameSnapshot,orderRow.CustomerPhoneSnapshot,orderRow.DeliveryAddressSnapshot
             FROM (
-                SELECT CardId,StationId,StationName,TableCode,State,ReceivedAt,RowVersion,OrderId
-                FROM sales.RestaurantCommandCards
-                WHERE TenantId=@TenantId AND BusinessId=@BusinessId
-                  AND (@StationId IS NULL OR StationId=@StationId)
-                  AND (@State IS NULL OR State=@State)
-                  AND (@TableCode IS NULL OR TableCode=@TableCode)
-                  AND State<>N'Delivered'
-                  AND (@State=N'Cancelled' OR State<>N'Cancelled')
+                SELECT * FROM (
+                    SELECT CardId,StationId,StationName,TableCode,State,ReceivedAt,RowVersion,OrderId
+                    FROM sales.RestaurantCommandCards
+                    WHERE TenantId=@TenantId AND BusinessId=@BusinessId
+                      AND (@StationId IS NULL OR StationId=@StationId)
+                      AND (@State IS NULL OR State=@State)
+                      AND (@TableCode IS NULL OR TableCode=@TableCode)
+                      AND State<>N'Delivered'
+                      AND (@State=N'Cancelled' OR State<>N'Cancelled')
+                    UNION ALL
+                    SELECT delivered.CardId,delivered.StationId,delivered.StationName,delivered.TableCode,
+                           delivered.State,delivered.ReceivedAt,delivered.RowVersion,delivered.OrderId
+                    FROM sales.RestaurantCommandCards delivered
+                    JOIN (SELECT DISTINCT CardId FROM sales.RestaurantCancellationRequests
+                          WHERE BusinessId=@BusinessId AND TenantId=@TenantId AND OrderItemId IS NOT NULL
+                            AND Status IN(N'Requested',N'Confirmed')) correction ON correction.CardId=delivered.CardId
+                    WHERE delivered.TenantId=@TenantId AND delivered.BusinessId=@BusinessId
+                      AND delivered.State=N'Delivered' AND @State IS NULL
+                      AND (@StationId IS NULL OR delivered.StationId=@StationId)
+                      AND (@TableCode IS NULL OR delivered.TableCode=@TableCode)
+                ) matched
                 ORDER BY ReceivedAt,CardId
                 OFFSET @Offset ROWS FETCH NEXT 61 ROWS ONLY
             ) card
@@ -109,8 +122,9 @@ public sealed partial class SqlRestaurantAccountStore
             LEFT JOIN dbo.Orders orderRow ON orderRow.OrderId=card.OrderId AND orderRow.BusinessId=@BusinessId
             LEFT JOIN sales.RestaurantCommandPrintJobs printJob ON printJob.CardId=card.CardId
             LEFT JOIN sales.RestaurantCancellationRequests cancellation
-              ON cancellation.AdditionId=line.AdditionId
+              ON cancellation.CardId=card.CardId AND cancellation.BusinessId=@BusinessId AND cancellation.TenantId=@TenantId
              AND cancellation.Status IN(N'Requested',N'Confirmed')
+             AND (cancellation.AdditionId=line.AdditionId OR cancellation.OrderItemId=line.OrderItemId)
             WHERE line.OrderItemId IS NOT NULL OR addition.AdditionId IS NOT NULL
             ORDER BY card.ReceivedAt,card.CardId,line.AddedAt,line.LineId;
 

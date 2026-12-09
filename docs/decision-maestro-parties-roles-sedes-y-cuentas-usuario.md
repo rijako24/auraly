@@ -170,7 +170,11 @@ PartyId puede ser nulo para cuentas técnicas. Ser cliente, proveedor, empleado 
 
 Al editar una cuenta, cada pestaña muestra las sedes del rol que se está editando. La marca «Asignado» identifica los roles que tienen al menos una asignación en el formulario. Cambiar de pestaña conserva la selección de los demás roles.
 
+El editor marca los roles con permisos de plataforma y habilita cada sede según las operaciones que Identidad permite a la cuenta que está editando. La consulta trae el catálogo y los alcances permitidos en una sola petición. Usa la misma regla que comprueba el guardado, que vuelve a validar los permisos vigentes. Si el acceso cambia durante la edición, la ficha muestra el motivo que devuelve Identidad.
+
 Identidad valida cada asignación en `UserRoles` con el rol, la organización, la sede y los permisos de quien hace el cambio. La asignación y la revocación de varios accesos se guardan en una sola transacción, con la sincronización de seguridad existente. Las asignaciones antiguas con alcance de toda la organización conservan su vigencia hasta que un administrador autorizado las retire.
+
+«Guardar tercero» ejecuta la operación de identidad del tercero y los comandos aplicables a sus fichas de rol. Esas operaciones pueden confirmarse por separado. Si un comando posterior falla, la ficha vuelve a leer los datos guardados para reconciliar el estado.
 
 ## 5. Composición, no herencia
 

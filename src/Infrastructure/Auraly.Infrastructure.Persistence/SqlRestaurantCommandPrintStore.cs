@@ -64,7 +64,8 @@ public sealed class SqlRestaurantCommandPrintStore(
             LEFT JOIN sales.RestaurantCancellationRequests cancellation
               ON cancellation.CancellationId=job.CorrectionCancellationId
             LEFT JOIN sales.RestaurantCommandLines correctedLine
-              ON correctedLine.AdditionId=cancellation.AdditionId
+              ON correctedLine.CardId=card.CardId
+             AND (correctedLine.AdditionId=cancellation.AdditionId OR correctedLine.OrderItemId=cancellation.OrderItemId)
             WHERE job.TenantId=@TenantId AND job.DeviceId=@DeviceId
               AND job.LeaseToken=@LeaseToken AND job.State=N'Claimed'
               AND (line.OrderItemId IS NOT NULL OR addition.AdditionId IS NOT NULL)

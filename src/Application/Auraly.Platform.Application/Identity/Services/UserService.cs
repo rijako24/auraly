@@ -45,6 +45,40 @@ public class UserService : IUserService
         return MapToDto(user);
     }
 
+    public async Task<IReadOnlyList<UserAccessRoleOption>> GetAccessRoleOptionsAsync(Guid tenantId, Guid actorUserId,
+        Guid? targetUserId, bool includeRoleCatalog, IReadOnlyCollection<Guid> businessIds, CancellationToken ct)
+    {
+        var delegation = await LoadRoleDelegationAsync(tenantId, actorUserId, ct);
+        IReadOnlyList<AppRole> roles = includeRoleCatalog
+            ? await _unitOfWork.AppRoles.GetForUserAccessAsync(tenantId, 500, ct) : [];
+        if (targetUserId is { } targetId)
+        {
+            var target = await _unitOfWork.AppUsers.GetWithRolesAndPermissionsAsync(targetId, ct);
+            if (target?.TenantId != tenantId)
+                throw new NotFoundException(nameof(AppUser), targetId);
+
+            var listed = roles.Select(role => role.RoleId).ToHashSet();
+            var missing = target.UserRoles.Select(grant => grant.RoleId).Where(id => !listed.Contains(id)).Distinct().ToArray();
+            if (missing.Length > 0)
+                roles = roles.Concat((await _unitOfWork.AppRoles.GetWithPermissionsAsync(missing, ct))
+                    .Where(role => role.TenantId == tenantId)).ToArray();
+        }
+
+        return roles.Select(role =>
+        {
+            var permissions = GetDelegatedRolePermissions(role);
+            Guid[] AllowedAt(string action) => businessIds
+                .Where(id => delegation.Check(role, permissions, id, action) is null).ToArray();
+
+            return new UserAccessRoleOption(role.RoleId, role.Name, role.Description, role.IsActive,
+                permissions.Any(PlatformPermissions.IsPlatformPermission),
+                targetUserId is null ? AllowedAt("users.create") : [],
+                targetUserId is not null ? AllowedAt("users.assign_role") : [],
+                targetUserId is not null ? AllowedAt("users.remove_role") : [],
+                targetUserId is not null && delegation.Check(role, permissions, null, "users.remove_role") is null);
+        }).ToArray();
+    }
+
     public async Task<PagedResponse<UserDto>> GetPagedAsync(Guid tenantId, PagedRequest request, CancellationToken ct)
     {
         var (items, totalCount) = await _unitOfWork.AppUsers.GetPagedByTenantAsync(
@@ -289,16 +323,7 @@ public class UserService : IUserService
         IReadOnlyCollection<(AssignRoleRequest Assignment, string Action)> changes, Guid actorUserId, CancellationToken ct)
     {
         if (changes.Count == 0) return;
-        var actor = await _unitOfWork.AppUsers.GetByIdAsync(actorUserId, ct)
-            ?? throw new NotFoundException(nameof(AppUser), actorUserId);
-        var grants = await _unitOfWork.UserRoles.GetActiveGrantsAsync(actorUserId, ct);
-        var globalPermissions = Resources(grants.Where(grant => grant.BusinessId == null &&
-            (grant.Role.TenantId == actor.TenantId || grant.Role.TenantId == null)));
-        var isPlatform = string.Equals(actor.Tenant.TenantKey, PlatformPermissions.PlatformTenantKey,
-            StringComparison.OrdinalIgnoreCase);
-        var isPlatformAdministrator = isPlatform && globalPermissions.Contains(PlatformPermissions.TenantsRead);
-        if (!actor.IsActive || (tenantId != actor.TenantId && !isPlatformAdministrator))
-            throw new ForbiddenException("No puedes administrar roles en esta organización.");
+        var delegation = await LoadRoleDelegationAsync(tenantId, actorUserId, ct);
 
         var businessIds = changes
             .Where(change => change.Action != "users.remove_role" && change.Assignment.BusinessId.HasValue)
@@ -311,34 +336,70 @@ public class UserService : IUserService
         var roleIds = changes.Select(change => change.Assignment.RoleId).Distinct().ToArray();
         var roles = (await _unitOfWork.AppRoles.GetWithPermissionsAsync(roleIds, ct))
             .ToDictionary(role => role.RoleId);
-        var permissionsBySite = grants.Where(grant => grant.BusinessId.HasValue && grant.Role.TenantId == tenantId)
-            .GroupBy(grant => grant.BusinessId!.Value).ToDictionary(group => group.Key, Resources);
+        var rolePermissions = roles.Values.ToDictionary(role => role.RoleId, GetDelegatedRolePermissions);
         foreach (var (assignment, action) in changes)
         {
             if (!roles.TryGetValue(assignment.RoleId, out var role))
                 throw new NotFoundException(nameof(AppRole), assignment.RoleId);
-            if (role.TenantId != tenantId)
-                throw new ForbiddenException("El usuario y el rol deben pertenecer a la misma organización.");
-            if (!role.IsActive && action != "users.remove_role")
-                throw new ConflictException("El rol está inactivo.");
 
-            var localPermissions = assignment.BusinessId is { } id ? permissionsBySite.GetValueOrDefault(id) : null;
+            if (delegation.Check(role, rolePermissions[role.RoleId], assignment.BusinessId, action) is { } denial)
+                throw denial.IsConflict ? new ConflictException(denial.Message) : new ForbiddenException(denial.Message);
+        }
+    }
+
+    private async Task<RoleDelegation> LoadRoleDelegationAsync(Guid tenantId, Guid actorUserId, CancellationToken ct)
+    {
+        var actor = await _unitOfWork.AppUsers.GetByIdAsync(actorUserId, ct)
+            ?? throw new NotFoundException(nameof(AppUser), actorUserId);
+        var grants = await _unitOfWork.UserRoles.GetActiveGrantsAsync(actorUserId, ct);
+        var globalPermissions = Resources(grants.Where(grant => grant.BusinessId == null &&
+            (grant.Role.TenantId == actor.TenantId || grant.Role.TenantId == null)));
+        var isPlatform = string.Equals(actor.Tenant.TenantKey, PlatformPermissions.PlatformTenantKey,
+            StringComparison.OrdinalIgnoreCase);
+        var isPlatformAdministrator = isPlatform && globalPermissions.Contains(PlatformPermissions.TenantsRead);
+        if (!actor.IsActive || (tenantId != actor.TenantId && !isPlatformAdministrator))
+            throw new ForbiddenException("No puedes administrar roles en esta organización.");
+
+        var tenantGrants = grants.Where(grant => grant.Role.TenantId == tenantId).ToArray();
+        var permissionsBySite = tenantGrants.Where(grant => grant.BusinessId.HasValue)
+            .GroupBy(grant => grant.BusinessId!.Value).ToDictionary(group => group.Key, Resources);
+        var releaseScopes = tenantGrants.Where(grant => grant.Role.IsOrderRecoveryReleaseRole)
+            .Select(grant => grant.BusinessId).ToHashSet();
+        return new RoleDelegation(tenantId, globalPermissions, permissionsBySite, releaseScopes,
+            isPlatformAdministrator, isPlatform && tenantId == actor.TenantId && globalPermissions.Contains(PlatformPermissions.Assign));
+    }
+
+    private static string[] GetDelegatedRolePermissions(AppRole role) => role.RolePermissions
+        .Select(link => link.Permission.Resource).Where(resource => resource != CommercePermissionCodes.OrdersReleaseRecovery)
+        .ToArray();
+
+    private readonly record struct RoleChangeDenial(string Message, bool IsConflict = false);
+
+    private sealed record RoleDelegation(Guid TenantId, HashSet<string> GlobalPermissions,
+        Dictionary<Guid, HashSet<string>> PermissionsBySite, HashSet<Guid?> ReleaseScopes,
+        bool IsPlatformAdministrator, bool CanDelegatePlatform)
+    {
+        public RoleChangeDenial? Check(AppRole role, string[] rolePermissions, Guid? businessId, string action)
+        {
+            if (role.TenantId != TenantId)
+                return new("El usuario y el rol deben pertenecer a la misma organización.");
+            if (!role.IsActive && action != "users.remove_role")
+                return new("El rol está inactivo.", IsConflict: true);
+
+            var localPermissions = businessId is { } id ? PermissionsBySite.GetValueOrDefault(id) : null;
             bool CanDelegate(string resource) =>
-                globalPermissions.Contains(resource) || localPermissions?.Contains(resource) == true;
+                GlobalPermissions.Contains(resource) || localPermissions?.Contains(resource) == true;
             if (!CanDelegate(action))
-                throw new ForbiddenException("No tienes permiso para administrar roles en ese alcance.");
-            var rolePermissions = role.RolePermissions.Select(item => item.Permission.Resource)
-                .Where(resource => resource != CommercePermissionCodes.OrdersReleaseRecovery);
-            if (!isPlatformAdministrator && rolePermissions.Any(resource => !CanDelegate(resource)))
-                throw new ForbiddenException("El rol incluye permisos que no puedes delegar en esa sede.");
-            if (!isPlatformAdministrator && action == "users.assign_role" && role.IsOrderRecoveryReleaseRole &&
+                return new("No tienes permiso para administrar roles en ese alcance.");
+            if (!IsPlatformAdministrator && rolePermissions.Any(resource => !CanDelegate(resource)))
+                return new("El rol incluye permisos que no puedes delegar en esa sede.");
+            if (!IsPlatformAdministrator && action == "users.assign_role" && role.IsOrderRecoveryReleaseRole &&
                 (!CanDelegate(CommercePermissionCodes.OrdersRead) ||
-                 !grants.Any(grant => grant.Role.TenantId == tenantId && grant.Role.IsOrderRecoveryReleaseRole &&
-                     (grant.BusinessId is null || grant.BusinessId == assignment.BusinessId))))
-                throw new ForbiddenException("Solo un administrador o administrativo autorizado en ese alcance puede asignar ese rol.");
-            if (rolePermissions.Any(PlatformPermissions.IsPlatformPermission) &&
-                (!isPlatform || tenantId != actor.TenantId || !globalPermissions.Contains(PlatformPermissions.Assign)))
-                throw new ForbiddenException("Los roles con permisos de plataforma solo se pueden delegar dentro de @auraly por un usuario autorizado.");
+                 (!ReleaseScopes.Contains(null) && !ReleaseScopes.Contains(businessId))))
+                return new("Solo un administrador o administrativo autorizado en ese alcance puede asignar ese rol.");
+            if (!CanDelegatePlatform && rolePermissions.Any(PlatformPermissions.IsPlatformPermission))
+                return new("Los roles con permisos de plataforma solo se pueden delegar dentro de @auraly por un usuario autorizado.");
+            return null;
         }
     }
 

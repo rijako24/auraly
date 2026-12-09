@@ -197,25 +197,46 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
     await page.getByRole("button", { name: "Ver pedidos", exact: true }).click();
     const orders = page.getByRole("dialog", { name: mode === "Store" ? "Ventas y pedidos" : "Pedidos", exact: true });
     await orders.getByPlaceholder("Número de pedido", { exact: true }).fill(order.orderNumber);
-    await orders.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true }).click();
-    const quantity = page.getByRole("spinbutton", { name: `Cantidad de ${productName}`, exact: true });
-    await expect(quantity).toHaveValue("1"); await quantity.fill("2"); await quantity.press("Enter");
+    if (mode === "Store") {
+      await orders.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true }).click();
+      const quantity = page.getByRole("spinbutton", { name: `Cantidad de ${productName}`, exact: true });
+      await expect(quantity).toHaveValue("1"); await quantity.fill("2"); await quantity.press("Enter");
+    } else {
+      await expect(orders.getByText(order.orderNumber, { exact: true })).toBeVisible();
+      await expect(orders.getByRole("button", { name: /^Recuperar/ })).toHaveCount(0);
+      await page.goto("/dashboard/orders");
+      const row = page.locator("article").filter({ hasText: order.orderNumber });
+      await row.getByRole("button", { name: "Detalle", exact: true }).click();
+      await page.getByRole("button", { name: "Editar pedido completo", exact: true }).click();
+      await page.getByRole("dialog", { name: `Editar ${order.orderNumber}` })
+        .locator("article").filter({ hasText: productName }).getByRole("button", { name: "1", exact: true }).click();
+      const quantity = page.getByRole("dialog", { name: "Cantidad", exact: true });
+      await quantity.getByRole("textbox").fill("2");
+      await quantity.getByRole("button", { name: "Aplicar", exact: true }).click();
+    }
     const updating = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith(`/seller-orders/${order.orderId}`));
-    await page.getByRole("button", { name: /^Guardar cambios/ }).click();
-    await page.getByRole("alertdialog", { name: "¿Actualizar el pedido recuperado?", exact: true }).getByRole("button", { name: "Sí, actualizar", exact: true }).click();
+    if (mode === "Store") {
+      await page.getByRole("button", { name: /^Guardar cambios/ }).click();
+      await page.getByRole("alertdialog", { name: "¿Actualizar el pedido recuperado?", exact: true }).getByRole("button", { name: "Sí, actualizar", exact: true }).click();
+    } else await page.getByRole("button", { name: /^Actualizar pedido/ }).click();
     expect((await updating).ok()).toBe(true);
     const edited = await context.scopedJson<CommerceOrderDetail>("GET", `${api}/orders/${order.orderId}`);
     expect(edited.lines[0].quantity).toBe(2); expect(edited.claim).toBeNull();
-    console.info(`${mode}: recuperación, edición y actualización del pedido verificadas`);
     await page.goto("/dashboard/orders");
-    await page.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true }).click();
-    await expect(page).toHaveURL(/\/pos(?:\?|$)/, { timeout: 30_000 });
-    await expect(quantity).toHaveValue("2", { timeout: 30_000 });
-    await page.reload(); await expect(quantity).toHaveValue("2", { timeout: 30_000 });
-    documents.push(await finishCash(page, context, priced!.unitPrice * 2));
+    if (mode === "Store") {
+      await page.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true }).click();
+      await expect(page).toHaveURL(/\/pos(?:\?|$)/, { timeout: 30_000 });
+      const quantity = page.getByRole("spinbutton", { name: `Cantidad de ${productName}`, exact: true });
+      await expect(quantity).toHaveValue("2", { timeout: 30_000 });
+      await page.reload(); await expect(quantity).toHaveValue("2", { timeout: 30_000 });
+      documents.push(await finishCash(page, context, priced!.unitPrice * 2));
+    } else {
+      await expect(page.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true })).toHaveCount(0);
+      documents.push(await invoiceFromOrders(order.orderNumber));
+    }
     const invoiced = await context.scopedJson<CommerceOrderDetail>("GET", `${api}/orders/${order.orderId}`);
     expect(invoiced.invoiceDocumentId).toBe(documents[1]);
-    console.info(`${mode}: pedido recuperado facturado desde POS`);
+    console.info(`${mode}: pedido editado y facturado`);
     const pending = await context.scopedJson<SellerOrderResult>("POST", `${api}/seller-orders`, {
       businessId, warehouseId: workspace!.warehouseId, customerId: customer.customerId, partySiteId: site!.partySiteId,
       routeId: null, routeStopId: null, capturedOffline: false, notes: `E2E-MODE-BATCH-${suffix}`, idempotencyKey: randomUUID(),
@@ -223,21 +244,27 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
         discountAmount: 0, priceSource: priced!.priceSource, documentUnitCost: priced!.documentUnitCost }],
     });
     await page.goto("/dashboard/orders");
-    await page.getByRole("checkbox", { name: `Seleccionar ${pending.orderNumber}`, exact: true }).check();
-    await page.getByRole("button", { name: "Comprobante de venta", exact: true }).click();
-    const printToggle = page.getByRole("button", { name: "Imprimir al facturar", exact: true });
-    if (await printToggle.getAttribute("aria-pressed") === "true") await printToggle.click();
-    await expect(printToggle).toHaveAttribute("aria-pressed", "false");
-    await page.getByRole("combobox", { name: "Forma de pago del lote", exact: true }).click(); await page.getByRole("option").first().click();
-    const batchResponse = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/orders/invoice"));
-    await page.getByRole("button", { name: "Emitir de contado (1)", exact: true }).click();
-    const emitted = await batchResponse; expect(emitted.ok(), await emitted.text()).toBe(true);
-    const result = await emitted.json() as InvoiceOrdersResponse;
-    expect(result.results[0].status).toBe("Invoiced"); documents.push(result.results[0].documentId!);
+    documents.push(await invoiceFromOrders(pending.orderNumber));
+    async function invoiceFromOrders(orderNumber: string) {
+      await page.getByRole("checkbox", { name: `Seleccionar ${orderNumber}`, exact: true }).check();
+      await page.getByRole("button", { name: "Comprobante de venta", exact: true }).click();
+      const printToggle = page.getByRole("button", { name: "Imprimir al facturar", exact: true });
+      if (await printToggle.getAttribute("aria-pressed") === "true") await printToggle.click();
+      await expect(printToggle).toHaveAttribute("aria-pressed", "false");
+      await page.getByRole("combobox", { name: "Forma de pago del lote", exact: true }).click();
+      await page.getByRole("option").first().click();
+      const batchResponse = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/orders/invoice"));
+      await page.getByRole("button", { name: "Emitir de contado (1)", exact: true }).click();
+      const emitted = await batchResponse;
+      expect(emitted.ok(), await emitted.text()).toBe(true);
+      const result = await emitted.json() as InvoiceOrdersResponse;
+      expect(result.results[0].status).toBe("Invoiced");
+      return result.results[0].documentId!;
+    }
     await waitForRealPosting(context, documents[2]);
     await expect.poll(async () => (await balances()).items[0]?.quantityOnHand, { timeout: 30_000, intervals: [500, 1000, 2000] }).toBe(15);
     writeFileSync(test.info().outputPath("sales-mode-proof.json"), JSON.stringify({ mode, businessId, warehouseId: workspace!.warehouseId,
-      actorId: actor.userId, productId: product.productId, documents, recoveredOrderId: order.orderId, batchOrderId: pending.orderId,
+      actorId: actor.userId, productId: product.productId, documents, editedOrderId: order.orderId, batchOrderId: pending.orderId,
       openingStock: 20, finalStock: 15, realLogin: true, originalRolesUnchanged: true, productionWrites: 0 }, null, 2));
     await page.screenshot({ path: test.info().outputPath("sales-mode-final.png"), fullPage: true });
   } finally {

@@ -12,9 +12,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageError } from "@/components/ui/page-error";
 import { PageLoading } from "@/components/ui/page-loading";
-import { UserAccessFields } from "@/components/users/user-access-fields";
+import { canCreateSelectedAccess, UserAccessFields } from "@/components/users/user-access-fields";
 import { userRoleAssignments } from "@/lib/party-user-role-selection";
-import { useRoles } from "@/hooks/use-roles";
+import { useUserAccessRoleOptions } from "@/hooks/use-roles";
 import { usersApi } from "@/services/api";
 
 export default function NewUserPage() {
@@ -27,7 +27,7 @@ export default function NewUserPage() {
     : "/dashboard/parties";
   const partyNameParts = (searchParams.get("name")?.trim() ?? "").split(/\s+/).filter(Boolean);
   const firstName = partyNameParts.shift() ?? "";
-  const { data: rolesData, isLoading, isError, refetch } = useRoles({ page: 1, pageSize: 100 });
+  const { data: roles = [], isLoading, isError, refetch } = useUserAccessRoleOptions(undefined);
   const [form, setForm] = useState({
     firstName,
     lastName: partyNameParts.join(" "),
@@ -41,7 +41,6 @@ export default function NewUserPage() {
   const [siteIds, setSiteIds] = useState<Set<string>>(new Set());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const roles = rolesData?.items ?? [];
 
   const updateForm = (key: keyof typeof form, value: string) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -55,6 +54,7 @@ export default function NewUserPage() {
     if (!form.username.trim()) nextErrors.username = "Este campo es requerido";
     if (!form.password.trim()) nextErrors.password = "Este campo es requerido";
     if (selectedRoles.size === 0 || siteIds.size === 0) nextErrors.roles = "Selecciona al menos un rol y una sede.";
+    else if (!canCreateSelectedAccess(roles, selectedRoles, siteIds)) nextErrors.roles = "Revisa las sedes autorizadas para los roles seleccionados.";
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
     setIsSubmitting(true);

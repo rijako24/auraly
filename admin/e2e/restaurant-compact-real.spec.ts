@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { realAccountingContext, realPartyRequest } from "./support/real-accounting-workspace";
 import type { CustomerAcceptance, PartyWorkspaceDetail } from "../src/services/api/parties";
 import type { SellerCatalogPage, SellerOrderResult } from "../src/services/api/seller-orders";
@@ -88,47 +88,16 @@ test("restaurante real conserva cliente, dos ítems e impresión directa de prec
   expect(order.status).toBe("Confirmed");
   await page.getByRole("button", { name: "Ver pedidos", exact: true }).click();
   const orders = page.getByRole("dialog", { name: "Pedidos", exact: true });
-  const recoverOrder = orders.getByRole("button", { name: `Recuperar ${order.orderNumber}`, exact: true });
   await expect(orders.getByRole("tab", { name: /En espera/ })).toHaveCount(0);
   await orders.getByPlaceholder("Número de pedido", { exact: true }).fill(order.orderNumber);
-  await expect(recoverOrder).toBeDisabled();
-  await expect(orders.getByRole("status")).toHaveText("La captura tiene productos. Termínala o vacíala antes de recuperar.");
+  await expect(orders.getByText(order.orderNumber, { exact: true })).toBeVisible();
+  await expect(orders.getByRole("button", { name: /^Recuperar/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  for (const key of ["side", "recipeYes"]) {
-    const name = fixture.products[key].name;
-    await lines.getByRole("button", { name: `Quitar uno de ${name}`, exact: true })
-      .or(lines.getByRole("button", { name: `Eliminar producto pendiente ${name}, incorporación` })).click();
-  }
-  await expect(lines.locator("[data-sale-item]")).toHaveCount(0);
-  await page.getByRole("button", { name: "Ver pedidos", exact: true }).click();
-  await orders.getByPlaceholder("Número de pedido", { exact: true }).fill(order.orderNumber);
-  await expect(recoverOrder).toBeEnabled();
-  await recoverOrder.click();
-  await expect(page).toHaveURL(/\/pos\?workspace=orders$/);
-  const quantity = page.getByRole("spinbutton", { name: `Cantidad de ${product!.name}`, exact: true });
-  await expect(quantity).toHaveValue("2");
-  await expect(page.getByText(customerName, { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Pausar venta/ })).toHaveCount(0);
-  await page.reload(); await expect(quantity).toHaveValue("2");
-  await expect(page.getByText(customerName, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /^Cobrar/ }).click();
-  const payment = page.getByRole("dialog", { name: "Finalizar venta", exact: true });
-  await payment.getByRole("textbox", { name: "Valor recibido en Efectivo", exact: true }).fill(String(order.total));
-  const completed = page.waitForResponse(response => response.request().method() === "POST" &&
-    /\/pos\/drafts\/[^/]+\/complete$/.test(new URL(response.url()).pathname));
-  await payment.getByRole("button", { name: "Sin imprimir", exact: true }).click();
-  const completion = await completed; expect(completion.ok(), await completion.text()).toBe(true);
-  const result = await completion.json() as { receipt: { documentId: string } };
-  expect(result.receipt.documentId).toBeTruthy();
-  const invoiced = await context.scopedJson<CommerceOrderDetail>("GET", `/api/commerce/v1/orders/${order.orderId}`);
-  expect(invoiced.invoiceDocumentId).toBe(result.receipt.documentId);
+  await expect(page).toHaveURL(/\/pos\/restaurant$/);
+  await expect(lines.locator("[data-sale-item]")).toHaveCount(2);
+  const savedOrder = await context.scopedJson<CommerceOrderDetail>("GET", `/api/commerce/v1/orders/${order.orderId}`);
+  expect(savedOrder.claim).toBeNull();
+  expect(savedOrder.lines[0].quantity).toBe(2);
   await expect.poll(async () => (await balances()).items[0].quantityOnHand,
     { timeout: 60_000, intervals: [250, 500, 1000, 2000] }).toBe(before.items[0].quantityOnHand - 2);
-  await expect(page.locator("#pos-scanner")).toBeDisabled();
-  writeFileSync(test.info().outputPath("restaurant-order-proof.json"), JSON.stringify({
-    businessId, orderId: order.orderId, documentId: result.receipt.documentId,
-  }));
-  await page.screenshot({ path: "test-results/restaurant-order-invoiced-real.png", fullPage: true });
-  await page.getByRole("button", { name: "Volver a restaurante", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "¿A qué mesa atendemos?", exact: true })).toBeVisible();
 });

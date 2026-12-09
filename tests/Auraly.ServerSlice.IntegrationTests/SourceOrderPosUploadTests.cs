@@ -260,9 +260,10 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
     }
 
     [Theory]
-    [InlineData(SaleCollectionMode.Dispatch)]
-    [InlineData(SaleCollectionMode.Session)]
-    public async Task Pos_sale_consumes_the_source_order_PED_reservation_without_transfers(SaleCollectionMode collectionMode)
+    [InlineData(SaleCollectionMode.Dispatch, false)]
+    [InlineData(SaleCollectionMode.Session, false)]
+    [InlineData(SaleCollectionMode.Session, true)]
+    public async Task Pos_sale_uses_the_warehouse_for_the_order_checkout_origin(SaleCollectionMode collectionMode, bool recoveredInPos)
     {
         var orderId = Guid.NewGuid();
         var claimId = Guid.NewGuid();
@@ -285,12 +286,12 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
                 VALUES(@BusinessId,@OrdersWarehouseId,@ProductId,1,5000,5000,1,SYSDATETIMEOFFSET());
 
                 INSERT dbo.Orders(
-                  OrderId,BusinessId,Source,FulfillmentMode,Status,
+                  OrderId,BusinessId,Source,FulfillmentMode,Status,WarehouseId,
                   CustomerNameSnapshot,CustomerDocumentSnapshot,Currency,
                   Subtotal,DiscountTotal,Total,CustomerConfirmed,
                   ExternalDocumentNumber,OrdersWarehouseId,ExternalStatus,CustomAttributesJson,CreatedAt)
                 VALUES(
-                  @OrderId,@BusinessId,0,0,2,N'Cliente POS',N'900100200',N'COP',
+                  @OrderId,@BusinessId,0,0,2,@WarehouseId,N'Cliente POS',N'900100200',N'COP',
                   10000,0,10000,1,@OrderNumber,@OrdersWarehouseId,N'InventoryReleasedForInvoice',@Attributes,SYSUTCDATETIME());
 
                 INSERT dbo.OrderItems(
@@ -303,10 +304,10 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
 
                 INSERT dbo.OrderClaims(
                   OrderClaimId,BusinessId,WarehouseId,OrderId,WorkSessionId,DeviceId,UserId,
-                  ClaimedAt,ExpiresAt,ReleasedAt)
+                  ClaimedAt,ExpiresAt,ReleasedAt,GuardedCheckout)
                 VALUES(
                   @ClaimId,@BusinessId,@WarehouseId,@OrderId,@WorkSessionId,@DeviceId,@UserId,
-                  SYSDATETIMEOFFSET(),DATEADD(minute,10,SYSDATETIMEOFFSET()),NULL);
+                  SYSDATETIMEOFFSET(),DATEADD(minute,10,SYSDATETIMEOFFSET()),NULL,@Guarded);
                 """;
             seed.Parameters.AddWithValue("@OrderId", orderId);
             seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
@@ -320,10 +321,24 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
             seed.Parameters.AddWithValue("@Attributes", System.Text.Json.JsonSerializer.Serialize(new { ordersWarehouseId }));
             seed.Parameters.AddWithValue("@DeviceId", fixture.DeviceId);
             seed.Parameters.AddWithValue("@UserId", fixture.UserId);
+            seed.Parameters.AddWithValue("@Guarded", recoveredInPos);
             await seed.ExecuteNonQueryAsync();
         }
 
-        var sale = fixture.CreateValidRequest(184 + (int)collectionMode) with { SourceOrderId = orderId,CollectionMode=collectionMode };
+        var sale = (recoveredInPos ? fixture.CreateMultiRateRequest(186) : fixture.CreateValidRequest(184 + (int)collectionMode)) with
+        { SourceOrderId = orderId, CollectionMode = collectionMode, OrderRecoveryClaimId = recoveredInPos ? claimId : null };
+        if (recoveredInPos)
+        {
+            using var device = fixture.CreateClient();
+            device.DefaultRequestHeaders.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
+            device.DefaultRequestHeaders.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);
+            device.DefaultRequestHeaders.Add("X-Auraly-User-Id", fixture.UserId.ToString("D"));
+            device.DefaultRequestHeaders.Add("X-Auraly-Business-Id", fixture.BusinessId.ToString("D"));
+            device.DefaultRequestHeaders.Add("X-Auraly-Work-Session-Id", fixture.WorkSessionId.ToString("D"));
+            using var prepared = await device.PostAsJsonAsync($"/api/commerce/v1/orders/{orderId:D}/claim/prepare-checkout",
+                new Auraly.Contracts.Orders.PrepareRecoveredOrderCheckoutRequest(fixture.WorkSessionId, fixture.UserId, claimId, sale.DocumentId));
+            Assert.True(prepared.IsSuccessStatusCode, await prepared.Content.ReadAsStringAsync());
+        }
         using var client = fixture.CreateClient();
         using (var upload = fixture.CreateUploadMessage(sale))
         using (var response = await client.SendAsync(upload))
@@ -362,7 +377,8 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
               (SELECT COUNT(*) FROM dbo.InventoryMovements
                WHERE DocumentId=@DocumentId AND MovementType IN (N'TransferIn',N'Sale') AND WarehouseId=@SalesWarehouseId),
               (SELECT CollectionMode FROM dbo.SalesDocuments WHERE DocumentId=@DocumentId),
-              (SELECT COUNT(*) FROM dbo.WorkSessionMovements WHERE DocumentId=@DocumentId);
+              (SELECT COUNT(*) FROM dbo.WorkSessionMovements WHERE DocumentId=@DocumentId),
+              (SELECT ContractVersion FROM dbo.DocumentProcessingPayloads WHERE DocumentId=@DocumentId);
             """;
         verify.Parameters.AddWithValue("@OrderId", orderId);
         verify.Parameters.AddWithValue("@DocumentId", sale.DocumentId);
@@ -373,12 +389,13 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
         Assert.True(await reader.ReadAsync());
         Assert.Equal(1, reader.GetInt32(0));
         Assert.Equal(1, reader.GetInt32(1));
-        Assert.Equal(1, reader.GetInt32(2));
-        Assert.Equal(1, reader.GetInt32(3));
-        Assert.Equal(0, reader.GetInt32(4));
-        Assert.Equal(0, reader.GetInt32(5));
+        Assert.Equal(recoveredInPos ? 2 : 1, reader.GetInt32(2));
+        Assert.Equal(recoveredInPos ? 0 : 1, reader.GetInt32(3));
+        Assert.Equal(recoveredInPos ? 1 : 0, reader.GetInt32(4));
+        Assert.Equal(recoveredInPos ? 3 : 0, reader.GetInt32(5));
         Assert.Equal(collectionMode.ToString(), reader.GetString(6));
         Assert.Equal(collectionMode == SaleCollectionMode.Session ? sale.Payments.Count : 0, reader.GetInt32(7));
+        Assert.Equal(recoveredInPos ? (short)3 : (short)2, reader.GetInt16(8));
     }
 
     private async Task AssertProcessingCompletedAsync(Guid documentId)

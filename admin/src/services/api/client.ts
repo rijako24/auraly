@@ -25,11 +25,12 @@ let activeRefresh: {
 
 const REQUEST_TIMEOUT_MS = 45_000;
 
-class ApiClientError extends Error implements ApiError {
+export class ApiClientError extends Error implements ApiError {
   statusCode: number;
   errors?: Record<string, string[]>;
 
-  constructor(message: string, statusCode: number, errors?: Record<string, string[]>, readonly code?: string) {
+  constructor(message: string, statusCode: number, errors?: Record<string, string[]>, readonly code?: string,
+    readonly problemTitle?: string) {
     super(message);
     this.name = "ApiClientError";
     this.statusCode = statusCode;
@@ -236,12 +237,14 @@ class ApiClient {
       let errors: Record<string, string[]> | undefined;
       let actionUrl: string | undefined;
       let code: string | undefined;
+      let problemTitle: string | undefined;
       try {
         const body = await response.json();
         message = body.detail || body.message || message;
         errors = body.errors;
         actionUrl = body.actionUrl;
         code = body.code || body.title;
+        if (body.status === response.status && typeof body.title === "string") problemTitle = body.title;
       } catch {
         // HTTP reason phrases and proxy error pages are technical diagnostics.
         // Keep the Spanish public message and the original status code.
@@ -251,7 +254,7 @@ class ApiClient {
           && !window.location.pathname.startsWith("/dashboard/subscription")) {
         window.location.assign(actionUrl);
       }
-      throw new ApiClientError(message, response.status, errors, code);
+      throw new ApiClientError(message, response.status, errors, code, problemTitle);
     }
     if (response.status === 204) return undefined as T;
     return response.json();

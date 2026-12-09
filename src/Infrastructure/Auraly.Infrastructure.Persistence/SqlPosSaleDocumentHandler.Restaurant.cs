@@ -34,13 +34,13 @@ public sealed partial class SqlPosSaleDocumentHandler
                    frozen.ManageStock,product.ManageStock,frozen.ProductRecipeVersionId,
                    consumption.InventoryProductId,consumption.InventoryFactor,
                    consumption.ManageStock,consumption.IsComponent,
-                   recipe.ProductId,frozen.LineNumber
+                   recipe.ProductId,frozen.LineNumber,CONVERT(bit,COALESCE(frozen.ReservedInOrder,0))
             FROM OPENJSON(@PayloadJson,'$.lines') WITH
               (LineNumber int '$.lineNumber',ProductId uniqueidentifier '$.productId') input
             JOIN dbo.Products product
               ON product.TenantId=@TenantId AND product.ProductId=input.ProductId
             LEFT JOIN OPENJSON(COALESCE(@Frozen,N'[]')) WITH
-              (LineNumber int,ManageStock bit,ProductRecipeVersionId uniqueidentifier) frozen
+              (LineNumber int,ManageStock bit,ProductRecipeVersionId uniqueidentifier,ReservedInOrder bit) frozen
               ON frozen.LineNumber=input.LineNumber
             LEFT JOIN catalog.ProductCompositionVersions recipe
               ON recipe.TenantId=@TenantId AND recipe.ProductRecipeVersionId=frozen.ProductRecipeVersionId
@@ -88,7 +88,8 @@ public sealed partial class SqlPosSaleDocumentHandler
             if (quantity <= 0m || quantity > 9999999999999.999999m)
                 throw new InvalidOperationException("La cantidad de consumo de inventario no es válida.");
             var movementLine = isComponent ? checked(++nextMovementLine) : lineNumber;
-            postings.Add(new(request.BusinessId,isComponent ? request.WarehouseId : warehouseId,productId,request.DocumentId,
+            var consumptionWarehouseId = isComponent && !reader.GetBoolean(11) ? request.WarehouseId : warehouseId;
+            postings.Add(new(request.BusinessId,consumptionWarehouseId,productId,request.DocumentId,
                 request.CommercialSnapshot.DocumentType,movementLine,"Sale",-quantity,null,
                 InventoryValuationMode.AverageCost,request.CommercialSnapshot.IssuedAt));
             if (isComponent) components.Add(new(lineNumber,movementLine,productId,quantity));

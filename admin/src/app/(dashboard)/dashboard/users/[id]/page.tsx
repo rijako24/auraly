@@ -112,7 +112,7 @@ export default function UserDetailPage() {
           <Card>
             <CardHeader><CardTitle>Acceso del usuario</CardTitle></CardHeader>
             <CardContent className="space-y-4">
-              <UserAccessEditor original={assignments} value={draft ?? assignments}
+              <UserAccessEditor userId={id} original={assignments} value={draft ?? assignments}
                 onChange={setDraft} canAdd={canUpdate && !savingRoles && (permissions?.includes("users.assign_role") ?? false)}
                 canRemove={canUpdate && !savingRoles && (permissions?.includes("users.remove_role") ?? false)} />
               {roleError && <p role="alert" className="text-sm text-destructive">{roleError}</p>}

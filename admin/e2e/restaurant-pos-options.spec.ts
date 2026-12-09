@@ -193,8 +193,8 @@ test("compacta la cuenta, comparte clientes y pagina canales sin cargar vistas o
   await page.getByRole("button", { name: "Ver pedidos", exact: true }).click();
   const orders = page.getByRole("dialog", { name: "Pedidos", exact: true });
   await expect(orders.getByText(/Vuelve a cargar el contexto/)).toHaveCount(0);
-  await expect(orders.getByRole("button", { name: /^Recuperar/ })).toBeDisabled();
-  await expect(orders.getByRole("status")).toHaveText("La captura tiene productos. Termínala o vacíala antes de recuperar.");
+  await expect(orders.getByRole("button", { name: /^Recuperar/ })).toHaveCount(0);
+  await expect(orders.getByText(/Termínala o vacíala antes de recuperar/)).toHaveCount(0);
   expect(orderReads).toBe(1);
   expect(businessContextReads).toBe(contextReadsBeforeOrders);
   await expect(orders.getByRole("tab", { name: /En espera/ })).toHaveCount(0);

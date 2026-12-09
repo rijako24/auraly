@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test.use({ hasTouch: true });
+
 const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-2222-2222-2222-222222222222";
 const partyId = "44444444-4444-4444-4444-444444444444", accountId = "55555555-5555-5555-5555-555555555555";
 const secondSiteId = "66666666-6666-6666-6666-666666666666";
@@ -7,11 +9,12 @@ const thirdSiteId = "77777777-7777-7777-7777-777777777777";
 const accessRoles = [
   { roleId: "role-1", name: "Administrativo", isActive: true },
   { roleId: "role-2", name: "Transportador de entregas de la sede", isActive: true },
+  { roleId: "role-platform", name: "Administrativo", isActive: true },
 ];
 
-async function workspace(page: Page, baseURL: string, manageUsers = true, siteCount = 1) {
+async function workspace(page: Page, baseURL: string, manageUsers = true, siteCount = 1, rejectRoleSave = false) {
   const permissions = ["dashboard.read", "parties.read", "parties.update", "roles.read", "users.read",
-    ...(manageUsers ? ["users.update", "users.create", "users.assign_role", "users.remove_role"] : [])];
+    ...(manageUsers ? ["users.update", "users.create", "users.assign_role", "users.remove_role", "pos.approvals.manage_credential"] : [])];
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, username: "admin", firstName: "Prueba", lastName: "E2E", roles: ["Administrator"], permissions };
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL, httpOnly: true }]);
   await page.addInitScript(({ tenantId, businessId, user }) => {
@@ -40,9 +43,20 @@ async function workspace(page: Page, baseURL: string, manageUsers = true, siteCo
     else if (path.endsWith("/execution-context/businesses")) body = sites.map(site => ({ ...site, tenantId, timeZone: "America/Bogota" }));
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions };
     else if (path.endsWith("/reference-options/party-role")) body = [{ id: "user-role", code: "User", label: "Usuario" }];
+    else if (path.endsWith(`/pos/approvals/users/${accountId}/supervisor-credential`)) body = { isConfigured: true, validUntil: null };
+    else if (path.endsWith("/users/access-role-options")) body = accessRoles.map(role => {
+      const isPlatform = role.roleId === "role-platform";
+      const authorizedSites = isPlatform ? [] : sites.filter(site =>
+        role.roleId === "role-1" || site.businessId === secondSiteId).map(site => site.businessId);
+      return { ...role, isPlatform, createAt: authorizedSites, assignAt: authorizedSites,
+        removeAt: authorizedSites, canRemoveTenantWide: role.roleId === "role-1" };
+    });
     else if (path.endsWith(`/users/${accountId}/roles`) && route.request().method() === "PUT") {
       const changes = route.request().postDataJSON();
       roleWrites.push(changes);
+      if (rejectRoleSave) return route.fulfill({ status: 403, json: {
+        status: 403, title: "El rol incluye permisos que no puedes delegar en esa sede.",
+      } });
       const removed = changes.remove as { roleId: string; businessId: string }[];
       grants = grants.filter(grant => !removed.some(item => item.roleId === grant.roleId && item.businessId === grant.businessId));
       grants.push(...changes.add.map((grant: { roleId: string; businessId: string }) => (
@@ -84,7 +98,8 @@ for (const siteCount of [2, 3]) {
     await page.goto("/dashboard/users/new?name=Elena+Torres&email=elena@example.test");
     await page.getByRole("textbox", { name: "Usuario", exact: true }).fill("elena.torres");
     await page.getByLabel("Contraseña de acceso y modo sin conexión POS").fill("Clave-prueba-2026!");
-    await page.getByRole("checkbox", { name: "Administrativo" }).check();
+    await expect(page.getByRole("checkbox", { name: /Administrativo · Plataforma/ })).toBeDisabled();
+    await page.getByRole("checkbox", { name: "Administrativo", exact: true }).check();
     const sites = page.getByRole("group", { name: "Sedes con acceso", exact: true });
     await expect(sites.getByRole("checkbox")).toHaveCount(siteCount);
     await page.getByRole("button", { name: "Crear Usuario" }).click();
@@ -116,7 +131,7 @@ test("el acceso editado en Usuarios y Terceros usa el mismo comando", async ({ p
   ]);
 });
 
-test("muestra roles asignados y guarda las sedes de varios roles de forma independiente en móvil", async ({ page, baseURL }) => {
+test("muestra roles asignados y guarda las sedes de varios roles de forma independiente en móvil", async ({ page, baseURL }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const state = await workspace(page, baseURL!, true, 2);
   await page.goto("/dashboard/parties");
@@ -124,7 +139,8 @@ test("muestra roles asignados y guarda las sedes de varios roles de forma indepe
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("tab", { name: /^Usuario/ }).click();
   const roles = dialog.getByRole("tablist", { name: "Roles para administrar sedes" });
-  const administrative = roles.getByRole("tab", { name: /^Administrativo/ });
+  const administrative = roles.getByRole("tab", { name: "Administrativo Asignado", exact: true });
+  const platform = roles.getByRole("tab", { name: "Administrativo · Plataforma", exact: true });
   const delivery = roles.getByRole("tab", { name: /^Transportador de entregas de la sede/ });
   const primary = dialog.getByRole("checkbox", { name: "Sede principal" });
   const north = dialog.getByRole("checkbox", { name: "Sede norte" });
@@ -134,21 +150,72 @@ test("muestra roles asignados y guarda las sedes de varios roles de forma indepe
   await expect(delivery.getByText("Asignado")).toHaveCount(0);
   await expect(roles).toBeVisible();
   expect(await roles.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await delivery.click();
+  await platform.tap();
+  await expect(platform).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByText("Para asignar este rol necesitas autorización para delegar permisos de plataforma.")).toBeVisible();
+  await expect(primary).toBeDisabled();
+  await expect(north).toBeDisabled();
+  const content = await dialog.getByRole("region", { name: "Datos del tercero" }).boundingBox();
+  const actions = await dialog.getByRole("group", { name: "Acciones del tercero" }).boundingBox();
+  expect(content!.y + content!.height).toBeLessThanOrEqual(actions!.y);
+  await dialog.screenshot({ path: info.outputPath("roles-plataforma-movil.png") });
+  await delivery.tap();
   await expect(delivery).toHaveAttribute("aria-selected", "true");
   await expect(administrative.getByText("Asignado")).toBeVisible();
   await expect(primary).not.toBeChecked();
+  await expect(primary).toBeDisabled();
   await expect(dialog.getByRole("checkbox", { name: "Sede sur" })).toHaveCount(0);
-  await north.check();
+  await north.tap();
+  await expect(north).toBeChecked();
   await expect(delivery.getByText("Asignado")).toBeVisible();
-  await administrative.click();
+  await administrative.tap();
   await expect(primary).toBeChecked();
   await expect(north).not.toBeChecked();
 
   await dialog.getByRole("button", { name: "Guardar tercero", exact: true }).click();
   await expect.poll(state.roleWrites).toEqual([{ add: [{ roleId: "role-2", businessId: secondSiteId }], remove: [] }]);
-  await delivery.click();
+  await delivery.tap();
   await expect(north).toBeChecked();
+});
+
+test("muestra el motivo del servidor si el permiso cambia antes de guardar el tercero", async ({ page, baseURL }) => {
+  const state = await workspace(page, baseURL!, true, 2, true);
+  await page.goto("/dashboard/parties");
+  await page.getByRole("button", { name: "Editar", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: /^Usuario/ }).click();
+  await dialog.getByRole("checkbox", { name: "Sede norte" }).check();
+  await dialog.getByRole("button", { name: "Guardar tercero", exact: true }).click();
+  await expect(page.getByText("El rol incluye permisos que no puedes delegar en esa sede.")).toBeVisible();
+  expect(state.roleWrites()).toHaveLength(1);
+  expect(state.identityWrites()).toBe(1);
+  await expect(dialog.getByRole("checkbox", { name: "Sede principal" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await dialog.getByRole("button", { name: "Editar información", exact: true }).click();
+  await dialog.getByRole("tab", { name: /^Usuario/ }).click();
+  await expect(dialog.getByRole("checkbox", { name: "Sede norte" })).not.toBeChecked();
+});
+
+test("la ficha conserva los roles visibles y bloquea cambios si no puede consultar los permisos", async ({ page, baseURL }) => {
+  await workspace(page, baseURL!, true, 2);
+  let available = false;
+  await page.route("**/users/access-role-options?**", route => available
+    ? route.fallback()
+    : route.fulfill({ status: 503, json: { status: 503, title: "Servicio temporalmente no disponible" } }));
+  await page.goto("/dashboard/parties");
+  await page.getByRole("button", { name: "Editar", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: /^Usuario/ }).click();
+  await expect(dialog.getByRole("alert")).toContainText("No se pudo consultar en qué sedes puedes cambiar los roles.");
+  const primary = dialog.getByRole("checkbox", { name: "Sede principal" });
+  const north = dialog.getByRole("checkbox", { name: "Sede norte" });
+  await expect(primary).toBeChecked();
+  await expect(primary).toBeDisabled();
+  await expect(north).toBeDisabled();
+  available = true;
+  await dialog.getByRole("button", { name: "Reintentar" }).click();
+  await expect(north).toBeEnabled();
+  await expect(primary).toBeChecked();
 });
 
 for (const width of [1366, 390]) {
@@ -160,6 +227,12 @@ for (const width of [1366, 390]) {
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("tab", { name: /^Usuario/ }).click();
     const username = dialog.getByLabel("Nombre de usuario", { exact: true });
+    await expect(dialog.getByRole("heading", { name: "Clave de autorización", exact: true })).toBeVisible();
+    await expect(dialog.getByText(/independiente de la contraseña de acceso y se puede revocar/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Revocar al guardar" })).toBeVisible();
+    await expect(dialog.getByLabel("Nueva clave", { exact: true })).toBeEditable();
+    await expect(dialog.getByLabel("Confirmar clave", { exact: true })).toBeEditable();
+    await expect(dialog.getByRole("combobox", { name: "Vigencia" })).toBeEnabled();
     await expect(username).toHaveValue("elias.beltran");
     await username.fill(" ");
     await dialog.getByRole("button", { name: "Guardar tercero", exact: true }).click();

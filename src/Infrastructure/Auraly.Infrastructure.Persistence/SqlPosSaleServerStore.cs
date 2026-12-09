@@ -764,7 +764,7 @@ public sealed partial class SqlPosSaleServerStore(
         CancellationToken cancellationToken,
         bool validateAvailability)
     {
-        var composition = await ReadInventoryCompositionAsync(
+        var (composition, recoveredCheckout) = await ReadInventoryCompositionAsync(
             connection, transaction, command, validateAvailability, cancellationToken);
         const string sql = """
             DECLARE @Assigned TABLE (ProcessingSequence BIGINT NOT NULL);
@@ -792,7 +792,7 @@ public sealed partial class SqlPosSaleServerStore(
             )
             VALUES
             (
-                @DocumentId, @DocumentType, @BusinessId, 2,
+                @DocumentId, @DocumentType, @BusinessId, @ContractVersion,
                 @PayloadJson, @PayloadHash, @CreatedAt,
                 @Composition
             );
@@ -802,6 +802,8 @@ public sealed partial class SqlPosSaleServerStore(
         sqlCommand.Parameters.AddWithValue("@JobId", idGenerator.NewId());
         sqlCommand.Parameters.AddWithValue("@BusinessId", command.Request.BusinessId);
         sqlCommand.Parameters.Add("@Composition", SqlDbType.NVarChar, -1).Value = (object?)composition ?? DBNull.Value;
+        sqlCommand.Parameters.Add("@ContractVersion", SqlDbType.SmallInt).Value = recoveredCheckout
+            ? SqlPosSaleDocumentHandler.RecoveredOrderInventoryContractVersion : 2;
         sqlCommand.Parameters.AddWithValue("@DocumentId", command.Request.DocumentId);
         sqlCommand.Parameters.AddWithValue(
             "@DocumentType",
@@ -816,16 +818,38 @@ public sealed partial class SqlPosSaleServerStore(
         }
     }
 
-    private static async Task<string?> ReadInventoryCompositionAsync(
+    private static async Task<(string? Composition, bool RecoveredCheckout)> ReadInventoryCompositionAsync(
         SqlConnection connection, SqlTransaction transaction,
         StorePosSaleReceptionCommand command, bool validateAvailability,
         CancellationToken cancellationToken)
     {
-        await using var query = new SqlCommand("""
+        await using var query = new SqlCommand($"""
             DECLARE @Composition nvarchar(max)=NULLIF((
                 SELECT frozen.* FROM inventory.SaleCompositionSnapshot(@TenantId,@DocumentId,@PayloadJson) frozen
                 ORDER BY frozen.LineNumber FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]');
-            SELECT @Composition;
+            DECLARE @ChangedOrder bit=0,@RecoveredCheckout bit=0;
+            IF @SourceOrderId IS NOT NULL AND {SqlPosSaleDocumentHandler.RecoveredOrderCheckoutSql}
+                SET @RecoveredCheckout=1;
+            IF EXISTS (SELECT 1 FROM dbo.OrderItems item
+                JOIN dbo.Orders orders ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId AND orders.Source=3
+                WHERE item.OrderId=@SourceOrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
+                  AND JSON_VALUE(item.RawPayloadJson,'$.ReservedRecipeVersionId') IS NOT NULL)
+            BEGIN
+                WITH differences AS (
+                    SELECT input.ProductId,input.Quantity,1 Delta
+                    FROM OPENJSON(@PayloadJson,'$.lines') WITH(ProductId uniqueidentifier '$.productId',Quantity decimal(19,6) '$.quantity') input
+                    UNION ALL
+                    SELECT item.ProductId,item.Quantity,-1 FROM dbo.OrderItems item
+                    WHERE item.OrderId=@SourceOrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
+                )
+                SELECT @ChangedOrder=1 FROM differences
+                WHERE @RecoveredCheckout=0
+                GROUP BY ProductId,Quantity HAVING SUM(Delta)<>0;
+                IF EXISTS (SELECT 1 FROM OPENJSON(@Composition) WITH(ReservedInOrder bit,ManageStock bit) frozen
+                           WHERE frozen.ReservedInOrder=1 AND frozen.ManageStock=1)
+                    SET @ChangedOrder=1;
+            END;
+            SELECT @Composition,@ChangedOrder,@RecoveredCheckout;
             -- Revalidate the frozen version only for a new online confirmation.
             -- Synchronization and recovery must preserve an already issued fact.
             IF @ValidateAvailability=1 AND @SourceMode=N'Online' AND @Composition IS NOT NULL
@@ -837,7 +861,7 @@ public sealed partial class SqlPosSaleServerStore(
                   (LineNumber int '$.lineNumber',ProductId uniqueidentifier '$.productId',Quantity decimal(19,6) '$.quantity') input
                 JOIN dbo.Products product ON product.ProductId=input.ProductId AND product.TenantId=@TenantId
                 LEFT JOIN OPENJSON(@Composition) WITH
-                  (LineNumber int,ManageStock bit,ProductRecipeVersionId uniqueidentifier) frozen
+                  (LineNumber int,ManageStock bit,ProductRecipeVersionId uniqueidentifier,ReservedInOrder bit) frozen
                   ON frozen.LineNumber=input.LineNumber
                 CROSS APPLY inventory.ProductConsumption(@TenantId,input.ProductId,
                     COALESCE(frozen.ManageStock,product.ManageStock),frozen.ProductRecipeVersionId) target
@@ -845,19 +869,26 @@ public sealed partial class SqlPosSaleServerStore(
                   ON balance.BusinessId=@BusinessId AND balance.WarehouseId=@WarehouseId
                  AND balance.ProductId=target.InventoryProductId
                 WHERE product.IsGenericProduct=0 AND target.ManageStock=1
-                  AND (@HasSourceOrder=0 OR target.IsComponent=1);
+                  AND (@HasSourceOrder=0 OR (target.IsComponent=1 AND COALESCE(frozen.ReservedInOrder,0)=0));
             """, connection, transaction);
         query.Parameters.AddWithValue("@TenantId", command.Request.TenantId);
         query.Parameters.AddWithValue("@DocumentId", command.Request.DocumentId);
         query.Parameters.AddWithValue("@BusinessId", command.Request.BusinessId);
         query.Parameters.AddWithValue("@WarehouseId", command.Request.WarehouseId);
         query.Parameters.AddWithValue("@HasSourceOrder", command.Request.SourceOrderId is not null);
+        query.Parameters.Add("@SourceOrderId", SqlDbType.UniqueIdentifier).Value = (object?)command.Request.SourceOrderId ?? DBNull.Value;
+        query.Parameters.AddWithValue("@UserId", command.Request.SoldByUserId);
+        query.Parameters.AddWithValue("@WorkSessionId", command.Request.WorkSessionId);
+        query.Parameters.AddWithValue("@DeviceId", command.Request.DeviceId);
         query.Parameters.AddWithValue("@ValidateAvailability", validateAvailability);
         query.Parameters.AddWithValue("@SourceMode", command.Request.SourceMode);
         query.Parameters.Add("@PayloadJson", SqlDbType.NVarChar, -1).Value = command.SnapshotJson;
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         var composition = reader.IsDBNull(0) ? null : reader.GetString(0);
+        if (reader.GetBoolean(1))
+            throw new PosSaleInvalidException("Las cantidades o el control de inventario cambiaron. Revisa la reserva del pedido antes de facturar.");
+        var recoveredCheckout = reader.GetBoolean(2);
         if (await reader.NextResultAsync(cancellationToken))
         {
             var lines = new List<InventoryDemandLine>();
@@ -873,7 +904,7 @@ public sealed partial class SqlPosSaleServerStore(
                 demand.RequiredInventoryQuantity > available.GetValueOrDefault(demand.InventoryProductId)))
                 throw new PosSaleInvalidException("Inventario insuficiente para los ingredientes o componentes de la venta.");
         }
-        return composition;
+        return (composition, recoveredCheckout);
     }
 
     private static async Task EnsureAndLockBusinessCursorAsync(

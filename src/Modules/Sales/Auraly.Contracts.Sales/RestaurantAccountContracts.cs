@@ -179,9 +179,10 @@ public sealed record ResolveRestaurantCancellation(
     bool Approve, string RowVersion);
 
 public sealed record RestaurantCancellation(
-    Guid CancellationId, Guid AccountId, Guid AdditionId, Guid CardId,
-    decimal Quantity, string ReasonCode, string Explanation,
+    Guid CancellationId, Guid? AccountId, Guid? AdditionId, Guid CardId,
+    decimal Quantity, string? ReasonCode, string Explanation,
     string Status, string? PreparationState, Guid RequestedByUserId,
     DateTimeOffset RequestedAt, string RowVersion,
-    long ExpectedAccountVersion,
-    IReadOnlyList<RestaurantCancellationConsumption>? ConsumedComponents = null);
+    long? ExpectedAccountVersion,
+    IReadOnlyList<RestaurantCancellationConsumption>? ConsumedComponents = null,
+    Guid? OrderId = null, Guid? OrderItemId = null);

@@ -33,6 +33,24 @@ public class UsersController(IUserService userService) : ControllerBase
         return Ok(user);
     }
 
+    [HttpGet("access-role-options")]
+    public async Task<ActionResult<IReadOnlyList<UserAccessRoleOption>>> GetAccessRoleOptions(
+        Guid? userId, [FromServices] SqlExecutionContextDirectory directory, CancellationToken ct)
+    {
+        var canReadRoles = User.HasPermission("roles.read");
+        var canAssign = User.HasPermission("users.assign_role");
+        if (userId.HasValue
+            ? !User.HasPermission("users.update") || (!canAssign && !User.HasPermission("users.remove_role"))
+            : !User.HasPermission("users.create") || !canReadRoles)
+            return Forbid();
+
+        var tenantId = User.GetTenantId();
+        var actorId = User.GetUserId();
+        var sites = await directory.ListBusinessesAsync(actorId, tenantId, ct);
+        return Ok(await userService.GetAccessRoleOptionsAsync(tenantId, actorId, userId,
+            canReadRoles && (!userId.HasValue || canAssign), sites.Select(site => site.BusinessId).ToArray(), ct));
+    }
+
     [HttpPost]
     [PermissionAuthorize("users.create")]
     public async Task<ActionResult<UserDto>> Create([FromBody] CreateUserRequest request, CancellationToken ct)

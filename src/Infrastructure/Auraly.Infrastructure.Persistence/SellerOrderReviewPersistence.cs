@@ -25,7 +25,7 @@ public sealed record EditableSellerOrderLine(
     decimal DocumentUnitCost,
     bool ManageStock,
     string Description,
-    bool IsGenericProductSnapshot, Guid OrderItemId, int? ParentPosition);
+    bool IsGenericProductSnapshot, Guid OrderItemId, int? ParentPosition, Guid? ReservedRecipeVersionId = null);
 
 public sealed record SellerOrderReplacementLine(
     Guid ProductId,
@@ -126,7 +126,8 @@ public static class SellerOrderReviewPersistence
                     reader.GetDecimal(7),
                     reader.GetBoolean(8),
                     reader.GetString(9),
-                    reader.GetBoolean(10), reader.GetGuid(11), reader.IsDBNull(12) ? null : reader.GetInt32(12));
+                    reader.GetBoolean(10), reader.GetGuid(11), reader.IsDBNull(12) ? null : reader.GetInt32(12),
+                    reader.IsDBNull(13) ? null : reader.GetGuid(13));
                 lines.Add(line);
             }
         }

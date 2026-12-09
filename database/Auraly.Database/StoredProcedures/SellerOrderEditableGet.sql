@@ -41,7 +41,8 @@ BEGIN
            item.DocumentUnitCost,
            CAST(COALESCE(product.ManageStock,0) AS BIT),item.ProductNameSnapshot,
            item.IsGenericProductSnapshot,item.OrderItemId,
-           TRY_CONVERT(int,JSON_VALUE(CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ParentLine'))
+           TRY_CONVERT(int,JSON_VALUE(CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ParentLine')),
+           TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ReservedRecipeVersionId'))
     FROM dbo.OrderItems item
     INNER JOIN dbo.Orders orders
       ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId

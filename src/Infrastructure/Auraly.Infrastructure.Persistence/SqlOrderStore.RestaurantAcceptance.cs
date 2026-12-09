@@ -22,7 +22,7 @@ public sealed partial class SqlOrderStore
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.Serializable, cancellationToken);
         var (order, lines) = await ReadRestaurantOrderForAcceptanceAsync(
-            actor, orderId, connection, transaction, cancellationToken);
+            actor, orderId, time.GetUtcNow(), connection, transaction, cancellationToken);
         var inReview = order.Status == (int)OrderStatus.SyncFailed;
         var hasExpectedVersion = order.Version.AsSpan().SequenceEqual(expectedVersion);
         if (order.Status is (int)OrderStatus.Confirmed or (int)OrderStatus.Synced ||
@@ -33,20 +33,21 @@ public sealed partial class SqlOrderStore
                 order.ProcessingStatus, order.JobStatus), OrderRules.CanInvoice(order.Status, true, order.HasInvoice),
                 lines.Select(line => new RestaurantOrderReservation(line.Demand.LineId, line.ReservedQuantity)).ToArray(),
                 inReview ? Convert.ToBase64String(order.Version) : null,
-                inReview ? DescribeRestaurantOrderStock(lines) : null);
+                inReview ? DescribeRestaurantOrderStock(lines) : null,
+                !inReview && order.IsRestaurantSite && !order.HasInvoice ? Convert.ToBase64String(order.Version) : null);
         }
         if ((!inReview && order.Status != (int)OrderStatus.PendingRestaurantAcceptance) || order.HasInvoice || !hasExpectedVersion)
             throw new OrderConflictException("El pedido cambió. Abre el detalle actualizado.");
         if (!order.HasAvailableWarehouses || lines.Count == 0 || lines.Any(line => !line.IsAvailable))
             throw new OrderConflictException("La bodega de origen o algún producto del pedido dejó de estar disponible.");
 
-        var available = lines.GroupBy(line => line.Demand.InventoryProductId)
-            .ToDictionary(group => group.Key, group => group.First().OnHand);
-        var unreserved = lines.Where(line => line.Demand.ManagesStock && line.ReservedQuantity < line.Demand.Quantity)
-            .Select(line => line.Demand with { Quantity = line.Demand.Quantity - line.ReservedQuantity }).ToArray();
+        var available = RestaurantStockAvailable(lines);
+        var unreserved = lines.SelectMany(line => line.ReservationDelta(line.Demand.Quantity, line.ReservedQuantity)).ToArray();
         var reservable = order.AllowsNegativeStock ? unreserved : InventoryDemandResolver.AllocateWholeLines(unreserved, available)
             .Where(value => value.CanReserve).Select(value => value.Line).ToArray();
-        var reservationsByItem = reservable.ToDictionary(value => value.LineId, value => value.Quantity);
+        var selected = reservable.Select(value => value.LineId).ToHashSet();
+        var reservationsByItem = lines.Where(line => selected.Contains(line.Demand.LineId))
+            .ToDictionary(line => line.Demand.LineId, line => line.Demand.Quantity - line.ReservedQuantity);
         var needsReview = unreserved.Length != reservable.Length;
         var reservations = lines.Select(line => new RestaurantOrderReservation(
             line.Demand.LineId, line.ReservedQuantity + reservationsByItem.GetValueOrDefault(line.Demand.LineId))).ToArray();
@@ -96,11 +97,12 @@ public sealed partial class SqlOrderStore
             IF @@ROWCOUNT<>1 THROW 51304,N'El pedido cambió. Abre el detalle actualizado.',1;
 
             UPDATE item
-            SET RawPayloadJson=JSON_MODIFY(item.RawPayloadJson,'$.ReservedQuantity',reserved.ReservedQuantity),
+            SET RawPayloadJson=JSON_MODIFY(JSON_MODIFY(item.RawPayloadJson,'$.ReservedQuantity',reserved.ReservedQuantity),
+                    '$.ReservedRecipeVersionId',reserved.RecipeVersionId),
                 UpdatedAt=@Now
             FROM dbo.OrderItems item
             JOIN OPENJSON(@Reservations)
-                WITH(OrderItemId uniqueidentifier,ReservedQuantity decimal(19,6)) reserved
+                WITH(OrderItemId uniqueidentifier,ReservedQuantity decimal(19,6),RecipeVersionId nvarchar(36)) reserved
               ON reserved.OrderItemId=item.OrderItemId
             WHERE item.BusinessId=@BusinessId AND item.OrderId=@OrderId;
 
@@ -115,17 +117,20 @@ public sealed partial class SqlOrderStore
             P("@NeedsReview", needsReview), P("@TransferId", transferId),
             P("@ExternalStatus", needsReview ? "StockReview" : transferId.HasValue ? "InventoryTransferProcessed" : "Confirmed"),
             P("@Now", now.UtcDateTime), P("@Version", expectedVersion),
-            P("@Reservations", JsonSerializer.Serialize(reservations))
+            P("@Reservations", JsonSerializer.Serialize(lines.Zip(reservations, (line, reservation) => new
+            {
+                reservation.OrderItemId, reservation.ReservedQuantity, line.RecipeVersionId
+            })))
         ]);
         int status;
-        string? acceptanceVersion;
+        string version;
         try
         {
             await using var reader = await save.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
                 throw new OrderConflictException("El pedido cambió. Abre el detalle actualizado.");
             status = reader.GetInt32(0);
-            acceptanceVersion = needsReview ? Convert.ToBase64String(reader.GetFieldValue<byte[]>(1)) : null;
+            version = Convert.ToBase64String(reader.GetFieldValue<byte[]>(1));
         }
         catch (SqlException error) when (error.Number == 51304)
         {
@@ -134,12 +139,14 @@ public sealed partial class SqlOrderStore
         await transaction.CommitAsync(cancellationToken);
         if (!needsReview)
             await synchronization.DispatchPendingAsync(actor.TenantId, actor.BusinessId, CancellationToken.None);
-        return new(orderId, OrderRules.CanonicalStatus(status, false), !needsReview, reservations, acceptanceVersion,
-            needsReview ? DescribeRestaurantOrderStock(lines, reservationsByItem) : null);
+        return new(orderId, OrderRules.CanonicalStatus(status, false), !needsReview, reservations, needsReview ? version : null,
+            needsReview ? DescribeRestaurantOrderStock(lines, reservationsByItem) : null,
+            !needsReview && order.IsRestaurantSite ? version : null);
     }
 
     private static async Task<(RestaurantOrderForAcceptance Order, IReadOnlyList<RestaurantOrderStock> Lines)> ReadRestaurantOrderForAcceptanceAsync(
-        OrderActor actor, Guid orderId, SqlConnection connection, SqlTransaction transaction, CancellationToken ct)
+        OrderActor actor, Guid orderId, DateTimeOffset now, SqlConnection connection, SqlTransaction transaction, CancellationToken ct,
+        bool editing = false)
     {
         const string sql = """
             SELECT orders.Status,orders.RowVersion,orders.WarehouseId,orders.OrdersWarehouseId,
@@ -147,7 +154,14 @@ public sealed partial class SqlOrderStore
                    document.ProcessingStatus,job.Status,CAST(COALESCE(source.AllowNegativeStockSales,0) AS bit),
                    CAST(CASE WHEN source.WarehouseId IS NOT NULL AND pending.WarehouseId IS NOT NULL THEN 1 ELSE 0 END AS bit),
                    CASE WHEN orders.Status IN(2,4) AND link.OrderId IS NULL
-                        THEN sales.RestaurantOrderKitchenStatus(orders.BusinessId,orders.OrderId) ELSE orders.Status END
+                        THEN sales.RestaurantOrderKitchenStatus(orders.BusinessId,orders.OrderId) ELSE orders.Status END,
+                   CAST(CASE WHEN business.IsActive=1 AND business.PointOfSaleMode=N'RestaurantBar' THEN 1 ELSE 0 END AS bit),
+                   CAST(CASE WHEN @Editing=1 AND (EXISTS(SELECT 1 FROM dbo.OrderClaims claim WITH(UPDLOCK,HOLDLOCK)
+                           WHERE claim.OrderId=orders.OrderId AND claim.ReleasedAt IS NULL
+                             AND (claim.ExpiresAt>@Now OR claim.CheckoutDocumentId IS NOT NULL))
+                        OR EXISTS(SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt
+                           WHERE receipt.BusinessId=orders.BusinessId AND receipt.SourceOrderId=orders.OrderId AND receipt.Status=N'Prepared'))
+                        THEN 1 ELSE 0 END AS bit)
             FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
             JOIN dbo.Businesses business
               ON business.BusinessId=orders.BusinessId AND business.TenantId=@TenantId
@@ -165,14 +179,16 @@ public sealed partial class SqlOrderStore
             """ + "\n" + RestaurantStockLinesSql;
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddRange([
-            P("@OrderId", orderId), P("@BusinessId", actor.BusinessId), P("@TenantId", actor.TenantId)
+            P("@OrderId", orderId), P("@BusinessId", actor.BusinessId), P("@TenantId", actor.TenantId),
+            P("@Now", now), P("@Editing", editing)
         ]);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
             throw new OrderNotFoundException("El pedido de restaurante no existe en esta sede.");
         var order = new RestaurantOrderForAcceptance(reader.GetInt32(0), reader.GetFieldValue<byte[]>(1),
             reader.GetGuid(2), reader.GetGuid(3), reader.GetString(4), reader.GetBoolean(5),
-            NullableString(reader, 6), NullableString(reader, 7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetInt32(10));
+            NullableString(reader, 6), NullableString(reader, 7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetInt32(10),
+            reader.GetBoolean(11), reader.GetBoolean(12));
         await reader.NextResultAsync(ct);
         return (order, await ReadRestaurantStockLinesAsync(reader, ct));
     }
@@ -187,7 +203,10 @@ public sealed partial class SqlOrderStore
                    TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.LinePosition')),
                    TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.ParentLine')),
                    item.UnitPrice,item.DiscountAmount,
-                   COALESCE(TRY_CONVERT(decimal(9,4),JSON_VALUE(item.RawPayloadJson,'$.TaxRate')),0)
+                   COALESCE(TRY_CONVERT(decimal(9,4),JSON_VALUE(item.RawPayloadJson,'$.TaxRate')),0),item.ProductNameSnapshot,
+                   recipe.VersionId,ingredient.InventoryProductId,ingredient.InventoryFactor,COALESCE(componentBalance.QuantityOnHand,0),
+                   CAST(CASE WHEN ingredientProduct.IsActive=1 AND ingredient.ManageStock=1 THEN 1 ELSE 0 END AS bit),
+                   CAST(CASE WHEN recipe.VersionId IS NOT NULL AND (product.ManageStock=1 OR link.ProductLinkId IS NOT NULL) THEN 1 ELSE 0 END AS bit)
             FROM dbo.OrderItems item
             JOIN dbo.Orders orders ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
             LEFT JOIN dbo.Products product ON product.ProductId=item.ProductId AND product.TenantId=@TenantId
@@ -197,52 +216,90 @@ public sealed partial class SqlOrderStore
             LEFT JOIN dbo.InventoryBalances balance
               ON balance.BusinessId=item.BusinessId AND balance.WarehouseId=orders.WarehouseId
              AND balance.ProductId=COALESCE(link.ParentProductId,item.ProductId)
+            OUTER APPLY (
+                SELECT TOP(1) v.ProductRecipeVersionId,v.IsEnabled
+                FROM catalog.ProductCompositionVersions v
+                WHERE v.TenantId=@TenantId AND v.ProductId=item.ProductId
+                  AND orders.Status IN (5,8) AND product.ManageStock=0 AND link.ProductLinkId IS NULL
+                ORDER BY v.Version DESC
+            ) latest
+            CROSS APPLY (SELECT COALESCE(
+                TRY_CONVERT(uniqueidentifier,JSON_VALUE(item.RawPayloadJson,'$.ReservedRecipeVersionId')),
+                CASE WHEN latest.IsEnabled=1 THEN latest.ProductRecipeVersionId END) VersionId) recipe
+            OUTER APPLY (
+                SELECT demand.InventoryProductId,demand.InventoryFactor,demand.ManageStock,demand.ComponentLineNumber
+                FROM inventory.ProductConsumption(@TenantId,item.ProductId,0,recipe.VersionId) demand
+                WHERE recipe.VersionId IS NOT NULL AND demand.IsComponent=1
+            ) ingredient
+            LEFT JOIN dbo.Products ingredientProduct
+              ON ingredientProduct.TenantId=@TenantId AND ingredientProduct.ProductId=ingredient.InventoryProductId
+            LEFT JOIN dbo.InventoryBalances componentBalance
+              ON componentBalance.BusinessId=item.BusinessId AND componentBalance.WarehouseId=orders.WarehouseId
+             AND componentBalance.ProductId=ingredient.InventoryProductId
             WHERE item.BusinessId=@BusinessId AND item.OrderId=@OrderId AND orders.Source=3 AND item.RemovedAt IS NULL
-            ORDER BY TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.LinePosition')),item.OrderItemId;
+            ORDER BY TRY_CONVERT(int,JSON_VALUE(item.RawPayloadJson,'$.LinePosition')),item.OrderItemId,ingredient.ComponentLineNumber;
             """;
 
     private static async Task<IReadOnlyList<RestaurantOrderStock>> ReadRestaurantStockLinesAsync(
         SqlDataReader reader, CancellationToken ct)
     {
-        var lines = new List<RestaurantOrderStock>();
+        var lines = new Dictionary<Guid, RestaurantOrderStock>();
         while (await reader.ReadAsync(ct))
         {
-            var productId = reader.IsDBNull(1) ? Guid.Empty : reader.GetGuid(1);
-            var inventoryProductId = reader.IsDBNull(3) ? Guid.Empty : reader.GetGuid(3);
-            lines.Add(new(new InventoryDemandLine(reader.GetGuid(0), productId, inventoryProductId,
-                reader.GetDecimal(4), reader.GetDecimal(2), reader.GetBoolean(6)), reader.GetDecimal(5),
-                reader.GetBoolean(7), reader.GetDecimal(8), reader.GetBoolean(9),
-                reader.IsDBNull(10) ? null : reader.GetInt32(10), reader.IsDBNull(11) ? null : reader.GetInt32(11),
-                reader.GetDecimal(12), reader.GetDecimal(13), reader.GetDecimal(14)));
+            var itemId = reader.GetGuid(0);
+            var recipe = reader.IsDBNull(16) ? (Guid?)null : reader.GetGuid(16);
+            var quantity = reader.GetDecimal(2);
+            var isAvailable = reader.GetBoolean(7) && !reader.GetBoolean(21) &&
+                (recipe is null || (!reader.IsDBNull(17) && reader.GetBoolean(20) &&
+                    decimal.Round(reader.GetDecimal(18) * quantity, 6, MidpointRounding.AwayFromZero) > 0m));
+            if (!lines.TryGetValue(itemId, out var line))
+            {
+                var productId = reader.IsDBNull(1) ? Guid.Empty : reader.GetGuid(1);
+                var inventoryProductId = reader.IsDBNull(3) ? Guid.Empty : reader.GetGuid(3);
+                line = new(new InventoryDemandLine(itemId, productId, inventoryProductId,
+                    reader.GetDecimal(4), quantity, reader.GetBoolean(6)), reader.GetDecimal(5),
+                    isAvailable, reader.GetDecimal(8), reader.GetBoolean(9), reader.IsDBNull(10) ? null : reader.GetInt32(10),
+                    reader.IsDBNull(11) ? null : reader.GetInt32(11), reader.GetDecimal(12), reader.GetDecimal(13),
+                    reader.GetDecimal(14), reader.GetString(15), recipe, []);
+                lines.Add(itemId, line);
+            }
+            if (!isAvailable && line.IsAvailable)
+                lines[itemId] = line with { IsAvailable = false };
+            if (!reader.IsDBNull(17))
+                line.Components.Add(new(reader.GetGuid(17), reader.GetDecimal(18), reader.GetDecimal(19)));
         }
-        return lines;
+        return lines.Values.ToArray();
     }
 
     private static IReadOnlyList<RestaurantOrderStockIssue> DescribeRestaurantOrderStock(
         IReadOnlyList<RestaurantOrderStock> lines, IReadOnlyDictionary<Guid, decimal>? reservedNow = null)
     {
-        var available = lines.GroupBy(line => line.Demand.InventoryProductId)
-            .ToDictionary(group => group.Key, group => group.First().OnHand);
+        var available = RestaurantStockAvailable(lines);
         var pending = new List<InventoryDemandLine>();
+        var remainingByItem = new Dictionary<Guid, decimal>();
         var unavailable = new List<RestaurantOrderStockIssue>();
         foreach (var line in lines)
         {
             var demand = line.Demand;
             var newlyReserved = reservedNow?.GetValueOrDefault(demand.LineId) ?? 0m;
-            if (newlyReserved > 0)
-                available[demand.InventoryProductId] -= (demand with { Quantity = newlyReserved }).RequiredInventoryQuantity;
+            foreach (var reserved in line.ReservationDelta(line.ReservedQuantity + newlyReserved, line.ReservedQuantity))
+                available[reserved.InventoryProductId] -= reserved.RequiredInventoryQuantity;
             var remaining = Math.Max(0m, demand.Quantity - line.ReservedQuantity - newlyReserved);
             if (!line.IsAvailable)
                 unavailable.Add(new(demand.LineId, remaining, 0m, remaining, false));
-            else if (demand.ManagesStock && remaining > 0)
-                pending.Add(demand with { Quantity = remaining });
+            else if (remaining > 0)
+            {
+                remainingByItem.Add(demand.LineId, remaining);
+                pending.AddRange(line.ReservationDelta(demand.Quantity, line.ReservedQuantity + newlyReserved));
+            }
         }
-        var review = InventoryDemandResolver.AllocateWholeLines(pending, available).Select(allocation =>
+        var review = InventoryDemandResolver.AllocateWholeLines(pending, available)
+            .GroupBy(allocation => allocation.Line.LineId).Select(group =>
         {
-            var quantityAvailable = Math.Max(0m, InventoryDemandResolver.InProductUnits(
-                allocation.AvailableInventoryQuantity, allocation.Line.InventoryFactor));
-            var remaining = allocation.Line.Quantity;
-            return new RestaurantOrderStockIssue(allocation.Line.LineId, remaining, quantityAvailable,
+            var remaining = remainingByItem[group.Key];
+            var quantityAvailable = group.Min(allocation => Math.Max(0m,
+                allocation.AvailableInventoryQuantity * remaining / allocation.RequiredInventoryQuantity));
+            return new RestaurantOrderStockIssue(group.Key, remaining, quantityAvailable,
                 Math.Max(0m, remaining - quantityAvailable), true);
         });
         return unavailable.Concat(review).ToArray();
@@ -251,11 +308,40 @@ public sealed partial class SqlOrderStore
     private sealed record RestaurantOrderForAcceptance(
         int Status, byte[] Version, Guid WarehouseId, Guid OrdersWarehouseId, string Number,
         bool HasInvoice, string? ProcessingStatus, string? JobStatus, bool AllowsNegativeStock, bool HasAvailableWarehouses,
-        int DisplayStatus);
+        int DisplayStatus, bool IsRestaurantSite, bool HasActiveCheckout);
 
     private sealed record RestaurantOrderStock(
         InventoryDemandLine Demand, decimal OnHand, bool IsAvailable, decimal ReservedQuantity,
-        bool AllowsFractional, int? Position, int? ParentPosition, decimal UnitPrice, decimal Discount, decimal TaxRate);
+        bool AllowsFractional, int? Position, int? ParentPosition, decimal UnitPrice, decimal Discount, decimal TaxRate, string Name,
+        Guid? RecipeVersionId, List<RestaurantStockComponent> Components)
+    {
+        public bool ManagesStock => Demand.ManagesStock || RecipeVersionId is not null;
+
+        public IEnumerable<InventoryDemandLine> ReservationDelta(decimal quantity, decimal reserved)
+        {
+            if (quantity <= reserved) yield break;
+            if (RecipeVersionId is null)
+            {
+                if (Demand.ManagesStock) yield return Demand with { Quantity = quantity - reserved };
+                yield break;
+            }
+            foreach (var component in Components)
+            {
+                var delta = decimal.Round(component.Factor * quantity, 6, MidpointRounding.AwayFromZero)
+                    - decimal.Round(component.Factor * reserved, 6, MidpointRounding.AwayFromZero);
+                if (delta > 0m)
+                    yield return new(Demand.LineId, component.ProductId, component.ProductId, 1m, delta, true);
+            }
+        }
+    }
+
+    private sealed record RestaurantStockComponent(Guid ProductId, decimal Factor, decimal OnHand);
+
+    private static Dictionary<Guid, decimal> RestaurantStockAvailable(IEnumerable<RestaurantOrderStock> lines) => lines
+        .SelectMany(line => line.RecipeVersionId is not null ? line.Components :
+            line.Demand.ManagesStock ? [new RestaurantStockComponent(line.Demand.InventoryProductId, line.Demand.InventoryFactor, line.OnHand)] : [])
+        .GroupBy(component => component.ProductId)
+        .ToDictionary(group => group.Key, group => group.First().OnHand);
 
     private async Task TransferRestaurantOrderStockAsync(OrderActor actor, string key,
         DispatchWarehouseTransferRequest request, SqlConnection connection, SqlTransaction transaction, CancellationToken ct)

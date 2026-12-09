@@ -133,6 +133,8 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
             ?? throw new SellerOrderConflictException("El pedido no existe, no te pertenece, ya fue facturado o no conserva su configuración de bodega.");
         var editableAt=timing.ElapsedMilliseconds;
         var isPublicRestaurantOrder = editable.IsPublicRestaurantOrder;
+        if (isPublicRestaurantOrder && editable.Lines.Any(line => line.ReservedRecipeVersionId.HasValue))
+            throw new SellerOrderConflictException("Este pedido tiene ingredientes reservados. Edita sus cantidades desde el detalle en Pedidos.");
         if (isPublicRestaurantOrder && (!request.WorkSessionId.HasValue || !request.OrderRecoveryClaimId.HasValue))
             throw new OrderRecoveryLostException();
         if(request.SellerId==Guid.Empty || !canFullyEdit && request.SellerId is not null && request.SellerId!=editable.SellerId)

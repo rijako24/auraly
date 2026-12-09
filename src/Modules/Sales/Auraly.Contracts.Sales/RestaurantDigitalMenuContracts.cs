@@ -21,7 +21,9 @@ public sealed record RestaurantDigitalMenuSelectedProductInput(
 public sealed record RestaurantMenuOptionGroup(
     Guid GroupId, string Name, int Minimum, int Maximum, IReadOnlyList<Guid> ProductIds);
 
-public sealed record PublicRestaurantMenuOption(Guid ProductId, string Name);
+public sealed record PublicRestaurantMenuOption(Guid ProductId, string Name,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? ReferencePrice = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CurrencyCode = null);
 
 public sealed record PublicRestaurantMenuOptionGroup(
     Guid GroupId, string Name, int Minimum, int Maximum, IReadOnlyList<PublicRestaurantMenuOption> Options);

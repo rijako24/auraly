@@ -6,6 +6,7 @@ using Auraly.Contracts.Orders;
 using Auraly.Domain.Orders;
 using Microsoft.Data.SqlClient;
 using System.Text.Json;
+using OrderStatus = Auraly.Platform.Domain.Enums.OrderStatus;
 using PaymentTransactionStatus = Auraly.Platform.Domain.Enums.PaymentTransactionStatus;
 
 namespace Auraly.Infrastructure.Persistence;
@@ -280,7 +281,7 @@ public sealed partial class SqlOrderStore(
               claim.OrderClaimId,claim.WorkSessionId,claim.DeviceId,claim.UserId,claim.ExpiresAt,
               COALESCE(o.WarehouseId,TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(o.CustomAttributesJson)=1 THEN o.CustomAttributesJson END,'$.WarehouseId'))),
               o.PartySiteId,CAST(COALESCE(customer.RequiresElectronicInvoice,0) AS bit),o.RowVersion,o.SellerId,
-              sellerParty.DisplayName,o.RestaurantOrderMode,{DisplayStatusSql},claim.GuardedCheckout
+              sellerParty.DisplayName,o.RestaurantOrderMode,{DisplayStatusSql},claim.GuardedCheckout,b.PointOfSaleMode
             FROM dbo.Orders o
             INNER JOIN dbo.Businesses b ON b.BusinessId=o.BusinessId
             LEFT JOIN dbo.Customers customer
@@ -347,7 +348,8 @@ public sealed partial class SqlOrderStore(
             SnapshotVersion = (byte[])header.GetValue(31),
             SellerId = header.IsDBNull(32) ? (Guid?)null : header.GetGuid(32),
             SellerName = NullableString(header,33),
-            RestaurantOrderMode = NullableString(header,34)
+            RestaurantOrderMode = NullableString(header,34),
+            IsRestaurantSite = string.Equals(NullableString(header, 37), "RestaurantBar", StringComparison.Ordinal)
         };
         await header.CloseAsync();
 
@@ -426,7 +428,12 @@ public sealed partial class SqlOrderStore(
             OrderRules.CanInvoice(storedStatus, values.Confirmed, hasInvoice),
             values.DocumentId, claim, lines, values.WarehouseId, values.PartySiteId,
             values.RequiresElectronicInvoice, values.SnapshotVersion, values.SellerId, values.SellerName,
-            values.RestaurantOrderMode, stockReview);
+            values.RestaurantOrderMode, stockReview)
+        {
+            QuantityEditVersion = values is { Source: 3, IsRestaurantSite: true } && claim is null && !hasInvoice &&
+                storedStatus is (int)OrderStatus.Confirmed or (int)OrderStatus.Synced
+                ? Convert.ToBase64String(values.SnapshotVersion) : null
+        };
     }
 
     public async Task<IReadOnlyDictionary<Guid, OrderDetail>> GetBatchAsync(
