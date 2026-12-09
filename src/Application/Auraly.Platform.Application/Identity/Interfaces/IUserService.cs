@@ -7,6 +7,8 @@ public interface IUserService
 {
     Task<UserDto> GetByIdAsync(Guid userId, CancellationToken ct = default);
     Task<PagedResponse<UserDto>> GetPagedAsync(Guid tenantId, PagedRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<UserAccessRoleOption>> GetAccessRoleOptionsAsync(Guid tenantId, Guid actorUserId,
+        Guid? targetUserId, bool includeRoleCatalog, IReadOnlyCollection<Guid> businessIds, CancellationToken ct);
     Task<UserDto> CreateAsync(Guid tenantId, CreateUserRequest request, Guid createdByUserId, CancellationToken ct = default);
     Task<UserDto> UpdateAsync(Guid userId, UpdateUserRequest request, CancellationToken ct = default);
     Task ResetPasswordAsync(Guid userId, ResetUserPasswordRequest request, CancellationToken ct = default);

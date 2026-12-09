@@ -1,7 +1,10 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { rolesApi } from "@/services/api";
+import { rolesApi, usersApi } from "@/services/api";
+import { useBusinessContextStore } from "@/stores/business-context-store";
+import { useTenantContextStore } from "@/stores/tenant-context-store";
+import { useAuthStore } from "@/stores/auth-store";
 import type { PagedRequest } from "@/types/api";
 
 export const roleKeys = {
@@ -25,5 +28,16 @@ export function useRole(id: string) {
     queryKey: roleKeys.detail(id),
     queryFn: () => rolesApi.getById(id),
     enabled: !!id,
+  });
+}
+
+export function useUserAccessRoleOptions(userId: string | undefined, enabled = true) {
+  const tenantId = useTenantContextStore(state => state.selectedTenantId);
+  const businessId = useBusinessContextStore(state => state.selectedBusinessId);
+  const actorId = useAuthStore(state => state.user?.userId);
+  return useQuery({
+    queryKey: [...roleKeys.all, "user-access", tenantId, businessId, actorId, userId],
+    queryFn: () => usersApi.accessRoleOptions(userId),
+    enabled,
   });
 }

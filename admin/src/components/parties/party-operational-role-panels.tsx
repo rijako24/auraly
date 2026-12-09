@@ -284,15 +284,18 @@ export function PartyUserRolePanel({ user, editing, registerSave, initialDraft, 
   const [approvalValidity, setApprovalValidity] = useState<"once" | "8" | "168" | "always">("always");
   const [revokeApprovalCredential, setRevokeApprovalCredential] = useState(false);
   useEffect(() => {
-    setActive(initialDraft?.active ?? user.isActive);
-    setUsername(initialDraft?.username ?? user.username);
-    setApprovalValidity(initialDraft?.approvalValidity ?? "always");
-    setRevokeApprovalCredential(initialDraft?.revokeApprovalCredential ?? false);
+    const restored = editing ? initialDraft : undefined;
+    setActive(restored?.active ?? user.isActive);
+    setUsername(restored?.username ?? user.username);
+    setApprovalValidity(restored?.approvalValidity ?? "always");
+    setRevokeApprovalCredential(restored?.revokeApprovalCredential ?? false);
     setNewPassword("");
     setApprovalSecret("");
     setApprovalConfirmation("");
-  }, [initialDraft, user.isActive, user.username]);
-  useEffect(() => { setAccessAssignments(initialDraft?.accessAssignments ?? user.roles); }, [initialDraft, user.roles]);
+  }, [editing, initialDraft, user.isActive, user.username]);
+  useEffect(() => {
+    setAccessAssignments((editing ? initialDraft?.accessAssignments : undefined) ?? user.roles);
+  }, [editing, initialDraft, user.roles]);
   useEffect(() => {
     onDraftChange?.({ username, accessAssignments, active, approvalValidity, revokeApprovalCredential });
   }, [accessAssignments, active, approvalValidity, onDraftChange, revokeApprovalCredential, username]);
@@ -351,7 +354,7 @@ export function PartyUserRolePanel({ user, editing, registerSave, initialDraft, 
     </section>
     <section className="space-y-3 rounded-2xl border p-5">
       <h3 className="font-semibold">Roles y sedes</h3>
-      <UserAccessEditor original={user.roles} value={accessAssignments}
+      <UserAccessEditor userId={userId} original={user.roles} value={accessAssignments}
         onChange={setAccessAssignments} canAdd={editing && canManageUsers && canAddRoles}
         canRemove={editing && canManageUsers && canRemoveRoles} />
     </section>

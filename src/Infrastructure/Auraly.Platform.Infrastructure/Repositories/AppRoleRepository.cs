@@ -34,6 +34,13 @@ public class AppRoleRepository : IAppRoleRepository
             .Include(role => role.RolePermissions).ThenInclude(link => link.Permission)
             .Where(role => roleIds.Contains(role.RoleId)).ToListAsync(ct);
 
+    public async Task<IReadOnlyList<AppRole>> GetForUserAccessAsync(Guid tenantId, int take, CancellationToken ct) =>
+        await _context.AppRoles.AsNoTracking()
+            .Where(role => role.TenantId == tenantId && role.IsActive)
+            .OrderBy(role => role.Name).ThenBy(role => role.RoleId).Take(take)
+            .Include(role => role.RolePermissions).ThenInclude(link => link.Permission)
+            .ToListAsync(ct);
+
     public async Task<IReadOnlyList<AppRole>> GetByTenantAsync(Guid? tenantId, bool includeSystemRoles = true, CancellationToken ct = default)
     {
         var query = _context.AppRoles

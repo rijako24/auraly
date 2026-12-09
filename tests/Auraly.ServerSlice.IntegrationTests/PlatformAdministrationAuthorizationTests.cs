@@ -19,6 +19,7 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         var actorId = Guid.NewGuid();
         var actorRoleId = Guid.NewGuid();
         var operatorRoleId = Guid.NewGuid();
+        var platformRoleId = Guid.NewGuid();
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
         var third = Guid.NewGuid();
@@ -36,12 +37,15 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
             VALUES(@Actor,@Tenant,N'admin',N'ADMIN',N'admin@test.example',N'ADMIN@TEST.EXAMPLE',N'Admin',N'Prueba',1,1,SYSUTCDATETIME());
             INSERT dbo.AppRoles(RoleId,TenantId,Name,NormalizedName,Description,IsActive,IsSystemRole,CreatedAt)
             VALUES(@ActorRole,@Tenant,N'Administrador',N'ADMINISTRADOR',N'',1,0,SYSUTCDATETIME()),
-                  (@OperatorRole,@Tenant,N'Operador',N'OPERADOR',N'',1,0,SYSUTCDATETIME());
+                  (@OperatorRole,@Tenant,N'Operador',N'OPERADOR',N'',1,0,SYSUTCDATETIME()),
+                  (@PlatformRole,@Tenant,N'Operador',N'OPERADOR-PLATAFORMA',N'',1,0,SYSUTCDATETIME());
             INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
             SELECT NEWID(),@ActorRole,PermissionId,SYSUTCDATETIME() FROM dbo.Permissions
-            WHERE Resource IN(N'users.read',N'users.create',N'users.update',N'users.assign_role',N'users.remove_role');
+            WHERE Resource IN(N'users.read',N'users.create',N'users.update',N'users.assign_role',N'users.remove_role',N'roles.read');
             INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
             SELECT NEWID(),@OperatorRole,PermissionId,SYSUTCDATETIME() FROM dbo.Permissions WHERE Resource=N'users.read';
+            INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
+            SELECT NEWID(),@PlatformRole,PermissionId,SYSUTCDATETIME() FROM dbo.Permissions WHERE Resource=N'platform.permissions.assign';
             IF @CompanyWide=1
               INSERT dbo.UserRoles(UserRoleId,UserId,RoleId,BusinessId,AssignedAt)
               VALUES(NEWID(),@Actor,@ActorRole,NULL,SYSUTCDATETIME());
@@ -53,6 +57,7 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         seed.Parameters.AddWithValue("@Actor", actorId);
         seed.Parameters.AddWithValue("@ActorRole", actorRoleId);
         seed.Parameters.AddWithValue("@OperatorRole", operatorRoleId);
+        seed.Parameters.AddWithValue("@PlatformRole", platformRoleId);
         seed.Parameters.AddWithValue("@First", first);
         seed.Parameters.AddWithValue("@Second", second);
         seed.Parameters.AddWithValue("@Third", third);
@@ -60,10 +65,19 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         await seed.ExecuteNonQueryAsync();
 
         using var client = fixture.CreateTenantUserClient(tenantId, actorId,
-            "users.read", "users.create", "users.update", "users.assign_role", "users.remove_role");
+            "users.read", "users.create", "users.update", "users.assign_role", "users.remove_role", "roles.read");
         client.DefaultRequestHeaders.Add("X-Business-Id", first.ToString("D"));
         var draft = new CreateUserRequest("delegado", "delegado@test.example", "Auraly-Test-2026!",
             "Cuenta", "Delegada", null, Roles: [new(operatorRoleId, first)]);
+        var authorizedSites = companyWide ? new[] { first, second, third } : [first, second];
+        var createOptions = (await client.GetFromJsonAsync<UserAccessRoleOption[]>("/api/v1/users/access-role-options"))!;
+        var available = Assert.Single(createOptions, role => role.RoleId == operatorRoleId);
+        Assert.Equal(authorizedSites.Order(), available.CreateAt.Order());
+        var platform = Assert.Single(createOptions, role => role.RoleId == platformRoleId);
+        Assert.Equal(available.Name, platform.Name);
+        Assert.False(available.IsPlatform);
+        Assert.True(platform.IsPlatform);
+        Assert.Empty(platform.CreateAt);
 
         if (!companyWide)
         {
@@ -79,6 +93,18 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         var account = (await created.Content.ReadFromJsonAsync<UserDto>())!;
         Assert.Equal(first, Assert.Single(account.Roles).BusinessId);
         var endpoint = $"/api/v1/users/{account.UserId:D}/roles";
+        var editOptions = (await client.GetFromJsonAsync<UserAccessRoleOption[]>(
+            $"/api/v1/users/access-role-options?userId={account.UserId:D}"))!;
+        var editRole = Assert.Single(editOptions, role => role.RoleId == operatorRoleId);
+        Assert.Equal(authorizedSites.Order(), editRole.AssignAt.Order());
+        Assert.Equal(authorizedSites.Order(), editRole.RemoveAt.Order());
+        Assert.Equal(companyWide, editRole.CanRemoveTenantWide);
+        Assert.Empty(Assert.Single(editOptions, role => role.RoleId == platformRoleId).AssignAt);
+        using (var rejectedBatch = await client.PutAsJsonAsync(endpoint,
+            new UpdateUserRoleAssignmentsRequest([new(platformRoleId, first)], [new(operatorRoleId, first)])))
+            Assert.Equal(HttpStatusCode.Forbidden, rejectedBatch.StatusCode);
+        var unchanged = (await client.GetFromJsonAsync<UserDto>($"/api/v1/users/{account.UserId:D}"))!;
+        Assert.Equal(account.Roles, unchanged.Roles);
 
         if (!companyWide)
         {

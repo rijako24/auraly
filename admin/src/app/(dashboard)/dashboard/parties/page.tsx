@@ -26,8 +26,8 @@ import { PartySitesSection, partySiteDraft, type PartySiteDraft } from "@/compon
 import { WaiterRolePanel } from "@/components/parties/waiter-role-panel";
 import { CustomerMapPanel } from "@/components/parties/customer-map-panel";
 import { useCities, useCountries, useCreateThirdParty, useCustomerPricingOptions, useDivisions, useParties, usePartyDetail, usePartyIdentity, useSetPartyStatus, useUpdateParty } from "@/hooks/use-parties";
-import { useRoles } from "@/hooks/use-roles";
-import { UserAccessFields } from "@/components/users/user-access-fields";
+import { useUserAccessRoleOptions } from "@/hooks/use-roles";
+import { canCreateSelectedAccess, UserAccessFields } from "@/components/users/user-access-fields";
 import { userRoleAssignments } from "@/lib/party-user-role-selection";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
 import { useServices } from "@/hooks/use-services";
@@ -114,7 +114,7 @@ function CreateThirdPartyDialog({open,permissions,initialParty,onClose,roleLabel
   const allRoles=Object.keys(roleLabels).filter((value):value is PartyRole=>isPartyRole(value)&&(value!=="Waiter"||business.data?.pointOfSaleMode==="RestaurantBar"));
   const role=selectedRole; const create=useCreateThirdParty(isCommercialRole(role)?role:"Customer"); const pricingOptions=useCustomerPricingOptions(open&&role==="Customer");
   useEffect(()=>{if(open&&business.data&&business.data.pointOfSaleMode!=="RestaurantBar"&&selectedRole==="Waiter")setSelectedRole(undefined)},[open,business.data,selectedRole]);
-  const services=useServices({page:1,pageSize:500},open&&role==="Employee"); const roles=useRoles({page:1,pageSize:500},open&&role==="User");
+  const services=useServices({page:1,pageSize:500},open&&role==="Employee"); const roles=useUserAccessRoleOptions(undefined,open&&role==="User");
   const [selectedServiceIds,setSelectedServiceIds]=useState<Set<string>>(new Set()),[serviceToAdd,setServiceToAdd]=useState("");
   const [selectedUserRoleIds,setSelectedUserRoleIds]=useState<Set<string>>(new Set()),[selectedUserSiteIds,setSelectedUserSiteIds]=useState<Set<string>>(new Set());
   const [username,setUsername]=useState(""),[password,setPassword]=useState(""),[saving,setSaving]=useState(false);
@@ -219,7 +219,7 @@ function CreateThirdPartyDialog({open,permissions,initialParty,onClose,roleLabel
     ||countries.isFetching||countries.isError||!countries.data?.some(item=>item.isActive)
     ||(Boolean(country)&&(divisions.isFetching||divisions.isError||!divisions.data?.some(item=>item.isActive)))
     ||(Boolean(division)&&(cities.isFetching||cities.isError||!cities.data?.some(item=>item.isActive)))
-    ||(role==="User"&&(roles.isFetching||roles.isError||!(roles.data?.items??[]).some(item=>item.isActive)));
+    ||(role==="User"&&(roles.isFetching||roles.isError||!(roles.data??[]).some(item=>item.isActive)));
   const cancel=async()=>{await clearLocalDraft();reset();onClose()};
   const dismiss=()=>{reset();onClose()};
   const submit=async()=>{
@@ -251,6 +251,7 @@ function CreateThirdPartyDialog({open,permissions,initialParty,onClose,roleLabel
     if(role==="User"&&!username.trim())nextErrors.username="Este campo es requerido";
     if(role==="User"&&!password.trim())nextErrors.password="Este campo es requerido";
     if(role==="User"&&(!selectedUserRoleIds.size||!selectedUserSiteIds.size))nextErrors.userRoles="Selecciona al menos un rol y una sede.";
+    else if(role==="User"&&!canCreateSelectedAccess(roles.data??[],selectedUserRoleIds,selectedUserSiteIds))nextErrors.userRoles="Revisa las sedes autorizadas para los roles seleccionados.";
     setFieldErrors(nextErrors);if(Object.keys(nextErrors).length>0)return;
     const request={shortName:undefined as string|null|undefined,operationId:crypto.randomUUID(),businessId,party:{partyType,identificationCountryId:country,identificationTypeCode:form.identificationTypeCode,identification:form.identification,verificationDigit:null,displayName:form.displayName,legalName:partyType==="Organization"?(form.legalName||form.displayName):null,firstName:partyType==="NaturalPerson"?form.firstName:null,lastName:partyType==="NaturalPerson"?form.lastName:null,email:form.email||null,phone:form.phone||null},primarySite:{code:"PRINCIPAL",name:form.siteName,countryId:country,administrativeDivisionId:division,cityId:city,addressLine:form.addressLine,neighborhood:form.neighborhood||null,postalCode:form.postalCode.trim()||null,email:form.email||null,phone:form.phone||null,isPrimary:true,googleMapsUrl:form.googleMapsUrl||null,googlePlaceId:form.googlePlaceId||null,latitude:form.latitude?Number(form.latitude):null,longitude:form.longitude?Number(form.longitude):null},additionalSites:role==="Customer"?additionalSites.map(siteInput):undefined,pricing:role==="Customer"?{priceChannelId:pricingMode==="Channel"?pricingId:null,validFrom:pricingMode==="Channel"?pricingDate(pricingValidFrom):null,validUntil:pricingMode==="Channel"?pricingDate(pricingValidUntil):null}:undefined,requiresElectronicInvoice:role==="Customer"?requiresElectronicInvoice:undefined,purchaseEvidencePolicy:role==="Supplier"&&supplierEvidencePolicy!=="Unconfigured"?supplierEvidencePolicy:null,defaultPaymentDueDays:role==="Supplier"?parsedSupplierPaymentDueDays:undefined,code:form.code,defaultCommissionPercent:form.commission?Number(form.commission):null,commissionBasis:form.commissionBasis,commissionTrigger:form.commissionTrigger,transportationMode:form.transportationMode};
     setSaving(true);
@@ -356,7 +357,7 @@ function CreateThirdPartyDialog({open,permissions,initialParty,onClose,roleLabel
       {role==="User"&&<><Field label="Nombre de usuario" error={fieldErrors.username}><Input aria-invalid={Boolean(fieldErrors.username)} value={username} onChange={(event)=>setUsername(event.target.value)} autoComplete="off"/></Field><Field label="Contraseña de acceso y modo sin conexión POS" error={fieldErrors.password}><Input type="password" aria-invalid={Boolean(fieldErrors.password)} value={password} onChange={(event)=>setPassword(event.target.value)} autoComplete="new-password"/></Field><div className="col-span-full">
         {roles.isError ? <CatalogLoadError label="los roles de acceso" onRetry={() => void roles.refetch()} />
           : roles.isFetching ? <p role="status" className="text-sm text-muted-foreground">Cargando roles…</p>
-          : <UserAccessFields roles={roles.data?.items ?? []} roleIds={selectedUserRoleIds} siteIds={selectedUserSiteIds}
+          : <UserAccessFields roles={roles.data ?? []} roleIds={selectedUserRoleIds} siteIds={selectedUserSiteIds}
             onRolesChange={setSelectedUserRoleIds} onSitesChange={setSelectedUserSiteIds} error={fieldErrors.userRoles} />}
       </div></>}
     </div></div>}
@@ -436,7 +437,7 @@ function PartyDetailDialog({target,onClose,onAddRole,roleLabels}:{target?:{party
     // reconciles committed identity/role state and its concurrency token.
     if(identityAccepted)await detailQuery.refetch();
     toast.error(error instanceof Error?error.message:"No fue posible actualizar el tercero.")}finally{saveInProgress.current=false;setSaving(false)}};
-  return <Dialog open onOpenChange={(value)=>{if(!value&&!saveInProgress.current)dismissDetail()}}><DialogContent className="flex max-h-[94vh] max-w-5xl flex-col overflow-hidden p-0 [&>button]:text-white [&>button]:opacity-80"><div className="shrink-0 border-b bg-gradient-to-r from-slate-950 to-teal-950 px-5 py-5 text-white sm:px-6"><DialogHeader><DialogTitle className="pr-8 text-white">{detail?.displayName??"Detalle del tercero"}</DialogTitle><DialogDescription className="text-slate-300">Identidad, sedes y roles organizados en una sola ficha.</DialogDescription></DialogHeader></div><div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
+  return <Dialog open onOpenChange={(value)=>{if(!value&&!saveInProgress.current)dismissDetail()}}><DialogContent className="flex max-h-[94dvh] max-w-5xl flex-col gap-0 overflow-hidden p-0 [&>button]:text-white [&>button]:opacity-80"><div className="shrink-0 border-b bg-gradient-to-r from-slate-950 to-teal-950 px-5 py-5 text-white sm:px-6"><DialogHeader><DialogTitle className="pr-8 text-white">{detail?.displayName??"Detalle del tercero"}</DialogTitle><DialogDescription className="text-slate-300">Identidad, sedes y roles organizados en una sola ficha.</DialogDescription></DialogHeader></div><div role="region" aria-label="Datos del tercero" className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6">
     {systemParty&&<div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"><strong>Cliente protegido del sistema.</strong> Consumidor final se puede consultar y seleccionar en ventas, pero no editar, desactivar ni eliminar.</div>}
     <fieldset disabled={saving} className="contents">
     {detailQuery.isLoading?<div className="py-12 text-center text-muted-foreground">Cargando información...</div>:detailQuery.isError||!detail?<div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-destructive">No fue posible cargar el tercero.</div>:<Tabs id="party-identity" defaultValue="general" className="scroll-mt-5 space-y-4">
@@ -474,9 +475,9 @@ function PartyDetailDialog({target,onClose,onAddRole,roleLabels}:{target?:{party
       {detail.carrier&&<TabsContent value="Carrier" className="mt-0">{editing?<section className="overflow-hidden rounded-2xl border bg-card shadow-sm"><div className="border-b bg-muted/20 px-4 py-3.5 sm:px-5"><h3 className="font-semibold">Configuración de transportador</h3><p className="text-sm text-muted-foreground">Identificación operativa y modalidad de transporte.</p></div><div className="grid gap-x-4 gap-y-3 p-4 sm:p-5 md:grid-cols-2"><Field label="Código"><Input value={carrierCode} onChange={event=>setCarrierCode(event.target.value.toLocaleUpperCase())}/></Field><Field label="Modalidad"><Select value={carrierMode} onValueChange={setCarrierMode}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent><SelectItem value="Road">Terrestre</SelectItem><SelectItem value="Air">Aérea</SelectItem><SelectItem value="Maritime">Marítima</SelectItem><SelectItem value="Other">Otra</SelectItem></SelectContent></Select></Field></div></section>:<RoleCard title="Transportador" rows={[["Estado",detail.carrier.isActive?"Activo":"Inactivo"],["Código",detail.carrier.code],["Modalidad",detail.carrier.transportationMode]]}/>}</TabsContent>}
       {detail.employee&&<TabsContent value="Employee" className="mt-0"><PartyEmployeeRolePanel partyId={detail.partyId} employeeId={detail.employee.employeeId} editing={editing} registerSave={registerRoleSave} initialDraft={restoredRoleDrafts.employee} onDraftChange={setEmployeeDraft}/></TabsContent>}
       {detail.user&&<TabsContent value="User" className="mt-0"><PartyUserRolePanel user={detail.user} editing={editing} registerSave={registerRoleSave} initialDraft={restoredRoleDrafts.user} onDraftChange={setUserDraft}/></TabsContent>}
-    </Tabs>}</fieldset>
-    <DialogFooter className="sticky bottom-0 -mx-4 -mb-4 border-t bg-background/95 px-4 py-4 backdrop-blur sm:-mx-6 sm:-mb-6 sm:px-6"><Button variant="outline" disabled={saving} onClick={dismissDetail}>Cerrar</Button>{detail&&!systemParty&&!editing&&detail.roles.length<Object.keys(roleLabels).length&&<Button variant="outline" onClick={()=>onAddRole(detail)}><Plus className="mr-2 h-4 w-4"/>Agregar rol</Button>}{detail&&!systemParty&&(!editing?<Button onClick={()=>setEditing(true)}><Pencil className="mr-2 h-4 w-4"/>Editar información</Button>:<><Button variant="ghost" disabled={saving} onClick={()=>void cancelEditing()}>Cancelar</Button><Button onClick={save} disabled={saving}>{saving?"Guardando...":"Guardar tercero"}</Button></>)}</DialogFooter>
-  </div></DialogContent></Dialog>;
+    </Tabs>}</fieldset></div>
+    <DialogFooter role="group" aria-label="Acciones del tercero" className="shrink-0 border-t bg-background px-4 py-4 sm:px-6"><Button variant="outline" disabled={saving} onClick={dismissDetail}>Cerrar</Button>{detail&&!systemParty&&!editing&&detail.roles.length<Object.keys(roleLabels).length&&<Button variant="outline" onClick={()=>onAddRole(detail)}><Plus className="mr-2 h-4 w-4"/>Agregar rol</Button>}{detail&&!systemParty&&(!editing?<Button onClick={()=>setEditing(true)}><Pencil className="mr-2 h-4 w-4"/>Editar información</Button>:<><Button variant="ghost" disabled={saving} onClick={()=>void cancelEditing()}>Cancelar</Button><Button onClick={save} disabled={saving}>{saving?"Guardando...":"Guardar tercero"}</Button></>)}</DialogFooter>
+  </DialogContent></Dialog>;
 }
 
 function PartyPaymentHistories({detail}:{detail:PartyWorkspaceDetail}){
