@@ -30,6 +30,7 @@ BEGIN
       AND Resource NOT LIKE N'conversations.%'
       AND Resource NOT LIKE N'leads.%'
       AND Resource NOT LIKE N'campaigns.%'
+      AND Resource<>N'orders.recovery.release'
       AND Resource NOT LIKE N'reservations.%';
 
     IF @PasswordHash IS NOT NULL

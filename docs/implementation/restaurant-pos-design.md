@@ -717,7 +717,7 @@ La lista de Pedidos abre con **Disponibles**, **Por aceptar**, **Requieren revis
 
 #### Diseño de liberación desde Pedidos
 
-**En proceso** indica una recuperación con propietario vigente. En el detalle, **Liberar pedido** muestra el estado que se verá después de liberar y un campo de observación opcional. La operación exige un permiso específico en la sede. La auditoría conserva pedido, recuperación, usuario que libera, hora y observación. Los roles de usuarios existentes se administran desde el flujo habitual de permisos.
+**En proceso** indica una recuperación con propietario vigente. En el detalle, **Liberar pedido** muestra el estado que se verá después de liberar y un campo de observación opcional. Identidad concede esta acción a Administrador y Administrativo con acceso de lectura a pedidos en la sede seleccionada. Los roles y sus asignaciones por sede conservan su flujo habitual. El despliegue conserva las asignaciones y los permisos almacenados. La auditoría conserva pedido, recuperación, usuario que libera, hora y observación.
 
 Liberar deja el pedido de Mis rutas visible como **Disponible** cuando ese era su estado comercial. Un pedido de restaurante conserva el estado calculado por Comandas. El inventario reservado, el documento y las comandas siguen el flujo propio del pedido. Si la emisión ya fue aceptada, la operación de liberación se rechaza.
 

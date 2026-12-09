@@ -440,6 +440,100 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
     }
 
     [Fact]
+    public async Task Occupied_order_release_comes_only_from_administrative_roles_in_the_selected_site()
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        await using var prepare = new SqlCommand("""
+            DECLARE @Tenant uniqueidentifier=NEWID(), @OtherTenant uniqueidentifier=NEWID(),
+                    @Site uniqueidentifier=NEWID(), @OtherSite uniqueidentifier=NEWID(),
+                    @ForeignSite uniqueidentifier=NEWID(), @Admin uniqueidentifier=NEWID(),
+                    @Administrative uniqueidentifier=NEWID(), @Cashier uniqueidentifier=NEWID(),
+                    @Supervisor uniqueidentifier=NEWID(), @Custom uniqueidentifier=NEWID(),
+                    @AdminUser uniqueidentifier=NEWID(), @StaffUser uniqueidentifier=NEWID(),
+                    @CashierUser uniqueidentifier=NEWID(), @SupervisorUser uniqueidentifier=NEWID(),
+                    @CustomUser uniqueidentifier=NEWID();
+
+            INSERT dbo.Tenants(TenantId,Name,Email) VALUES
+                (@Tenant,N'Prueba permisos de Pedidos',CONCAT(@Tenant,N'@auraly.test')),
+                (@OtherTenant,N'Prueba aislamiento Pedidos',CONCAT(@OtherTenant,N'@auraly.test'));
+            INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website) VALUES
+                (@Site,@Tenant,N'Sede autorizada',N'',N'',N'',N'',N''),
+                (@OtherSite,@Tenant,N'Sede sin rol administrativo',N'',N'',N'',N'',N''),
+                (@ForeignSite,@OtherTenant,N'Otra empresa',N'',N'',N'',N'',N'');
+            INSERT dbo.AppRoles(RoleId,TenantId,Name,NormalizedName,IsSystemRole) VALUES
+                (@Admin,@Tenant,N'Administrador',N'ADMINISTRATOR',1),
+                (@Administrative,@Tenant,N'Administración personalizada',N'ADMINISTRATIVE',0),
+                (@Cashier,@Tenant,N'Cajero',N'CASHIER',0),
+                (@Supervisor,@Tenant,N'Supervisor',N'SUPERVISOR',0),
+                (@Custom,@Tenant,N'Administrativo',N'ADMINISTRATIVO',0);
+            INSERT dbo.AppUsers(UserId,TenantId,Username,NormalizedUsername,Email,NormalizedEmail,FirstName,LastName)
+            SELECT value.Id,@Tenant,value.Label,UPPER(value.Label),CONCAT(value.Id,N'@auraly.test'),
+                CONCAT(value.Id,N'@AURALY.TEST'),N'Usuario',N'Prueba'
+            FROM (VALUES (@AdminUser,N'admin'),(@StaffUser,N'staff'),(@CashierUser,N'cashier'),
+                         (@SupervisorUser,N'supervisor'),(@CustomUser,N'custom')) value(Id,Label);
+            INSERT dbo.RolePermissions(RoleId,PermissionId)
+            SELECT roleValue.RoleId,permission.PermissionId
+            FROM (VALUES (@Admin),(@Administrative),(@Cashier),(@Supervisor),(@Custom)) roleValue(RoleId)
+            CROSS JOIN dbo.Permissions permission
+            WHERE permission.Resource=@Read;
+            INSERT dbo.RolePermissions(RoleId,PermissionId)
+            SELECT @Custom,PermissionId FROM dbo.Permissions WHERE Resource=@Release;
+            INSERT dbo.UserRoles(UserId,RoleId,BusinessId) VALUES
+                (@AdminUser,@Admin,NULL),(@StaffUser,@Administrative,@Site),
+                (@StaffUser,@Cashier,@OtherSite),(@CashierUser,@Cashier,@Site),
+                (@SupervisorUser,@Supervisor,@Site),(@CustomUser,@Custom,@Site);
+            SELECT @Tenant,@OtherTenant,@Site,@OtherSite,@ForeignSite,
+                   @AdminUser,@StaffUser,@CashierUser,@SupervisorUser,@CustomUser,@Administrative;
+            """, connection, transaction);
+        prepare.Parameters.AddWithValue("@Read", OrderPermissionCodes.Read);
+        prepare.Parameters.AddWithValue("@Release", OrderPermissionCodes.ReleaseRecovery);
+        Guid[] scope = new Guid[11];
+        await using (var reader = await prepare.ExecuteReaderAsync())
+        {
+            Assert.True(await reader.ReadAsync());
+            for (var index = 0; index < scope.Length; index++) scope[index] = reader.GetGuid(index);
+        }
+
+        Assert.True(await CanRelease(scope[5], scope[0], scope[2]));
+        Assert.True(await CanRelease(scope[5], scope[0], scope[3]));
+        Assert.True(await CanRelease(scope[6], scope[0], scope[2]));
+        Assert.False(await CanRelease(scope[6], scope[0], scope[3]));
+        Assert.False(await CanRelease(scope[6], scope[0], null));
+        Assert.False(await CanRelease(scope[5], scope[1], scope[4]));
+        foreach (var userId in scope[7..10])
+            Assert.False(await CanRelease(userId, scope[0], scope[2]));
+
+        await using var removeRead = new SqlCommand("""
+            DELETE grantValue FROM dbo.RolePermissions grantValue
+            JOIN dbo.Permissions permission ON permission.PermissionId=grantValue.PermissionId
+            WHERE grantValue.RoleId=@RoleId AND permission.Resource=@Read;
+            """, connection, transaction);
+        removeRead.Parameters.AddWithValue("@RoleId", scope[10]);
+        removeRead.Parameters.AddWithValue("@Read", OrderPermissionCodes.Read);
+        Assert.Equal(1, await removeRead.ExecuteNonQueryAsync());
+        Assert.False(await CanRelease(scope[6], scope[0], scope[2]));
+
+        async Task<bool> CanRelease(Guid userId, Guid tenantId, Guid? businessId)
+        {
+            await using var query = new SqlCommand("dbo.ExecutionAccessResolve", connection, transaction)
+            {
+                CommandType = System.Data.CommandType.StoredProcedure
+            };
+            query.Parameters.AddWithValue("@UserId", userId);
+            query.Parameters.AddWithValue("@TenantId", tenantId);
+            query.Parameters.Add("@BusinessId", System.Data.SqlDbType.UniqueIdentifier).Value =
+                (object?)businessId ?? DBNull.Value;
+            await using var reader = await query.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                if (reader.GetString(0) == "Permission" && reader.GetString(1) == OrderPermissionCodes.ReleaseRecovery)
+                    return true;
+            return false;
+        }
+    }
+
+    [Fact]
     public async Task Platform_tenant_navigation_does_not_grant_permissions_removed_from_the_role()
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);

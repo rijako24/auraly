@@ -5,6 +5,8 @@ public static class CommercePermissionCodes
     public const string CatalogRead = "catalog.read";
     public const string CatalogWrite = "catalog.write";
     public const string EnrolledDevicesEnroll = "pos.devices.enroll";
+    public const string OrdersRead = "orders.read";
+    public const string OrdersReleaseRecovery = "orders.recovery.release";
     public const string SalesCreate = "sales.create";
     public const string SalesChangePrice = "sales.change-price";
     public const string SalesReadCostAndMargin = "sales.lines.cost-margin.read";
