@@ -726,11 +726,12 @@ test("el menú configura las sedes antes de los productos con los controles de A
   await expect(page.getByText("Menú publicado", { exact: true })).toBeVisible();
 });
 
-test("el enlace abre la sede y la lista inicial permite aceptar y combinar estados", async ({ page }) => {
+test("el enlace abre la sede y la lista inicial permite aceptar y combinar estados", async ({ page }, info) => {
   await setup(page);
   const targetSite = "77777777-7777-7777-7777-777777777777";
   const orderId = "55555555-5555-5555-5555-555555555555";
   let detailReads = 0;
+  const requestedStatuses: (string | null)[] = [];
   const defaultStatuses = "Available,PendingRestaurantAcceptance,InReview,RestaurantPreparing,RestaurantReadyForDelivery";
   const orderNumber = "PED02-00000001";
   const order = { orderId, businessId: targetSite, orderNumber, customerName: "Elena",
@@ -748,6 +749,7 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   }));
   await page.route("**/commerce/v1/orders?**", route => {
     const url = new URL(route.request().url());
+    requestedStatuses.push(url.searchParams.get("statuses"));
     const matches = route.request().headers()["x-business-id"] === targetSite &&
       url.searchParams.get("statuses") === defaultStatuses;
     return json(route, { items: matches ? [order] : [], page: 1, pageSize: 20, totalCount: matches ? 1 : 0, hasMore: false });
@@ -813,16 +815,49 @@ test("el enlace abre la sede y la lista inicial permite aceptar y combinar estad
   expect(detailReads).toBe(1);
 
   await page.getByRole("button", { name: /Filtros/ }).click();
-  await page.getByRole("button", { name: "Estado · 5 estados" }).click();
+  const statusTrigger = page.getByRole("button", { name: "Estado · 5 estados" });
+  await statusTrigger.click();
+  const statusFilter = page.getByRole("dialog", { name: "Estados del pedido" });
   for (const label of ["Disponibles", "Por aceptar", "Requieren revisión", "En preparación", "Listo para entregar"]) {
-    await expect(page.getByRole("menuitemcheckbox", { name: label, exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect(statusFilter.getByRole("checkbox", { name: label, exact: true })).toBeChecked();
   }
-  await page.getByRole("menuitemcheckbox", { name: "Por aceptar", exact: true }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Facturados", exact: true }).click();
+  const requestCount = requestedStatuses.length;
+  await statusFilter.screenshot({ path: info.outputPath("estados-pedidos-escritorio.png") });
+  await statusFilter.getByText("Por aceptar", { exact: true }).click();
+  await expect(statusFilter.getByRole("checkbox", { name: "Por aceptar", exact: true })).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(statusTrigger).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 700 });
+  await statusTrigger.click();
+  await expect(statusFilter.getByRole("checkbox", { name: "Por aceptar", exact: true })).toBeChecked();
+  await statusFilter.getByText("Por aceptar", { exact: true }).click();
+  await statusFilter.getByText("Facturados", { exact: true }).click();
+  await expect(statusFilter.getByRole("checkbox", { name: "Facturados", exact: true })).toBeChecked();
+  expect(requestedStatuses).toHaveLength(requestCount);
+  expect(await statusFilter.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
+  })).toBe(true);
+  await statusFilter.screenshot({ path: info.outputPath("estados-pedidos-movil.png") });
   const filtered = page.waitForResponse(response => new URL(response.url()).searchParams.get("statuses") ===
     "Available,InReview,RestaurantPreparing,RestaurantReadyForDelivery,Invoiced");
-  await page.getByRole("menuitem", { name: "Aplicar estados" }).click();
+  await statusFilter.getByRole("button", { name: "Aplicar estados" }).click();
   expect((await filtered).ok()).toBe(true);
+  await expect(statusFilter).toBeHidden();
+  expect(requestedStatuses).toHaveLength(requestCount + 1);
+
+  await statusTrigger.click();
+  await statusFilter.getByText("Todos los estados", { exact: true }).click();
+  await expect(statusFilter.getByRole("checkbox", { name: "Todos los estados", exact: true })).toBeChecked();
+  await expect(statusFilter.getByRole("checkbox", { name: "Facturados", exact: true })).not.toBeChecked();
+  const allStatuses = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith("/commerce/v1/orders") && !url.searchParams.has("statuses");
+  });
+  await statusFilter.getByRole("button", { name: "Aplicar estados" }).click();
+  expect((await allStatuses).ok()).toBe(true);
+  await expect(page.getByRole("button", { name: "Estado · Todos los estados" })).toBeVisible();
 });
 
 test("libera desde el detalle y conserva el estado de cocina", async ({ page }) => {

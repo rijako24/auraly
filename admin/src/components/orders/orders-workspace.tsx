@@ -37,10 +37,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { PartyRoleSelect } from "@/components/parties/party-role-select";
 import {
@@ -1529,29 +1528,45 @@ function OrderStatusMultiSelect({ value, disabled, onChange }: {
   value: string; disabled: boolean; onChange: (value: string) => void;
 }) {
   const selected = value === "All" ? [] : value.split(",");
+  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string[]>([]);
   const summary = selected.length > 1 ? `${selected.length} estados`
     : orderStatusOptions.find(([code]) => code === selected[0])?.[1] ?? "Todos los estados";
 
-  return <DropdownMenu onOpenChange={(open) => { if (open) setDraft(selected); }}>
-    <DropdownMenuTrigger asChild>
+  return <Popover open={open} onOpenChange={(nextOpen) => {
+    if (nextOpen) setDraft(selected);
+    setOpen(nextOpen);
+  }}>
+    <PopoverTrigger asChild>
       <Button type="button" variant="outline" aria-label={`Estado · ${summary}`} disabled={disabled} className="w-full justify-between font-normal">
         {summary}<ChevronDown className="h-4 w-4 opacity-50" />
       </Button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" className="min-w-[var(--radix-dropdown-menu-trigger-width)]">
-      <DropdownMenuCheckboxItem checked={!draft.length} onSelect={(event) => event.preventDefault()}
-        onCheckedChange={() => setDraft([])}>Todos los estados</DropdownMenuCheckboxItem>
-      <DropdownMenuSeparator />
-      {orderStatusOptions.map(([code, label]) => <DropdownMenuCheckboxItem key={code} checked={draft.includes(code)}
-        onSelect={(event) => event.preventDefault()}
-        onCheckedChange={(checked) => setDraft((previous) => checked ? [...previous, code] : previous.filter((item) => item !== code))}>
-        {label}
-      </DropdownMenuCheckboxItem>)}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onSelect={() => onChange(orderStatusOptions.map(([code]) => code).filter((code) => draft.includes(code)).join(",") || "All")}>
-        Aplicar estados
-      </DropdownMenuItem>
-    </DropdownMenuContent>
-  </DropdownMenu>;
+    </PopoverTrigger>
+    <PopoverContent align="start" collisionPadding={8} aria-label="Estados del pedido"
+      className="flex max-h-[var(--radix-popover-content-available-height)] w-[max(15rem,var(--radix-popover-trigger-width))] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl p-0 shadow-lg">
+      <div role="group" aria-label="Filtrar por estado" className="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain p-2">
+        <label className="mb-1 flex min-h-11 cursor-pointer touch-manipulation items-center gap-3 rounded-lg bg-muted/50 px-3 py-1.5 text-sm font-medium hover:bg-muted">
+          <Checkbox checked={!draft.length} onCheckedChange={() => setDraft([])} className="rounded-full" />
+          Todos los estados
+        </label>
+        {orderStatusOptions.map(([code, label]) => (
+          <label key={code} className="flex min-h-11 cursor-pointer touch-manipulation items-center gap-3 rounded-lg px-3 py-1.5 text-sm hover:bg-accent has-[[data-state=checked]]:bg-primary/5">
+            <Checkbox checked={draft.includes(code)} className="rounded-full"
+              onCheckedChange={(checked) => setDraft((previous) => checked === true
+                ? [...previous, code] : previous.filter((item) => item !== code))} />
+            {label}
+          </label>
+        ))}
+      </div>
+      <div className="shrink-0 border-t p-2">
+        <Button type="button" size="sm" className="w-full" onClick={() => {
+          const next = orderStatusOptions.map(([code]) => code).filter((code) => draft.includes(code)).join(",") || "All";
+          if (next !== value) onChange(next);
+          setOpen(false);
+        }}>
+          Aplicar estados
+        </Button>
+      </div>
+    </PopoverContent>
+  </Popover>;
 }

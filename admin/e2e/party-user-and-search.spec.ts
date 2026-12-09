@@ -14,7 +14,7 @@ const accessRoles = [
 
 async function workspace(page: Page, baseURL: string, manageUsers = true, siteCount = 1, rejectRoleSave = false) {
   const permissions = ["dashboard.read", "parties.read", "parties.update", "roles.read", "users.read",
-    ...(manageUsers ? ["users.update", "users.create", "users.assign_role", "users.remove_role"] : [])];
+    ...(manageUsers ? ["users.update", "users.create", "users.assign_role", "users.remove_role", "pos.approvals.manage_credential"] : [])];
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, username: "admin", firstName: "Prueba", lastName: "E2E", roles: ["Administrator"], permissions };
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL, httpOnly: true }]);
   await page.addInitScript(({ tenantId, businessId, user }) => {
@@ -43,6 +43,7 @@ async function workspace(page: Page, baseURL: string, manageUsers = true, siteCo
     else if (path.endsWith("/execution-context/businesses")) body = sites.map(site => ({ ...site, tenantId, timeZone: "America/Bogota" }));
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions };
     else if (path.endsWith("/reference-options/party-role")) body = [{ id: "user-role", code: "User", label: "Usuario" }];
+    else if (path.endsWith(`/pos/approvals/users/${accountId}/supervisor-credential`)) body = { isConfigured: true, validUntil: null };
     else if (path.endsWith("/users/access-role-options")) body = accessRoles.map(role => {
       const isPlatform = role.roleId === "role-platform";
       const authorizedSites = isPlatform ? [] : sites.filter(site =>
@@ -204,6 +205,9 @@ for (const width of [1366, 390]) {
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("tab", { name: /^Usuario/ }).click();
     const username = dialog.getByLabel("Nombre de usuario", { exact: true });
+    await expect(dialog.getByRole("heading", { name: "Clave de autorización", exact: true })).toBeVisible();
+    await expect(dialog.getByText(/independiente de la contraseña de acceso y se puede revocar/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Revocar al guardar" })).toBeVisible();
     await expect(username).toHaveValue("elias.beltran");
     await username.fill(" ");
     await dialog.getByRole("button", { name: "Guardar tercero", exact: true }).click();
