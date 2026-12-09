@@ -61,22 +61,22 @@ test("el último cobro conserva el ajuste al peso de venta directa y agrega los 
   ]);
   assert.deepEqual(salePayments, [{ methodCode: "Cash", amount: 746_568,
     reference: null, tenderedAmount: 751_600, roundingAdjustment: 32 }]);
-  assert.equal(settleRestaurantPayment(373_284,
-    [{ methodCode: "Cash", amount: "443316" }], 70_000, 32).due, 0);
+  const cash = { methodCode: "Cash", amount: "443316" };
+  assert.equal(settleRestaurantPayment(373_284, [cash], 32, { row: cash, amount: 70_000 }).due, 0);
 });
 
 test("el ajuste negativo reduce el cobro final y calcula el cambio sobre el total redondeado", () => {
   assert.deepEqual(settleRestaurantPayment(10_749,
-    [{ methodCode: "Cash", amount: "11000" }], 0, -49), {
-    cashTendered: 11_000, cashSaleTendered: 11_000,
-    cashApplied: 10_700, due: 0, change: 300,
+    [{ methodCode: "Cash", amount: "11000" }], -49), {
+    cashSaleTendered: 11_000, cashApplied: 10_700, due: 0, change: 300,
+    tipCovered: 0, missingIncludedTip: 0,
   });
 });
 
 test("un efectivo mayor al consumo se aplica solo por el total y produce cambio", () => {
   assert.deepEqual(settleRestaurantPayment(76_000, [{ methodCode: "Cash", amount: "100000" }]), {
-    cashTendered: 100_000, cashSaleTendered: 100_000,
-    cashApplied: 76_000, due: 0, change: 24_000,
+    cashSaleTendered: 100_000, cashApplied: 76_000, due: 0, change: 24_000,
+    tipCovered: 0, missingIncludedTip: 0,
   });
 });
 
@@ -84,75 +84,87 @@ test("el efectivo y la tarjeta completan una sola cuenta sin duplicar cobro", ()
   assert.deepEqual(settleRestaurantPayment(76_000, [
     { methodCode: "Cash", amount: "50000" },
     { methodCode: "DebitCard", amount: "30000" },
-  ]), { cashTendered: 50_000, cashSaleTendered: 50_000,
-    cashApplied: 46_000, due: 0, change: 4_000 });
+  ]), { cashSaleTendered: 50_000, cashApplied: 46_000, due: 0, change: 4_000,
+    tipCovered: 0, missingIncludedTip: 0 });
 });
 
 test("un pago electrónico excesivo no se interpreta como vuelto", () => {
   assert.deepEqual(settleRestaurantPayment(76_000, [
     { methodCode: "CreditCard", amount: "80000" },
-  ]), { cashTendered: 0, cashSaleTendered: 0,
-    cashApplied: 0, due: -4_000, change: 0 });
+  ]), { cashSaleTendered: 0, cashApplied: 0, due: -4_000, change: 0,
+    tipCovered: 0, missingIncludedTip: 0 });
 });
 
 test("la propina escrita se separa del efectivo entregado antes de calcular el cambio", () => {
-  assert.deepEqual(settleRestaurantPayment(190_000,
-    [{ methodCode: "Cash", amount: "200000" }], 10_000), {
-    cashTendered: 200_000, cashSaleTendered: 190_000,
-    cashApplied: 190_000, due: 0, change: 0,
+  const exact = { methodCode: "Cash", amount: "200000" };
+  assert.deepEqual(settleRestaurantPayment(190_000, [exact], 0, { row: exact, amount: 10_000 }), {
+    cashSaleTendered: 190_000, cashApplied: 190_000, due: 0, change: 0,
+    tipCovered: 10_000, missingIncludedTip: 0,
   });
-  assert.deepEqual(settleRestaurantPayment(190_000,
-    [{ methodCode: "Cash", amount: "220000" }], 20_000), {
-    cashTendered: 220_000, cashSaleTendered: 200_000,
-    cashApplied: 190_000, due: 0, change: 10_000,
+  const extra = { methodCode: "Cash", amount: "220000" };
+  assert.deepEqual(settleRestaurantPayment(190_000, [extra], 0, { row: extra, amount: 20_000 }), {
+    cashSaleTendered: 200_000, cashApplied: 190_000, due: 0, change: 10_000,
+    tipCovered: 20_000, missingIncludedTip: 0,
   });
 });
 
 test("la propina en efectivo no altera un cobro de consumo por tarjeta", () => {
   assert.deepEqual(settleRestaurantPayment(190_000,
     [{ methodCode: "DebitCard", amount: "190000" }]), {
-    cashTendered: 0, cashSaleTendered: 0,
-    cashApplied: 0, due: 0, change: 0,
+    cashSaleTendered: 0, cashApplied: 0, due: 0, change: 0,
+    tipCovered: 0, missingIncludedTip: 0,
   });
 });
 
 test("dos medios cubren el consumo y el efectivo incluye propina sin aumentar la factura", () => {
-  assert.deepEqual(settleRestaurantPayment(100_000, [
-    { methodCode: "Cash", amount: "60000" },
-    { methodCode: "DebitCard", amount: "50000" },
-  ], 10_000), { cashTendered: 60_000, cashSaleTendered: 50_000,
-    cashApplied: 50_000, due: 0, change: 0 });
-  assert.deepEqual(settleRestaurantPayment(100_000, [
-    { methodCode: "Cash", amount: "70000" },
-    { methodCode: "DebitCard", amount: "50000" },
-  ], 20_000), { cashTendered: 70_000, cashSaleTendered: 50_000,
-    cashApplied: 50_000, due: 0, change: 0 });
+  const card = { methodCode: "DebitCard", amount: "50000" };
+  const cash = { methodCode: "Cash", amount: "60000" };
+  assert.deepEqual(settleRestaurantPayment(100_000, [cash, card], 0, { row: cash, amount: 10_000 }), {
+    cashSaleTendered: 50_000, cashApplied: 50_000, due: 0, change: 0,
+    tipCovered: 10_000, missingIncludedTip: 0 });
+  const higherCash = { ...cash, amount: "70000" };
+  assert.deepEqual(settleRestaurantPayment(100_000, [higherCash, card], 0, { row: higherCash, amount: 20_000 }), {
+    cashSaleTendered: 50_000, cashApplied: 50_000, due: 0, change: 0,
+    tipCovered: 20_000, missingIncludedTip: 0 });
 });
 
 test("el efectivo puede cubrir solo la propina mientras la tarjeta cubre el consumo", () => {
-  assert.deepEqual(settleRestaurantPayment(100_000, [
-    { methodCode: "Cash", amount: "10000" },
+  const cash = { methodCode: "Cash", amount: "10000" };
+  assert.deepEqual(settleRestaurantPayment(100_000, [cash,
     { methodCode: "DebitCard", amount: "100000" },
-  ], 10_000), { cashTendered: 10_000, cashSaleTendered: 0,
-    cashApplied: 0, due: 0, change: 0 });
+  ], 0, { row: cash, amount: 10_000 }), { cashSaleTendered: 0, cashApplied: 0, due: 0, change: 0,
+    tipCovered: 10_000, missingIncludedTip: 0 });
 });
 
 
 test("el saldo con ajuste decimal acepta tarjeta exacta sin sumar la propina en efectivo al consumo", () => {
   const payment = settleRestaurantPayment(7_540,
-    [{ methodCode: "DebitCard", amount: "7.545,60" }], 0, 5.6);
+    [{ methodCode: "DebitCard", amount: "7.545,60" }], 5.6);
   assert.equal(payment.due, 0);
   assert.equal(payment.change, 0);
-  assert.equal(payment.cashTendered, 0);
+  assert.equal(payment.cashSaleTendered, 0);
   assert.equal(settleRestaurantPayment(7_540,
-    [{ methodCode: "DebitCard", amount: "7.546" }], 0, 5.6).due, -0.4);
+    [{ methodCode: "DebitCard", amount: "7.546" }], 5.6).due, -0.4);
 });
 
 test("conserva los cuatro decimales monetarios y el cambio separado de la propina", () => {
   assert.equal(settleRestaurantPayment(10.1234,
     [{ methodCode: "DebitCard", amount: "10,1234" }]).due, 0);
-  const payment = settleRestaurantPayment(7_540,
-    [{ methodCode: "Cash", amount: "10.000" }], 1_000, 5.6);
+  const cash = { methodCode: "Cash", amount: "10.000" };
+  const payment = settleRestaurantPayment(7_540, [cash], 5.6, { row: cash, amount: 1_000 });
   assert.equal(payment.due, 0);
   assert.equal(payment.change, 1_454.4);
+});
+
+test("el mismo medio electrónico debe cubrir el consumo y la propina, sin usar el saldo de otro medio", () => {
+  const card = { methodCode: "DebitCard", amount: "6.700" };
+  assert.deepEqual(settleRestaurantPayment(6700, [card], 0, { row: card, amount: 10000 }), {
+    cashSaleTendered: 0, cashApplied: 0, due: 6700, change: 0,
+    tipCovered: 6700, missingIncludedTip: 3300 });
+  const fullCard = { ...card, amount: "16.700" };
+  assert.equal(settleRestaurantPayment(6700, [fullCard], 0, { row: fullCard, amount: 10000 }).due, 0);
+  const transfer = { methodCode: "Transfer", amount: "10.000" };
+  const mixed = settleRestaurantPayment(6700, [card, transfer], 0, { row: card, amount: 10000 });
+  assert.equal(mixed.missingIncludedTip, 3300);
+  assert.equal(mixed.due, -3300);
 });

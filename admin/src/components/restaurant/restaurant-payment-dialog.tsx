@@ -32,7 +32,8 @@ const methods = ["Cash", "DebitCard", "CreditCard", "Transfer"] as const;
 type Method = typeof methods[number];
 const maxPaymentRows = 10;
 type PaymentRow = { id: string; methodCode: Method; amount: string;
-  reference: string; franchise: string; approval: string; paymentMethodId?: string };
+  reference: string; franchise: string; approval: string; paymentMethodId?: string;
+  keepAmount?: boolean };
 const newRow = (amount: number, methodCode: Method = "Cash"): PaymentRow => ({ id: crypto.randomUUID(),
   methodCode, amount: formatMoneyValue(amount, 4), reference: "", franchise: "",
   approval: "" });
@@ -81,8 +82,6 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   const [confirmReverse, setConfirmReverse] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const previousSuggestedCash = useRef(0);
-  const previousIncludedCashTip = useRef(0);
   const paymentAmountInputs = useRef(new Map<string, HTMLInputElement>());
   const tipDetailsButton = useRef<HTMLButtonElement>(null);
   const disabled = busy || working;
@@ -122,8 +121,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   const tipRow = separateTip ? separateTipRow : consumptionTipRow;
   const invalidTip = !Number.isFinite(actualTip) || actualTip < 0 ||
     !Number.isInteger(actualTip) || actualTip > 1000000000;
-  const cashTipIncluded = summary.remaining > 0 && !invalidTip && actualTip > 0 &&
-    consumptionTipRow?.methodCode === "Cash" ? actualTip : 0;
+  const includedTip = !separateTip && !invalidTip ? actualTip : 0;
   const separateCashTip = actualTip > 0 && !invalidTip && separateTip && tipRow?.methodCode === "Cash";
   const separateTipTendered = separateTipCashReceived === null
     ? actualTip : parseMoneyDraft(separateTipCashReceived);
@@ -132,10 +130,9 @@ export function RestaurantPaymentDialog({ draft, summary, client,
       separateTipTendered < actualTip);
   const separateTipChange = separateCashTip && !invalidSeparateTipTendered
     ? round(separateTipTendered - actualTip) : 0;
-  const { cashTendered, cashSaleTendered, cashApplied, due, change } =
-    settleRestaurantPayment(selectedTotal, paymentRows, cashTipIncluded,
-      currentAdjustment);
-  const cashTipExceedsTendered = cashTipIncluded > cashTendered;
+  const { cashSaleTendered, cashApplied, due, change, tipCovered, missingIncludedTip } =
+    settleRestaurantPayment(selectedTotal, paymentRows, currentAdjustment,
+      { row: consumptionTipRow, amount: includedTip });
   const otherSession = summary.collections.some((item) =>
     item.workSessionId !== workSessionId);
   const rowForm = (row: PaymentRow) => {
@@ -164,13 +161,14 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   const incompleteTipDetails = actualTip > 0 && !invalidTip && tipRow && rowDetailsIncomplete(tipRow);
   const tipDetailsBlockReason = actualTip > 0 && !tipRow ? "Selecciona el medio que recibió la propina." :
     separateTip && incompleteTipDetails ? "Completa los datos de la forma de pago de la propina." : null;
-  const allocationBlockReason = due > 0
-    ? `Faltan ${money.format(due)} por asignar a los medios de pago.`
-    : due < 0 ? `Los medios de pago exceden el cobro por ${money.format(-due)}.` : null;
-  const missingTipCash = separateCashTip && invalidSeparateTipTendered
-    ? Math.max(0, actualTip - (Number.isFinite(separateTipTendered) ? separateTipTendered : 0))
-    : cashTipExceedsTendered ? cashTipIncluded - cashTendered : 0;
-  const displayedDue = missingTipCash > 0 ? round(Math.max(0, due) + missingTipCash) : due;
+  const missingSeparateTip = separateTip && !invalidTip && !tipRow ? actualTip :
+    separateCashTip && invalidSeparateTipTendered
+      ? Math.max(0, actualTip - (Number.isFinite(separateTipTendered) ? separateTipTendered : 0)) : 0;
+  const missingTip = missingIncludedTip + missingSeparateTip;
+  const displayedDue = missingTip > 0 ? round(Math.max(0, due) + missingTip) : due;
+  const allocationBlockReason = displayedDue > 0
+    ? `Faltan ${money.format(displayedDue)} por asignar a los medios de pago.`
+    : displayedDue < 0 ? `Los medios de pago exceden el cobro por ${money.format(-displayedDue)}.` : null;
   const displayedChange = round(change + separateTipChange);
   const hasPaymentSelection = summary.remaining === 0 || selectedTotal > 0;
   const paymentStatusLabel = !hasPaymentSelection ? "Selecciona productos" :
@@ -189,7 +187,6 @@ export function RestaurantPaymentDialog({ draft, summary, client,
     : !referencesReady ? error || "Cargando medios de pago…"
       : invalidTip ? "Ingresa un valor de propina válido o déjalo en cero."
       : invalidSeparateTipTendered ? "Escribe el efectivo entregado para cubrir la propina."
-      : cashTipExceedsTendered ? "El efectivo entregado no cubre la propina indicada."
       : tipDetailsBlockReason ? tipDetailsBlockReason
       : selectedTotal <= 0 ? "Selecciona los productos que vas a cobrar."
         : selectedTotal + currentAdjustment <= 0 ? "El cobro redondeado debe ser mayor que cero. Selecciona más productos."
@@ -228,28 +225,18 @@ export function RestaurantPaymentDialog({ draft, summary, client,
     return () => { active = false; };
   }, [client]);
 
+  const suggestedTender = round(selectedTotal + currentAdjustment + includedTip);
   useEffect(() => {
-    const previous = previousSuggestedCash.current;
-    const previousTip = previousIncludedCashTip.current;
-    const suggested = round(selectedTotal + currentAdjustment + cashTipIncluded);
-    previousSuggestedCash.current = suggested;
-    previousIncludedCashTip.current = cashTipIncluded;
+    const amount = formatMoneyValue(suggestedTender, 4);
     setPaymentRows((rows) => {
-      // A new selection or a completed partial payment starts with its own balance.
       if (!rows.length) {
         const defaultMethod = methods.find((method) => catalog.some((option) => option.code === method));
-        return selectedTotal > 0 && defaultMethod ? [newRow(suggested, defaultMethod)] : rows;
+        return selectedTotal > 0 && defaultMethod ? [newRow(suggestedTender, defaultMethod)] : rows;
       }
-      if (rows.length === 1 && parseMoneyDraft(rows[0].amount) === previous)
-        return previous === suggested ? rows :
-          [{ ...rows[0], amount: formatMoneyValue(suggested, 4) }];
-      const difference = cashTipIncluded - previousTip;
-      const cashIndex = rows.findIndex((row) => row.methodCode === "Cash");
-      if (!difference || cashIndex < 0) return rows;
-      return rows.map((row, index) => index === cashIndex
-        ? { ...row, amount: formatMoneyValue(round(parseMoneyDraft(row.amount) + difference), 4) } : row);
+      if (rows.length !== 1 || rows[0].keepAmount || rows[0].amount === amount) return rows;
+      return [{ ...rows[0], amount }];
     });
-  }, [catalog, paymentRows.length, selectedTotal, currentAdjustment, cashTipIncluded]);
+  }, [catalog, paymentRows.length, selectedTotal, suggestedTender]);
 
   function updateRow(id: string, patch: Partial<PaymentRow>) {
     setPaymentRows((rows) => rows.map((row) => row.id === id ?
@@ -276,11 +263,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
     if (replace) {
       row = current;
       if (current.methodCode !== methodCode) {
-        const tipChange = current.id !== consumptionTipRow?.id ? 0 :
-          methodCode === "Cash" && !invalidTip ? actualTip : current.methodCode === "Cash" ? -cashTipIncluded : 0;
-        row = { ...current, methodCode, paymentMethodId: undefined, reference: "", franchise: "", approval: "",
-          amount: formatMoneyValue(Math.max(0, round(parseMoneyDraft(current.amount) + tipChange)), 4) };
-        previousIncludedCashTip.current = Math.max(0, cashTipIncluded + tipChange);
+        row = { ...current, methodCode, paymentMethodId: undefined, reference: "", franchise: "", approval: "" };
         setPaymentRows((rows) => rows.map((entry) => entry.id === row.id ? row : entry));
       }
     } else {
@@ -309,7 +292,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
       setSeparateTipRow(paymentDetails);
       setError("");
     } else {
-      updateRow(id, { paymentMethodId, reference, franchise, approval });
+      updateRow(id, { paymentMethodId, reference, franchise, approval, keepAmount: true });
     }
     closePaymentDetails();
   }
@@ -339,34 +322,41 @@ export function RestaurantPaymentDialog({ draft, summary, client,
     setError("");
   }
 
+  function changeSeparateTip(checked: boolean) {
+    setPayTipSeparately(checked);
+    if (!checked) {
+      if (paymentDetails && paymentDetails.id === separateTipRow?.id) setPaymentDetails(null);
+      setSeparateTipRow(null);
+      setSeparateTipCashReceived(null);
+    }
+  }
+
   function resetTip() {
     setTipAmount(null);
-    setPayTipSeparately(false);
     setTipSourceId("");
-    setSeparateTipRow(null);
-    setSeparateTipCashReceived(null);
+    changeSeparateTip(false);
   }
 
   function paymentInputs(): PosPaymentInput[] | null {
     if (!referencesReady || selectedTotal <= 0 || due !== 0 ||
-        cashTipExceedsTendered ||
+        missingIncludedTip > 0 ||
         invalidPaymentAmounts ||
         paymentRows.filter((row) => row.methodCode === "Cash").length > 1) {
       setError("El pago debe cubrir exactamente los productos seleccionados.");
       return null;
     }
-    const rows = paymentRows.filter((row) =>
-      row.methodCode !== "Cash" || cashApplied > 0).map((row): PosPaymentInput => ({
+    const rows = paymentRows.map((row): PosPaymentInput => ({
       methodCode: row.methodCode,
       ...formEvidence(row),
-      amount: row.methodCode === "Cash" ? cashApplied : round(parseMoneyDraft(row.amount)),
+      amount: row.methodCode === "Cash" ? cashApplied :
+        round(parseMoneyDraft(row.amount) - (row === consumptionTipRow ? tipCovered : 0)),
       reference: row.methodCode === "Transfer" ? row.reference.trim() || null : null,
       cardFranchiseCode: row.methodCode === "DebitCard" ||
         row.methodCode === "CreditCard" ? row.franchise || null : null,
       approvalNumber: row.methodCode === "DebitCard" ||
         row.methodCode === "CreditCard" ? row.approval.trim() || null : null,
       tenderedAmount: row.methodCode === "Cash" ? cashSaleTendered : null,
-    }));
+    })).filter((row) => row.amount > 0);
     if (incompletePaymentDetails || rows.some((row) =>
         row.methodCode === "Cash" && row.tenderedAmount != null &&
           row.tenderedAmount < row.amount)) {
@@ -408,7 +398,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   }
 
   async function receivePayment() {
-    if (disabled || otherSession) return;
+    if (disabled || captureBlockReason) return;
     const payments = summary.remaining > 0 ? paymentInputs() : [];
     if (!payments) return;
     const tipPayment = tipPaymentInput();
@@ -456,7 +446,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   const transferAccount = detailForm?.bankAccountId
     ? bankAccounts.find((account) => account.bankAccountId === detailForm.bankAccountId) : undefined;
   const detailMethodField = paymentDetails && <div ref={captureDetailsHost}><SearchableSelect
-    ariaLabel="Medio de pago" placeholder="Selecciona el medio de pago" searchPlaceholder="Buscar nombre o código…" wrapLabels
+    ariaLabel="Medio de pago" placeholder="Selecciona el medio de pago" searchPlaceholder="Buscar nombre o código…" wrapLabels showSelectionIndicator={false}
     portalContainer={paymentDetailsHost} className="h-auto min-h-10"
     options={paymentOptions.filter((option) => option.methodCode === paymentDetails.methodCode)}
     value={detailForm?.paymentMethodId} disabled={disabled}
@@ -535,19 +525,19 @@ export function RestaurantPaymentDialog({ draft, summary, client,
               {actualTip > 0 && !invalidTip && <div className="space-y-1.5">
                 {summary.remaining > 0 && <label htmlFor="restaurant-separate-tip" className="flex min-h-8 items-center gap-2 text-xs font-semibold sm:text-sm">
                   <Checkbox id="restaurant-separate-tip" checked={payTipSeparately} disabled={disabled}
-                    onCheckedChange={(checked) => { setPayTipSeparately(checked === true); setError(""); }}/>
+                    onCheckedChange={(checked) => { changeSeparateTip(checked === true); setError(""); }}/>
                   Pagar propina con otro medio
                 </label>}
                 {!separateTip && paymentRows.length > 1 && <Select value={consumptionTipRow?.id ?? ""} disabled={disabled}
                   onValueChange={(id) => { setTipSourceId(id); setError(""); }}>
                   <SelectTrigger aria-label="Medio del consumo para la propina" className="h-9 w-full bg-white dark:bg-slate-900"><SelectValue placeholder="Medio que recibió la propina"/></SelectTrigger>
-                  <SelectContent>{paymentRows.map((row, index) => <SelectItem key={row.id} value={row.id}>
+                  <SelectContent>{paymentRows.map((row, index) => <SelectItem key={row.id} value={row.id} showIndicator={false}>
                     Pago {index + 1} · {rowForm(row)?.name ?? paymentLabels.get(row.methodCode)}
                   </SelectItem>)}</SelectContent>
                 </Select>}
                 {separateTip && <div className="space-y-1.5">
                   <div className="flex items-center gap-2">
-                    <SearchableSelect ariaLabel="Medio de la propina" options={paymentOptions}
+                    <SearchableSelect ariaLabel="Medio de la propina" options={paymentOptions} showSelectionIndicator={false}
                       placeholder="Medio de la propina" searchPlaceholder="Buscar nombre o código…" wrapLabels
                       className="h-auto min-h-9 min-w-0 flex-1 bg-white dark:bg-slate-900" value={separateTipRow?.paymentMethodId}
                       disabled={disabled || !referencesReady} onChange={selectSeparateTipForm}/>
@@ -580,12 +570,13 @@ export function RestaurantPaymentDialog({ draft, summary, client,
                 const isCash = row.methodCode === "Cash";
                 const form = rowForm(row);
                 const methodLabel = paymentLabels.get(row.methodCode);
-                const amountLabel = isCash ? cashTipIncluded > 0 ? "Efectivo entregado (incluye propina)" : "Efectivo entregado" : "Valor cobrado por consumo";
+                const amountLabel = isCash ? "Efectivo entregado" : "Valor cobrado";
+                const includesTip = row === consumptionTipRow && includedTip > 0;
                 return <div key={row.id} onFocusCapture={() => setActivePaymentId(row.id)}
                   className={`grid min-w-0 items-center gap-x-2 gap-y-1 rounded-xl border bg-slate-50 p-2 dark:bg-slate-950 [grid-template-columns:minmax(0,1fr)_minmax(6rem,35%)_auto] ${paymentRows.length > 1 && activePayment?.id === row.id ? "border-teal-500" : ""}`}>
                   {isCash && cashOptions.length <= 1 ? <span className="min-w-0 break-words pl-1 text-sm font-semibold">{form?.name ?? methodLabel}</span> : isCash ?
                     <SearchableSelect ariaLabel="Medio de pago" options={cashOptions} value={form?.paymentMethodId}
-                      placeholder="Selecciona el efectivo" searchPlaceholder="Buscar nombre o código…" wrapLabels
+                      placeholder="Selecciona el efectivo" searchPlaceholder="Buscar nombre o código…" wrapLabels showSelectionIndicator={false}
                       className="h-auto min-h-10 min-w-0 bg-white dark:bg-slate-900" disabled={disabled || !referencesReady}
                       onChange={(value) => { if (typeof value === "string") updateRow(row.id, { paymentMethodId: value }); }}/>
                     : <Button variant="outline" className="h-auto min-h-10 min-w-0 justify-start gap-2 whitespace-normal px-2 text-left"
@@ -594,9 +585,9 @@ export function RestaurantPaymentDialog({ draft, summary, client,
                       <Pencil aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-teal-700 dark:text-teal-300"/>
                       <span className="min-w-0 break-words leading-tight">{form?.name ?? methodLabel}</span>
                     </Button>}
-                  <Input aria-label={amountLabel} inputMode="decimal" className="h-10 min-w-0 rounded-lg px-2 text-right font-bold tabular-nums" value={row.amount}
+                  <Input aria-label={`${amountLabel}${includesTip ? " (incluye propina)" : isCash ? "" : " por consumo"}`} inputMode="decimal" className="h-10 min-w-0 rounded-lg px-2 text-right font-bold tabular-nums" value={row.amount}
                     ref={(input) => { if (input) paymentAmountInputs.current.set(row.id, input); else paymentAmountInputs.current.delete(row.id); }}
-                    disabled={disabled} onChange={(event) => updateRow(row.id, { amount: formatMoneyDraft(event.target.value, 4) })}/>
+                    disabled={disabled} onChange={(event) => updateRow(row.id, { amount: formatMoneyDraft(event.target.value, 4), keepAmount: true })}/>
                   {paymentRows.length > 1 && <Button variant="ghost" size="icon" className="h-9 w-9 shrink-0 rounded-lg text-slate-500" disabled={disabled}
                     onClick={() => { setPaymentRows((rows) => rows.filter((item) => item.id !== row.id)); setError(""); }} aria-label="Quitar medio"><Trash2 className="h-4 w-4"/></Button>}
                 </div>;

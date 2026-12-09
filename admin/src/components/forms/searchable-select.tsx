@@ -36,6 +36,7 @@ export interface SearchableSelectProps {
   isMulti?: boolean;
   disabled?: boolean;
   wrapLabels?: boolean;
+  showSelectionIndicator?: boolean;
   portalContainer?: HTMLElement;
   className?: string;
 }
@@ -52,6 +53,7 @@ export function SearchableSelect({
   isMulti = false,
   disabled = false,
   wrapLabels = false,
+  showSelectionIndicator = true,
   portalContainer,
   className,
 }: SearchableSelectProps) {
@@ -116,9 +118,10 @@ export function SearchableSelect({
                   key={option.value}
                   value={option.value}
                   keywords={[option.label]}
+                  className={!showSelectionIndicator && isSelected(option.value) ? "font-semibold" : undefined}
                   onSelect={() => handleSelect(option.value)}
                 >
-                  <div
+                  {showSelectionIndicator && <div
                     className={cn(
                       "mr-2 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border border-primary",
                       isSelected(option.value)
@@ -127,7 +130,7 @@ export function SearchableSelect({
                     )}
                   >
                     <Check className="h-4 w-4" />
-                  </div>
+                  </div>}
                   <span className="min-w-0 break-words">{option.label}</span>
                 </CommandItem>
               ))}
