@@ -80,6 +80,7 @@ export default defineConfig(base, {
     "pwa-product-navigation.spec.ts",
     "receipt-invoice-attribution.spec.ts",
     "restaurant-master.spec.ts",
+    "restaurant-order-fulfillment.spec.ts",
     "restaurant-payment-mixed.spec.ts",
     "restaurant-pos-capture.spec.ts",
     "restaurant-pos-options.spec.ts",

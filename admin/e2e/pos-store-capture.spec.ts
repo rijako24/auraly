@@ -30,6 +30,10 @@ test("Tiendas reutiliza el borrador, la captura, las cantidades y el cobro de ve
     taxAmount: 0, payableAmount: lines.length ? 49_900 * Number(lines[0].quantity) : 0 });
   const writes: string[] = [];
   const browseRequests: Array<Record<string, unknown>> = [];
+  page.on("response", response => {
+    if (response.ok() && new URL(response.url()).pathname.endsWith("/pos/catalog/products/search"))
+      browseRequests.push(response.request().postDataJSON());
+  });
   let categoriesReads = 0;
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
   await page.addInitScript(({ tenantId, businessId, warehouseId, user }) => {
@@ -52,7 +56,6 @@ test("Tiendas reutiliza el borrador, la captura, las cantidades y el cobro de ve
     else if (path.endsWith("/drafts/active")) body = draft();
     else if (path.endsWith("/pos/catalog/categories")) { categoriesReads++; body = [{ categoryId: "shirts", name: "Camisetas" }]; }
     else if (path.endsWith("/pos/catalog/products/search")) {
-      const request = route.request().postDataJSON(); browseRequests.push(request);
       body = { items: products, hasMore: false, nextOffset: null };
     } else if (path.endsWith("/same-direct-sale-draft/items")) {
       writes.push(path); const request = route.request().postDataJSON();

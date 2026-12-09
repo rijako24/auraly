@@ -21,6 +21,13 @@ import { formatDateTime } from "@/lib/utils";
 
 type ActiveCommandState = Exclude<RestaurantCommandCard["state"], "Delivered">;
 
+const printNotices: Partial<Record<NonNullable<RestaurantCommandCard["printState"]>, string>> = {
+  Pending: "Tirilla pendiente de envío",
+  Claimed: "Enviando tirilla a la impresora",
+  Failed: "No se pudo imprimir la tirilla",
+  Uncertain: "Resultado de impresión incierto",
+};
+
 const states = [
   { value: "Pending", label: "Nuevas", icon: Clock3,
     active: "border-amber-400 bg-amber-100 text-amber-950 shadow-amber-500/10 dark:border-amber-600 dark:bg-amber-950/70 dark:text-amber-100" },
@@ -414,6 +421,9 @@ export default function RestaurantCommandsPage() {
       cards.data?.items.length ? <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards.data.items.map((card) => {
         const style = appearance[card.state as ActiveCommandState];
         const orderMode = card.restaurantOrderMode;
+        const printProblem = card.printState === "Failed" || card.printState === "Uncertain";
+        const canReprint = canManage && (printProblem || card.printState === "Submitted");
+        const printNotice = card.printState && printNotices[card.printState];
         return <article key={card.cardId} className={`overflow-hidden rounded-[1.75rem] border bg-card shadow-sm ${style.card}`}>
           <header className={`space-y-3 border-b p-5 ${style.header}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -434,10 +444,14 @@ export default function RestaurantCommandsPage() {
             </div>
             {orderMode && <OrderFulfillmentDetails name={card.orderCustomerName} phone={card.orderCustomerPhone} address={card.orderDeliveryAddress} />}
           </header>
-          {card.printState && <div className={`mx-5 mt-4 rounded-xl px-3 py-2 text-xs font-semibold ${card.printState === "Failed" || card.printState === "Uncertain" ? "bg-red-100 text-red-900 dark:bg-red-900/40 dark:text-red-100" : "bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100"}`} role={card.printState === "Failed" || card.printState === "Uncertain" ? "alert" : undefined}>
-            {({ Pending: "Tirilla pendiente de envío", Claimed: "Tirilla aceptada por el equipo", Submitted: "Tirilla entregada a Windows", Failed: "No se pudo imprimir la tirilla", Uncertain: "Resultado de impresión incierto" } as Record<string, string>)[card.printState]}
-            {card.printError && <span className="block font-normal">{card.printError}</span>}
-            {canManage && (card.printState === "Failed" || card.printState === "Uncertain" || card.printState === "Submitted") && <button type="button" disabled={reprint.isPending} onClick={() => reprint.mutate(card.cardId)} className="mt-2 rounded-lg border border-current px-3 py-1.5 text-xs font-bold transition-colors hover:bg-background/70 disabled:opacity-50">Reimprimir copia</button>}
+          {(printNotice || canReprint) && <div className="mx-5 mt-3 flex flex-wrap items-center justify-between gap-2">
+            {printNotice && <div role={printProblem ? "alert" : undefined} className={`min-w-0 rounded-lg px-2.5 py-1.5 text-xs font-medium ${printProblem
+              ? "bg-red-100 text-red-900 dark:bg-red-900/40 dark:text-red-100" : "bg-muted text-muted-foreground"}`}>
+              {printNotice}
+              {printProblem && card.printError && <span className="block break-words font-normal">{card.printError}</span>}
+            </div>}
+            {canReprint && <Button type="button" variant="outline" size="sm" disabled={reprint.isPending}
+              onClick={() => reprint.mutate(card.cardId)} className="ml-auto min-h-9 rounded-lg text-xs">Reimprimir copia</Button>}
           </div>}
           <ul className="divide-y px-5">{card.lines.map((line) => <li key={line.additionId} className="flex gap-3 py-4"><span className="grid h-9 min-w-9 place-items-center rounded-xl bg-primary/10 px-1 font-bold text-primary">{line.quantity}×</span><div className="min-w-0 flex-1"><p className="font-semibold">{line.productName}</p>{line.preparationNote && <p className="mt-1 whitespace-pre-wrap rounded-lg bg-amber-100 px-2 py-1 text-sm font-semibold text-amber-950 dark:bg-amber-900/40 dark:text-amber-100">{line.preparationNote}</p>}<p className="mt-1 text-xs text-muted-foreground">{line.addedByName}</p>
             {line.cancellationId && <div className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-950 dark:border-red-800 dark:bg-red-950/50 dark:text-red-100"><p className="font-bold">Cancelación solicitada · {line.cancellationQuantity} unidad(es)</p><p className="mt-1">{line.cancellationStatus === "Requested" ? "Confirma si se preparó antes de continuar." : line.cancellationPreparationState === "NotPrepared" ? "Sin preparar · espera aprobación." : "Preparado o parcialmente preparado · registrar consumo antes de aprobar."}</p>

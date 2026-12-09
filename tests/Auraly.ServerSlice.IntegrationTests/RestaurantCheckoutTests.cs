@@ -1473,9 +1473,9 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 Assert.Equal("RestaurantPreparing", reduced.Status);
                 Assert.Equal(0.875m, Assert.Single(reduced.Lines, item => item.OrderItemId == firstExtra.OrderItemId).ReservedQuantity);
                 Assert.NotEqual(result.QuantityEditVersion, reduced.QuantityEditVersion);
-                using var staleEdit = await staff.PutAsJsonAsync(quantityPath,
+                using var staleAcceptedEdit = await staff.PutAsJsonAsync(quantityPath,
                     new UpdateRestaurantOrderQuantitiesRequest(result.QuantityEditVersion!, [new(firstExtra.OrderItemId, 1.375m)]));
-                Assert.Equal(HttpStatusCode.Conflict, staleEdit.StatusCode);
+                Assert.Equal(HttpStatusCode.Conflict, staleAcceptedEdit.StatusCode);
                 using var restored = await staff.PutAsJsonAsync(quantityPath,
                     new UpdateRestaurantOrderQuantitiesRequest(reduced.QuantityEditVersion!, [new(firstExtra.OrderItemId, 1.375m)]));
                 Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
