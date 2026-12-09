@@ -311,6 +311,10 @@ se consideran completas al confirmar la transacción de IndexedDB.
   salvo `agents.*`, `conversations.*`, `leads.*`, `campaigns.*` y `reservations.*`:
   Atención y crecimiento permanece disponible para habilitación expresa, sin
   concesión automática. No se mantiene otra lista manual incompleta de permisos.
+- Liberar un pedido ocupado es una capacidad fija de Administrador y
+  Administrativo con lectura de pedidos en la sede autorizada. El resolvedor
+  de acceso de Identidad la deriva de los roles vigentes y no guarda
+  asignaciones adicionales de permisos.
 - Los entitlements controlan la disponibilidad comercial de los módulos, pero no
   conceden por sí solos los permisos de Atención y crecimiento.
 - Los recursos `tenants.*` y `platform.*` pertenecen exclusivamente al alcance de

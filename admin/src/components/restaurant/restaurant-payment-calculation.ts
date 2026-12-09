@@ -28,22 +28,29 @@ export function finalRestaurantPayments(collections: ReadonlyArray<{
   }).concat(other);
 }
 
-export function settleRestaurantPayment(total: number, rows: ReadonlyArray<{
-  methodCode: string; amount: string;
-}>, cashTipIncluded = 0, roundingAdjustment = 0) {
+type Tender = { methodCode: string; amount: string };
+
+export function settleRestaurantPayment(total: number, rows: ReadonlyArray<Tender>,
+  roundingAdjustment = 0, includedTip?: { row?: Tender; amount: number }) {
   const payable = round(total + roundingAdjustment);
+  const tipTendered = includedTip?.row ? parseMoneyDraft(includedTip.row.amount) : 0;
+  const tipCovered = round(Math.min(includedTip?.amount ?? 0,
+    Number.isFinite(tipTendered) ? Math.max(0, tipTendered) : 0));
+  const missingIncludedTip = round((includedTip?.amount ?? 0) - tipCovered);
+  const cashTip = includedTip?.row?.methodCode === "Cash" ? tipCovered : 0;
   const nonCashReceived = round(rows.filter((row) => row.methodCode !== "Cash")
-    .reduce((sum, row) => sum + parseMoneyDraft(row.amount), 0));
+    .reduce((sum, row) => sum + parseMoneyDraft(row.amount), 0) - (tipCovered - cashTip));
   const cashTendered = round(rows.filter((row) => row.methodCode === "Cash")
     .reduce((sum, row) => sum + parseMoneyDraft(row.amount), 0));
-  const cashSaleTendered = round(cashTendered - cashTipIncluded);
+  const cashSaleTendered = round(cashTendered - cashTip);
   const cashApplied = round(Math.min(Math.max(0, cashSaleTendered),
     Math.max(0, payable - nonCashReceived)));
   return {
-    cashTendered,
     cashSaleTendered,
     cashApplied,
     due: round(payable - nonCashReceived - cashApplied),
+    tipCovered,
+    missingIncludedTip,
     change: round(nonCashReceived > payable ? 0 :
       Math.max(0, cashSaleTendered - (payable - nonCashReceived))),
   };

@@ -1,15 +1,16 @@
 using System.Text.Json.Serialization;
+using Auraly.Contracts.Authorization;
 
 namespace Auraly.Contracts.Orders;
 
 public static class OrderPermissionCodes
 {
-    public const string Read = "orders.read";
+    public const string Read = CommercePermissionCodes.OrdersRead;
     public const string Create = "orders.create";
     public const string Update = "orders.update";
     public const string Review = "orders.review";
     public const string Recover = "orders.recover";
-    public const string ReleaseRecovery = "orders.recovery.release";
+    public const string ReleaseRecovery = CommercePermissionCodes.OrdersReleaseRecovery;
     public const string Invoice = "orders.invoice";
     public const string Cancel = "orders.cancel";
     public const string OverridePricing = "orders.override-pricing";

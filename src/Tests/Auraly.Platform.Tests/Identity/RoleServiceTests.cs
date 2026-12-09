@@ -1,4 +1,6 @@
 using Auraly.BuildingBlocks.Application.Synchronization;
+using Auraly.Contracts.Authorization;
+using Auraly.Platform.Application.Common.Exceptions;
 using Auraly.Platform.Application.Common.Interfaces;
 using Auraly.Platform.Application.Identity.Interfaces;
 using Auraly.Platform.Application.Identity.Services;
@@ -17,6 +19,7 @@ public sealed class RoleServiceTests
     {
         var assignedPermission = Permission("roles.read");
         var availablePermission = Permission("roles.update");
+        var fixedPermission = Permission(CommercePermissionCodes.OrdersReleaseRecovery);
         var role = new AppRole
         {
             RoleId = Guid.NewGuid(),
@@ -30,6 +33,11 @@ public sealed class RoleServiceTests
                 {
                     RolePermissionId = Guid.NewGuid(),
                     PermissionId = assignedPermission.PermissionId
+                },
+                new RolePermission
+                {
+                    RolePermissionId = Guid.NewGuid(),
+                    PermissionId = fixedPermission.PermissionId
                 }
             ]
         };
@@ -40,7 +48,7 @@ public sealed class RoleServiceTests
         var permissions = new Mock<IPermissionRepository>();
         permissions.Setup(repository => repository.GetAllAsync(
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync([assignedPermission, availablePermission]);
+            .ReturnsAsync([assignedPermission, availablePermission, fixedPermission]);
         var unitOfWork = new Mock<IUnitOfWork>();
         unitOfWork.SetupGet(value => value.AppRoles).Returns(roles.Object);
         unitOfWork.SetupGet(value => value.Permissions).Returns(permissions.Object);
@@ -65,6 +73,23 @@ public sealed class RoleServiceTests
             It.IsAny<CancellationToken>()), Times.Once);
         permissions.Verify(repository => repository.GetByRoleIdAsync(
             It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("administrative")]
+    [InlineData("administrator")]
+    public void Reserved_administrative_role_codes_cannot_be_taken_by_custom_roles(string name)
+    {
+        Assert.Throws<DomainValidationException>(() => RoleService.ResolveRoleName(name));
+        Assert.Throws<DomainValidationException>(() => RoleService.ResolveRoleName(name,
+            new AppRole { NormalizedName = "SUPERVISOR" }));
+    }
+
+    [Fact]
+    public void Renaming_the_provisioned_administrative_role_preserves_its_identity()
+    {
+        Assert.Equal(AppRole.AdministrativeCode, RoleService.ResolveRoleName("Gestión comercial",
+            new AppRole { NormalizedName = AppRole.AdministrativeCode }));
     }
 
     private static Permission Permission(string resource) => new()

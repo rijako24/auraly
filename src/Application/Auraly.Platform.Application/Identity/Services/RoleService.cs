@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Auraly.BuildingBlocks.Application.Synchronization;
+using Auraly.Contracts.Authorization;
 using Auraly.Platform.Application.Common.DTOs;
 using Auraly.Platform.Application.Common.Exceptions;
 using Auraly.Platform.Application.Common.Interfaces;
@@ -44,11 +45,13 @@ public class RoleService : IRoleService
     {
         var role = await GetRoleAsync(roleId, includePermissions: true, ct);
         var permissions = await _unitOfWork.Permissions.GetAllAsync(ct);
+        var assignable = permissions.Where(PermissionService.IsAssignable).ToList();
+        var assignableIds = assignable.Select(permission => permission.PermissionId).ToHashSet();
 
         return new RolePermissionWorkspaceDto(
             MapToDto(role),
-            permissions.Select(MapPermissionToDto).ToList(),
-            role.RolePermissions.Select(item => item.PermissionId).ToList());
+            assignable.Select(MapPermissionToDto).ToList(),
+            role.RolePermissions.Select(item => item.PermissionId).Where(assignableIds.Contains).ToList());
     }
 
     public async Task<IReadOnlyList<RoleDto>> GetByTenantAsync(Guid? tenantId, CancellationToken ct)
@@ -70,7 +73,7 @@ public class RoleService : IRoleService
             var name = request.Name.Trim();
             if (name.Length == 0)
                 throw new DomainValidationException("name", "El nombre del rol es obligatorio.");
-            var normalizedName = name.ToUpperInvariant();
+            var normalizedName = ResolveRoleName(name);
             if (await _unitOfWork.AppRoles.ExistsWithNameAsync(tenantId, normalizedName, ct: ct))
                 throw new ConflictException($"Ya existe un rol con el nombre '{request.Name}'.");
 
@@ -107,8 +110,8 @@ public class RoleService : IRoleService
                 var name = request.Name.Trim();
                 if (name.Length == 0)
                     throw new DomainValidationException("name", "El nombre del rol es obligatorio.");
-                var normalizedName = name.ToUpperInvariant();
-                if (await _unitOfWork.AppRoles.ExistsWithNameAsync(role.TenantId, normalizedName, roleId, ct))
+                var normalizedName = ResolveRoleName(name, role);
+                if (await _unitOfWork.AppRoles.ExistsWithNameAsync(role.TenantId, name.ToUpperInvariant(), roleId, ct))
                     throw new ConflictException($"Ya existe un rol con el nombre '{request.Name}'.");
                 role.Name = name;
                 role.NormalizedName = normalizedName;
@@ -176,7 +179,7 @@ public class RoleService : IRoleService
     public async Task<IReadOnlyList<PermissionDto>> GetRolePermissionsAsync(Guid roleId, CancellationToken ct)
     {
         var permissions = await _unitOfWork.Permissions.GetByRoleIdAsync(roleId, ct);
-        return permissions.Select(p => new PermissionDto(p.PermissionId, p.Module, p.Action, p.Resource, p.Description)).ToList();
+        return permissions.Where(PermissionService.IsAssignable).Select(MapPermissionToDto).ToList();
     }
 
     private async Task<AppRole> GetRoleAsync(Guid roleId, bool includePermissions, CancellationToken ct) =>
@@ -188,6 +191,16 @@ public class RoleService : IRoleService
     private static void EnsureMutable(AppRole role)
     {
         if (role.IsSystemRole) throw new ForbiddenException("No se pueden modificar roles de sistema.");
+    }
+
+    internal static string ResolveRoleName(string name, AppRole? existing = null)
+    {
+        var normalizedName = name.ToUpperInvariant();
+        if (existing?.NormalizedName == AppRole.AdministrativeCode)
+            return AppRole.AdministrativeCode;
+        if (normalizedName is AppRole.AdministrativeCode or AppRole.AdministratorCode)
+            throw new DomainValidationException("name", "Ese código pertenece a un rol administrativo aprovisionado.");
+        return normalizedName;
     }
 
     private async Task<IReadOnlyList<Permission>> ResolveDelegablePermissionsAsync(
@@ -206,6 +219,8 @@ public class RoleService : IRoleService
         var permissions = await _unitOfWork.Permissions.GetByIdsAsync(requestedIds, ct);
         if (permissions.Count != requestedIds.Length)
             throw new DomainValidationException("permissionIds", "Uno o más permisos no existen.");
+        if (permissions.Any(permission => !PermissionService.IsAssignable(permission)))
+            throw new ForbiddenException("Liberar pedidos es exclusivo de Administrador y Administrativo en la sede autorizada.");
 
         var actorPermissions = (await _unitOfWork.Permissions
             .GetResourcesByUserIdAsync(actorUserId, null, ct))
@@ -236,10 +251,12 @@ public class RoleService : IRoleService
         IReadOnlyList<Permission> permissions,
         CancellationToken ct)
     {
-        var existingPermissions = await _unitOfWork.RolePermissions
-            .GetByRoleIdAsync(role.RoleId, ct);
-        _unitOfWork.RolePermissions.DeleteRange(existingPermissions);
-        role.RolePermissions.Clear();
+        // A previously stored fixed capability has no effect on execution access.
+        // Keep it intact when saving the configurable permissions of an existing role.
+        var configurable = role.RolePermissions.Where(assignment =>
+            assignment.Permission?.Resource != CommercePermissionCodes.OrdersReleaseRecovery).ToArray();
+        _unitOfWork.RolePermissions.DeleteRange(configurable);
+        foreach (var assignment in configurable) role.RolePermissions.Remove(assignment);
         await AddPermissionsAsync(role, permissions, ct);
     }
 

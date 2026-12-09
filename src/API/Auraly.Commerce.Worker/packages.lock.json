@@ -1227,6 +1227,7 @@
       "auraly.contracts.orders": {
         "type": "Project",
         "dependencies": {
+          "Auraly.Contracts.Authorization": "[1.0.0, )",
           "Auraly.Contracts.Sales": "[1.0.0, )"
         }
       },

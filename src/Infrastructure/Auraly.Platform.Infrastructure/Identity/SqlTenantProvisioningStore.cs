@@ -143,6 +143,7 @@ public sealed class SqlTenantProvisioningStore(
                   AND Resource NOT LIKE N'leads.%'
                   AND Resource NOT LIKE N'campaigns.%'
                   AND Resource NOT LIKE N'reservations.%'
+                  AND Resource<>N'orders.recovery.release'
                   AND Resource NOT LIKE N'restaurant.%';
                 INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
                 SELECT NEWID(),@AdministrativeRoleId,PermissionId,@Now
@@ -158,6 +159,7 @@ public sealed class SqlTenantProvisioningStore(
                   AND Resource NOT LIKE N'leads.%'
                   AND Resource NOT LIKE N'campaigns.%'
                   AND Resource NOT LIKE N'reservations.%'
+                  AND Resource<>N'orders.recovery.release'
                   AND Resource NOT LIKE N'restaurant.%')
                   OR Resource IN(
                     N'users.read',N'users.create',N'users.update',N'users.delete',N'users.assign_role',N'users.remove_role',

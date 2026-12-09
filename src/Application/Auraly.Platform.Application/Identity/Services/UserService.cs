@@ -327,9 +327,15 @@ public class UserService : IUserService
                 globalPermissions.Contains(resource) || localPermissions?.Contains(resource) == true;
             if (!CanDelegate(action))
                 throw new ForbiddenException("No tienes permiso para administrar roles en ese alcance.");
-            var rolePermissions = role.RolePermissions.Select(item => item.Permission.Resource);
+            var rolePermissions = role.RolePermissions.Select(item => item.Permission.Resource)
+                .Where(resource => resource != CommercePermissionCodes.OrdersReleaseRecovery);
             if (!isPlatformAdministrator && rolePermissions.Any(resource => !CanDelegate(resource)))
                 throw new ForbiddenException("El rol incluye permisos que no puedes delegar en esa sede.");
+            if (!isPlatformAdministrator && action == "users.assign_role" && role.IsOrderRecoveryReleaseRole &&
+                (!CanDelegate(CommercePermissionCodes.OrdersRead) ||
+                 !grants.Any(grant => grant.Role.TenantId == tenantId && grant.Role.IsOrderRecoveryReleaseRole &&
+                     (grant.BusinessId is null || grant.BusinessId == assignment.BusinessId))))
+                throw new ForbiddenException("Solo un administrador o administrativo autorizado en ese alcance puede asignar ese rol.");
             if (rolePermissions.Any(PlatformPermissions.IsPlatformPermission) &&
                 (!isPlatform || tenantId != actor.TenantId || !globalPermissions.Contains(PlatformPermissions.Assign)))
                 throw new ForbiddenException("Los roles con permisos de plataforma solo se pueden delegar dentro de @auraly por un usuario autorizado.");
