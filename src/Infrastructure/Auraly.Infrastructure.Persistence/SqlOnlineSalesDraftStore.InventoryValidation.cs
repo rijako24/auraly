@@ -62,24 +62,27 @@ public sealed partial class SqlOnlineSalesDraftStore
             DECLARE @TenantId uniqueidentifier=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId);
             WITH candidates AS
             (
-                SELECT line.SalesDraftLineId LineId,line.ProductId,line.ProductCode,line.Description,line.Quantity,line.Position
+                SELECT line.SalesDraftLineId LineId,line.ProductId,line.ProductCode,line.Description,line.Quantity,line.Position,line.SourceOrderItemId
                 FROM dbo.SalesDraftLines line WITH(UPDLOCK,HOLDLOCK)
                 WHERE line.SalesDraftId=@DraftId AND (@ExcludedLineId IS NULL OR line.SalesDraftLineId<>@ExcludedLineId)
                 UNION ALL
                 SELECT CONVERT(uniqueidentifier,'00000000-0000-0000-0000-000000000000'),product.ProductId,
-                    COALESCE(product.ProductCode,product.Sku,N''),product.Name,@SelectedQuantity,2147483647
+                    COALESCE(product.ProductCode,product.Sku,N''),product.Name,@SelectedQuantity,2147483647,NULL
                 FROM dbo.Products product WHERE product.TenantId=@TenantId AND product.ProductId=@SelectedProductId
             )
             SELECT candidate.LineId,candidate.ProductId,candidate.ProductCode,candidate.Description,candidate.Quantity,
                    consumption.InventoryFactor,consumption.InventoryProductId,consumption.ManageStock,
                    COALESCE(balance.QuantityOnHand,0)
             FROM candidates candidate
+            LEFT JOIN dbo.OrderItems reserved ON reserved.OrderId=@SourceOrderId AND reserved.BusinessId=@BusinessId
+              AND reserved.OrderItemId=candidate.SourceOrderItemId AND reserved.ProductId=candidate.ProductId
             OUTER APPLY inventory.CurrentProductConsumption(@TenantId,candidate.ProductId) consumption
             LEFT JOIN dbo.InventoryBalances balance WITH(UPDLOCK,HOLDLOCK)
               ON balance.BusinessId=@BusinessId AND balance.WarehouseId=@WarehouseId
              AND balance.ProductId=consumption.InventoryProductId
-            -- An order already reserved its managed sale products in PED. Recipe components were not reserved.
-            WHERE @SourceOrderId IS NULL OR consumption.IsComponent=1 OR consumption.InventoryProductId IS NULL
+            -- Orders with a composition snapshot already reserved its components in PED.
+            WHERE @SourceOrderId IS NULL OR (JSON_VALUE(CASE WHEN ISJSON(reserved.RawPayloadJson)=1 THEN reserved.RawPayloadJson END,
+              '$.ReservedRecipeVersionId') IS NULL AND (consumption.IsComponent=1 OR consumption.InventoryProductId IS NULL))
             ORDER BY candidate.Position,candidate.LineId,consumption.ComponentLineNumber;
             """,connection,transaction);
         command.Parameters.AddRange([

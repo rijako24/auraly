@@ -51,16 +51,14 @@ public sealed partial class SqlOrderStore
                 continue;
             if (quantity < before && quantity < commanded.GetValueOrDefault(line.Demand.LineId))
                 throw new OrderConflictException($"{line.Name} ya se envió a cocina. No se puede reducir su cantidad ni devolver la reserva desde el pedido.");
-            if (quantity > 0m && (!line.IsAvailable ||
+            if (quantity > 0m && (!line.IsAvailable || line.Components.Any(component =>
+                decimal.Round(quantity * component.Factor, 6, MidpointRounding.AwayFromZero) <= 0m) ||
                 (!line.AllowsFractional && quantity != decimal.Truncate(quantity))))
                 throw new OrderValidationException("El producto no está disponible o requiere una cantidad entera.");
 
-            var retainedReservation = accepted && line.Demand.ManagesStock ? quantity : Math.Min(line.ReservedQuantity, quantity);
-            var reservationDelta = retainedReservation - line.ReservedQuantity;
-            if (reservationDelta < 0)
-                returns.Add(line.Demand with { Quantity = -reservationDelta });
-            else if (reservationDelta > 0)
-                reserves.Add(line.Demand with { Quantity = reservationDelta });
+            var retainedReservation = accepted && line.ManagesStock ? quantity : Math.Min(line.ReservedQuantity, quantity);
+            returns.AddRange(line.ReservationDelta(line.ReservedQuantity, retainedReservation));
+            reserves.AddRange(line.ReservationDelta(retainedReservation, line.ReservedQuantity));
             var discount = MonetaryRounding.RoundLineAmount(line.Discount * quantity / before);
             var total = MonetaryRounding.RoundLineAmount(line.UnitPrice * quantity - discount);
             updates.Add(new(line.Demand.LineId, quantity, retainedReservation, discount, total,
@@ -71,17 +69,17 @@ public sealed partial class SqlOrderStore
 
         if (reserves.Count > 0 && !order.AllowsNegativeStock)
         {
-            var available = lines.GroupBy(line => line.Demand.InventoryProductId)
-                .ToDictionary(group => group.Key, group => group.First().OnHand);
+            var available = RestaurantStockAvailable(lines);
             foreach (var returned in InventoryDemandResolver.Resolve(returns))
                 available[returned.InventoryProductId] += returned.RequiredInventoryQuantity;
             var shortage = InventoryDemandResolver.AllocateWholeLines(reserves, available)
                 .FirstOrDefault(allocation => !allocation.CanReserve);
             if (shortage is not null)
             {
-                var name = linesById[shortage.Line.LineId].Name;
-                var availableQuantity = InventoryDemandResolver.InProductUnits(shortage.AvailableInventoryQuantity, shortage.Line.InventoryFactor);
-                throw new OrderConflictException($"{name}: necesitas reservar {shortage.Line.Quantity:0.###} adicionales y hay {availableQuantity:0.###} disponibles. El pedido conserva su reserva anterior.");
+                var line = linesById[shortage.Line.LineId];
+                var increase = requested[shortage.Line.LineId] - line.ReservedQuantity;
+                var availableQuantity = Math.Max(0m, shortage.AvailableInventoryQuantity * increase / shortage.RequiredInventoryQuantity);
+                throw new OrderConflictException($"{line.Name}: necesitas reservar {increase:0.###} adicionales y hay {availableQuantity:0.###} disponibles. El pedido conserva su reserva anterior.");
             }
         }
 

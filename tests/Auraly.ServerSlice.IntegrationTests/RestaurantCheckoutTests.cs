@@ -1797,19 +1797,69 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                         new AcceptRestaurantOrderRequest(detail.AcceptanceVersion!));
                     Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
                     var main = Assert.Single(detail.Lines, line => line.ProductId == item.Product);
-                    Assert.Equal(item.OwnStock ? quantity : 0m,
+                    Assert.Equal(quantity,
                         Assert.Single((await accepted.Content.ReadFromJsonAsync<RestaurantOrderAcceptance>())!.Reservations,
                             reservation => reservation.OrderItemId == main.OrderItemId).ReservedQuantity);
                     Assert.Equal(item.OwnStock ? (8.625m, 1.375m) : (0m, 0m), await StockAsync(item.Product));
-                    Assert.Equal((100m, 0m), await StockAsync(item.Component));
+                    Assert.Equal(item.OwnStock ? (100m, 0m) : (97.25m, 2.75m), await StockAsync(item.Component));
                     if (mixed) Assert.Equal((9m, 1m), await StockAsync(directProduct));
+
+                    if (item.Combo)
+                    {
+                        await using (var changedRecipe = new SqlCommand("""
+                            DECLARE @NewVersion uniqueidentifier=NEWID();
+                            INSERT catalog.ProductCompositionVersions(ProductRecipeVersionId,TenantId,ProductId,Version,
+                                IsEnabled,PublishedAt,PublishedByUserId,CompositionKind)
+                            SELECT @NewVersion,TenantId,ProductId,2,1,SYSDATETIMEOFFSET(),PublishedByUserId,CompositionKind
+                            FROM catalog.ProductCompositionVersions WHERE ProductId=@ProductId AND Version=1;
+                            INSERT catalog.ProductCompositionComponents(ProductRecipeVersionId,LineNumber,TenantId,
+                                IngredientProductId,QuantityPerUnit,BaseUnitCodeSnapshot)
+                            SELECT @NewVersion,1,TenantId,IngredientProductId,3,BaseUnitCodeSnapshot
+                            FROM catalog.ProductCompositionComponents WHERE IngredientProductId=@Component;
+                            """, connection))
+                        {
+                            changedRecipe.Parameters.AddWithValue("@ProductId", item.Product);
+                            changedRecipe.Parameters.AddWithValue("@Component", item.Component);
+                            await changedRecipe.ExecuteNonQueryAsync();
+                        }
+                        using var batchClient = fixture.CreateAdminClient("orders.read", "orders.invoice", "orders.recover", "sales.create");
+                        using var batch = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/orders/invoice")
+                        {
+                            Content = JsonContent.Create(new InvoiceOrdersRequest(sessionId, fixture.WarehouseId, fixture.UserId,
+                                [scenarioOrder.OrderId], "Cash", null, DocumentType: PosSaleDocumentTypes.Receipt))
+                        };
+                        batch.Headers.Add("Idempotency-Key", $"invoice-recipe-{scenarioOrder.OrderId:N}");
+                        using var invoiced = await batchClient.SendAsync(batch);
+                        Assert.True(invoiced.IsSuccessStatusCode, await invoiced.Content.ReadAsStringAsync());
+                        var batchResult = Assert.Single((await invoiced.Content.ReadFromJsonAsync<InvoiceOrdersResponse>())!.Results);
+                        Assert.True(batchResult.DocumentId.HasValue, batchResult.Error);
+                        await WaitForProcessedAsync(batchResult.DocumentId!.Value);
+                        Assert.Equal((97.25m, 0m), await StockAsync(item.Component));
+                        await using var ledger = new SqlCommand("""
+                            SELECT orders.ReleaseTransferId,movement.WarehouseId,orders.OrdersWarehouseId,movement.MovementType
+                            FROM dbo.Orders orders
+                            JOIN dbo.InventoryMovements movement ON movement.BusinessId=orders.BusinessId
+                             AND movement.DocumentId=@DocumentId
+                            WHERE orders.OrderId=@OrderId AND movement.ProductId=@Component;
+                            """, connection);
+                        ledger.Parameters.AddWithValue("@DocumentId", batchResult.DocumentId.Value);
+                        ledger.Parameters.AddWithValue("@OrderId", scenarioOrder.OrderId);
+                        ledger.Parameters.AddWithValue("@Component", item.Component);
+                        await using var movements = await ledger.ExecuteReaderAsync();
+                        Assert.True(await movements.ReadAsync());
+                        Assert.True(movements.IsDBNull(0));
+                        Assert.Equal(movements.GetGuid(2), movements.GetGuid(1));
+                        Assert.Equal("Sale", movements.GetString(3));
+                        Assert.False(await movements.ReadAsync());
+                        continue;
+                    }
 
                     using var cancellation = new HttpRequestMessage(HttpMethod.Post, $"{detailPath}/cancel")
                     { Content = JsonContent.Create(new { reason = "Anulación de prueba de receta" }) };
                     cancellation.Headers.Add("Idempotency-Key", $"cancel-recipe-{scenarioOrder.OrderId:N}");
                     using var cancelled = await staff.SendAsync(cancellation);
                     Assert.True(cancelled.IsSuccessStatusCode, await cancelled.Content.ReadAsStringAsync());
-                    Assert.Equal((100m, 0m), await StockAsync(item.Component));
+                    Assert.Equal(item.OwnStock ? (100m, 0m) : (97.25m, 2.75m), await StockAsync(item.Component));
                     if (mixed) Assert.Equal((10m, 0m), await StockAsync(directProduct));
                     var board = (await kitchen.GetFromJsonAsync<RestaurantCommandBoardPage>(
                         $"/api/commerce/v1/restaurant/command-cards?stationId={visualStation:D}"))!;
@@ -1819,7 +1869,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                     var expected = Assert.Single((await kitchen.GetFromJsonAsync<RestaurantCancellationComponentOption[]>($"{correctionPath}/components"))!);
                     Assert.Equal(item.OwnStock ? item.Product : item.Component, expected.ProductId);
                     Assert.Equal(item.OwnStock ? 1.375m : 2.75m, expected.ExpectedQuantity);
-                    var preparation = item.OwnStock || item.Combo ? "Prepared" : "Partial";
+                    var preparation = item.OwnStock ? "Prepared" : "Partial";
                     using var confirmed = await kitchen.PutAsJsonAsync($"{correctionPath}/confirmation",
                         new ConfirmRestaurantCancellation(preparation, correction.CancellationRowVersion!,
                             preparation == "Partial" ? [new(item.Component, 0.375m)] : null));
@@ -1830,7 +1880,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                     using var approved = await supervisor.PutAsJsonAsync($"{correctionPath}/resolution", new ResolveRestaurantCancellation(true, confirmation.RowVersion));
                     Assert.True(approved.IsSuccessStatusCode, await approved.Content.ReadAsStringAsync());
                     Assert.Equal(item.OwnStock ? (8.625m, 0m) : (0m, 0m), await StockAsync(item.Product));
-                    var expectedOrigin = item.OwnStock ? 100m : item.Combo ? 97.25m : 99.625m;
+                    var expectedOrigin = item.OwnStock ? 100m : 99.625m;
                     Assert.Equal((expectedOrigin, 0m), await StockAsync(item.Component));
                 }
 

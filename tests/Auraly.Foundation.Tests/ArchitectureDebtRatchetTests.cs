@@ -495,7 +495,7 @@ public sealed class ArchitectureDebtRatchetTests
             "SqlOnlineSalesDraftStore.OrderInventory.cs"));
         Assert.Contains("ConfirmSystemTransferAtomicallyAsync", checkoutReleaseSource, StringComparison.Ordinal);
         Assert.Contains("ReleaseTransferId", checkoutReleaseSource, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY item.ProductId", checkoutReleaseSource, StringComparison.Ordinal);
+        Assert.Contains("GROUP BY ProductId", checkoutReleaseSource, StringComparison.Ordinal);
 
         var saleHandlerSource = File.ReadAllText(Path.Combine(
             RepositoryRoot, "src", "Infrastructure", "Auraly.Infrastructure.Persistence",

@@ -40,7 +40,7 @@ public sealed partial class SqlRestaurantAccountStore
                    CAST(CASE WHEN recipe.VersionId IS NULL AND own.ManageStock=1 THEN 1 ELSE 0 END AS bit),
                    CAST(CASE WHEN recipe.VersionId IS NULL THEN 0 ELSE 1 END AS bit),
                    CASE WHEN item.RemovedAt IS NOT NULL THEN 0
-                        WHEN recipe.VersionId IS NOT NULL THEN 0
+                        WHEN recipe.VersionId IS NOT NULL AND frozen.VersionId IS NULL THEN 0
                         WHEN reserved.Quantity>@Quantity THEN @Quantity ELSE reserved.Quantity END
             FROM dbo.Orders orders
             JOIN dbo.Businesses business ON business.BusinessId=orders.BusinessId AND business.TenantId=@TenantId
@@ -48,14 +48,16 @@ public sealed partial class SqlRestaurantAccountStore
             JOIN sales.RestaurantCommandCards card ON card.OrderId=orders.OrderId AND card.CardId=@CardId
             JOIN dbo.Products product ON product.TenantId=@TenantId AND product.ProductId=item.ProductId
             CROSS APPLY (SELECT COALESCE(TRY_CONVERT(decimal(19,6),JSON_VALUE(item.RawPayloadJson,'$.ReservedQuantity')),0) Quantity) reserved
+            CROSS APPLY (SELECT TRY_CONVERT(uniqueidentifier,JSON_VALUE(item.RawPayloadJson,'$.ReservedRecipeVersionId')) VersionId) frozen
             OUTER APPLY (
                 SELECT TOP(1) v.ProductRecipeVersionId,v.IsEnabled
                 FROM catalog.ProductCompositionVersions v
                 WHERE v.TenantId=@TenantId AND v.ProductId=product.ProductId AND v.PublishedAt<=card.ReceivedAt
-                  AND reserved.Quantity=0 AND product.ManageStock=0
+                  AND frozen.VersionId IS NULL AND reserved.Quantity=0 AND product.ManageStock=0
                 ORDER BY v.Version DESC
             ) historical
-            CROSS APPLY (SELECT CASE WHEN historical.IsEnabled=1 THEN historical.ProductRecipeVersionId END VersionId) recipe
+            CROSS APPLY (SELECT COALESCE(frozen.VersionId,
+                CASE WHEN historical.IsEnabled=1 THEN historical.ProductRecipeVersionId END) VersionId) recipe
             OUTER APPLY inventory.ProductConsumption(@TenantId,product.ProductId,product.ManageStock,NULL) own
             OUTER APPLY (
                 SELECT c.InventoryProductId,c.InventoryFactor
