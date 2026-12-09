@@ -460,8 +460,14 @@ test("sugiere la propina de cada selección y actualiza totales, faltante y pago
   const current = payment.getByRole("group", { name: "Pago de esta persona" });
   const status = payment.getByRole("status", { name: "Estado del pago" });
   const cash = payment.getByRole("textbox", { name: /Efectivo entregado/ });
+  const debit = payment.getByRole("button", { name: "Tarjeta débito", exact: true });
+  const credit = payment.getByRole("button", { name: "Tarjeta crédito", exact: true });
 
   await expect(tip).toHaveValue("4.000");
+  await expect(debit).toHaveText("T débito");
+  await expect(credit).toHaveText("T crédito");
+  await expect(debit.locator("span")).toHaveCSS("white-space", "nowrap");
+  await expect(credit.locator("span")).toHaveCSS("white-space", "nowrap");
   await expect(current).toContainText("44.000");
   await expect(payment.getByText("Total de la mesa", { exact: true }).locator("..")).toContainText("44.000");
   await expect(payment.getByText("Por cobrar", { exact: true }).locator("..")).toContainText("44.000");

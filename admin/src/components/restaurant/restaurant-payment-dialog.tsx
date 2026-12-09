@@ -28,6 +28,7 @@ const money = new Intl.NumberFormat("es-CO", {
 const round = (value: number) => Math.round(value * 10000) / 10000;
 const methods = ["Cash", "DebitCard", "CreditCard", "Transfer"] as const;
 type Method = typeof methods[number];
+const shortPaymentLabels: Record<string, string | undefined> = { DebitCard: "T débito", CreditCard: "T crédito" };
 const maxPaymentRows = 10;
 type PaymentRow = { id: string; methodCode: Method; amount: string;
   reference: string; franchise: string; approval: string; paymentMethodId?: string;
@@ -583,7 +584,8 @@ export function RestaurantPaymentDialog({ draft, summary, client,
             </div>
             {summary.remaining > 0 && <section className="mt-3 space-y-2" aria-label="Medios de pago del consumo">
               <PaymentTypeButtons compact className="lg:grid-cols-4 lg:gap-1.5" onSelect={selectPaymentType}
-                methods={catalog.map((method) => ({ ...method, disabled: disabled || selectedTotal <= 0 }))}/>
+                methods={catalog.map((method) => ({ ...method, shortLabel: shortPaymentLabels[method.code],
+                  disabled: disabled || selectedTotal <= 0 }))}/>
               {paymentRows.map((row) => {
                 const isCash = row.methodCode === "Cash";
                 const form = rowForm(row);
