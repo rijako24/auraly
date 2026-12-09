@@ -769,6 +769,10 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
             result.TenantId, "ACCOUNTANT", "users.assign_role"));
         Assert.False(await RoleHasPermissionAsync(
             result.TenantId, "ACCOUNTANT", "inventory.adjustments.confirm"));
+        Assert.False(await RoleHasPermissionAsync(
+            result.TenantId, "ADMINISTRATOR", CommercePermissionCodes.OrdersReleaseRecovery));
+        Assert.False(await RoleHasPermissionAsync(
+            result.TenantId, "ADMINISTRATIVE", CommercePermissionCodes.OrdersReleaseRecovery));
         Assert.Equal(0, await MissingAdministratorPermissionsAsync(result.TenantId));
         Assert.Equal(0, await AccountantPermissionMismatchAsync(result.TenantId));
         Assert.Equal(0, state.UserRoles);
@@ -984,6 +988,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
             permission.StartsWith("platform.", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain("agents.read", authentication.User.Permissions);
         Assert.DoesNotContain("reservations.read", authentication.User.Permissions);
+        Assert.DoesNotContain(CommercePermissionCodes.OrdersReleaseRecovery, authentication.User.Permissions);
         Assert.Equal(
             await TenantAdministratorPermissionCountAsync(),
             authentication.User.Permissions.Count);
@@ -1794,6 +1799,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
               AND permissionValue.Resource NOT LIKE N'campaigns.%'
               AND permissionValue.Resource NOT LIKE N'reservations.%'
               AND permissionValue.Resource NOT LIKE N'restaurant.%'
+              AND permissionValue.Resource<>@ScopedOrderRelease
               AND NOT EXISTS(
                 SELECT 1
                 FROM dbo.AppRoles roleValue
@@ -1804,6 +1810,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
                   AND roleValue.NormalizedName=N'ADMINISTRATOR');
             """, connection);
         command.Parameters.AddWithValue("@TenantId", tenantId);
+        command.Parameters.AddWithValue("@ScopedOrderRelease", CommercePermissionCodes.OrdersReleaseRecovery);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 
@@ -1867,8 +1874,10 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
               AND Resource NOT LIKE N'conversations.%'
               AND Resource NOT LIKE N'leads.%'
               AND Resource NOT LIKE N'campaigns.%'
-              AND Resource NOT LIKE N'reservations.%';
+              AND Resource NOT LIKE N'reservations.%'
+              AND Resource<>@ScopedOrderRelease;
             """, connection);
+        command.Parameters.AddWithValue("@ScopedOrderRelease", CommercePermissionCodes.OrdersReleaseRecovery);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 
