@@ -683,9 +683,10 @@ public sealed class ArchitectureDebtRatchetTests
 
         Assert.DoesNotContain("ReleaseOrderInventoryAsync", checkout, StringComparison.Ordinal);
         Assert.DoesNotContain("PrepareSourceOrderInventoryAsync", batch, StringComparison.Ordinal);
-        Assert.Contains("ResolveInventoryWarehouseAsync", handler, StringComparison.Ordinal);
+        Assert.Contains("ResolveInventoryWarehousesAsync", handler, StringComparison.Ordinal);
         Assert.Contains("orders.OrdersWarehouseId", handler, StringComparison.Ordinal);
         Assert.Contains("inventoryWarehouseId", handler, StringComparison.Ordinal);
+        Assert.Contains("_inventoryWriter.PostBatchAsync(session, postings, cancellationToken)", handler, StringComparison.Ordinal);
         Assert.Contains("InventoryConsumedByInvoice", handler, StringComparison.Ordinal);
         Assert.Contains("OnlineSalesCheckoutService checkout", batch, StringComparison.Ordinal);
         Assert.Contains("checkout.CompleteOrderAsync", batch, StringComparison.Ordinal);
