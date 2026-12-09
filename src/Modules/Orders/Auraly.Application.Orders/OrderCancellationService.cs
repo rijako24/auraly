@@ -5,7 +5,8 @@ namespace Auraly.Application.Orders;
 public sealed record StoredOrderCancellation(
     Guid OrderId,
     string OrderNumber,
-    bool IsReplay);
+    bool IsReplay,
+    bool HasKitchenCorrections = false);
 
 public interface IOrderCancellationStore
 {

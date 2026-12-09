@@ -11,13 +11,16 @@ test("comandas muestran entrega y acciones de impresión, y pedidos muestran ent
   const orderNumber = "PED01-00000003";
   const address = "Carrera 4 # 12-31 Torre 2, apartamento 104, entrada por la calle principal";
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId,
-    username: "pruebas", roles: ["ADMINISTRATOR"], permissions: ["dashboard.read", "orders.read", "restaurant.commands.read", "restaurant.commands.manage"] };
+    username: "pruebas", roles: ["ADMINISTRATOR"], permissions: ["dashboard.read", "orders.read", "restaurant.commands.read", "restaurant.commands.manage", "restaurant.cancellations.approve"] };
   const order = { orderId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", orderNumber, source: 3,
     status: "RestaurantPreparing", restaurantOrderMode: "Delivery", createdAt, customerName: "Ana de prueba",
     customerPhone: "3005551941", deliveryAddress: address, currency: "COP", total: 18000, lineCount: 1,
     lines: [], canInvoice: true, acceptanceVersion: null, customerId: null, customerIdentification: null,
     partySiteId: null, partySiteName: null, invoiceDocumentId: null, claim: null, subtotal: 18000, discountTotal: 0 };
   const card = { stationName: "Cocina", receivedAt: createdAt, state: "Pending", lines: [] };
+  const cancelledProduct = { additionId: "55555555-5555-5555-5555-555555555555", productName: "Plato reservado", quantity: 1.375,
+    addedByName: "Pruebas", cancellationId: "66666666-6666-6666-6666-666666666666", cancellationQuantity: 1.375,
+    cancellationStatus: "Requested", cancellationRowVersion: "cHJ1ZWJh" };
   const cards = [
     { ...card, cardId: "7e54ce86-0000-0000-0000-000000000001", commandNumber: "7E54CE86", tableCode: orderNumber,
       restaurantOrderMode: "Delivery", orderCustomerName: order.customerName, orderCustomerPhone: order.customerPhone, orderDeliveryAddress: address,
@@ -26,6 +29,8 @@ test("comandas muestran entrega y acciones de impresión, y pedidos muestran ent
       restaurantOrderMode: "Pickup", orderCustomerName: "Luis de prueba", orderCustomerPhone: "3205550101",
       printState: "Failed", printError: "La impresora no está disponible" },
     { ...card, cardId: "4f12f5a7-0000-0000-0000-000000000001", commandNumber: "4F12F5A7", tableCode: "M-4", printState: "Pending" },
+    { ...card, cardId: "5f12f5a7-0000-0000-0000-000000000001", commandNumber: "5F12F5A7", tableCode: "PED01-00000005",
+      restaurantOrderMode: "Pickup", state: "Delivered", lines: [cancelledProduct] },
   ];
   const emptyPage = { items: [], page: 1, pageSize: 20, totalCount: 0, hasMore: false };
   const workspace = { businessId, tenantId, name: "Restaurante", businessName: "Restaurante", timeZone: "America/Bogota" };
@@ -81,6 +86,11 @@ test("comandas muestran entrega y acciones de impresión, y pedidos muestran ent
   await expect(pickup.getByRole("button", { name: "Reimprimir copia" })).toBeVisible();
   await expect(table.getByText("Tirilla pendiente de envío")).toBeVisible();
   await expect(table.getByRole("button", { name: "Reimprimir copia" })).toHaveCount(0);
+  const correction = page.getByRole("article").filter({ hasText: "5F12F5A7" });
+  await expect(correction.getByText("Entregada", { exact: true })).toBeVisible();
+  await expect(correction.getByRole("button", { name: "No se preparó" })).toBeVisible();
+  await expect(correction.getByRole("button", { name: "Ya se preparó" })).toBeVisible();
+  await expect(correction.getByRole("button", { name: "Rechazar" })).toHaveCount(0);
 
   for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);

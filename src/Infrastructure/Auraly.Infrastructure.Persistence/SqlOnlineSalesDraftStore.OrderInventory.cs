@@ -32,6 +32,8 @@ public sealed partial class SqlOnlineSalesDraftStore
                 idempotencyKey,
                 cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+            if (result.HasKitchenCorrections)
+                await synchronization.DispatchPendingAsync(actor.TenantId, actor.BusinessId, CancellationToken.None);
             return result;
         }
         catch
@@ -112,6 +114,11 @@ public sealed partial class SqlOnlineSalesDraftStore
             throw new OrderConflictException(
                 "El pedido está siendo usado en otra venta y no se puede eliminar.");
 
+        var now = time.GetUtcNow();
+        var hasKitchenCorrections = source == 3 && status is 2 or 4 &&
+            await SqlRestaurantAccountStore.RequestOrderCommandCancellationsAsync(connection, transaction,
+                new(actor.UserId, actor.TenantId, actor.BusinessId, actor.Permissions), orderId, reason, now, cancellationToken);
+
         if (status != 8)
             await ReleaseOrderInventoryCoreAsync(
             connection,
@@ -122,10 +129,6 @@ public sealed partial class SqlOnlineSalesDraftStore
             warehouseId.Value,
             cancellationToken);
 
-        var now = time.GetUtcNow();
-        if (source == 3 && status is 2 or 4)
-            await SqlRestaurantAccountStore.CancelOrderCommandsAsync(connection,transaction,
-                new(actor.UserId,actor.TenantId,actor.BusinessId,actor.Permissions),orderId,now,cancellationToken);
         await using (var command = new SqlCommand("""
             UPDATE dbo.Orders
             SET Status=6,RequiresStockReview=0,ExternalStatus=N'Cancelled',UpdatedAt=@Now
@@ -159,7 +162,7 @@ public sealed partial class SqlOnlineSalesDraftStore
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        return new(orderId, orderNumber, false);
+        return new(orderId, orderNumber, false, hasKitchenCorrections);
     }
 
     private async Task ReleaseOrderInventoryCoreAsync(
@@ -202,26 +205,28 @@ public sealed partial class SqlOnlineSalesDraftStore
             throw new OnlineSalesDraftConcurrencyException("El traslado de salida del pedido quedó en un estado inconsistente.");
 
         const string productsSql = """
-            SELECT item.ProductId,SUM(COALESCE(
-                     TRY_CONVERT(DECIMAL(19,6),JSON_VALUE(
-                       CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,
-                       '$.ReservedQuantity')),
-                     CASE WHEN orders.Status=2 THEN item.Quantity ELSE 0 END))
+            WITH released AS (
+            SELECT item.ProductId,reservation.Quantity,
+                   CASE WHEN correction.Quantity IS NULL THEN 0
+                     WHEN correction.Quantity>reservation.Quantity THEN reservation.Quantity ELSE correction.Quantity END Held
             FROM dbo.OrderItems item WITH(UPDLOCK,HOLDLOCK)
             INNER JOIN dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
               ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
             INNER JOIN dbo.Products product WITH(UPDLOCK,HOLDLOCK)
               ON product.ProductId=item.ProductId
              AND product.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=item.BusinessId)
+            LEFT JOIN sales.RestaurantCancellationRequests correction
+              ON correction.OrderItemId=item.OrderItemId AND correction.OrderId=item.OrderId
+             AND correction.BusinessId=item.BusinessId AND correction.Status=N'Requested'
+            CROSS APPLY (SELECT COALESCE(TRY_CONVERT(decimal(19,6),JSON_VALUE(
+                     CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ReservedQuantity')),
+                     CASE WHEN orders.Status=2 AND product.ManageStock=1 THEN item.Quantity ELSE 0 END) Quantity) reservation
             WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
               AND (product.ManageStock=1 OR orders.Source=3)
-            GROUP BY item.ProductId
-            HAVING SUM(COALESCE(
-                     TRY_CONVERT(DECIMAL(19,6),JSON_VALUE(
-                       CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,
-                       '$.ReservedQuantity')),
-                     CASE WHEN orders.Status=2 THEN item.Quantity ELSE 0 END))>0
-            ORDER BY item.ProductId;
+              AND reservation.Quantity>0
+            )
+            SELECT ProductId,CONVERT(decimal(19,6),SUM(Quantity-Held)) FROM released
+            WHERE Quantity>Held GROUP BY ProductId ORDER BY ProductId;
             """;
         var inventoryLines = new List<(Guid ProductId, decimal Quantity)>();
         await using (var command = new SqlCommand(productsSql, connection, transaction))

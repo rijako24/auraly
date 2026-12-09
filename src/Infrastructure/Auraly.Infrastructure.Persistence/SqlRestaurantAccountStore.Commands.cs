@@ -59,31 +59,31 @@ public sealed partial class SqlRestaurantAccountStore
         PersistRoundAsync(connection, transaction, actor, null, orderId,
             Guid.NewGuid(), Guid.NewGuid(), null, null, now, ct);
 
-    internal static async Task CancelOrderCommandsAsync(SqlConnection connection,SqlTransaction transaction,
-        RestaurantAccountActor actor,Guid orderId,DateTimeOffset now,CancellationToken ct)
+    internal static async Task<bool> RequestOrderCommandCancellationsAsync(SqlConnection connection, SqlTransaction transaction,
+        RestaurantAccountActor actor, Guid orderId, string reason, DateTimeOffset now, CancellationToken ct)
     {
         await using var command = new SqlCommand("""
-            DECLARE @Changed TABLE(CardId uniqueidentifier PRIMARY KEY,RoundId uniqueidentifier NOT NULL);
-            UPDATE card SET State=N'Cancelled',UpdatedAt=@Now
-            OUTPUT inserted.CardId,inserted.RoundId INTO @Changed
-            FROM sales.RestaurantCommandRounds roundRow
-            JOIN sales.RestaurantCommandCards card ON card.RoundId=roundRow.RoundId AND card.BusinessId=roundRow.BusinessId
-            WHERE roundRow.TenantId=@TenantId AND roundRow.BusinessId=@BusinessId AND roundRow.OrderId=@OrderId
+            DECLARE @Created TABLE(CancellationId uniqueidentifier PRIMARY KEY);
+            INSERT sales.RestaurantCancellationRequests
+              (CancellationId,TenantId,BusinessId,OrderId,OrderItemId,CardId,Quantity,
+               Explanation,Status,RequestedByUserId,RequestedAt)
+            OUTPUT inserted.CancellationId INTO @Created
+            SELECT NEWID(),@TenantId,@BusinessId,@OrderId,line.OrderItemId,card.CardId,line.Quantity,
+                   @Explanation,N'Requested',@UserId,@Now
+            FROM sales.RestaurantCommandCards card WITH(UPDLOCK,HOLDLOCK)
+            JOIN sales.RestaurantCommandLines line ON line.CardId=card.CardId AND line.OrderId=card.OrderId
+            WHERE card.TenantId=@TenantId AND card.BusinessId=@BusinessId AND card.OrderId=@OrderId
               AND card.State<>N'Cancelled';
-            IF NOT EXISTS(SELECT 1 FROM @Changed) RETURN;
-            DECLARE @Cursor bigint;
-            SELECT @Cursor=COALESCE(MAX(AvailableThroughCursor),0)+1
-            FROM dbo.PosSynchronizationOutboxMessages WITH(UPDLOCK,HOLDLOCK)
-            WHERE BusinessId=@BusinessId AND Stream=N'RestaurantCommands';
-            INSERT dbo.PosSynchronizationOutboxMessages
-              (NotificationId,BusinessId,Stream,AvailableThroughCursor,OccurredAt,EntityType,EntityId,ChangeKind)
-            SELECT TOP(1) NEWID(),@BusinessId,N'RestaurantCommands',@Cursor,@Now,N'RestaurantCommandRound',RoundId,N'Upsert'
-            FROM @Changed ORDER BY CardId;
-            """,connection,transaction);
-        AddScope(command,actor);
-        command.Parameters.AddWithValue("@OrderId",orderId);
-        command.Parameters.AddWithValue("@Now",now);
-        await command.ExecuteNonQueryAsync(ct);
+            SELECT TOP(1) CancellationId FROM @Created ORDER BY CancellationId;
+            """, connection, transaction);
+        AddScope(command, actor);
+        command.Parameters.AddWithValue("@OrderId", orderId);
+        command.Parameters.AddWithValue("@UserId", actor.UserId);
+        command.Parameters.AddWithValue("@Explanation", reason);
+        command.Parameters.AddWithValue("@Now", now);
+        if (await command.ExecuteScalarAsync(ct) is not Guid cancellationId) return false;
+        await NotifyCancellationAsync(connection, transaction, actor, cancellationId, now, ct);
+        return true;
     }
 
     private static async Task PersistRoundAsync(

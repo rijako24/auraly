@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { OrderFulfillmentDetails, restaurantOrderModeLabels } from "@/components/orders/order-fulfillment-details";
 import { SearchableSelect } from "@/components/forms/searchable-select";
-import { apiClient } from "@/services/api/client";
+import { apiClient, ApiClientError } from "@/services/api/client";
 import { restaurantAccountApi, type RestaurantCancellation,
   type RestaurantCommandBoardPage, type RestaurantCommandCard } from "@/services/api/restaurant-account";
 import { restaurantMasterApi } from "@/services/api/restaurant-master";
@@ -41,11 +41,12 @@ const states = [
     active: "border-red-400 bg-red-100 text-red-950 shadow-red-500/10 dark:border-red-600 dark:bg-red-950/70 dark:text-red-100" },
 ];
 
-const appearance: Record<ActiveCommandState, { label: string; card: string; header: string; badge: string }> = {
+const appearance: Record<RestaurantCommandCard["state"], { label: string; card: string; header: string; badge: string }> = {
   Pending: { label: "Nueva", card: "border-amber-300 border-l-[6px] border-l-amber-500 dark:border-amber-800 dark:border-l-amber-500", header: "bg-amber-50 dark:bg-amber-950/40", badge: "bg-amber-200/70 text-amber-950 dark:bg-amber-800/50 dark:text-amber-100" },
   Preparing: { label: "En preparación", card: "border-sky-300 border-l-[6px] border-l-sky-500 dark:border-sky-800 dark:border-l-sky-500", header: "bg-sky-50 dark:bg-sky-950/40", badge: "bg-sky-200/70 text-sky-950 dark:bg-sky-800/50 dark:text-sky-100" },
   Ready: { label: "Lista", card: "border-emerald-300 border-l-[6px] border-l-emerald-500 dark:border-emerald-800 dark:border-l-emerald-500", header: "bg-emerald-50 dark:bg-emerald-950/40", badge: "bg-emerald-200/70 text-emerald-950 dark:bg-emerald-800/50 dark:text-emerald-100" },
   ToDeliver: { label: "Por entregar", card: "border-violet-300 border-l-[6px] border-l-violet-500 dark:border-violet-800 dark:border-l-violet-500", header: "bg-violet-50 dark:bg-violet-950/40", badge: "bg-violet-200/70 text-violet-950 dark:bg-violet-800/50 dark:text-violet-100" },
+  Delivered: { label: "Entregada", card: "border-l-[6px] border-l-muted-foreground/40", header: "bg-muted/50", badge: "bg-muted text-muted-foreground" },
   Cancelled: { label: "Anulada", card: "border-red-300 border-l-[6px] border-l-red-500 dark:border-red-800 dark:border-l-red-500", header: "bg-red-50 dark:bg-red-950/40", badge: "bg-red-200/70 text-red-950 dark:bg-red-800/50 dark:text-red-100" },
 };
 
@@ -126,7 +127,7 @@ export default function RestaurantCommandsPage() {
       { queryKey: ["restaurant", businessId, "command-cards"] }, (current) =>
         current ? { ...current, items: current.items.map((card) =>
           card.cardId !== updated.cardId ? card : { ...card,
-            lines: card.lines.map((line) => line.additionId !== updated.additionId
+            lines: card.lines.map((line) => line.additionId !== (updated.orderItemId ?? updated.additionId)
               ? line : { ...line,
                 cancellationId: updated.status === "Approved" || updated.status === "Rejected"
                   ? null : updated.cancellationId,
@@ -148,7 +149,10 @@ export default function RestaurantCommandsPage() {
       rowVersion, consumedComponents),
     onSuccess: (updated) => { patchCancellation(updated); setPartialRequest(null);
       void client.invalidateQueries({ queryKey: ["restaurant", businessId, "command-cards"] }); },
-    onError: () => { toast.error("La solicitud cambió. Actualiza las comandas."); void cards.refetch(); },
+    onError: (error) => {
+      toast.error(error instanceof ApiClientError ? error.message : "No se pudo confirmar la preparación.");
+      if (error instanceof ApiClientError && error.statusCode === 409) void cards.refetch();
+    },
   });
   const resolveCancellation = useMutation({
     mutationFn: ({ cancellationId, approve, rowVersion }: {
@@ -156,7 +160,8 @@ export default function RestaurantCommandsPage() {
     }) => restaurantAccountApi.resolveCancellation(cancellationId, approve, rowVersion),
     onSuccess: (updated) => { patchCancellation(updated);
       void client.invalidateQueries({ queryKey: ["restaurant", businessId, "command-cards"] });
-      toast.success(updated.status === "Approved" ? "Producto retirado de la cuenta." : "Solicitud rechazada."); },
+      toast.success(updated.status !== "Approved" ? "Solicitud rechazada." :
+        updated.orderId ? "Inventario del pedido resuelto." : "Producto retirado de la cuenta."); },
     onError: (error) => { toast.error(error instanceof Error ? error.message :
       "No se pudo resolver la cancelación. Actualiza la comanda."); void cards.refetch(); },
   });
@@ -419,7 +424,7 @@ export default function RestaurantCommandsPage() {
       cards.isError ? <Empty text="No fue posible cargar las comandas. Comprueba la conexión y vuelve a intentarlo."/> :
       cards.isLoading ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map((item) => <div key={item} className="h-64 animate-pulse rounded-3xl bg-muted"/>)}</div> :
       cards.data?.items.length ? <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards.data.items.map((card) => {
-        const style = appearance[card.state as ActiveCommandState];
+        const style = appearance[card.state];
         const orderMode = card.restaurantOrderMode;
         const printProblem = card.printState === "Failed" || card.printState === "Uncertain";
         const canReprint = canManage && (printProblem || card.printState === "Submitted");
@@ -456,7 +461,7 @@ export default function RestaurantCommandsPage() {
           <ul className="divide-y px-5">{card.lines.map((line) => <li key={line.additionId} className="flex gap-3 py-4"><span className="grid h-9 min-w-9 place-items-center rounded-xl bg-primary/10 px-1 font-bold text-primary">{line.quantity}×</span><div className="min-w-0 flex-1"><p className="font-semibold">{line.productName}</p>{line.preparationNote && <p className="mt-1 whitespace-pre-wrap rounded-lg bg-amber-100 px-2 py-1 text-sm font-semibold text-amber-950 dark:bg-amber-900/40 dark:text-amber-100">{line.preparationNote}</p>}<p className="mt-1 text-xs text-muted-foreground">{line.addedByName}</p>
             {line.cancellationId && <div className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-950 dark:border-red-800 dark:bg-red-950/50 dark:text-red-100"><p className="font-bold">Cancelación solicitada · {line.cancellationQuantity} unidad(es)</p><p className="mt-1">{line.cancellationStatus === "Requested" ? "Confirma si se preparó antes de continuar." : line.cancellationPreparationState === "NotPrepared" ? "Sin preparar · espera aprobación." : "Preparado o parcialmente preparado · registrar consumo antes de aprobar."}</p>
               {canManage && line.cancellationStatus === "Requested" && line.cancellationRowVersion && <div className="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={confirmCancellation.isPending} onClick={() => confirmCancellation.mutate({ cancellationId: line.cancellationId!, preparationState: "NotPrepared", rowVersion: line.cancellationRowVersion! })}>No se preparó</Button><Button size="sm" variant="outline" disabled={confirmCancellation.isPending} onClick={() => confirmCancellation.mutate({ cancellationId: line.cancellationId!, preparationState: "Prepared", rowVersion: line.cancellationRowVersion! })}>Ya se preparó</Button><Button size="sm" variant="outline" disabled={confirmCancellation.isPending} onClick={() => { setPartialQuantities({}); setPartialRequest({ cancellationId: line.cancellationId!, rowVersion: line.cancellationRowVersion!, productName: line.productName }); }}>Parcial</Button></div>}
-              {canApprove && line.cancellationRowVersion && <div className="mt-3 flex flex-wrap gap-2">{line.cancellationStatus === "Confirmed" && <Button size="sm" disabled={resolveCancellation.isPending} onClick={() => resolveCancellation.mutate({ cancellationId: line.cancellationId!, approve: true, rowVersion: line.cancellationRowVersion! })}>Aprobar retiro</Button>}<Button size="sm" variant="outline" disabled={resolveCancellation.isPending} onClick={() => resolveCancellation.mutate({ cancellationId: line.cancellationId!, approve: false, rowVersion: line.cancellationRowVersion! })}>Rechazar</Button></div>}
+              {canApprove && line.cancellationRowVersion && (line.cancellationStatus === "Confirmed" || !orderMode) && <div className="mt-3 flex flex-wrap gap-2">{line.cancellationStatus === "Confirmed" && <Button size="sm" disabled={resolveCancellation.isPending} onClick={() => resolveCancellation.mutate({ cancellationId: line.cancellationId!, approve: true, rowVersion: line.cancellationRowVersion! })}>Aprobar retiro</Button>}{!orderMode && <Button size="sm" variant="outline" disabled={resolveCancellation.isPending} onClick={() => resolveCancellation.mutate({ cancellationId: line.cancellationId!, approve: false, rowVersion: line.cancellationRowVersion! })}>Rechazar</Button>}</div>}
             </div>}
           </div></li>)}</ul>
           {canManage && ({ Pending: ["Preparing", "Empezar preparación"], Preparing: ["Ready", "Marcar lista"], Ready: ["ToDeliver", "Enviar a entrega"], ToDeliver: ["Delivered", "Marcar entregada"] } as Record<string, [string, string]>)[card.state] && <div className="border-t p-4"><Button className="h-12 w-full rounded-2xl text-base" disabled={pendingCardIds.has(card.cardId) || card.lines.some((line) => !!line.cancellationId)} onClick={() => { const [state] = ({ Pending: ["Preparing"], Preparing: ["Ready"], Ready: ["ToDeliver"], ToDeliver: ["Delivered"] } as Record<string, string[]>)[card.state]; changeState.mutate({ cardId: card.cardId, state, rowVersion: card.rowVersion }); }}>{({ Pending: "Empezar preparación", Preparing: "Marcar lista", Ready: "Enviar a entrega", ToDeliver: "Marcar entregada" } as Record<string,string>)[card.state]}</Button></div>}

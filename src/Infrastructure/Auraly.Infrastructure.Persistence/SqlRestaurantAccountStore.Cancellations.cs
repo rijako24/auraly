@@ -130,10 +130,8 @@ public sealed partial class SqlRestaurantAccountStore
         var current = await ReadCancellationAsync(connection, transaction,
             actor, cancellationId, ct) ?? throw new RestaurantAccountConflictException(
                 "La cancelación ya no está disponible.");
-        var account = await FindAsync(connection, transaction, actor,
-            current.AccountId, true, ct) ?? throw new RestaurantAccountConflictException(
-                "La cuenta ya no está disponible.");
-        if (account.Status != "Open" || current.Status != "Requested")
+        await DemandCancellationOriginAsync(connection, transaction, actor, current, ct);
+        if (current.Status != "Requested")
             throw new RestaurantAccountConflictException(
                 "La cancelación ya fue resuelta o la cuenta cambió.");
         var consumed = await ResolveConsumptionAsync(connection, transaction,
@@ -155,7 +153,7 @@ public sealed partial class SqlRestaurantAccountStore
             """, connection, transaction))
         {
             AddScope(command, actor);
-            command.Parameters.AddWithValue("@AccountId", current.AccountId);
+            command.Parameters.Add("@AccountId", SqlDbType.UniqueIdentifier).Value = (object?)current.AccountId ?? DBNull.Value;
             command.Parameters.AddWithValue("@CancellationId", cancellationId);
             command.Parameters.AddWithValue("@UserId", actor.UserId);
             command.Parameters.AddWithValue("@PreparationState", request.PreparationState);
@@ -171,9 +169,9 @@ public sealed partial class SqlRestaurantAccountStore
                 "La solicitud cambió. Actualiza la vista."); }
         }
         await AuditCancellationAsync(connection, transaction, actor,
-            current.AccountId, cancellationId,
+            current.AccountId ?? current.OrderId!.Value, cancellationId,
             "RestaurantCancellationPreparationConfirmed",
-            new { request.PreparationState }, now, ct);
+            new { request.PreparationState }, now, ct, isOrder: current.OrderId.HasValue);
         await NotifyCancellationAsync(connection, transaction, actor,
             cancellationId, now, ct);
         var result = await ReadCancellationAsync(connection, transaction,
@@ -202,17 +200,21 @@ public sealed partial class SqlRestaurantAccountStore
             await transaction.CommitAsync(ct);
             return current;
         }
-        var account = await FindAsync(connection, transaction, actor,
-            current.AccountId, true, ct) ?? throw new RestaurantAccountConflictException(
-                "La cuenta ya no está disponible.");
-        if (account.Status != "Open" || current.Status is not ("Requested" or "Confirmed"))
+        var account = await DemandCancellationOriginAsync(connection, transaction, actor, current, ct);
+        if (current.OrderId.HasValue && !request.Approve)
+            throw new RestaurantAccountConflictException("El pedido ya fue anulado. Confirma qué se preparó para resolver la reserva.");
+        if (current.Status is not ("Requested" or "Confirmed"))
             throw new RestaurantAccountConflictException(
                 "La cancelación o la cuenta ya no admite esta resolución.");
         if (request.Approve && current.Status != "Confirmed")
             throw new RestaurantAccountConflictException(
                 "La estación debe confirmar la preparación antes de aprobar.");
         Guid? inventoryDocumentId = null;
-        if (request.Approve)
+        if (request.Approve && current.OrderId.HasValue)
+        {
+            inventoryDocumentId = await ResolveOrderCommandStockAsync(connection, transaction, actor, current, now, ct);
+        }
+        else if (request.Approve)
         {
             await using (var printClaim = new SqlCommand("""
                 SELECT job.State,job.ClaimedAt,product.ManageStock,
@@ -246,34 +248,8 @@ public sealed partial class SqlRestaurantAccountStore
                     throw new RestaurantAccountConflictException(
                         "La tirilla está saliendo. Reintenta cuando termine la impresión.");
             }
-            if (current.ConsumedComponents is { Count: > 0 } components)
-            {
-                inventoryDocumentId = Guid.NewGuid();
-                var identity = new InventoryUserIdentity(actor.UserId,
-                    actor.TenantId, actor.BusinessId,
-                    new HashSet<string>(StringComparer.Ordinal)
-                    { InventoryPermissionCodes.Damage });
-                var damage = new ConfirmInventoryDamageRequest(
-                    inventoryDocumentId.Value, actor.BusinessId,
-                    account.WarehouseId, now, "RESTAURANT_LOSS", null,
-                    $"Cancelación de comanda {cancellationId:D}: {current.Explanation}",
-                    components.Select((item, index) =>
-                        new InventoryDamageLineRequest(index + 1,
-                            item.ProductId, item.Quantity)).ToArray(),
-                    "Irreversible");
-                try
-                {
-                    await inventoryOperations.ConfirmDamageAtomicallyAsync(
-                        identity, $"restaurant-cancellation:{cancellationId:N}",
-                        damage, connection, transaction, ct);
-                }
-                catch (Exception error) when (error is InventoryValidationException
-                    or InventoryConflictException)
-                {
-                    throw new RestaurantAccountConflictException(
-                        $"No se pudo registrar la pérdida de inventario: {error.Message}");
-                }
-            }
+            inventoryDocumentId = await RegisterCancellationLossAsync(connection, transaction, actor, current,
+                account!.WarehouseId, now, ct);
             await using var correction = new SqlCommand("""
                 UPDATE sales.RestaurantAccountAdditions
                 SET Quantity=CASE WHEN Quantity=@Quantity THEN Quantity
@@ -332,7 +308,7 @@ public sealed partial class SqlRestaurantAccountStore
             """, connection, transaction))
         {
             AddScope(command, actor);
-            command.Parameters.AddWithValue("@AccountId", current.AccountId);
+            command.Parameters.Add("@AccountId", SqlDbType.UniqueIdentifier).Value = (object?)current.AccountId ?? DBNull.Value;
             command.Parameters.AddWithValue("@CancellationId", cancellationId);
             command.Parameters.AddWithValue("@UserId", actor.UserId);
             command.Parameters.AddWithValue("@Status", request.Approve ? "Approved" : "Rejected");
@@ -347,11 +323,13 @@ public sealed partial class SqlRestaurantAccountStore
                 "La solicitud cambió. Actualiza la vista."); }
         }
         await AuditCancellationAsync(connection, transaction, actor,
-            current.AccountId, cancellationId,
+            current.AccountId ?? current.OrderId!.Value, cancellationId,
             request.Approve ? "RestaurantCancellationApproved" :
                 "RestaurantCancellationRejected",
-            new { current.AdditionId, current.Quantity,
-                current.PreparationState }, now, ct);
+            new { current.AdditionId, current.OrderItemId, current.Quantity,
+                current.PreparationState }, now, ct, isOrder: current.OrderId.HasValue);
+        if (current.OrderId.HasValue)
+            await CloseCancelledOrderCommandAsync(connection, transaction, actor, current.CardId, now, ct);
         if (request.Approve)
             await QueuePrintCorrectionAsync(connection, transaction, actor,
                 current.CardId, cancellationId, now, ct);
@@ -366,6 +344,31 @@ public sealed partial class SqlRestaurantAccountStore
         return result;
     }
 
+    private async Task<Guid?> RegisterCancellationLossAsync(SqlConnection connection, SqlTransaction transaction,
+        RestaurantAccountActor actor, RestaurantCancellation cancellation, Guid warehouseId, DateTimeOffset now,
+        CancellationToken ct, bool allowOrdersWarehouse = false)
+    {
+        if (cancellation.ConsumedComponents is not { Count: > 0 } components) return null;
+        var documentId = Guid.NewGuid();
+        var identity = new InventoryUserIdentity(actor.UserId, actor.TenantId, actor.BusinessId,
+            new HashSet<string>(StringComparer.Ordinal) { InventoryPermissionCodes.Damage });
+        var damage = new ConfirmInventoryDamageRequest(documentId, actor.BusinessId, warehouseId, now,
+            "RESTAURANT_LOSS", null, $"Cancelación de comanda {cancellation.CancellationId:D}: {cancellation.Explanation}",
+            components.Select((item, index) => new InventoryDamageLineRequest(index + 1, item.ProductId, item.Quantity)).ToArray(),
+            "Irreversible");
+        try
+        {
+            var key = $"restaurant-cancellation:{cancellation.CancellationId:N}" + (allowOrdersWarehouse ? ":ped" : "");
+            await inventoryOperations.ConfirmDamageAtomicallyAsync(identity, key,
+                damage, connection, transaction, ct, allowOrdersWarehouse);
+        }
+        catch (Exception error) when (error is InventoryValidationException or InventoryConflictException)
+        {
+            throw new RestaurantAccountConflictException($"No se pudo registrar la pérdida de inventario: {error.Message}");
+        }
+        return documentId;
+    }
+
     public async Task<IReadOnlyList<RestaurantCancellation>> CancellationsAsync(
         RestaurantAccountActor actor, Guid accountId, CancellationToken ct)
     {
@@ -378,7 +381,7 @@ public sealed partial class SqlRestaurantAccountStore
             SELECT CancellationId,AccountId,AdditionId,CardId,Quantity,
                    ReasonCode,Explanation,Status,PreparationState,
                    RequestedByUserId,RequestedAt,RowVersion,ExpectedAccountVersion,
-                   ConsumedComponentsJson
+                   ConsumedComponentsJson,OrderId,OrderItemId
             FROM sales.RestaurantCancellationRequests
             WHERE TenantId=@TenantId AND BusinessId=@BusinessId
               AND AccountId=@AccountId
@@ -398,12 +401,13 @@ public sealed partial class SqlRestaurantAccountStore
         RestaurantAccountActor actor, Guid cancellationId,
         CancellationToken ct)
     {
-        await using var command = new SqlCommand("""
+        var locks = transaction is null ? "" : "WITH(UPDLOCK,HOLDLOCK)";
+        await using var command = new SqlCommand($"""
             SELECT CancellationId,AccountId,AdditionId,CardId,Quantity,
                    ReasonCode,Explanation,Status,PreparationState,
                    RequestedByUserId,RequestedAt,RowVersion,ExpectedAccountVersion,
-                   ConsumedComponentsJson
-            FROM sales.RestaurantCancellationRequests
+                   ConsumedComponentsJson,OrderId,OrderItemId
+            FROM sales.RestaurantCancellationRequests {locks}
             WHERE CancellationId=@CancellationId AND TenantId=@TenantId
               AND BusinessId=@BusinessId;
             """, connection, transaction);
@@ -414,15 +418,16 @@ public sealed partial class SqlRestaurantAccountStore
     }
 
     private static RestaurantCancellation ReadCancellation(SqlDataReader reader) =>
-        new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2),
-            reader.GetGuid(3), reader.GetDecimal(4), reader.GetString(5),
+        new(reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetGuid(1), reader.IsDBNull(2) ? null : reader.GetGuid(2),
+            reader.GetGuid(3), reader.GetDecimal(4), reader.IsDBNull(5) ? null : reader.GetString(5),
             reader.GetString(6), reader.GetString(7),
             reader.IsDBNull(8) ? null : reader.GetString(8),
             reader.GetGuid(9), reader.GetDateTimeOffset(10),
-            Convert.ToBase64String((byte[])reader.GetValue(11)),reader.GetInt64(12),
+            Convert.ToBase64String((byte[])reader.GetValue(11)),reader.IsDBNull(12) ? null : reader.GetInt64(12),
             reader.IsDBNull(13) ? null :
                 JsonSerializer.Deserialize<List<RestaurantCancellationConsumption>>(
-                    reader.GetString(13)));
+                    reader.GetString(13)),
+            reader.IsDBNull(14) ? null : reader.GetGuid(14), reader.IsDBNull(15) ? null : reader.GetGuid(15));
 
     public async Task<IReadOnlyList<RestaurantCancellationComponentOption>>
         CancellationComponentsAsync(RestaurantAccountActor actor,
@@ -458,6 +463,9 @@ public sealed partial class SqlRestaurantAccountStore
                 cancellation.Quantity)
                 throw new RestaurantAccountValidationException(
                     "El consumo de producto terminado supera la cantidad cancelada.");
+            if (cancellation.OrderId.HasValue && supplied.Any(item =>
+                item.Quantity > options.Single(option => option.ProductId == item.ProductId).ExpectedQuantity))
+                throw new RestaurantAccountValidationException("El consumo supera la cantidad prevista en la comanda.");
             return supplied;
         }
         if (request.PreparationState == "Partial")
@@ -473,6 +481,11 @@ public sealed partial class SqlRestaurantAccountStore
             SqlTransaction? transaction, RestaurantAccountActor actor,
             RestaurantCancellation cancellation, CancellationToken ct)
     {
+        if (cancellation.OrderId.HasValue)
+        {
+            var orderStock = await ReadOrderCancellationStockAsync(connection, transaction, actor, cancellation, ct);
+            return (orderStock.ManagesOwnStock, orderStock.Items.Select(item => item.Expected).ToArray());
+        }
         await using var command = new SqlCommand("""
             SELECT product.ManageStock,addition.ProductId,
                    ingredient.IngredientProductId,ingredient.QuantityPerUnit,
@@ -531,19 +544,20 @@ public sealed partial class SqlRestaurantAccountStore
     private static async Task AuditCancellationAsync(
         SqlConnection connection, SqlTransaction transaction,
         RestaurantAccountActor actor, Guid accountId, Guid cancellationId,
-        string action, object values, DateTimeOffset now, CancellationToken ct)
+        string action, object values, DateTimeOffset now, CancellationToken ct, bool isOrder = false)
     {
         await using var command = new SqlCommand("""
             INSERT dbo.AuditLogs
               (AuditLogId,UserId,TenantId,BusinessId,Action,EntityType,
                EntityId,NewValues,CorrelationId,Timestamp)
             VALUES(NEWID(),@UserId,@TenantId,@BusinessId,@Action,
-                   N'RestaurantAccount',@AccountId,@Values,
+                   @EntityType,@AccountId,@Values,
                    @CancellationId,@Now);
             """, connection, transaction);
         AddScope(command, actor);
         command.Parameters.AddWithValue("@UserId", actor.UserId);
         command.Parameters.AddWithValue("@Action", action);
+        command.Parameters.AddWithValue("@EntityType", isOrder ? "Order" : "RestaurantAccount");
         command.Parameters.AddWithValue("@AccountId", accountId.ToString());
         command.Parameters.AddWithValue("@Values", JsonSerializer.Serialize(values));
         command.Parameters.AddWithValue("@CancellationId", cancellationId.ToString());
