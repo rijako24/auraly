@@ -831,7 +831,7 @@ public sealed partial class SqlPosSaleServerStore(
             IF @SourceOrderId IS NOT NULL AND {SqlPosSaleDocumentHandler.RecoveredOrderCheckoutSql}
                 SET @RecoveredCheckout=1;
             IF EXISTS (SELECT 1 FROM dbo.OrderItems item
-                JOIN dbo.Orders orders ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId AND orders.Source=3
+                JOIN dbo.Orders orders ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId AND orders.Source IN(1,3)
                 WHERE item.OrderId=@SourceOrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
                   AND JSON_VALUE(item.RawPayloadJson,'$.ReservedRecipeVersionId') IS NOT NULL)
             BEGIN
@@ -852,11 +852,11 @@ public sealed partial class SqlPosSaleServerStore(
             SELECT @Composition,@ChangedOrder,@RecoveredCheckout;
             -- Revalidate the frozen version only for a new online confirmation.
             -- Synchronization and recovery must preserve an already issued fact.
-            IF @ValidateAvailability=1 AND @SourceMode=N'Online' AND @Composition IS NOT NULL
-               AND EXISTS(SELECT 1 FROM OPENJSON(@Composition) WITH(ManageStock bit) frozen WHERE frozen.ManageStock=0)
+            IF @ValidateAvailability=1 AND @SourceMode=N'Online'
+               AND (@RecoveredCheckout=1 OR EXISTS(SELECT 1 FROM OPENJSON(@Composition) WITH(ManageStock bit) frozen WHERE frozen.ManageStock=0))
                AND EXISTS(SELECT 1 FROM dbo.Warehouses WHERE WarehouseId=@WarehouseId AND BusinessId=@BusinessId AND AllowNegativeStockSales=0)
                 SELECT input.ProductId,input.Quantity,target.InventoryProductId,target.InventoryFactor,
-                       COALESCE(balance.QuantityOnHand,0)
+                       COALESCE(balance.QuantityOnHand,0)+COALESCE(held.Quantity,0)
                 FROM OPENJSON(@PayloadJson,'$.lines') WITH
                   (LineNumber int '$.lineNumber',ProductId uniqueidentifier '$.productId',Quantity decimal(19,6) '$.quantity') input
                 JOIN dbo.Products product ON product.ProductId=input.ProductId AND product.TenantId=@TenantId
@@ -868,8 +868,10 @@ public sealed partial class SqlPosSaleServerStore(
                 LEFT JOIN dbo.InventoryBalances balance WITH(UPDLOCK,HOLDLOCK)
                   ON balance.BusinessId=@BusinessId AND balance.WarehouseId=@WarehouseId
                  AND balance.ProductId=target.InventoryProductId
+                LEFT JOIN inventory.OrderReservedInventory(@BusinessId,CASE WHEN @RecoveredCheckout=1 THEN @SourceOrderId END) held
+                  ON held.ProductId=target.InventoryProductId
                 WHERE product.IsGenericProduct=0 AND target.ManageStock=1
-                  AND (@HasSourceOrder=0 OR (target.IsComponent=1 AND COALESCE(frozen.ReservedInOrder,0)=0));
+                  AND (@RecoveredCheckout=1 OR @HasSourceOrder=0 OR (target.IsComponent=1 AND COALESCE(frozen.ReservedInOrder,0)=0));
             """, connection, transaction);
         query.Parameters.AddWithValue("@TenantId", command.Request.TenantId);
         query.Parameters.AddWithValue("@DocumentId", command.Request.DocumentId);

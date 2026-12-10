@@ -22,17 +22,13 @@ RETURN
      AND restaurant.TenantId=@TenantId
     OUTER APPLY
     (
-        SELECT TOP(1) recipe.VersionId RecipeVersionId
+        SELECT recipe.VersionId RecipeVersionId
         FROM dbo.Orders orders
         JOIN dbo.Businesses business ON business.TenantId=@TenantId AND business.BusinessId=orders.BusinessId
-        JOIN dbo.OrderItems item ON item.OrderId=orders.OrderId AND item.BusinessId=orders.BusinessId
-        CROSS APPLY (SELECT TRY_CONVERT(uniqueidentifier,JSON_VALUE(
-            CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ReservedRecipeVersionId')) VersionId) recipe
+        CROSS APPLY inventory.OrderReservedRecipeVersion(orders.BusinessId,orders.OrderId,product.ProductId) recipe
         WHERE orders.OrderId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@PayloadJson,'$.sourceOrderId'))
           AND orders.BusinessId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@PayloadJson,'$.businessId'))
-          AND orders.Source=3
-          AND item.ProductId=product.ProductId AND item.RemovedAt IS NULL AND recipe.VersionId IS NOT NULL
-        ORDER BY item.OrderItemId
+          AND orders.Source IN(1,3)
     ) reserved
     OUTER APPLY
     (

@@ -33,22 +33,28 @@ BEGIN
              TRY_CONVERT(DECIMAL(19,6),JSON_VALUE(
                CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,
                '$.ReservedQuantity')),
-             CASE WHEN orders.Status=2 THEN item.Quantity ELSE 0 END) END,
+             CASE WHEN orders.Status=2 AND (product.ManageStock=1 OR inventoryLink.ProductLinkId IS NOT NULL)
+                  THEN item.Quantity ELSE 0 END) END,
            item.UnitPrice,item.DiscountAmount,
            COALESCE(NULLIF(JSON_VALUE(
              CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,
              '$.PriceSource'),N''),N'Captured'),
            item.DocumentUnitCost,
-           CAST(COALESCE(product.ManageStock,0) AS BIT),item.ProductNameSnapshot,
+           CAST(CASE WHEN product.ManageStock=1 OR inventoryLink.ProductLinkId IS NOT NULL THEN 1 ELSE 0 END AS BIT),item.ProductNameSnapshot,
            item.IsGenericProductSnapshot,item.OrderItemId,
            TRY_CONVERT(int,JSON_VALUE(CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ParentLine')),
-           TRY_CONVERT(uniqueidentifier,JSON_VALUE(CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ReservedRecipeVersionId'))
+           recipe.VersionId,CAST(CASE WHEN product.HasIngredients=1 OR product.IsCombo=1 OR recipe.VersionId IS NOT NULL
+                                      THEN 1 ELSE 0 END AS BIT)
     FROM dbo.OrderItems item
     INNER JOIN dbo.Orders orders
       ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
     LEFT JOIN dbo.Products product
       ON product.ProductId=item.ProductId
      AND product.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=item.BusinessId)
+    LEFT JOIN dbo.ProductLinks inventoryLink ON inventoryLink.TenantId=product.TenantId AND inventoryLink.ChildProductId=item.ProductId
+      AND inventoryLink.IsActive=1 AND inventoryLink.SharesInventory=1
+    CROSS APPLY (SELECT TRY_CONVERT(uniqueidentifier,JSON_VALUE(
+        CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,'$.ReservedRecipeVersionId')) VersionId) recipe
     WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND item.ProductId IS NOT NULL AND item.RemovedAt IS NULL
     ORDER BY COALESCE(TRY_CONVERT(INT,JSON_VALUE(
              CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,

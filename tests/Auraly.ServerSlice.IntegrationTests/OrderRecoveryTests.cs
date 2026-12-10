@@ -12,7 +12,7 @@ using Xunit.Abstractions;
 namespace Auraly.ServerSlice.IntegrationTests;
 
 [Collection(ServerSliceCollection.Name)]
-public sealed class OrderRecoveryTests(
+public sealed partial class OrderRecoveryTests(
     ServerSliceFixture fixture,
     ITestOutputHelper output)
 {

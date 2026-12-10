@@ -22,37 +22,40 @@ BEGIN
           AND c.CustomerId = @CustomerId AND c.IsActive = 1)
         THROW 51300, 'Selecciona una bodega de venta válida.', 1;
 
-    SELECT p.ProductId,
-           COALESCE(NULLIF(p.ProductCode,N''),NULLIF(p.Sku,N''),N''),
-           p.Reference,
-           p.Name,
-           COALESCE(NULLIF(p.BaseUnitCode,N''),N'EA'),
-           COALESCE(balance.QuantityOnHand,0)/COALESCE(NULLIF(inventoryLink.InventoryFactor,0),1),
-           CAST(CASE WHEN p.ManageStock=1 OR inventoryLink.ProductLinkId IS NOT NULL THEN 1 ELSE 0 END AS BIT),
-           COALESCE(activePrice.CostBasisAmount,0)
-    FROM dbo.Products p
+    WITH catalogPage AS (
+        SELECT p.ProductId,COALESCE(NULLIF(p.ProductCode,N''),NULLIF(p.Sku,N''),N'') ProductCode,
+               p.Reference,p.Name,COALESCE(NULLIF(p.BaseUnitCode,N''),N'EA') UnitCode,
+               p.ManageStock,p.HasIngredients,p.IsCombo,COALESCE(activePrice.CostBasisAmount,0) CostBasisAmount,
+               CASE WHEN p.ProductCode=@Search OR p.Sku=@Search THEN 0 ELSE 1 END SearchRank
+        FROM dbo.Products p
+        CROSS APPLY (
+            SELECT TOP(1) price.CostBasisAmount
+            FROM dbo.ProductPrices price
+            WHERE price.BusinessId=@BusinessId AND price.ProductId=p.ProductId
+              AND price.IsActive=1 AND price.ValidFrom<=SYSDATETIMEOFFSET()
+              AND (price.ValidUntil IS NULL OR price.ValidUntil>SYSDATETIMEOFFSET())
+            ORDER BY price.ValidFrom DESC,price.ProductPriceId
+        ) activePrice
+        WHERE p.TenantId=@TenantId AND p.IsActive=1
+          AND(@Search=N''
+          OR p.Name COLLATE Latin1_General_100_CI_AI LIKE @Contains COLLATE Latin1_General_100_CI_AI
+          OR p.ProductCode COLLATE Latin1_General_100_CI_AI LIKE @Prefix COLLATE Latin1_General_100_CI_AI
+          OR p.Sku COLLATE Latin1_General_100_CI_AI LIKE @Prefix COLLATE Latin1_General_100_CI_AI
+          OR p.Reference COLLATE Latin1_General_100_CI_AI LIKE @Prefix COLLATE Latin1_General_100_CI_AI)
+        ORDER BY CASE WHEN p.ProductCode=@Search OR p.Sku=@Search THEN 0 ELSE 1 END,p.Name,p.ProductId
+        OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY
+    )
+    SELECT page.ProductId,page.ProductCode,page.Reference,page.Name,page.UnitCode,
+           COALESCE(stock.Available,0),
+           CAST(CASE WHEN stock.Tracked=1 OR page.ManageStock=1 OR page.HasIngredients=1 OR page.IsCombo=1
+                     THEN 1 ELSE 0 END AS BIT),page.CostBasisAmount
+    FROM catalogPage page
     CROSS APPLY (
-      SELECT TOP(1) price.CostBasisAmount
-      FROM dbo.ProductPrices price
-      WHERE price.BusinessId=@BusinessId AND price.ProductId=p.ProductId
-        AND price.IsActive=1 AND price.ValidFrom<=SYSDATETIMEOFFSET()
-        AND (price.ValidUntil IS NULL OR price.ValidUntil>SYSDATETIMEOFFSET())
-      ORDER BY price.ValidFrom DESC,price.ProductPriceId
-    ) activePrice
-    LEFT JOIN dbo.ProductLinks inventoryLink
-      ON inventoryLink.TenantId=@TenantId
-     AND inventoryLink.ChildProductId=p.ProductId
-     AND inventoryLink.SharesInventory=1 AND inventoryLink.IsActive=1
-    LEFT JOIN dbo.InventoryBalances balance
-      ON balance.BusinessId=@BusinessId
-     AND balance.WarehouseId=@WarehouseId
-     AND balance.ProductId=COALESCE(inventoryLink.ParentProductId,p.ProductId)
-    WHERE p.TenantId=@TenantId AND p.IsActive=1
-      AND(@Search=N''
-      OR p.Name COLLATE Latin1_General_100_CI_AI LIKE @Contains COLLATE Latin1_General_100_CI_AI
-      OR p.ProductCode COLLATE Latin1_General_100_CI_AI LIKE @Prefix COLLATE Latin1_General_100_CI_AI
-      OR p.Sku COLLATE Latin1_General_100_CI_AI LIKE @Prefix COLLATE Latin1_General_100_CI_AI
-      OR p.Reference COLLATE Latin1_General_100_CI_AI LIKE @Prefix COLLATE Latin1_General_100_CI_AI)
-    ORDER BY CASE WHEN p.ProductCode=@Search OR p.Sku=@Search THEN 0 ELSE 1 END,p.Name,p.ProductId
-    OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY;
+        SELECT MIN(COALESCE(balance.QuantityOnHand,0)/NULLIF(consumption.InventoryFactor,0)) Available,
+               MAX(CONVERT(int,consumption.ManageStock)) Tracked
+        FROM inventory.CurrentProductConsumption(@TenantId,page.ProductId) consumption
+        LEFT JOIN dbo.InventoryBalances balance ON balance.BusinessId=@BusinessId
+          AND balance.WarehouseId=@WarehouseId AND balance.ProductId=consumption.InventoryProductId
+    ) stock
+    ORDER BY page.SearchRank,page.Name,page.ProductId;
 END
