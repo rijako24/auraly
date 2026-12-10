@@ -40,12 +40,13 @@ public sealed partial class OrderRecoveryTests
             new SqlParameter("@WarehouseId", fixture.WarehouseId));
 
         await ExecuteAsync("""
+            DECLARE @CountryId uniqueidentifier=(SELECT TOP(1) CountryId FROM dbo.Countries WHERE IsActive=1 ORDER BY Code);
             INSERT dbo.AppUsers(UserId,TenantId,Username,NormalizedUsername,Email,NormalizedEmail,FirstName,LastName,IsActive,CreatedAt)
             VALUES(@UserId,@TenantId,@Username,UPPER(@Username),CONCAT(@Username,N'@test.local'),
                 UPPER(CONCAT(@Username,N'@test.local')),N'Caja',N'Prueba',1,SYSDATETIMEOFFSET());
-            INSERT dbo.Parties(PartyId,TenantId,PartyType,IdentificationTypeCode,Identification,NormalizedIdentification,
+            INSERT dbo.Parties(PartyId,TenantId,PartyType,IdentificationCountryId,IdentificationTypeCode,Identification,NormalizedIdentification,
                 LegalName,DisplayName,CompletionStatus,IsActive,CreatedBy,CreatedAt)
-            VALUES(@PartyId,@TenantId,N'Organization',N'31',@Identification,@Identification,
+            VALUES(@PartyId,@TenantId,N'Organization',@CountryId,N'31',@Identification,@Identification,
                 N'Cliente prueba composición',N'Cliente prueba composición',N'Complete',1,@UserId,SYSDATETIMEOFFSET());
             INSERT dbo.Customers(CustomerId,PartyId,TenantId,IsActive,CreatedBy,CreatedAt)
             VALUES(@CustomerId,@PartyId,@TenantId,1,@UserId,SYSDATETIMEOFFSET());

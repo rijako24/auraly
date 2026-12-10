@@ -34,6 +34,15 @@ BEGIN
     END;
 
     DECLARE @TenantId UNIQUEIDENTIFIER=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId);
+    DECLARE @ReservedRecipes TABLE(ProductId UNIQUEIDENTIFIER PRIMARY KEY,VersionId UNIQUEIDENTIFIER NOT NULL);
+    -- Only edits read order rows. New reservations may be concurrent in the same site.
+    IF @OrderId IS NOT NULL
+    BEGIN
+        INSERT @ReservedRecipes(ProductId,VersionId)
+        SELECT requested.ProductId,recipe.VersionId
+        FROM OPENJSON(@LinesJson) WITH(ProductId UNIQUEIDENTIFIER '$.productId') requested
+        CROSS APPLY inventory.OrderReservedRecipeVersion(@BusinessId,@OrderId,requested.ProductId) recipe;
+    END;
     ;WITH requested AS
     (
         SELECT ProductId,Quantity
@@ -67,7 +76,7 @@ BEGIN
      AND balance.WarehouseId=@WarehouseId
      AND balance.ProductId=COALESCE(inventoryLink.ParentProductId,p.ProductId)
     LEFT JOIN dbo.TaxProfiles tax ON tax.TaxProfileId=p.TaxProfileId AND tax.IsActive=1
-    OUTER APPLY inventory.OrderReservedRecipeVersion(@BusinessId,@OrderId,p.ProductId) reserved
+    LEFT JOIN @ReservedRecipes reserved ON reserved.ProductId=p.ProductId
     OUTER APPLY (
         SELECT TOP(1) versionRow.ProductRecipeVersionId,versionRow.IsEnabled
         FROM catalog.ProductCompositionVersions versionRow
