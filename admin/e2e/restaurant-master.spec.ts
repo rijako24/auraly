@@ -418,9 +418,12 @@ test("el menú registra un solo pedido aunque se pierda la respuesta y abre el W
   await expect(product.getByText(/\$\s*3\.500,25 por unidad/)).toBeVisible();
   await page.screenshot({ path: info.outputPath("ficha-plato-movil.png"), animations: "disabled" });
   await product.getByRole("button", { name: "Agregar al pedido" }).click();
+  await expect(page.getByRole("article").filter({ hasText: productName }).getByText("1 en tu pedido")).toBeVisible();
   await expect(page.getByRole("link", { name: "Hecho por Auraly" })).toHaveAttribute("href", "https://www.auralyapp.co/");
   await page.getByRole("button", { name: /Ver pedido/ }).click();
   const cart = page.getByRole("dialog", { name: "Tu pedido" });
+  await expect(cart.getByRole("tab", { name: "Domicilio" })).toHaveAttribute("aria-selected", "true");
+  await expect(cart.getByRole("textbox", { name: "Dirección de entrega" })).toBeVisible();
   const totalDisplay = cart.getByText("Total de productos", { exact: true }).locator("..");
   const optionEditor = cart.getByRole("button", { name: `Editar adicionales de ${productName}` });
   const addExtra = product.getByRole("button", { name: "Agregar una unidad de Papas artesanales" });
@@ -448,6 +451,9 @@ test("el menú registra un solo pedido aunque se pierda la respuesta y abre el W
   await expect(cart.getByRole("textbox", { name: "Dirección de entrega" })).toBeVisible();
   await cart.getByRole("tab", { name: "Recoger" }).click();
   await expect(cart.getByRole("textbox", { name: "Dirección de entrega" })).toHaveCount(0);
+  await cart.getByRole("button", { name: "Cerrar ventana" }).click();
+  await page.getByRole("button", { name: /Ver pedido/ }).click();
+  await expect(cart.getByRole("tab", { name: "Recoger" })).toHaveAttribute("aria-selected", "true");
   await cart.getByRole("button", { name: `Aumentar ${productName}` }).click();
   await expect(cart.getByRole("spinbutton", { name: `Cantidad de ${productName}` })).toHaveValue("2");
   await cart.getByRole("button", { name: `Disminuir ${productName}` }).click();
@@ -517,6 +523,9 @@ test("los dos enlaces reutilizan la carta y solo pedidos pide sede y habilita el
   await page.route("**/api/public/v1/restaurant-menus/**", route => {
     const url = new URL(route.request().url());
     const code = url.pathname.split("/")[5];
+    if (url.pathname.endsWith("/orders/quote")) {
+      return json(route, { version: "A".repeat(64), currency: "COP", total: 23000, lines: [] });
+    }
     if (url.pathname.endsWith("/products")) {
       productReads.push(code);
       return json(route, { items: [{ productId, name: "Plato del Norte", price: 23000, currencyCode: "COP", imageUrl: null, canOrder: true }], hasMore: false });
@@ -541,6 +550,12 @@ test("los dos enlaces reutilizan la carta y solo pedidos pide sede y habilita el
   await expect(page.getByRole("heading", { name: "Plato del Norte" })).toBeVisible();
   const add = page.getByRole("button", { name: "Agregar Plato del Norte al pedido" });
   await expect(add).toBeVisible();
+  await add.click();
+  await page.getByRole("button", { name: /Ver pedido/ }).click();
+  const pickupCart = page.getByRole("dialog", { name: "Tu pedido" });
+  await expect(pickupCart.getByText("Recogida en el local")).toBeVisible();
+  await expect(pickupCart.getByRole("textbox", { name: "Dirección de entrega" })).toHaveCount(0);
+  await pickupCart.getByRole("button", { name: "Cerrar ventana" }).click();
   expect(productReads).toEqual([secondCode]);
   const oldMenuPath = `/menu/${secondCode.toUpperCase()}`;
   const redirected = await page.request.get(`${oldMenuPath}?redirect=https://example.invalid`, { maxRedirects: 0 });
