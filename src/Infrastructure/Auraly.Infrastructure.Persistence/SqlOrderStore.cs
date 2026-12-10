@@ -381,9 +381,9 @@ public sealed partial class SqlOrderStore(
                        CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END,
                        '$.LinePosition')),2147483647),item.CreatedAt,item.OrderItemId;
             """;
-        var hasRestaurantStockReview = values.RestaurantOrderMode is not null && values.Status == "InReview";
+        var hasStockReview = values.Status == "InReview" && (values.Source == 1 || values.RestaurantOrderMode is not null);
         await using var lineCommand = new SqlCommand(
-            hasRestaurantStockReview ? lineSql + "\n" + RestaurantStockLinesSql : lineSql, connection, transaction);
+            hasStockReview ? lineSql + "\n" + OrderStockLinesSql : lineSql, connection, transaction);
         lineCommand.Parameters.AddRange([
             P("@OrderId", orderId), P("@BusinessId", actor.BusinessId),
             P("@TenantId", actor.TenantId), P("@WarehouseId", values.WarehouseId),
@@ -416,8 +416,8 @@ public sealed partial class SqlOrderStore(
                 NullableString(lineReader, 19)));
         }
 
-        var stockReview = hasRestaurantStockReview && await lineReader.NextResultAsync(cancellationToken)
-            ? DescribeRestaurantOrderStock(await ReadRestaurantStockLinesAsync(lineReader, cancellationToken)) : null;
+        var stockReview = hasStockReview && await lineReader.NextResultAsync(cancellationToken)
+            ? DescribeOrderStock(await ReadOrderStockLinesAsync(lineReader, cancellationToken)) : null;
         return new OrderDetail(
             values.Id, values.BusinessId, values.Number, values.Status, values.Source,
             values.CustomerId,

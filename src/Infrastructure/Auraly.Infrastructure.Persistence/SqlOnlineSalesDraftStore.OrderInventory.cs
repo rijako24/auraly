@@ -58,7 +58,7 @@ public sealed partial class SqlOnlineSalesDraftStore
             SELECT o.Status,o.WarehouseId,
                    COALESCE(NULLIF(o.ExternalDocumentNumber,N''),
                             CONCAT(N'PED-',LEFT(CONVERT(nvarchar(36),o.OrderId),8))),
-                   CASE WHEN link.OrderId IS NOT NULL OR claim.CheckoutDocumentId IS NOT NULL OR (o.Source=3 AND EXISTS(
+                   CASE WHEN link.OrderId IS NOT NULL OR claim.CheckoutDocumentId IS NOT NULL OR (o.Source IN(1,3) AND EXISTS(
                      SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt WHERE receipt.SourceOrderId=o.OrderId
                        AND receipt.BusinessId=o.BusinessId AND receipt.Status=N'Prepared')) THEN 1 ELSE 0 END,
                    claim.WorkSessionId,claim.UserId,o.Source
@@ -246,40 +246,7 @@ public sealed partial class SqlOnlineSalesDraftStore
         SqlConnection connection, SqlTransaction transaction, Guid orderId, Guid businessId, CancellationToken cancellationToken)
     {
         const string productsSql = """
-            WITH released AS (
-            SELECT item.ProductId,product.TenantId,reservation.RecipeVersionId,reservation.Quantity,
-                   CASE WHEN correction.Quantity IS NULL THEN 0
-                     WHEN correction.Quantity>reservation.Quantity THEN reservation.Quantity ELSE correction.Quantity END Held
-            FROM dbo.OrderItems item WITH(UPDLOCK,HOLDLOCK)
-            INNER JOIN dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
-              ON orders.OrderId=item.OrderId AND orders.BusinessId=item.BusinessId
-            INNER JOIN dbo.Products product WITH(UPDLOCK,HOLDLOCK)
-              ON product.ProductId=item.ProductId
-             AND product.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=item.BusinessId)
-            LEFT JOIN dbo.ProductLinks inventoryLink ON inventoryLink.TenantId=product.TenantId
-             AND inventoryLink.ChildProductId=product.ProductId AND inventoryLink.IsActive=1 AND inventoryLink.SharesInventory=1
-            LEFT JOIN sales.RestaurantCancellationRequests correction
-              ON correction.OrderItemId=item.OrderItemId AND correction.OrderId=item.OrderId
-             AND correction.BusinessId=item.BusinessId AND correction.Status=N'Requested'
-            CROSS APPLY (SELECT CASE WHEN ISJSON(item.RawPayloadJson)=1 THEN item.RawPayloadJson END Payload) jsonRow
-            CROSS APPLY (SELECT CASE WHEN orders.Source=3 THEN
-                   TRY_CONVERT(uniqueidentifier,JSON_VALUE(jsonRow.Payload,'$.ReservedRecipeVersionId')) END RecipeVersionId,
-                   COALESCE(TRY_CONVERT(decimal(19,6),JSON_VALUE(jsonRow.Payload,'$.ReservedQuantity')),
-                     CASE WHEN orders.Status=2 AND product.ManageStock=1 THEN item.Quantity ELSE 0 END) Quantity) reservation
-            WHERE item.OrderId=@OrderId AND item.BusinessId=@BusinessId AND item.RemovedAt IS NULL
-              AND (product.ManageStock=1 OR inventoryLink.ProductLinkId IS NOT NULL OR orders.Source=3)
-              AND reservation.Quantity>0
-            ), stock AS (
-                SELECT ProductId,Quantity-Held Quantity FROM released WHERE RecipeVersionId IS NULL
-                UNION ALL
-                SELECT component.InventoryProductId,
-                    ROUND(CONVERT(decimal(19,6),component.InventoryFactor)*released.Quantity,6)-
-                    ROUND(CONVERT(decimal(19,6),component.InventoryFactor)*released.Held,6)
-                FROM released CROSS APPLY inventory.ProductConsumption(TenantId,ProductId,0,RecipeVersionId) component
-                WHERE RecipeVersionId IS NOT NULL AND component.IsComponent=1
-            )
-            SELECT ProductId,CONVERT(decimal(19,6),SUM(Quantity)) FROM stock WHERE Quantity>0
-            GROUP BY ProductId ORDER BY ProductId;
+            SELECT ProductId,Quantity FROM inventory.OrderReservedInventory(@BusinessId,@OrderId) ORDER BY ProductId;
             """;
         var inventoryLines = new List<WarehouseTransferLineRequest>();
         await using (var command = new SqlCommand(productsSql, connection, transaction))

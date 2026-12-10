@@ -29,6 +29,9 @@ public sealed record InventoryDemandAllocation(
 /// </summary>
 public static class InventoryDemandResolver
 {
+    public static decimal RoundReservationQuantity(decimal factor, decimal quantity) =>
+        decimal.Round(factor * quantity, 6, MidpointRounding.AwayFromZero);
+
     public static IReadOnlyList<InventoryDemand> Resolve(
         IEnumerable<InventoryDemandLine> lines)
     {

@@ -72,14 +72,21 @@ public sealed partial class SqlOnlineSalesDraftStore
             )
             SELECT candidate.LineId,candidate.ProductId,candidate.ProductCode,candidate.Description,candidate.Quantity,
                    consumption.InventoryFactor,consumption.InventoryProductId,consumption.ManageStock,
-                   COALESCE(balance.QuantityOnHand,0)
+                   COALESCE(balance.QuantityOnHand,0)+COALESCE(held.Quantity,0)
             FROM candidates candidate
-            OUTER APPLY inventory.CurrentProductConsumption(@TenantId,candidate.ProductId) consumption
+            OUTER APPLY inventory.OrderReservedRecipeVersion(@BusinessId,@SourceOrderId,candidate.ProductId) reservedRecipe
+            OUTER APPLY (
+                SELECT currentStock.* FROM inventory.CurrentProductConsumption(@TenantId,candidate.ProductId) currentStock
+                WHERE reservedRecipe.VersionId IS NULL
+                UNION ALL
+                SELECT reservedStock.* FROM inventory.ProductConsumption(@TenantId,candidate.ProductId,0,reservedRecipe.VersionId) reservedStock
+                WHERE reservedRecipe.VersionId IS NOT NULL
+            ) consumption
             LEFT JOIN dbo.InventoryBalances balance WITH(UPDLOCK,HOLDLOCK)
               ON balance.BusinessId=@BusinessId AND balance.WarehouseId=@WarehouseId
              AND balance.ProductId=consumption.InventoryProductId
-            -- An order already reserved its managed sale products in PED. Recipe components were not reserved.
-            WHERE @SourceOrderId IS NULL OR consumption.IsComponent=1 OR consumption.InventoryProductId IS NULL
+            LEFT JOIN inventory.OrderReservedInventory(@BusinessId,@SourceOrderId) held
+              ON held.ProductId=consumption.InventoryProductId
             ORDER BY candidate.Position,candidate.LineId,consumption.ComponentLineNumber;
             """,connection,transaction);
         command.Parameters.AddRange([

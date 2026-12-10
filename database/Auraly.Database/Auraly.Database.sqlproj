@@ -40,6 +40,8 @@
     <Build Include="Functions\SaleCompositionSnapshot.sql" />
     <Build Include="Functions\ProductInventoryConsumption.sql" />
     <Build Include="Functions\CurrentProductInventoryConsumption.sql" />
+    <Build Include="Functions\OrderReservedInventory.sql" />
+    <Build Include="Functions\OrderReservedRecipeVersion.sql" />
     <Build Include="Functions\ProductPresentation.sql" />
     <Build Include="Functions\ProductPriceCostBasis.sql" />
     <Build Include="Functions\SalesReportActivity.sql" />
