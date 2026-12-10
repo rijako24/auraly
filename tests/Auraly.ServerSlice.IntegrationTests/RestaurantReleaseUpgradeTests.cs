@@ -16,7 +16,7 @@ public sealed class RestaurantReleaseUpgradeTests(ServerSliceFixture fixture)
     [Fact]
     public async Task Legacy_commands_and_route_warehouse_survive_the_release_without_rebuilding_lines()
     {
-        const string version = "0.1.1-rc68";
+        const string version = "0.1.1-rc77";
         using var client = fixture.CreateAdminClient("businesses.update", "sales.create",
             "restaurant.attend", "restaurant.tables.open_without_waiter");
         await using var connection = new SqlConnection(fixture.ConnectionString);
