@@ -106,6 +106,13 @@ operativo el ambiente. Los cambios de datos y esquema siguen sujetos a `pre.sql`
 o `post.sql` y al registro existente de ejecución por hash. En RC68, una sede
 activa con rutas hereda su bodega si tiene una sola opción elegible. Si existen
 varias opciones o ninguna, se necesita una decisión explícita sobre esa sede.
+RC77 incluye la preparación pendiente para promover desde RC50. La clave de
+las líneas de comanda cambia en sitio antes del DACPAC, y las sedes con rutas
+conservan la configuración existente o reciben su única bodega de venta
+elegible. El post valida pedidos e inventario, completa los motivos de caja
+pendientes y registra la definición de liberación en el catálogo de permisos.
+Las asignaciones existentes de roles y permisos se conservan. Los recibos de
+ejecución impiden repetir el ajuste inicial del cupo de sedes.
 El job del instalador espera que el job de nube termine correctamente, incluida
 la comprobación de salud de los binarios compatibles, antes de anunciar el cliente
 nuevo. Si el release solo incluye el instalador, el job de nube se omite y la

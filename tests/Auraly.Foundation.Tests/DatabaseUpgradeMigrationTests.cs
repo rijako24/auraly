@@ -327,7 +327,7 @@ public sealed class DatabaseUpgradeMigrationTests
     {
         var root = FindRepositoryRoot();
         var helper = Path.Combine(root, "infrastructure", "azure", "AuralyReleaseDatabaseScripts.ps1");
-        var release = Path.Combine(root, "database", "Auraly.Database", "Scripts", "Releases", "0.1.1-rc74");
+        var release = Path.Combine(root, "database", "Auraly.Database", "Scripts", "Releases", "0.1.1-rc77");
         using var result = JsonDocument.Parse(await RunPowerShellAsync("""
             param([string]$Entry,[string]$Release)
             $ErrorActionPreference = 'Stop'
@@ -341,6 +341,7 @@ public sealed class DatabaseUpgradeMigrationTests
         Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM dbo.Permissions", permissionBatch, StringComparison.Ordinal);
         Assert.Contains(batches, batch => batch.Contains("UPDATE reason SET CounterpartAccountId", StringComparison.Ordinal));
         Assert.DoesNotContain("UPDATE reason", permissionBatch, StringComparison.Ordinal);
+        Assert.Contains(batches, batch => batch.Contains("inventory.OrderReservedInventory", StringComparison.Ordinal));
     }
 
     [Fact]
