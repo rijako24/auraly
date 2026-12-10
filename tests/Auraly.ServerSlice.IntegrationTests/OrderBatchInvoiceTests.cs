@@ -920,10 +920,15 @@ public sealed class OrderBatchInvoiceTests(
                     IF SYSUTCDATETIME()>=@Deadline THROW 51997,'Order finalization did not reach the gate.',1;
                     WAITFOR DELAY '00:00:00.010';
                   END;
+                  -- SQL Server's deadlock detection interval can reach five seconds.
                   EXEC @Result=sys.sp_getapplock @Resource=@Marker,@LockMode=N'Exclusive',
-                    @LockOwner=N'Transaction',@LockTimeout=5000;
-                  IF @Result<0 THROW 51997,'The order finalization deadlock did not resolve.',1;
-                  """, connection, blocker);
+                    @LockOwner=N'Transaction',@LockTimeout=15000;
+                  IF @Result<0
+                  BEGIN
+                    DECLARE @Error nvarchar(2048)=CONCAT(N'The order finalization deadlock did not resolve (lock result ',@Result,N').');
+                    THROW 51997,@Error,1;
+                  END;
+                  """, connection, blocker) { CommandTimeout = 45 };
                 forceDeadlock.Parameters.AddWithValue("@Marker", marker);
                 await forceDeadlock.ExecuteNonQueryAsync();
                 await blocker.CommitAsync();
