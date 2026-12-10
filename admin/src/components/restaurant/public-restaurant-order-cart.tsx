@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { Check, LoaderCircle, MapPin, MessageCircle, Minus, Plus, Store, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import styles from "./public-restaurant-menu.module.css";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -59,7 +60,7 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
   delivery: boolean;
   onEditOptions: (line: RestaurantCartLine, trigger: HTMLButtonElement) => void;
 }) {
-  const [selectedMode, setSelectedMode] = useState<PublicRestaurantOrderMode>(publicRestaurantOrderMode.pickup);
+  const [selectedMode, setSelectedMode] = useState<PublicRestaurantOrderMode>(publicRestaurantOrderMode.delivery);
   const mode = pickup && delivery ? selectedMode : pickup ? publicRestaurantOrderMode.pickup : publicRestaurantOrderMode.delivery;
   const items = useMemo(() => lines.map(({ product, quantity, note, options }) => ({
     productId: product.productId, quantity, note: note.trim() || null, options,
@@ -129,6 +130,7 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
           whatsAppLink: buildWhatsAppLink(body, order, window.location.origin) };
         setPendingRequest(null);
         setContact({ name: "", phone: "", address: "" });
+        setSelectedMode(publicRestaurantOrderMode.delivery);
         setQuoted(null);
         onLinesChange([]);
       } else if (response.status === 409 && body?.version && Array.isArray(body.lines)) {
@@ -171,12 +173,12 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
   const locked = busy || Boolean(pendingRequest);
 
   return <Dialog open={open} onOpenChange={changeOpen}>
-    <DialogContent className="flex max-h-[min(90dvh,780px)] w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-0 sm:max-w-lg sm:rounded-3xl" overlayClassName="bg-slate-950/60" onOpenAutoFocus={event => {
+    <DialogContent className={`${styles.theme} ${styles.sheet} flex flex-col gap-0 overflow-hidden border-border bg-card p-0`} overlayClassName="bg-slate-950/60" onOpenAutoFocus={event => {
       event.preventDefault();
       heading.current?.focus();
     }}>
       <DialogHeader className="shrink-0 border-b px-4 py-4 pr-12 text-left sm:px-6">
-        <DialogTitle ref={heading} tabIndex={-1} className="text-xl font-semibold tracking-tight focus:outline-none">{receipt ? "Pedido registrado" : "Tu pedido"}</DialogTitle>
+        <DialogTitle ref={heading} tabIndex={-1} className={`${styles.sectionTitle} focus:outline-none`}>{receipt ? "Pedido registrado" : "Tu pedido"}</DialogTitle>
         <DialogDescription className="sr-only">{receipt ? "Comparte los datos del pedido con el restaurante." : "Ajusta los productos y completa los datos de entrega."}</DialogDescription>
       </DialogHeader>
       {receipt ? <div className="space-y-3 overflow-y-auto p-4 sm:p-6">
@@ -202,7 +204,7 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
               </TabsList>
             </Tabs> : <p className="flex items-center gap-2 text-sm font-medium">{isDelivery ? <MapPin size={16} aria-hidden /> : <Store size={16} aria-hidden />}{isDelivery ? "Domicilio" : "Recogida en el local"}</p>}
             {!lines.length ? <p className="py-5 text-sm text-muted-foreground">Agrega un producto de la carta.</p> : <>
-              <ul className="divide-y rounded-xl border" aria-label="Productos en el pedido">
+              <ul className="divide-y border-y" aria-label="Productos en el pedido">
                 {lines.map((line, index) => {
                   const pricedLine = mainQuoteLines[index];
                   const extras = pricedLine ? pricedLine.extras.map(extra => ({
@@ -212,7 +214,7 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
                       ?.options.find(choice => choice.productId === option.productId)?.name,
                     quantity: line.quantity * (option.quantity ?? 1), total: null,
                   }));
-                  return <li key={line.id} className="space-y-2.5 p-3">
+                  return <li key={line.id} className="space-y-2.5 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold leading-snug">{line.product.name}</p>
                       {quote && pricedLine && <p className="mt-1 text-sm tabular-nums text-muted-foreground">{formatCurrency(pricedLine.product.lineTotal, quote.currency, 2)}</p>}
@@ -280,7 +282,7 @@ export function PublicRestaurantOrderCart({ code, open, onOpenChange, lines, onL
               : <span className="flex items-center gap-2 text-muted-foreground">{calculating && <LoaderCircle size={15} className="text-primary motion-safe:animate-spin" aria-hidden />}{calculating ? "Calculando…" : "—"}</span>}
           </p>
           {isDelivery && <p className="text-xs text-muted-foreground">El restaurante confirma el costo de entrega.</p>}
-          <Button type="submit" disabled={busy || (!quote && !pendingRequest)} className="min-h-11 w-full">
+          <Button type="submit" disabled={busy || (!quote && !pendingRequest)} className="min-h-12 w-full rounded-full">
             {busy ? "Registrando pedido…" : pendingRequest ? "Confirmar y abrir WhatsApp" : "Registrar y abrir WhatsApp"}
           </Button>
         </div>
