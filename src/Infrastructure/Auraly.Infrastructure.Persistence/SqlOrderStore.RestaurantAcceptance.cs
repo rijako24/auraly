@@ -149,6 +149,7 @@ public sealed partial class SqlOrderStore
         bool editing = false)
     {
         const string sql = """
+            EXEC dbo.InventoryProcessingSequenceRequireCurrent @BusinessId,@RequireCurrent=0;
             SELECT orders.Status,orders.RowVersion,orders.WarehouseId,orders.OrdersWarehouseId,
                    orders.ExternalDocumentNumber,CAST(CASE WHEN link.OrderId IS NULL THEN 0 ELSE 1 END AS bit),
                    document.ProcessingStatus,job.Status,CAST(COALESCE(source.AllowNegativeStockSales,0) AS bit),

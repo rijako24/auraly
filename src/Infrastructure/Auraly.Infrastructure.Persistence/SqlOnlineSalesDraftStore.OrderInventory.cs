@@ -58,7 +58,7 @@ public sealed partial class SqlOnlineSalesDraftStore
             SELECT o.Status,o.WarehouseId,
                    COALESCE(NULLIF(o.ExternalDocumentNumber,N''),
                             CONCAT(N'PED-',LEFT(CONVERT(nvarchar(36),o.OrderId),8))),
-                   CASE WHEN link.OrderId IS NOT NULL OR claim.CheckoutDocumentId IS NOT NULL OR (o.Source=3 AND EXISTS(
+                   CASE WHEN link.OrderId IS NOT NULL OR claim.CheckoutDocumentId IS NOT NULL OR (o.Source IN(1,3) AND EXISTS(
                      SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt WHERE receipt.SourceOrderId=o.OrderId
                        AND receipt.BusinessId=o.BusinessId AND receipt.Status=N'Prepared')) THEN 1 ELSE 0 END,
                    claim.WorkSessionId,claim.UserId,o.Source

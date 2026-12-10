@@ -17,6 +17,8 @@ BEGIN
     WHERE o.OrderId=@OrderId AND o.BusinessId=@BusinessId
       AND (o.Source=1 OR (o.Source=3 AND o.Status IN(2,4) AND @WorkSessionId IS NOT NULL AND sourceWarehouse.WarehouseId IS NOT NULL))
       AND NOT EXISTS(SELECT 1 FROM dbo.OrderInvoiceLinks link WHERE link.OrderId=o.OrderId)
+      AND NOT EXISTS(SELECT 1 FROM dbo.OnlineSalesCheckoutReceipts receipt WHERE receipt.BusinessId=o.BusinessId
+                     AND receipt.SourceOrderId=o.OrderId AND receipt.Status=N'Prepared')
       AND NOT EXISTS(SELECT 1 FROM dbo.OrderClaims claim WITH(UPDLOCK,HOLDLOCK)
                      WHERE claim.OrderId=o.OrderId AND claim.ReleasedAt IS NULL
                        AND (claim.CheckoutDocumentId IS NOT NULL OR (claim.GuardedCheckout=1

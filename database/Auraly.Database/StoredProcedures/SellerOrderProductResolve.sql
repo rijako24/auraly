@@ -34,6 +34,14 @@ BEGIN
     END;
 
     DECLARE @TenantId UNIQUEIDENTIFIER=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId);
+    IF @OrderId IS NULL AND EXISTS (
+        SELECT 1 FROM OPENJSON(@LinesJson) WITH(ProductId UNIQUEIDENTIFIER '$.productId') requested
+        JOIN dbo.Products product ON product.TenantId=@TenantId AND product.ProductId=requested.ProductId
+        WHERE product.ManageStock=1 OR product.HasIngredients=1 OR product.IsCombo=1
+           OR EXISTS (SELECT 1 FROM dbo.ProductLinks link WHERE link.TenantId=@TenantId
+                      AND link.ChildProductId=product.ProductId AND link.IsActive=1 AND link.SharesInventory=1)
+    )
+        EXEC dbo.InventoryProcessingSequenceRequireCurrent @BusinessId,@RequireCurrent=0;
     DECLARE @ReservedRecipes TABLE(ProductId UNIQUEIDENTIFIER PRIMARY KEY,VersionId UNIQUEIDENTIFIER NOT NULL);
     -- Only edits read order rows. New reservations may be concurrent in the same site.
     IF @OrderId IS NOT NULL

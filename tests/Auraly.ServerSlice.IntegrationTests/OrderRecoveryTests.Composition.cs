@@ -91,6 +91,20 @@ public sealed partial class OrderRecoveryTests
             var request = new SellerOrdersApi.CreateSellerOrderRequest(fixture.BusinessId,fixture.WarehouseId,customer,site,null,null,
                 false,"Regresión de composición",Guid.NewGuid().ToString("N"),[new(finished,4m,10000m)],
                 UseConfiguredOrderWarehouse: configuredWarehouse);
+            if (kind=="Ingredients"&&!ownStock&&configuredWarehouse)
+            {
+                var concurrent = await Task.WhenAll(Enumerable.Range(0,20).Select(_=>CreateAsync(request with
+                {
+                    IdempotencyKey=Guid.NewGuid().ToString("N"),Lines=[new(finished,1m,10000m)]
+                })));
+                Assert.Equal(20,concurrent.Select(item=>item.OrderNumber).Distinct().Count());
+                var reserved=concurrent.Where(item=>item.Status=="Confirmed").ToArray();
+                Assert.Equal(4,reserved.Length);
+                Assert.Equal(16,concurrent.Count(item=>item.Status=="InReview"));
+                Assert.Equal((0m,opening),await BalanceAsync(inventoryProduct));
+                foreach (var item in reserved) await CancelAsync(item.OrderId);
+                Assert.Equal((opening,0m),await BalanceAsync(inventoryProduct));
+            }
             if (!allowNegative)
             {
                 var shortOrder = await CreateAsync(request with { IdempotencyKey=Guid.NewGuid().ToString("N"),Lines=[new(finished,40m,10000m)] });
