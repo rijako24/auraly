@@ -585,6 +585,15 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         created.EnsureSuccessStatusCode();
         var channel = (await created.Content.ReadFromJsonAsync<
             Auraly.Api.PriceSegmentSummary>())!;
+        using var withoutCost = fixture.CreateAdminClient("pricing.segments.read");
+        var visibleTiers = await withoutCost.GetFromJsonAsync<Auraly.Api.PriceSegmentItem[]>(
+            $"/api/commerce/v1/pricing/segments/{channel.Id:D}/items");
+        Assert.Equal(2, visibleTiers!.Length);
+        Assert.All(visibleTiers, tier =>
+        {
+            Assert.Null(tier.CostBasisAmount);
+            Assert.Null(tier.TargetMarginPercent);
+        });
         Assert.Equal(9_520m, await ScalarAsync<decimal>(
             "SELECT Amount FROM dbo.PriceChannelItems WHERE PriceChannelId=@ChannelId AND ProductId=@Product AND MinimumQuantity=1 AND IsActive=1",
             productId, new SqlParameter("@ChannelId", channel.Id)));

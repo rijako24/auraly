@@ -291,11 +291,16 @@ public sealed class ApiPersistenceProcedureTests(ServerSliceFixture fixture)
 
         try
         {
-            using var update = await client.PutAsJsonAsync(
+            using var missingScope = await client.PutAsJsonAsync(
                 $"/api/commerce/v1/pricing/segments/{channelId:D}/settings",
                 new SavePriceChannelSettingsRequest(
                     changedName, "PercentageOverBasePrice", 7.5m));
-            Assert.Equal(HttpStatusCode.NoContent, update.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, missingScope.StatusCode);
+            using var update = await client.PutAsJsonAsync(
+                $"/api/commerce/v1/pricing/segments/{channelId:D}/settings",
+                new SavePriceChannelSettingsRequest(changedName, "PercentageOverBasePrice", 7.5m,
+                    UpdateScope: true));
+            Assert.Equal(HttpStatusCode.OK, update.StatusCode);
 
             var updated = Assert.Single(
                 (await client.GetFromJsonAsync<PriceSegmentSummary[]>(

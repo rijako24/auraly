@@ -67,8 +67,13 @@ public sealed partial class SqlCatalogStore
         if (!await reader.ReadAsync(ct)) return null;
         if (reader.GetGuid(0)!=user.UserId || !hash.AsSpan().SequenceEqual((byte[])reader[1]))
             throw new CatalogConflictException("La operación ya fue usada para otro cambio.");
-        return JsonSerializer.Deserialize<ProductDetail>(reader.GetString(2))
+        var result = JsonSerializer.Deserialize<ProductDetail>(reader.GetString(2))
             ?? throw new InvalidOperationException("Falta el resultado del guardado del producto.");
+        if (result.ChannelTiers is not { } tiers ||
+            user.Permissions.Contains(Auraly.Contracts.Pricing.PricingPermissionCodes.ReadCostBasis))
+            return result;
+        return result with { ChannelTiers = new(null,
+            tiers.Rows.Select(row => row with { TargetMarginPercent = null }).ToArray()) };
     }
 
     private static async Task SaveProductChannelTiersAsync(SqlConnection connection, SqlTransaction transaction,

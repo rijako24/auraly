@@ -159,7 +159,8 @@ public static class PriceSegmentsApi
                     reader.GetString(2), reader.GetDecimal(3), reader.GetString(4),
                     reader.GetDecimal(5), reader.IsDBNull(6) ? null : reader.GetDecimal(6),
                     reader.GetBoolean(7)));
-        var costs = identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis)
+        var canReadCost = identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis);
+        var costs = canReadCost
             ? await SqlPriceSegmentCostStore.LoadAsync(connection, null, identity.BusinessId,
                 rows.Select(row => row.ProductId).Distinct().ToArray(), timeProvider.GetUtcNow(), ct)
             : [];
@@ -172,7 +173,7 @@ public static class PriceSegmentsApi
                     ? PriceMargin.CalculateMarginPercentFromGross(basis.Amount,
                         row.Amount, basis.SalesTaxRate) : null);
             return new PriceSegmentItem(row.ProductId, row.ProductCode, row.ProductName,
-                row.Amount, row.CurrencyCode, row.MinimumQuantity, margin,
+                row.Amount, row.CurrencyCode, row.MinimumQuantity, canReadCost ? margin : null,
                 row.AutoUpdatePrice, basis?.Amount, basis?.SalesTaxRate ?? 0);
         }).ToArray());
     }
@@ -509,7 +510,7 @@ public static class PriceSegmentsApi
         await synchronization.DispatchTenantPendingAsync(identity.TenantId, CancellationToken.None);
         var visibleItems = identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis)
             ? addedItems
-            : addedItems.Select(item => item with { CostBasisAmount = null, SalesTaxRate = 0 }).ToArray();
+            : addedItems.Select(item => item with { CostBasisAmount = null, TargetMarginPercent = null, SalesTaxRate = 0 }).ToArray();
         return request.AutoUpdatePrice.HasValue || itemSync.Count > 0 || changesTiers || request.UpdateScope || request.Version is not null
             ? Results.Ok(new { autoUpdatePrice = request.AutoUpdatePrice, itemSync, addedItems = visibleItems, productCount, scopeKind=scope?.Kind, businessIds=scope?.BusinessIds, version=(byte[])savedVersion.Value })
             : Results.NoContent();
