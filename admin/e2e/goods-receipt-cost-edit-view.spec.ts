@@ -87,7 +87,7 @@ test("la recepción confirmada abre edición de costos sin habilitar cantidades"
   await expect(editor).toBeVisible();
   await expect(editor.getByRole("columnheader", { name: "Cantidad recibida" })).toBeVisible();
   await expect(editor.getByRole("row").filter({ hasText: "Producto de prueba" })
-    .locator('input[type="number"]').first()).toHaveAttribute("readonly", "");
+    .getByRole("textbox", { name: /^Cantidad en / }).first()).toHaveAttribute("readonly", "");
   await editor.getByRole("button", { name: /Facturas y otros costos/ }).click();
   await expect(editor.getByRole("button", { name: "Agregar factura" })).toBeVisible();
   await expect(editor.getByRole("button", { name: "Agregar comprobante" })).toBeVisible();

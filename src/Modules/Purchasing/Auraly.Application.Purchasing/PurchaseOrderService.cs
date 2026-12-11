@@ -32,7 +32,7 @@ public sealed record PurchaseOrderSuggestionSnapshot(
 public sealed record PurchaseOrderSuggestionInput(
     Guid ProductId, decimal Rotation30Days, decimal Rotation90Days,
     decimal DailyDemand90Days, decimal CurrentStock, decimal IncomingQuantity,
-    string PresentationName, decimal UnitsPerPresentation, DateTimeOffset? RotationCalculatedAt);
+    string PresentationName, decimal UnitsPerPresentation, DateTimeOffset? RotationCalculatedAt, string BaseUnitName);
 
 public sealed class PurchaseOrderService(IPurchaseOrderStore store, TimeProvider time)
 {
@@ -159,7 +159,7 @@ public sealed class PurchaseOrderService(IPurchaseOrderStore store, TimeProvider
                     input.CurrentStock, input.IncomingQuantity, input.PresentationName,
                     input.UnitsPerPresentation, packs * input.UnitsPerPresentation,
                     packs, input.RotationCalculatedAt, true, comparable,
-                    isProduced ? uncovered : 0, isProduced);
+                    isProduced ? uncovered : 0, isProduced, input.BaseUnitName);
             }
             var forecast = PurchaseOrderCalculator.ForecastDailyDemand(
                 input.Rotation30Days, input.Rotation90Days);
@@ -170,7 +170,7 @@ public sealed class PurchaseOrderService(IPurchaseOrderStore store, TimeProvider
                 input.Rotation30Days, input.Rotation90Days, input.DailyDemand90Days,
                 forecast, input.CurrentStock, input.IncomingQuantity, input.PresentationName,
                 input.UnitsPerPresentation, suggested.Quantity,
-                suggested.PresentationQuantity, input.RotationCalculatedAt);
+                suggested.PresentationQuantity, input.RotationCalculatedAt, BaseUnitName: input.BaseUnitName);
         }).ToArray();
     }
 
@@ -186,12 +186,19 @@ public sealed class PurchaseOrderService(IPurchaseOrderStore store, TimeProvider
     {
         try
         {
-            if (lines.Any(x => x.PresentationQuantity <= 0 || x.UnitsPerPresentation <= 0 ||
-                x.OrderedQuantity != x.PresentationQuantity * x.UnitsPerPresentation))
-                throw new ArgumentException("Presentation quantity must reconcile with ordered quantity.");
-            return PurchaseOrderCalculator.Calculate(lines.Select(x => (x.LineId, x.LineNumber,
-                x.ProductId, x.Description, x.OrderedQuantity, x.UnitCost, x.DiscountAmount,
-                x.TaxCode, x.TaxRate, x.TaxTreatment)));
+            return PurchaseOrderCalculator.Calculate(lines.Select(line =>
+            {
+                var convertedQuantity = line.PresentationQuantity * line.UnitsPerPresentation;
+                if (line.PresentationQuantity <= 0 || line.UnitsPerPresentation <= 0 ||
+                    decimal.Round(line.OrderedQuantity, 6, MidpointRounding.AwayFromZero) !=
+                    decimal.Round(convertedQuantity, 6, MidpointRounding.AwayFromZero))
+                    throw new ArgumentException("La cantidad ordenada debe corresponder a la presentación de compra.");
+
+                // Preserve the quantity representation of requests that already reconcile exactly.
+                var quantity = line.OrderedQuantity == convertedQuantity ? line.OrderedQuantity : convertedQuantity;
+                return (line.LineId, line.LineNumber, line.ProductId, line.Description, quantity,
+                    line.UnitCost, line.DiscountAmount, line.TaxCode, line.TaxRate, line.TaxTreatment);
+            }));
         }
         catch (ArgumentException exception) { throw new PurchasingValidationException(exception.Message, exception); }
     }

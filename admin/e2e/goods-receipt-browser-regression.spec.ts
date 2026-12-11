@@ -1,9 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { realAccountingAuxiliary, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
+import { realAccountingAuxiliary, realAccountingContext, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
 import { createRealProduct } from "./support/real-product";
 import type { AccountingAccount, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
-import type { GoodsReceiptAcceptance, GoodsReceiptDetail, GoodsReceiptDraft, GoodsReceiptCostVoucher } from "../src/services/api/goods-receipts";
+import type { GoodsReceiptAcceptance, GoodsReceiptDetail, GoodsReceiptDraft, GoodsReceiptCostVoucher, GoodsReceiptOptions, GoodsReceiptProductPage } from "../src/services/api/goods-receipts";
+import type { PurchaseOrderDetail } from "../src/services/api/purchase-orders";
 import type { ConfirmExpense, ExpenseDetail, ExpenseOptions } from "../src/services/api/expenses";
 import type { SupplierAcceptance } from "../src/services/api/parties";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
@@ -14,6 +15,86 @@ import type { PurchaseReturnAcceptance, ReturnableReceipt } from "../src/service
 function field(scope: Locator, label: RegExp | string) {
   return scope.getByText(label, { exact: typeof label === "string" }).locator("..");
 }
+
+test("recibe una orden de compra asociada con cantidad decimal y proveedor heredado", async ({ page }) => {
+  test.setTimeout(300_000);
+  const context = await realAccountingContext(page);
+  const { scopedJson, scopedResponse, businessId } = context;
+  const productName = await createRealProduct(page);
+  const supplierName = `QA orden proveedor ${randomUUID().slice(0, 8)}`;
+  const supplier = await scopedJson<SupplierAcceptance>("POST", "/api/commerce/v1/suppliers", {
+    ...await realPartyRequest(context, supplierName), purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 15,
+  });
+  const options = await scopedJson<GoodsReceiptOptions>("GET", "/api/commerce/v1/goods-receipts/options");
+  const warehouse = options.warehouses[0];
+  expect(warehouse, "La sede de pruebas necesita una bodega activa de recepción.").toBeTruthy();
+  const catalog = await scopedJson<GoodsReceiptProductPage>("GET",
+    `/api/commerce/v1/goods-receipts/products?supplierId=${supplier.supplierId}&includeUnassociated=true&search=${encodeURIComponent(productName)}&pageSize=10`);
+  const product = catalog.items.find(item => item.name === productName);
+  expect(product).toMatchObject({ isAssociated: false });
+  const unassociatedOrderId = randomUUID();
+  const rejected = await scopedResponse("POST", "/api/commerce/v1/purchase-orders/confirm", {
+    purchaseOrderId: unassociatedOrderId, businessId, warehouseId: warehouse.warehouseId, supplierId: supplier.supplierId,
+    orderedAt: new Date().toISOString(), currencyCode: "COP", lines: [{
+      lineId: randomUUID(), lineNumber: 1, productId: product!.productId, description: productName, orderedQuantity: 2.75,
+      unitCost: 4000, discountAmount: 0, taxCode: product!.taxCode, taxRate: product!.taxRate, taxTreatment: product!.taxTreatment,
+      presentationName: "Unidad", presentationQuantity: 2.75, unitsPerPresentation: 1,
+    }],
+  }, { "Idempotency-Key": `qa-missing-supplier-product-${unassociatedOrderId}` });
+  expect(rejected.status).toBe(400);
+  expect(JSON.stringify(rejected.body)).toContain("asociado con el proveedor");
+
+  await page.goto("/dashboard/purchasing/purchase-orders");
+  await page.getByRole("button", { name: "Nueva orden", exact: true }).click();
+  const order = page.getByRole("dialog", { name: "Nueva orden de compra" });
+  await order.getByRole("combobox", { name: "Seleccionar proveedor", exact: true }).click();
+  await page.getByPlaceholder("Buscar por nombre o identificación…").fill(supplierName);
+  await page.getByRole("option").filter({ hasText: supplierName }).click();
+  await field(order, "Bodega").getByRole("combobox").click();
+  await page.getByRole("option", { name: warehouse.name, exact: true }).click();
+  await order.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
+  await order.getByTestId("supplier-product-picker-search").fill(productName);
+  await page.getByRole("option").filter({ hasText: productName }).click();
+  await order.getByRole("button", { name: "Asociar y agregar" }).click();
+  const quantity = order.getByRole("textbox", { name: `Cantidad de ${productName}` });
+  await expect(quantity).toBeVisible();
+  await quantity.fill("2,75");
+  await expect(quantity).toHaveValue("2.75");
+  const orderResponse = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/purchase-orders/confirm"));
+  await order.getByRole("button", { name: "Confirmar orden" }).click();
+  const confirmedOrderResponse = await orderResponse;
+  expect(confirmedOrderResponse.status(), await confirmedOrderResponse.text()).toBe(201);
+  const confirmedOrder = await confirmedOrderResponse.json() as { purchaseOrderId: string; documentNumber: string };
+  await expect(order).toBeHidden();
+
+  await page.goto("/dashboard/purchasing/goods-receipts");
+  await page.getByRole("button", { name: "Nueva compra" }).click();
+  const receipt = page.getByRole("dialog", { name: "Recepción de compra" });
+  await receipt.getByRole("button", { name: "Confirmar entrada" }).click();
+  const validation = receipt.getByRole("alert").filter({ hasText: "Selecciona el proveedor." });
+  await expect(validation).toContainText("Selecciona la bodega.");
+  await field(receipt, "Bodega").getByRole("combobox").click();
+  await page.getByRole("option", { name: new RegExp(warehouse.code) }).click();
+  await expect(validation).not.toContainText("Selecciona la bodega.");
+  await receipt.getByText("Sin orden de compra", { exact: true }).click();
+  await page.getByRole("option").filter({ hasText: confirmedOrder.documentNumber }).click();
+  await expect(receipt.getByRole("textbox", { name: "Proveedor de la orden" })).toHaveValue(supplierName);
+  await expect(field(receipt, "Bodega").getByRole("combobox")).toBeDisabled();
+  await expect(receipt.getByRole("button", { name: /Asociar/ })).toHaveCount(0);
+  await expect(receipt.getByRole("row", { name: new RegExp(productName) })
+    .getByRole("textbox", { name: "Cantidad en Unidad" })).toHaveValue("2.75");
+  await expect(validation).toHaveCount(0);
+  const receiptResponse = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/goods-receipts/confirm"));
+  await receipt.getByRole("button", { name: "Confirmar entrada" }).click();
+  const acceptedReceiptResponse = await receiptResponse;
+  expect(acceptedReceiptResponse.status(), await acceptedReceiptResponse.text()).toBe(202);
+  const accepted = await acceptedReceiptResponse.json() as GoodsReceiptAcceptance;
+  await expect.poll(async () => (await scopedJson<GoodsReceiptDetail>("GET", `/api/commerce/v1/goods-receipts/${accepted.documentId}`)).status,
+    { timeout: 45_000 }).toBe("Processed");
+  const completed = await scopedJson<PurchaseOrderDetail>("GET", `/api/commerce/v1/purchase-orders/${confirmedOrder.purchaseOrderId}`);
+  expect(completed).toMatchObject({ status: "Received", supplierId: supplier.supplierId, warehouseId: warehouse.warehouseId,
+    lines: [{ productId: product!.productId, receivedQuantity: 2.75, remainingQuantity: 0 }] });
+});
 
 
 async function selectFirst(page: Page, dialog: Locator, label: RegExp | string) {

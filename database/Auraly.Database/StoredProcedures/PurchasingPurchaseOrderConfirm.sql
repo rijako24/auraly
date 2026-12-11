@@ -41,8 +41,12 @@ BEGIN
     IF EXISTS
     (
         SELECT 1 FROM OPENJSON(@LinesJson) WITH(ProductId uniqueidentifier '$.ProductId') input
-        WHERE NOT EXISTS(SELECT 1 FROM dbo.Products p WHERE p.ProductId=input.ProductId AND p.IsActive=1 AND p.TenantId=@TenantId)
-    ) THROW 51202,'A product is invalid.',1;
+        WHERE NOT EXISTS(
+            SELECT 1 FROM dbo.Products p
+            JOIN dbo.SupplierProducts sp ON sp.TenantId=p.TenantId AND sp.ProductId=p.ProductId
+              AND sp.SupplierId=@SupplierId AND sp.IsActive=1
+            WHERE p.ProductId=input.ProductId AND p.IsActive=1 AND p.TenantId=@TenantId)
+    ) THROW 51202,'Cada producto debe estar activo y asociado con el proveedor antes de confirmar la orden.',1;
 
     DECLARE @SeriesId UNIQUEIDENTIFIER,@Prefix NVARCHAR(8),@SeriesCode NVARCHAR(16),@Padding TINYINT,@RangeEnd BIGINT,@Consecutive BIGINT;
     SELECT TOP(1) @SeriesId=ds.DocumentSeriesId,@Prefix=ds.Prefix,@SeriesCode=ds.SeriesCode,@Padding=ds.Padding,

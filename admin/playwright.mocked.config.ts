@@ -34,6 +34,7 @@ export default defineConfig(base, {
     "financial-traceability-filters.spec.ts",
     "fiscal-settings.spec.ts",
     "goods-receipt-cost-edit-view.spec.ts",
+    "goods-receipt-from-purchase-order.spec.ts",
     "goods-receipt-totals.spec.ts",
     "inventory-operation-local-drafts.spec.ts",
     "inventory-operation-permissions.spec.ts",

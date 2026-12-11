@@ -32,6 +32,48 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
     }
 
     [Fact]
+    public async Task Purchase_order_suggestion_exposes_the_base_unit_from_the_product_catalog()
+    {
+        using var client = CreateClient();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        var unitId = Guid.NewGuid();
+        var unitCode = $"KG{unitId:N}"[..12];
+        await using var setup = new SqlCommand("""
+            INSERT dbo.ProductUnits(ProductUnitId,TenantId,Code,Name,Symbol,AllowsFractionalQuantity,DecimalPlaces,CreatedAt)
+            VALUES(@UnitId,@TenantId,@UnitCode,N'Kilogramo',N'kg',1,6,SYSUTCDATETIME());
+            UPDATE dbo.Products SET BaseUnitCode=@UnitCode
+            OUTPUT deleted.BaseUnitCode WHERE ProductId=@ProductId AND TenantId=@TenantId;
+            """, connection);
+        setup.Parameters.AddWithValue("@UnitId", unitId);
+        setup.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        setup.Parameters.AddWithValue("@UnitCode", unitCode);
+        setup.Parameters.AddWithValue("@ProductId", fixture.ProductId);
+        var previousUnit = await setup.ExecuteScalarAsync();
+        try
+        {
+            using var response = await client.PostAsJsonAsync("/api/commerce/v1/purchase-orders/suggestions",
+                new PurchaseOrderSuggestionRequest(fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
+                    [fixture.ProductId]));
+            response.EnsureSuccessStatusCode();
+            var suggestion = Assert.Single(await response.Content.ReadFromJsonAsync<PurchaseOrderSuggestion[]>() ?? []);
+            Assert.Equal("Kilogramo", suggestion.BaseUnitName);
+            Assert.Equal(suggestion.SuggestedPresentationQuantity * suggestion.UnitsPerPresentation, suggestion.SuggestedQuantity);
+        }
+        finally
+        {
+            await using var restore = new SqlCommand("""
+                UPDATE dbo.Products SET BaseUnitCode=@PreviousUnit WHERE ProductId=@ProductId;
+                DELETE dbo.ProductUnits WHERE ProductUnitId=@UnitId;
+                """, connection);
+            restore.Parameters.AddWithValue("@PreviousUnit", previousUnit ?? DBNull.Value);
+            restore.Parameters.AddWithValue("@ProductId", fixture.ProductId);
+            restore.Parameters.AddWithValue("@UnitId", unitId);
+            await restore.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
     public async Task Restaurant_weekday_suggestion_reads_recipes_and_stock_without_changing_receiving()
     {
         // The shared fixture may already have rotation on the recent Friday.
@@ -155,16 +197,20 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         }
     }
 
-    [Fact]
-    public async Task Local_capture_is_saved_only_on_request_and_the_saved_draft_can_be_confirmed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Local_capture_is_saved_only_on_request_and_the_saved_draft_can_be_confirmed(bool fractional)
     {
         using var client = CreateClient();
         var orderedAt = new DateTimeOffset(2026, 9, 1, 9, 0, 0, TimeSpan.FromHours(-5));
         var purchaseOrderId = Guid.NewGuid();
+        var expectedQuantity = fractional ? 1.999998m : 2m;
         var line = new PurchaseOrderLineRequest(
             Guid.NewGuid(), 1, fixture.ProductId, "Producto desde captura",
-            2m, 5_000m, 0m, "01", 19m,
-            PurchasingTaxTreatments.DeductibleInputVat, "Unidad", 2m, 1m);
+            fractional ? 1.9999980000000002m : expectedQuantity, 5_000m, 0m, "01", 19m,
+            PurchasingTaxTreatments.DeductibleInputVat, fractional ? "Caja" : "Unidad",
+            fractional ? 0.333333m : 2m, fractional ? 6m : 1m);
         var draftRequest = new SavePurchaseOrderDraftRequest(
             purchaseOrderId, fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
             orderedAt, orderedAt.AddDays(7), "COP", "Captura local",
@@ -179,14 +225,14 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         Assert.NotNull(saved);
         Assert.Equal(PurchaseOrderStatuses.Draft, saved.Status);
         Assert.False(string.IsNullOrWhiteSpace(saved.ConcurrencyToken));
-        Assert.Equal(2m, Assert.Single(saved.Lines).OrderedQuantity);
+        Assert.Equal(expectedQuantity, Assert.Single(saved.Lines).OrderedQuantity);
 
         using var changedSave = await client.PutAsJsonAsync(
             $"/api/commerce/v1/purchase-orders/{purchaseOrderId:D}/draft",
             draftRequest with
             {
                 ConcurrencyToken = saved.ConcurrencyToken,
-                Lines = [line with { OrderedQuantity = 3m, PresentationQuantity = 3m }]
+                Lines = [line with { OrderedQuantity = 3m, PresentationQuantity = fractional ? 0.5m : 3m }]
             });
         changedSave.EnsureSuccessStatusCode();
 
@@ -206,7 +252,7 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
             $"Expected confirmation to succeed, got {confirm.StatusCode}: {confirmBody}");
         var confirmed = await client.GetFromJsonAsync<PurchaseOrderDetail>(
             $"/api/commerce/v1/purchase-orders/{purchaseOrderId:D}");
-        Assert.Equal(2m, Assert.Single(confirmed!.Lines).OrderedQuantity);
+        Assert.Equal(expectedQuantity, Assert.Single(confirmed!.Lines).OrderedQuantity);
     }
 
     [Fact]
@@ -258,6 +304,84 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         var completed = await WaitForOrderAsync(order.PurchaseOrderId, PurchaseOrderStatuses.Received);
         Assert.Equal(10m, completed.Lines.Single().ReceivedQuantity);
         Assert.Equal(0m, completed.Lines.Single().RemainingQuantity);
+    }
+
+    [Fact]
+    public async Task Purchase_order_confirmation_requires_an_active_supplier_product_association()
+    {
+        using var client = CreateClient();
+        var request = CreateOrderRequest(2.75m);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var relation = new SqlCommand("""
+            UPDATE dbo.SupplierProducts SET IsActive=@Active
+            WHERE TenantId=@TenantId AND ProductId=@ProductId AND SupplierId=@SupplierId;
+            """, connection);
+        relation.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        relation.Parameters.AddWithValue("@ProductId", fixture.ProductId);
+        relation.Parameters.AddWithValue("@SupplierId", fixture.SupplierId);
+        var active = relation.Parameters.AddWithValue("@Active", false);
+        try
+        {
+            Assert.Equal(1, await relation.ExecuteNonQueryAsync());
+            using var message = CreateOrderMessage(request);
+            using var rejected = await client.SendAsync(message);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.Contains("asociado con el proveedor", await rejected.Content.ReadAsStringAsync());
+        }
+        finally
+        {
+            active.Value = true;
+            await relation.ExecuteNonQueryAsync();
+        }
+
+        using var retry = CreateOrderMessage(request);
+        using var accepted = await client.SendAsync(retry);
+        Assert.Equal(HttpStatusCode.Created, accepted.StatusCode);
+        var source = await client.GetFromJsonAsync<PurchaseOrderReceiptSource>(
+            $"/api/commerce/v1/purchase-orders/{request.PurchaseOrderId:D}/receipt-source");
+        Assert.NotNull(source);
+        Assert.Equal(2.75m, Assert.Single(source.Lines).RemainingQuantity);
+    }
+
+    [Fact]
+    public async Task Receipt_source_and_warehouses_are_scoped_to_the_selected_business()
+    {
+        using var client = CreateClient();
+        var order = await ConfirmOrderAsync(client, 2m);
+        var orderList = $"/api/commerce/v1/purchase-orders?status=Open&search={order.DocumentNumber}";
+        var sourcePath = $"/api/commerce/v1/purchase-orders/{order.PurchaseOrderId:D}/receipt-source";
+        var ownOrders = await client.GetFromJsonAsync<PurchaseOrderPage>(orderList);
+        Assert.Equal(order.PurchaseOrderId, Assert.Single(ownOrders!.Items).PurchaseOrderId);
+        var ownOptions = await client.GetFromJsonAsync<GoodsReceiptWorkspaceOptions>("/api/commerce/v1/goods-receipts/options");
+        Assert.Contains(ownOptions!.Warehouses, item => item.WarehouseId == fixture.WarehouseId);
+
+        var otherBusinessId = Guid.NewGuid();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var setup = new SqlCommand("""
+            INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website)
+            VALUES(@BusinessId,@TenantId,N'Otra sede de compras',N'',N'',N'',N'',N'');
+            INSERT dbo.UserRoles(UserRoleId,UserId,RoleId,BusinessId,AssignedAt)
+            VALUES(NEWID(),@UserId,@RoleId,@BusinessId,SYSUTCDATETIME());
+            """, connection);
+        setup.Parameters.AddWithValue("@BusinessId", otherBusinessId);
+        setup.Parameters.AddWithValue("@TenantId", fixture.TenantId);
+        setup.Parameters.AddWithValue("@UserId", fixture.UserId);
+        setup.Parameters.AddWithValue("@RoleId", fixture.RoleId);
+        await setup.ExecuteNonQueryAsync();
+
+        client.DefaultRequestHeaders.Remove("X-Business-Id");
+        client.DefaultRequestHeaders.Add("X-Business-Id", otherBusinessId.ToString("D"));
+        var otherOrders = await client.GetFromJsonAsync<PurchaseOrderPage>(orderList);
+        Assert.Empty(otherOrders!.Items);
+        var otherOptions = await client.GetFromJsonAsync<GoodsReceiptWorkspaceOptions>("/api/commerce/v1/goods-receipts/options");
+        Assert.DoesNotContain(otherOptions!.Warehouses, item => item.WarehouseId == fixture.WarehouseId);
+        using var inaccessibleOrder = await client.GetAsync(sourcePath);
+        Assert.Equal(HttpStatusCode.NotFound, inaccessibleOrder.StatusCode);
+        using var wrongWarehouse = CreateOrderMessage(CreateOrderRequest(1m) with { BusinessId = otherBusinessId });
+        using var rejected = await client.SendAsync(wrongWarehouse);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
     }
 
     [Fact]
@@ -370,22 +494,32 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
 
     private async Task<PurchaseOrderConfirmation> ConfirmOrderAsync(HttpClient client, decimal quantity)
     {
-        var orderedAt = new DateTimeOffset(2026, 8, 30, 9, 0, 0, TimeSpan.FromHours(-5));
-        var request = new ConfirmPurchaseOrderRequest(
-            Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
-            orderedAt, orderedAt.AddDays(5), "COP", "Orden de prueba",
-            [new PurchaseOrderLineRequest(Guid.NewGuid(), 1, fixture.ProductId,
-                "Producto E2E", quantity, 5_000m, 0m, "01", 19m,
-                PurchasingTaxTreatments.DeductibleInputVat, "Unidad", quantity, 1m)], null);
-        using var message = new HttpRequestMessage(HttpMethod.Post,
-            "/api/commerce/v1/purchase-orders/confirm") { Content = JsonContent.Create(request) };
-        message.Headers.Add("Idempotency-Key", $"purchase-order-{request.PurchaseOrderId:N}");
+        using var message = CreateOrderMessage(CreateOrderRequest(quantity));
         using var response = await client.SendAsync(message);
         var responseBody = await response.Content.ReadAsStringAsync();
         Assert.True(response.StatusCode == HttpStatusCode.Created,
             $"Expected Created, got {response.StatusCode}: {responseBody}");
         return await response.Content.ReadFromJsonAsync<PurchaseOrderConfirmation>()
             ?? throw new InvalidOperationException("The purchase order response was empty.");
+    }
+
+    private ConfirmPurchaseOrderRequest CreateOrderRequest(decimal quantity)
+    {
+        var orderedAt = new DateTimeOffset(2026, 8, 30, 9, 0, 0, TimeSpan.FromHours(-5));
+        return new ConfirmPurchaseOrderRequest(
+            Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
+            orderedAt, orderedAt.AddDays(5), "COP", "Orden de prueba",
+            [new PurchaseOrderLineRequest(Guid.NewGuid(), 1, fixture.ProductId,
+                "Producto E2E", quantity, 5_000m, 0m, "01", 19m,
+                PurchasingTaxTreatments.DeductibleInputVat, "Unidad", quantity, 1m)], null);
+    }
+
+    private static HttpRequestMessage CreateOrderMessage(ConfirmPurchaseOrderRequest request)
+    {
+        var message = new HttpRequestMessage(HttpMethod.Post,
+            "/api/commerce/v1/purchase-orders/confirm") { Content = JsonContent.Create(request) };
+        message.Headers.Add("Idempotency-Key", $"purchase-order-{request.PurchaseOrderId:N}");
+        return message;
     }
 
     private async Task ConfirmReceiptAsync(HttpClient client, PurchaseOrderReceiptSource source,

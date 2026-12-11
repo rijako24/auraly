@@ -382,8 +382,12 @@ test("la devolución ofrece destinos independientes y enlaza la reversión de ta
   await originalPayment.getByRole("combobox").click();
   await expect(page.getByRole("option", { name: /Visa · APP-900/ })).toBeVisible();
   await page.getByRole("option", { name: /Visa · APP-900/ }).click();
-  const quantity = dialog.getByRole("spinbutton", { name: "Cantidad a devolver de Producto" });
-  const productRow = quantity.locator("..");
+  const quantity = dialog.getByRole("textbox", { name: "Cantidad a devolver de Producto" });
+  const productRow = quantity.locator("xpath=../..");
+  await quantity.fill("1");
+  await quantity.fill("");
+  await quantity.blur();
+  await expect(quantity).toHaveValue("");
   await quantity.fill("0.5");
   await expect(productRow).toContainText("119.000");
   await expect(productRow).toContainText("59.500");

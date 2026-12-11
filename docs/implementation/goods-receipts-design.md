@@ -234,6 +234,7 @@ rediseño completo y la integración de descuentos financieros permanecen pendie
 ## Lenguaje de producto
 
 - **Orden de compra**: compromiso planificado con un proveedor. Antes se había denominado “orden de pedido”.
+- El sugerido de la orden muestra la cantidad en la unidad base del producto. Al aplicarlo, conserva la conversión a la presentación de compra configurada para el proveedor.
 - **Recepción de compra**: registro de lo que físicamente llegó. Reemplaza en la interfaz “entrada/recepción de mercancía”.
 - Los nombres técnicos `PurchaseOrder` y `GoodsReceipt` permanecen estables en contratos y persistencia para evitar una ruptura artificial.
 
@@ -312,6 +313,17 @@ materializa los 10 identificadores solicitados; sólo después calcula códigos,
 costos e inventario para esos productos. La orden de compra comparte este
 selector y el mismo contrato, por lo que tampoco descarga ni enriquece el
 catálogo completo.
+
+Al agregar un producto sin relación activa desde el catálogo general, la orden
+usa la asociación explícita existente con el permiso `catalog.costs.manage`.
+Confirmar la orden exige que sus productos estén activos y asociados al proveedor.
+La recepción vinculada conserva los renglones, el proveedor y la bodega de la
+orden, y permite ajustar las cantidades recibidas. El listado y la recuperación
+se limitan a la sede operativa seleccionada. Para el documento se toma la sede
+principal activa del proveedor o su única sede activa, si la tiene. Las recepciones
+sin orden conservan su selector de proveedor y sede comercial.
+Al intentar confirmar con datos incompletos, el editor muestra un mensaje por
+requisito pendiente y lo retira conforme se corrige el campo.
 
 El detalle de producto presenta rotación sólo como información de lectura. La edición del producto no puede escribirla.
 

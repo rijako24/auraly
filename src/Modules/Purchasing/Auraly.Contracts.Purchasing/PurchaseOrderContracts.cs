@@ -74,7 +74,7 @@ public sealed record PurchaseOrderSuggestion(
     decimal SuggestedQuantity, decimal SuggestedPresentationQuantity,
     DateTimeOffset? RotationCalculatedAt,
     bool RestaurantWeekdayPlan = false, int ComparableDays = 0,
-    decimal SuggestedProductionQuantity = 0, bool IsProduced = false);
+    decimal SuggestedProductionQuantity = 0, bool IsProduced = false, string? BaseUnitName = null);
 
 public sealed record ClosePurchaseOrderRequest(string Reason, string ConcurrencyToken);
 

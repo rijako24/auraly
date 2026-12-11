@@ -4,7 +4,7 @@ import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { ProductPicker } from "@/components/products/product-picker";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 import { formatCurrency } from "@/lib/utils";
 import type { InventoryProductItem } from "@/services/api/inventory";
 import type { ProductCompositionCostPreview, ProductRecipeIngredient } from "@/services/api/product-recipes";
@@ -67,9 +67,9 @@ export function ProductRecipeCostTable({ lines, total, calculating, disabled, on
         <div role="cell" className="row-start-2 col-start-2 tabular-nums sm:col-start-auto sm:row-start-auto sm:text-right">
           <p className="text-xs text-muted-foreground sm:hidden">Cantidad</p>
           <div className="flex items-center gap-2 sm:justify-end">
-            {onQuantityChange ? <Input type="number" min="0.000001" step="any" aria-label={`Cantidad de ${line.name}`}
-              className="h-9 w-full min-w-0 text-right" value={line.quantityPerUnit} disabled={disabled}
-              onChange={event => onQuantityChange(line.ingredientProductId, Number(event.target.value))} />
+            {onQuantityChange ? <FormattedNumberInput maximumFractionDigits={6} ariaLabel={`Cantidad de ${line.name}`}
+              className="h-9 w-full min-w-0 text-right" value={line.quantityPerUnit || ""} disabled={disabled}
+              onValueChange={amount => onQuantityChange(line.ingredientProductId, amount ?? 0)} />
               : <span>{line.quantityPerUnit.toLocaleString("es-CO", { maximumFractionDigits: 6 })}</span>}
             <span className="text-xs text-muted-foreground">{line.baseUnitCode}</span>
           </div>

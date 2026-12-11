@@ -50,6 +50,9 @@ test("comandas muestran entrega y acciones de impresión, y pedidos muestran ent
     if (path.endsWith("/execution-context/businesses") || path.endsWith("/pos/workspace/options")) body = [workspace];
     if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions: user.permissions };
     if (path.endsWith("/command-cards")) body = { ...emptyPage, items: cards };
+    if (path.endsWith(`/cancellations/${cancelledProduct.cancellationId}/components`)) {
+      body = [{ productId: "77777777-7777-7777-7777-777777777777", productName: "Arroz", expectedQuantity: 1.375 }];
+    }
     if (path.endsWith("/reprint") && route.request().method() === "POST") {
       reprintRequests.push(path);
       return route.fulfill({ status: 204 });
@@ -91,6 +94,20 @@ test("comandas muestran entrega y acciones de impresión, y pedidos muestran ent
   await expect(correction.getByRole("button", { name: "No se preparó" })).toBeVisible();
   await expect(correction.getByRole("button", { name: "Ya se preparó" })).toBeVisible();
   await expect(correction.getByRole("button", { name: "Rechazar" })).toHaveCount(0);
+  await correction.getByRole("button", { name: "Parcial", exact: true }).click();
+  const partial = page.getByRole("dialog", { name: "Consumo parcial" });
+  const consumed = partial.getByRole("textbox", { name: /Arroz/ });
+  const confirmPartial = partial.getByRole("button", { name: "Confirmar consumo" });
+  await expect(consumed).toHaveValue("");
+  await expect(confirmPartial).toBeDisabled();
+  await consumed.fill("0,375");
+  await expect(consumed).toHaveValue("0.375");
+  await expect(confirmPartial).toBeEnabled();
+  await consumed.fill("");
+  await consumed.blur();
+  await expect(consumed).toHaveValue("");
+  await expect(confirmPartial).toBeDisabled();
+  await partial.getByRole("button", { name: "Volver" }).click();
 
   for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);

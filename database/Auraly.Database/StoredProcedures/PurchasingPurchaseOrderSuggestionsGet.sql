@@ -23,11 +23,14 @@ BEGIN
 
     SELECT p.ProductId,COALESCE(r.NetUnitsSold30Days,0),COALESCE(r.NetUnitsSold90Days,0),
         COALESCE(r.DailyDemand90Days,0),COALESCE(b.QuantityOnHand,0),COALESCE(incoming.Quantity,0),
-        COALESCE(sp.PurchasePresentationName,N'Unidad'),COALESCE(NULLIF(sp.UnitsPerPresentation,0),1),r.CalculatedAt
+        COALESCE(sp.PurchasePresentationName,N'Unidad'),COALESCE(NULLIF(sp.UnitsPerPresentation,0),1),
+        r.CalculatedAt,COALESCE(productUnit.Name,NULLIF(p.BaseUnitCode,N''),N'Unidad')
     FROM @ProductIds ids
     JOIN dbo.Products p ON p.ProductId=ids.ProductId
     JOIN dbo.Businesses business ON business.BusinessId=@BusinessId
       AND p.TenantId=business.TenantId
+    LEFT JOIN dbo.ProductUnits productUnit ON productUnit.TenantId=p.TenantId
+      AND productUnit.Code=p.BaseUnitCode
     OUTER APPLY
     (
       SELECT TOP(1) supplierProduct.PurchasePresentationName,supplierProduct.UnitsPerPresentation
