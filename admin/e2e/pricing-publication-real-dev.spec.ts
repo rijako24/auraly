@@ -64,14 +64,19 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     await tierProductDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' }).click();
     await page.getByPlaceholder('Buscar canal').fill(movedChannel);
     await page.getByRole('option', { name: `Crear «${movedChannel}»` }).click();
-    await tierProductDialog.getByLabel(/^Precio con IVA/).fill('22000');
+    const tierPrice = tierProductDialog.getByRole('textbox', { name: 'Precio con IVA' });
+    const tierMargin = tierProductDialog.getByRole('textbox', { name: 'Margen %' });
+    await tierPrice.fill('22000');
+    await tierMargin.fill('10');
+    await tierMargin.fill('');
+    await expect(tierPrice).toHaveValue(/10\D*000/);
     const productSaved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === api + '/products/' + product.productId);
     await tierProductDialog.getByRole('button', { name: 'Guardar producto' }).click();
     const productSaveResponse = await productSaved;
     expect(productSaveResponse.ok(), await productSaveResponse.text()).toBe(true);
     const updatedProduct: CatalogProductDetail = await productSaveResponse.json();
     expect(updatedProduct.channelTiers?.rows).toMatchObject([
-        { channelName: movedChannel, minimumQuantity: 2, amount: 22000 }
+        { channelName: movedChannel, minimumQuantity: 2, amount: 10000, targetMarginPercent: 0 }
     ]);
     await expect(tierProductDialog).toBeHidden();
     const prepare = async (cost: number) => ctx.scopedJson('PUT', `${api}/pricing/products/${product.productId}/prepared-price`, { inputMode: 'Margin', targetMarginPercent: 20, salePrice: null, roundingIncrement: 1, roundingMode: 'Nearest', costBasisAmount: cost });

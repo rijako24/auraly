@@ -86,12 +86,9 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
   const edits=draft?.businessId===businessId && draft.productId===productId ? draft.rows : [];
   const editsByKey = new Map(edits.map(row => [row.key, row]));
   const rows = [
-    ...original.map(savedRow => {
-      const row = editsByKey.get(savedRow.key) ?? savedRow;
-      return { row, savedAmount: row.channelId === savedRow.channelId ? savedRow.amount : null };
-    }),
-    ...edits.filter(row => !row.originalItemId).map(row => ({ row, savedAmount: null })),
-  ].filter(({ row }) => !row.remove);
+    ...original.map(row => editsByKey.get(row.key) ?? row),
+    ...edits.filter(row => !row.originalItemId),
+  ].filter(row => !row.remove);
   function put(next:Row[]) {
     onChange(next.length ? {businessId,productId,operationId:crypto.randomUUID(),rows:next} : undefined);
   }
@@ -121,7 +118,7 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
     <div aria-hidden="true" className={`hidden items-center gap-2 rounded-t-lg bg-muted/50 px-2 py-1.5 text-xs font-medium text-muted-foreground md:grid ${columns}`}>
       <span>Canal</span><span>Desde</span><span>Precio con IVA</span>{canReadCost && <span>Margen %</span>}<span>Sincronizar</span>
     </div>
-    {rows.map(({ row, savedAmount })=>{
+    {rows.map(row=>{
       const price=row.inputMode==="Margin" && cost>0 && row.targetMarginPercent!=null && row.targetMarginPercent < 100
         ? previewPriceChannelSalePrice(cost,row.targetMarginPercent,taxRate) : row.amount;
       const margin=row.inputMode==="Margin" ? row.targetMarginPercent : cost>0 && price>0
@@ -141,9 +138,7 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
         <label className="min-w-0 text-xs"><span className="md:sr-only">Precio con IVA</span>
           <FormattedNumberInput className="h-9 md:h-8" kind="currency" value={price} onValueChange={value=>edit(row,{inputMode:"SalePrice",amount:value ?? 0})}/></label>
         {canReadCost && <label className="min-w-0 text-xs"><span className="md:sr-only">Margen %</span>
-          <FormattedNumberInput className="h-9 md:h-8" kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value => edit(row, value === null
-            ? { inputMode: "SalePrice", amount: savedAmount ?? row.amount, targetMarginPercent: null }
-            : { inputMode: "Margin", targetMarginPercent: value })}/></label>}
+          <FormattedNumberInput className="h-9 md:h-8" kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value=>edit(row,{inputMode:"Margin",targetMarginPercent:value ?? 0})}/></label>}
         <label className="col-span-2 flex min-h-9 items-center gap-2 text-xs md:col-span-1 md:justify-center"><Checkbox disabled={!canReadCost || cost<=0} checked={row.autoUpdatePrice}
           onCheckedChange={checked=>edit(row,{autoUpdatePrice:checked===true})}/><span className="md:sr-only">Sincronizar</span></label>
         <Button className="justify-self-end" type="button" size="icon" variant="ghost" aria-label={"Retirar escala de "+(row.name || "canal")}

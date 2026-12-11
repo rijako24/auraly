@@ -117,7 +117,9 @@ for (const width of [1440, 1366, 768, 390]) {
     await expect(price).toHaveValue(/23\D*800/);
     await margin.fill("");
     await expect(margin).toHaveValue("");
-    await expect(price).toHaveValue(/27\D*370\.01/);
+    await expect(price).toHaveValue(/23\D*800/);
+    await margin.blur();
+    await expect(margin).toHaveValue("0");
     await grid.screenshot({path:info.outputPath("escalas.png")});
     await grid.getByRole("button",{name:"Retirar escala de Escala 1"}).click();
     await expect(combos).toHaveCount(1);
@@ -336,7 +338,7 @@ for (const inputMode of ["Margin", "SalePrice"] as const) {
     let writes=0;
     let saved: {
       prices:Array<{amount:number;preparedAmount:number;costBasisAmount:number;targetMarginPercent:number;inputMode:string}>;
-      channelChanges?: {rows: Array<{channelId:string; amount:number; inputMode:string}>};
+      channelChanges?: {rows: Array<{channelId:string; targetMarginPercent:number; inputMode:string}>};
     }|undefined;
     await page.route(`**/api/commerce/v1/products/${productId}`,async route=>{
       if(route.request().method()==="PUT"){
@@ -368,7 +370,7 @@ for (const inputMode of ["Margin", "SalePrice"] as const) {
     await channelPrice.fill("26000");
     await channelMargin.fill("0");
     await channelMargin.fill("");
-    await expect(channelPrice).toHaveValue(/27\D*370\.01/);
+    await expect(channelPrice).toHaveValue(/23\D*800/);
     await dialog.locator("#product-name").fill(`Producto con modo ${inputMode}`);
     await dialog.getByRole("button",{name:"Guardar producto",exact:true}).click();
     await expect.poll(()=>saved?.prices[0]?.inputMode).toBe(inputMode);
@@ -376,7 +378,7 @@ for (const inputMode of ["Margin", "SalePrice"] as const) {
     expect(saved!.prices[0].amount).toBe(12000);
     expect(saved!.prices[0].preparedAmount).toBe(inputMode==="Margin"?14875:12000);
     expect(saved!.prices[0].targetMarginPercent).toBe(inputMode==="Margin"?20:0.8333);
-    expect(saved!.channelChanges?.rows).toMatchObject([{channelId:"channel-existing",amount:27370.01,inputMode:"SalePrice"}]);
+    expect(saved!.channelChanges?.rows).toMatchObject([{channelId:"channel-existing",targetMarginPercent:0,inputMode:"Margin"}]);
     expect(writes).toBe(1);
   });
 }
