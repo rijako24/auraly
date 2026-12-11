@@ -54,9 +54,9 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     await editProduct.getByLabel(/^Precio con IVA/).fill('22000');
     const productSaved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === api + '/products/' + product.productId);
     await editProduct.getByRole('button', { name: 'Guardar producto' }).click();
-    const edited = await productSaved;
-    expect(edited.ok(), await edited.text()).toBe(true);
-    const updatedProduct: CatalogProductDetail = await edited.json();
+    const productSaveResponse = await productSaved;
+    expect(productSaveResponse.ok(), await productSaveResponse.text()).toBe(true);
+    const updatedProduct: CatalogProductDetail = await productSaveResponse.json();
     expect(updatedProduct.channelTiers?.rows).toMatchObject([
         { channelName: productChannel, minimumQuantity: 2, amount: 22000 }
     ]);
