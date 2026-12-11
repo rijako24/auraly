@@ -207,13 +207,7 @@ public static class PriceSegmentsApi
         if (skip is < 0 || search?.Length > 120) return Results.BadRequest();
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
-        await using var cmd = new SqlCommand("""
-            SELECT c.PriceChannelId,c.Name,COUNT(*) OVER() FROM dbo.EffectivePriceChannelBusinesses s
-            JOIN dbo.PriceChannels c ON c.PriceChannelId=s.PriceChannelId
-            WHERE s.BusinessId=@BusinessId AND s.TenantId=@TenantId AND c.Strategy=N'TieredProductPrice'
-              AND c.IsActive=1 AND (@Search=N'' OR CHARINDEX(@Search,c.Name)>0)
-            ORDER BY c.Name,c.PriceChannelId OFFSET @Skip ROWS FETCH NEXT 25 ROWS ONLY;
-            """, connection);
+        await using var cmd = Procedure("dbo.PriceChannelTierOptionsList", connection);
         cmd.Parameters.AddWithValue("@TenantId",identity.TenantId);
         cmd.Parameters.AddWithValue("@BusinessId",identity.BusinessId);
         cmd.Parameters.AddWithValue("@Skip",skip ?? 0);

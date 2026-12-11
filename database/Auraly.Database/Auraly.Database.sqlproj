@@ -125,6 +125,7 @@
     <Build Include="StoredProcedures\ExecutionAccessResolve.sql" />
     <Build Include="StoredProcedures\PriceSegmentsList.sql" />
     <Build Include="StoredProcedures\PriceChannelBusinessIdsList.sql" />
+    <Build Include="StoredProcedures\PriceChannelTierOptionsList.sql" />
     <Build Include="StoredProcedures\PriceChannelDefaultBusinessesList.sql" />
     <Build Include="StoredProcedures\PosPricingSnapshotGet.sql" />
     <Build Include="StoredProcedures\PriceSegmentCreate.sql" />
