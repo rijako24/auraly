@@ -28,8 +28,15 @@ test("canales administra precios por cantidad, modos calculados e informes", asy
   test.setTimeout(120_000);
   const tierChannelId = "99999999-9999-7999-8999-999999999999";
   const productId = "77777777-7777-7777-7777-777777777777";
+  const businessId = "22222222-2222-2222-2222-222222222222";
+  const branches = ["Auraly", "Tienda", "Bar", "Restaurante y bar"].map((name, index) => ({
+    tenantId: "11111111-1111-1111-1111-111111111111",
+    businessId: index === 0 ? businessId : `22222222-2222-2222-2222-22222222222${index+2}`,
+    name, sharesProductPrices: index < 2,
+  }));
+  const sharedIds = branches.slice(0, 2).map(branch => branch.businessId);
   let segments: Array<Record<string, unknown>> = [
-    { id: tierChannelId, code: "MAYORISTA", name: "Mayoristas", strategy: "TieredProductPrice", value: null, isActive: true, createdAt: "2026-08-14T10:00:00Z", productCount: 0, customerCount: 2 },
+    { id: tierChannelId, scopeKind: "Shared", businessIds: sharedIds, code: "MAYORISTA", name: "Mayoristas", strategy: "TieredProductPrice", value: null, isActive: true, createdAt: "2026-08-14T10:00:00Z", productCount: 0, customerCount: 2 },
     { id: "88888888-8888-7888-8888-888888888888", code: "WEB", name: "Tienda web", strategy: "PercentageOverBasePrice", value: -5, isActive: true, createdAt: "2026-08-14T10:00:00Z", productCount: 0, customerCount: 0 },
   ];
   let savedItem: Record<string, unknown> | null = null;
@@ -70,9 +77,9 @@ test("canales administra precios por cantidad, modos calculados e informes", asy
       return;
     }
     if (request.method() === "POST") {
-      const body = request.postDataJSON() as { name: string; channelStrategy: string; channelValue?: number | null; items?: unknown[] };
+      const body = request.postDataJSON() as { name: string; channelStrategy: string; channelValue?: number | null; businessIds?: string[] | null; items?: unknown[] };
       createdRequest = body as unknown as Record<string, unknown>;
-      const created = { id: crypto.randomUUID(), code: "CNL-AUTO", name: body.name, isActive: true, createdAt: new Date().toISOString(), productCount: body.items?.length ?? 0, customerCount: 0, strategy: body.channelStrategy, value: body.channelValue ?? null };
+      const created = { businessIds: body.businessIds ?? branches.map(branch => branch.businessId), scopeKind: body.channelStrategy === "TieredProductPrice" ? "Shared" : body.businessIds ? "Selected" : "All", id: crypto.randomUUID(), code: "CNL-AUTO", name: body.name, isActive: true, createdAt: new Date().toISOString(), productCount: body.items?.length ?? 0, customerCount: 0, strategy: body.channelStrategy, value: body.channelValue ?? null };
       segments = [...segments, created];
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(created) });
       return;
@@ -84,7 +91,7 @@ test("canales administra precios por cantidad, modos calculados e informes", asy
         if (itemSaveGate) await itemSaveGate;
         const newItems = (savedItem.newItems ?? []) as Record<string, unknown>[];
         const retiredItems = (savedItem.retiredItems ?? []) as unknown[];
-        await route.fulfill({ json: { autoUpdatePrice: savedItem.autoUpdatePrice, itemSync: savedItem.itemSync ?? [],
+        await route.fulfill({ json: { businessIds: savedItem.businessIds ?? branches.map(branch => branch.businessId), scopeKind: "Shared", autoUpdatePrice: savedItem.autoUpdatePrice, itemSync: savedItem.itemSync ?? [],
           addedItems: newItems.map(item => ({ ...item, costBasisAmount: 20000, salesTaxRate: 0 })),
           productCount: 2 + newItems.length - retiredItems.length } });
       } else {
@@ -127,7 +134,7 @@ test("canales administra precios por cantidad, modos calculados e informes", asy
     });
   });
   await page.route("**/api/execution-context/tenants", async (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([{ tenantId: "11111111-1111-1111-1111-111111111111", name: "Auraly" }]) }));
-  await page.route("**/api/execution-context/businesses", async (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([{ tenantId: "11111111-1111-1111-1111-111111111111", businessId: "22222222-2222-2222-2222-222222222222", name: "Auraly" }]) }));
+  await page.route("**/api/execution-context/businesses", async (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(branches) }));
 
   await login(page);
   await page.goto("/dashboard/products/price-segments");
@@ -137,6 +144,12 @@ test("canales administra precios por cantidad, modos calculados e informes", asy
   await page.getByRole("button", { name: "Nuevo canal" }).click();
   const createDialog = page.getByRole("dialog", { name: "Nuevo canal de precios" });
   await expect(createDialog.getByText("Código *", { exact: true })).toHaveCount(0);
+  const group = createDialog.getByRole("group", {name: "Grupo de precios"});
+  const shared = group.getByRole("button", {name: "Auraly · Tienda"});
+  await expect(shared).toHaveAttribute("aria-pressed", "true");
+  await group.getByRole("button", {name: "Bar", exact: true}).click();
+  await expect(shared).toHaveAttribute("aria-pressed", "false");
+  await shared.click();
   await expect(createDialog.getByRole("button", { name: "Precios por producto y cantidad" })).toBeVisible();
   await expect(createDialog.getByRole("button", { name: "% sobre precio público" })).toBeVisible();
   await expect(createDialog.getByRole("button", { name: "Descuento sobre precio público" })).toHaveCount(0);

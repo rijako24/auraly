@@ -30,13 +30,13 @@ public sealed class RestaurantPriceChannelTests(ServerSliceFixture fixture, ITes
                 VALUES(@OtherTenantId,N'Isolated channel test',CONCAT(@Prefix,N'@test.local'));
                 WITH digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n)),
                 numbers(n) AS (SELECT a.n*100+b.n*10+c.n+1 FROM digits a CROSS JOIN digits b CROSS JOIN digits c)
-                INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt)
+                INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
                 SELECT NEWID(),@TenantId,CONCAT(@Prefix,N'-',n),
-                    CONCAT(@Prefix,N' ',RIGHT(CONCAT(N'0000',n),4)),N'TieredProductPrice',1,SYSDATETIMEOFFSET()
+                    CONCAT(@Prefix,N' ',RIGHT(CONCAT(N'0000',n),4)),N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Independent',@BusinessId
                 FROM numbers;
-                INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt)
-                VALUES(NEWID(),@TenantId,CONCAT(@Prefix,N'-OFF'),CONCAT(@Prefix,N' 0000 inactive'),N'TieredProductPrice',0,SYSDATETIMEOFFSET()),
-                    (NEWID(),@OtherTenantId,CONCAT(@Prefix,N'-FOREIGN'),CONCAT(@Prefix,N' 0000 foreign'),N'TieredProductPrice',1,SYSDATETIMEOFFSET());
+                INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
+                VALUES(NEWID(),@TenantId,CONCAT(@Prefix,N'-OFF'),CONCAT(@Prefix,N' 0000 inactive'),N'TieredProductPrice',0,SYSDATETIMEOFFSET(),'Independent',@BusinessId),
+                    (NEWID(),@OtherTenantId,CONCAT(@Prefix,N'-FOREIGN'),CONCAT(@Prefix,N' 0000 foreign'),N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Shared',NULL);
                 """, connection);
             setup.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
             setup.Parameters.AddWithValue("@TenantId", fixture.TenantId);
@@ -130,9 +130,9 @@ public sealed class RestaurantPriceChannelTests(ServerSliceFixture fixture, ITes
                     FROM dbo.ProductPrices WHERE BusinessId=@BusinessId
                       AND ProductId=@ProductId AND IsActive=1);
                 INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,
-                    Strategy,IsActive,CreatedAt)
+                    Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
                 VALUES(@ChannelId,@TenantId,@Code,N'Para llevar',
-                    N'TieredProductPrice',1,SYSDATETIMEOFFSET());
+                    N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Independent',@BusinessId);
                 INSERT dbo.PriceChannelItems(PriceChannelItemId,PriceChannelId,
                     ProductId,MinimumQuantity,Amount,CurrencyCode,ValidFrom,
                     IsActive,CreatedAt)

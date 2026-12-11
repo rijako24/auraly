@@ -24,11 +24,13 @@ BEGIN
     SELECT channelValue.PriceChannelId,channelValue.Code,channelValue.Name,
            channelValue.Strategy,channelValue.Value
     FROM dbo.PriceChannels channelValue
+    JOIN dbo.EffectivePriceChannelBusinesses scope ON scope.PriceChannelId=channelValue.PriceChannelId AND scope.BusinessId=@BusinessId
     WHERE channelValue.TenantId=@TenantId AND channelValue.IsActive = 1;
 
     SELECT item.PriceChannelId,item.ProductId,item.MinimumQuantity,item.Amount,item.CurrencyCode
     FROM dbo.PriceChannelItems item
     JOIN dbo.PriceChannels channelValue ON channelValue.PriceChannelId=item.PriceChannelId
+    JOIN dbo.EffectivePriceChannelBusinesses scope ON scope.PriceChannelId=channelValue.PriceChannelId AND scope.BusinessId=@BusinessId
     WHERE channelValue.TenantId=@TenantId AND channelValue.IsActive=1
       AND item.IsActive=1
     ORDER BY item.PriceChannelId,item.ProductId,item.MinimumQuantity;
@@ -37,6 +39,7 @@ BEGIN
            exclusion.ProductCategoryId,exclusion.ProductBrandId
     FROM dbo.PriceChannelExclusions exclusion
     JOIN dbo.PriceChannels channelValue ON channelValue.PriceChannelId=exclusion.PriceChannelId
+    JOIN dbo.EffectivePriceChannelBusinesses scope ON scope.PriceChannelId=channelValue.PriceChannelId AND scope.BusinessId=@BusinessId
     WHERE channelValue.TenantId=@TenantId AND channelValue.IsActive=1
     ORDER BY exclusion.PriceChannelId,exclusion.PriceChannelExclusionId;
 

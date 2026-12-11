@@ -24,19 +24,8 @@ public sealed class SqlPosPricingSynchronizationWriter(
         {
             await using var command = connection.CreateCommand();
             command.Transaction = transaction.GetDbTransaction();
-            command.CommandText = """
-                DECLARE @Target TABLE(BusinessId UNIQUEIDENTIFIER NOT NULL PRIMARY KEY);
-                INSERT @Target SELECT DISTINCT TRY_CONVERT(UNIQUEIDENTIFIER,[value])
-                FROM OPENJSON(@BusinessIdsJson);
-                INSERT dbo.PosSynchronizationOutboxMessages(
-                  NotificationId,BusinessId,Stream,AvailableThroughCursor,OccurredAt)
-                SELECT NEWID(),target.BusinessId,N'Configuration',ISNULL(latest.CursorValue,0)+1,SYSDATETIMEOFFSET()
-                FROM @Target target
-                OUTER APPLY(
-                  SELECT MAX(AvailableThroughCursor) CursorValue
-                  FROM dbo.PosSynchronizationOutboxMessages WITH(UPDLOCK,HOLDLOCK)
-                  WHERE BusinessId=target.BusinessId AND Stream=N'Configuration') latest;
-                """;
+            command.CommandType = CommandType.StoredProcedure;
+            command.CommandText = "dbo.PosPricingConfigurationEnqueue";
             var parameter = command.CreateParameter();
             parameter.ParameterName = "@BusinessIdsJson";
             parameter.DbType = DbType.String;

@@ -69,6 +69,16 @@ CREATE TABLE [dbo].[PriceChannels] (
     [Code] NVARCHAR(32) NOT NULL,
     [Name] NVARCHAR(120) NOT NULL,
     [Strategy] NVARCHAR(48) NOT NULL CONSTRAINT [DF_PriceChannels_Strategy] DEFAULT N'TieredProductPrice',
+    [ScopeKind] VARCHAR(12) NOT NULL,
+    [IndependentBusinessId] UNIQUEIDENTIFIER NULL,
+    CONSTRAINT [UQ_PriceChannels_Id_Tenant] UNIQUE ([PriceChannelId],[TenantId]),
+    CONSTRAINT [FK_PriceChannels_IndependentBusiness] FOREIGN KEY ([IndependentBusinessId],[TenantId])
+        REFERENCES dbo.Businesses ([BusinessId],[TenantId]),
+    CONSTRAINT [CK_PriceChannels_Scope] CHECK (
+        ([Strategy]=N'TieredProductPrice' AND (
+            ([ScopeKind]='Independent' AND [IndependentBusinessId] IS NOT NULL)
+            OR ([ScopeKind]='Shared' AND [IndependentBusinessId] IS NULL)))
+        OR ([Strategy]<>N'TieredProductPrice' AND [ScopeKind] IN ('All','Selected') AND [IndependentBusinessId] IS NULL)),
     [Value] DECIMAL(19,6) NULL,
     [IsActive] BIT NOT NULL,
     [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
@@ -77,6 +87,37 @@ CREATE TABLE [dbo].[PriceChannels] (
     CONSTRAINT [CK_PriceChannels_Strategy] CHECK ([Strategy] IN (N'TieredProductPrice',N'PercentageOverBasePrice',N'MarginOverLatestCost',N'FixedMarginOverAverageCost',N'SellAtAverageCost',N'ProductMarginAdjustment')),
     CONSTRAINT [CK_PriceChannels_Value] CHECK (([Strategy] IN (N'TieredProductPrice',N'SellAtAverageCost') AND [Value] IS NULL) OR ([Strategy]=N'PercentageOverBasePrice' AND [Value] BETWEEN -100 AND 1000) OR ([Strategy]=N'MarginOverLatestCost' AND [Value] BETWEEN 0 AND 99.999999) OR ([Strategy]=N'FixedMarginOverAverageCost' AND [Value] BETWEEN 0 AND 99.999999) OR ([Strategy]=N'ProductMarginAdjustment' AND [Value] BETWEEN -99.999999 AND 99.999999)),
     CONSTRAINT [UQ_PriceChannels_Tenant_Code] UNIQUE ([TenantId], [Code])
+);
+GO
+
+CREATE INDEX IX_PriceChannels_Tenant_Name ON dbo.PriceChannels (TenantId,Name,PriceChannelId);
+GO
+
+CREATE TABLE dbo.PriceChannelBusinesses (
+    PriceChannelId UNIQUEIDENTIFIER NOT NULL,
+    BusinessId UNIQUEIDENTIFIER NOT NULL,
+    TenantId UNIQUEIDENTIFIER NOT NULL,
+    CONSTRAINT PK_PriceChannelBusinesses PRIMARY KEY (PriceChannelId,BusinessId),
+    CONSTRAINT FK_PriceChannelBusinesses_Channel FOREIGN KEY (PriceChannelId,TenantId)
+        REFERENCES dbo.PriceChannels (PriceChannelId,TenantId),
+    CONSTRAINT FK_PriceChannelBusinesses_Business FOREIGN KEY (BusinessId,TenantId)
+        REFERENCES dbo.Businesses (BusinessId,TenantId)
+);
+GO
+CREATE INDEX IX_PriceChannelBusinesses_Business ON dbo.PriceChannelBusinesses (BusinessId,PriceChannelId);
+GO
+
+CREATE TABLE catalog.ProductChannelSaveReceipts (
+    BusinessId UNIQUEIDENTIFIER NOT NULL,
+    OperationId UNIQUEIDENTIFIER NOT NULL,
+    UserId UNIQUEIDENTIFIER NOT NULL,
+    ProductId UNIQUEIDENTIFIER NOT NULL,
+    RequestHash BINARY(32) NOT NULL,
+    ResultJson NVARCHAR(MAX) NOT NULL,
+    CreatedAt DATETIMEOFFSET NOT NULL,
+    CONSTRAINT PK_ProductChannelSaveReceipts PRIMARY KEY (BusinessId,OperationId),
+    CONSTRAINT FK_ProductChannelSaveReceipts_Business FOREIGN KEY(BusinessId) REFERENCES dbo.Businesses(BusinessId),
+    CONSTRAINT FK_ProductChannelSaveReceipts_Product FOREIGN KEY(ProductId) REFERENCES dbo.Products(ProductId)
 );
 GO
 

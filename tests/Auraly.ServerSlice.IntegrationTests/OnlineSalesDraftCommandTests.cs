@@ -493,9 +493,9 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
             VALUES(@PartySiteId,@PartyId,N'PRINCIPAL',N'Sede principal',@CountryId,
               @DivisionId,@CityId,N'Calle prueba 1',1,1,@UserId,SYSDATETIMEOFFSET());
             INSERT dbo.PriceChannels(
-              PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt)
+              PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
             VALUES(
-              @PriceChannelId,@TenantId,@ChannelCode,N'Canal online',N'TieredProductPrice',1,SYSDATETIMEOFFSET());
+              @PriceChannelId,@TenantId,@ChannelCode,N'Canal online',N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Independent',@BusinessId);
             INSERT dbo.PriceChannelItems(
               PriceChannelItemId,PriceChannelId,ProductId,MinimumQuantity,Amount,
               CurrencyCode,ValidFrom,ValidUntil,IsActive,CreatedAt)
@@ -649,7 +649,7 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
         }
 
         await ExecuteAsync(
-            "UPDATE dbo.PriceChannels SET Strategy=N'ProductMarginAdjustment',Value=10 WHERE PriceChannelId=@PriceChannelId;",
+            "UPDATE dbo.PriceChannels SET Strategy=N'ProductMarginAdjustment',Value=10,ScopeKind='All',IndependentBusinessId=NULL WHERE PriceChannelId=@PriceChannelId;",
             new SqlParameter("@PriceChannelId", priceChannelId));
         decimal salesAdjustmentPrice;
         using (var adjustedSearchResponse = await client.PostAsJsonAsync(
@@ -676,8 +676,8 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
             Assert.Equal("PriceChannel", product.GetProperty("priceSource").GetString());
         }
         await ExecuteAsync(
-            "UPDATE dbo.PriceChannels SET Strategy=N'TieredProductPrice',Value=NULL WHERE PriceChannelId=@PriceChannelId;",
-            new SqlParameter("@PriceChannelId", priceChannelId));
+            "UPDATE dbo.PriceChannels SET Strategy=N'TieredProductPrice',Value=NULL,ScopeKind='Independent',IndependentBusinessId=@Site WHERE PriceChannelId=@PriceChannelId;",
+            new SqlParameter("@PriceChannelId", priceChannelId), new SqlParameter("@Site", fixture.BusinessId));
 
         await ExecuteAsync(
             """

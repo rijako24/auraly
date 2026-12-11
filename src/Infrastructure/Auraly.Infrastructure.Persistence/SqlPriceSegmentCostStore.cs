@@ -1,11 +1,19 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
+using Auraly.Contracts.Pricing;
+using Auraly.Domain.Pricing;
 
 namespace Auraly.Infrastructure.Persistence;
 
 public sealed record PriceSegmentTierCost(decimal Amount, decimal SalesTaxRate,
     decimal? CurrentMarginPercent);
+
+public sealed record PriceChannelTierInput(Guid ProductId, decimal Amount,
+        decimal MinimumQuantity, decimal? TargetMarginPercent,
+        bool AutoUpdatePrice, string? InputMode);
+public sealed record NormalizedTierItem(Guid ProductId, decimal Amount,
+        decimal MinimumQuantity, decimal? TargetMarginPercent, bool AutoUpdatePrice, decimal? CostBasisAmount, decimal SalesTaxRate);
 
 public static class SqlPriceSegmentCostStore
 {
@@ -21,8 +29,8 @@ public static class SqlPriceSegmentCostStore
             SELECT product.ProductId,
               COALESCE(CASE WHEN costLink.ProductLinkId IS NOT NULL
                 THEN ROUND(parentCost.CostBasisAmount*costLink.PriceFactor,6)
-                ELSE COALESCE(preparation.CostBasisAmount,latestCost.LatestUnitCost,
-                  price.CostBasisAmount) END,0),
+                ELSE COALESCE(CASE WHEN preparation.PreparationOrigin=N'Composition' THEN preparation.CostBasisAmount END,
+                    price.CostBasisAmount,preparation.CostBasisAmount,latestCost.LatestUnitCost) END,0),
               COALESCE(tax.Rate,0),
               COALESCE(preparation.EffectiveMarginPercent,price.EffectiveMarginPercent)
             FROM Requested requested
@@ -44,7 +52,7 @@ public static class SqlPriceSegmentCostStore
               ORDER BY value.ValidFrom DESC,value.ProductPriceId
             ) price
             OUTER APPLY (
-              SELECT TOP(1) value.CostBasisAmount,value.EffectiveMarginPercent
+              SELECT TOP(1) value.CostBasisAmount,value.EffectiveMarginPercent,value.PreparationOrigin
               FROM dbo.ProductPricePreparations value
               WHERE value.BusinessId=@BusinessId AND value.ProductId=product.ProductId
                 AND value.Status=N'Pending'
@@ -68,11 +76,12 @@ public static class SqlPriceSegmentCostStore
                 THEN 0 ELSE 1 END,latest.ObservedAt DESC,latest.SupplierId
             ) latestCost
             OUTER APPLY (
-              SELECT COALESCE(parentPreparation.CostBasisAmount,
-                parentLatest.LatestUnitCost,parentPrice.CostBasisAmount) CostBasisAmount
+              SELECT COALESCE(CASE WHEN parentPreparation.PreparationOrigin=N'Composition' THEN parentPreparation.CostBasisAmount END,
+                parentPrice.CostBasisAmount,parentPreparation.CostBasisAmount,
+                parentLatest.LatestUnitCost) CostBasisAmount
               FROM (SELECT 1 AS Anchor) source
               OUTER APPLY (
-                SELECT TOP(1) value.CostBasisAmount
+                SELECT TOP(1) value.CostBasisAmount,value.PreparationOrigin
                 FROM dbo.ProductPricePreparations value
                 WHERE value.BusinessId=@BusinessId
                   AND value.ProductId=costLink.ParentProductId
@@ -110,5 +119,60 @@ public static class SqlPriceSegmentCostStore
                 costs.Add(reader.GetGuid(0), new(reader.GetDecimal(1), reader.GetDecimal(2),
                     reader.IsDBNull(3) ? null : reader.GetDecimal(3)));
         return costs;
+    }
+
+    public static async Task<IReadOnlyList<NormalizedTierItem>?> NormalizeTierItemsAsync(
+        SqlConnection connection, SqlTransaction transaction, Guid businessId,
+        IReadOnlyList<PriceChannelTierInput> inputs, DateTimeOffset asOf, CancellationToken ct)
+    {
+        if (inputs.Count == 0) return [];
+        var costs = await SqlPriceSegmentCostStore.LoadAsync(connection, transaction, businessId,
+            inputs.Select(item => item.ProductId).Distinct().ToArray(), asOf, ct);
+        return Normalize(inputs, costs);
+    }
+
+    public static IReadOnlyList<NormalizedTierItem>? Normalize(
+        IReadOnlyList<PriceChannelTierInput> inputs, IReadOnlyDictionary<Guid, PriceSegmentTierCost> costs)
+    {
+        if (inputs.Any(item => !costs.ContainsKey(item.ProductId))) return null;
+
+        var result = new List<NormalizedTierItem>(inputs.Count);
+        foreach (var input in inputs)
+        {
+            var costInfo = costs[input.ProductId];
+            var cost = costInfo.Amount;
+            if (input.MinimumQuantity <= 0 || input.MinimumQuantity > 9999999999999.999999m ||
+                decimal.Round(input.MinimumQuantity, 6) != input.MinimumQuantity ||
+                input.InputMode != PriceInputModes.Margin && input.Amount <= 0 ||
+                input.InputMode is not (null or PriceInputModes.SalePrice or PriceInputModes.Margin))
+                return null;
+            decimal amount;
+            decimal? margin;
+            try
+            {
+                if (input.InputMode == PriceInputModes.Margin)
+                {
+                    if (cost <= 0 || input.TargetMarginPercent is null or < 0 or >= 100)
+                        return null;
+                    margin = input.TargetMarginPercent;
+                    amount = PriceMargin.CalculateGrossSalePrice(cost, margin.Value,
+                        costInfo.SalesTaxRate);
+                }
+                else
+                {
+                    amount = input.Amount;
+                    margin = cost > 0 ? PriceMargin.CalculateMarginPercentFromGross(
+                        cost, amount, costInfo.SalesTaxRate) : null;
+                }
+            }
+            catch (OverflowException) { return null; }
+            if (amount < cost || amount <= 0 || margin is < 0 ||
+                amount > 999999999999999.9999m ||
+                input.AutoUpdatePrice && (cost <= 0 || margin is null or < 0 or >= 100))
+                return null;
+            result.Add(new(input.ProductId, amount, input.MinimumQuantity,
+                margin, input.AutoUpdatePrice, cost, costInfo.SalesTaxRate));
+        }
+        return result;
     }
 }

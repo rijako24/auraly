@@ -29,6 +29,7 @@ import { PartyRoleSelect } from "@/components/parties/party-role-select";
 import { taxProfilesApi } from "@/services/api/tax-profiles";
 import { partiesApi } from "@/services/api/parties";
 import { useBusinessContextStore } from "@/stores/business-context-store";
+import { ProductChannelTiers, channelChanges, type ProductChannelDraft } from "@/components/products/product-channel-tiers";
 import { useAuthStore } from "@/stores/auth-store";
 import { useCatalogDraft } from "@/hooks/use-catalog-draft";
 import { catalogDraftKey } from "@/lib/catalog-draft-store";
@@ -66,6 +67,7 @@ interface CreateState {
 }
 
 interface ProductCreateDraft {
+  channelDraft?: ProductChannelDraft;
   form: CreateState;
   barcode: string;
   pendingImages: PendingProductImage[];
@@ -89,6 +91,9 @@ const initialState: CreateState = {
 export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props) {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const userId = useAuthStore((state) => state.user?.userId);
+  const canManageChannels = useAuthStore(state => state.user?.permissions.includes("pricing.segments.manage") ?? false);
+  const canReadChannelCost = useAuthStore(state => state.user?.permissions.includes("pricing.cost-basis.read") ?? false);
+  const [channelDraft,setChannelDraft] = useState<ProductChannelDraft>();
   const queryClient = useQueryClient();
   const [form, setForm] = useState(initialState);
   const [barcode, setBarcode] = useState("");
@@ -103,6 +108,7 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
     ? catalogDraftKey("product-create", userId, businessId)
     : null;
   const localDraft = useMemo<ProductCreateDraft>(() => ({
+    channelDraft,
     form,
     barcode,
     pendingImages,
@@ -110,13 +116,14 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
     recipeLines,
     conversionMaximumLossPercent,
     selectedSupplier,
-  }), [barcode, conversionMaximumLossPercent, form, linkedProducts, recipeLines, pendingImages, selectedSupplier]);
+  }), [channelDraft, barcode, conversionMaximumLossPercent, form, linkedProducts, recipeLines, pendingImages, selectedSupplier]);
   const clearLocalDraft = useCatalogDraft({
     draftKey: localDraftKey,
     enabled: open,
     value: localDraft,
     restore: stored => {
       setForm({ ...initialState, ...stored.form });
+      setChannelDraft(stored.channelDraft);
       setBarcode(stored.barcode ?? "");
       setPendingImages(current => {
         current.forEach(image => URL.revokeObjectURL(image.previewUrl));
@@ -191,6 +198,7 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
       }
       const supplier = form.supplierId && supplierDetails ? { supplierId: form.supplierId, ...supplierDetails } : null;
       const product = await productsApi.createCatalog({
+        channelChanges: canManageChannels && !form.isGenericProduct && !form.isIngredient ? channelChanges(channelDraft,businessId,null) : undefined,
         businessId,
         productCode: "", reference: form.reference.trim() || null,
         name: form.name.trim(), description: form.description.trim() || null,
@@ -230,6 +238,8 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
       return product;
     },
     onSuccess: async (product) => {
+      if (product.channelTiers)
+        queryClient.setQueryData(["product-channel-tiers", businessId, product.productId], product.channelTiers);
       await queryClient.invalidateQueries({ queryKey: ["products", businessId] });
       await clearLocalDraft();
       resetCapture();
@@ -242,6 +252,7 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
   function resetCapture() {
     pendingImages.forEach(image => URL.revokeObjectURL(image.previewUrl));
     setForm(initialState);
+    setChannelDraft(undefined);
     setBarcode("");
     setPendingImages([]);
     setLinkedProducts([]);
@@ -369,6 +380,9 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
                   <p className="text-xs text-muted-foreground">{recipeLines.length>0?"Al crear, el precio queda preparado. Publícalo manualmente después de revisarlo.":"Al crear el producto, costo, margen, precio preparado y precio público quedan completos."}</p>
                 </div>}
               </Section>
+              {open && businessId && canManageChannels && !form.isGenericProduct && !form.isIngredient &&
+                <ProductChannelTiers key={businessId} businessId={businessId} productId={null} preparedCost={form.cost}
+                  taxRate={salesTaxRate} draft={channelDraft} onChange={setChannelDraft} canReadCost={canReadChannelCost}/>}
               <Section id="new-images" icon={Images} title="Imágenes del producto" description="Añade varias imágenes, revisa su vista previa y elige una portada.">
                 <PendingProductImagePicker images={pendingImages} onChange={setPendingImages} />
               </Section>

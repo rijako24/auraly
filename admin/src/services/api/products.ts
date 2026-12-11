@@ -100,6 +100,7 @@ export interface ProductRotationDetail {
 }
 
 export interface CreateCatalogProductRequest {
+  channelChanges?: {operationId:string;rows:import("./price-segments").ProductChannelTierChange[]};
   variant?: import("./product-merchandising").ProductVariantInput;
   businessId: string;
   productCode: string;
@@ -171,6 +172,7 @@ export interface CreateCatalogProductRequest {
 }
 
 export interface CatalogProductDetail {
+  channelTiers?: {costBasisAmount:number | null;rows:import("./price-segments").SavedProductChannelTier[]} | null;
   productId: string; businessId: string; productCode: string; reference: string | null; name: string;
   isActive: boolean; barcodes: string[]; prices: Array<{ amount: number; currencyCode: string; costBasisAmount: number | null; targetMarginPercent: number | null }>;
   suppliers: Array<{ supplierId: string; identification: string; name: string; supplierProductCode: string | null;

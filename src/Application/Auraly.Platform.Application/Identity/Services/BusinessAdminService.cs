@@ -156,6 +156,7 @@ public class BusinessAdminService : IBusinessAdminService
         var business = await GetBusinessForScopeAsync(tenantId, canAccessAllTenants, businessId);
         var mode = request.PointOfSaleMode ?? business.PointOfSaleMode;
         var modeChanged = mode != business.PointOfSaleMode;
+        var pricePolicyChanged = request.SharesProductPrices.HasValue && request.SharesProductPrices != business.SharesProductPrices;
         if (modeChanged)
             await ValidatePointOfSaleModeAsync(mode, ct);
         ValidateRestaurantWaiterPolicy(
@@ -209,15 +210,17 @@ public class BusinessAdminService : IBusinessAdminService
         business.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
+            if (pricePolicyChanged)
+                await ValidatePriceChannelChangeAsync(business, business.IsActive, request.PriceChannelConfirmation, ct);
             await _unitOfWork.Businesses.UpdateAsync(business);
             await _unitOfWork.SaveChangesAsync(ct);
-            if (modeChanged)
+            if (modeChanged || pricePolicyChanged)
                 await _pricingSynchronization.EnqueueBusinessesAsync([businessId], ct);
             if (request.PointOfSaleMode == PointOfSaleModes.RestaurantBar)
                 await _defaultsProvisioner.ProvisionRestaurantReasonsAsync(business.TenantId, businessId, ct);
         }, ct);
 
-        if (modeChanged)
+        if (modeChanged || pricePolicyChanged)
             await _synchronization.DispatchPendingAsync(business.TenantId, businessId, CancellationToken.None);
         return MapToDto(business) with { OrderSalesWarehouse = assignedWarehouse };
     }
@@ -226,17 +229,46 @@ public class BusinessAdminService : IBusinessAdminService
         Guid tenantId,
         bool canAccessAllTenants,
         Guid businessId,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? priceChannelConfirmation = null)
     {
         var business = await GetBusinessForScopeAsync(tenantId, canAccessAllTenants, businessId);
-
+        if (!business.IsActive) return;
         business.IsActive = false;
         business.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
+            await ValidatePriceChannelChangeAsync(business, false, priceChannelConfirmation, ct);
             await _unitOfWork.Businesses.UpdateAsync(business);
             await _unitOfWork.SaveChangesAsync(ct);
+            await _pricingSynchronization.EnqueueBusinessesAsync([businessId], ct);
         }, ct);
+        await _synchronization.DispatchPendingAsync(business.TenantId, businessId, CancellationToken.None);
+    }
+
+    public async Task<BusinessPriceChannelImpact> GetPriceChannelImpactAsync(Guid tenantId, Guid businessId,
+        bool shared, bool active, CancellationToken ct)
+    {
+        await GetBusinessForScopeAsync(tenantId, false, businessId);
+        return await ReadPriceChannelImpactAsync(tenantId, businessId, shared, active, ct);
+    }
+
+    private async Task<BusinessPriceChannelImpact> ReadPriceChannelImpactAsync(Guid tenantId, Guid businessId,
+        bool shared, bool active, CancellationToken ct)
+    {
+        var rows = await _unitOfWork.Businesses.GetPriceChannelChangesAsync(tenantId, businessId, shared, active, ct);
+        if (rows.Count == 0) return new(null, rows);
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { tenantId, businessId, shared, active, rows });
+        return new(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), rows);
+    }
+
+    private async Task ValidatePriceChannelChangeAsync(Business business, bool active, string? confirmation, CancellationToken ct)
+    {
+        var impact = await ReadPriceChannelImpactAsync(business.TenantId, business.BusinessId, business.SharesProductPrices, active, ct);
+        if (impact.Channels.Any(channel => channel.LosesLastSite))
+            throw new ConflictException("Reasigna primero los canales por cantidad que quedarían sin sede.");
+        if (!string.Equals(impact.Confirmation, confirmation, StringComparison.Ordinal))
+            throw new ConflictException("Revisa y confirma los canales afectados por el cambio de sede.");
     }
 
     private async Task<Business> GetBusinessForScopeAsync(

@@ -75,6 +75,30 @@ public class BusinessRepository : IBusinessRepository
             .FirstOrDefaultAsync(b => b.BusinessId == businessId);
     }
 
+    public async Task<IReadOnlyList<PriceChannelSiteChange>> GetPriceChannelChangesAsync(
+        Guid tenantId, Guid businessId, bool shared, bool active, CancellationToken ct)
+    {
+        // Range locks live through the enclosing write transaction. A preview holds them only for this query.
+        return await _context.Database.SqlQuery<PriceChannelSiteChange>($"""
+            WITH BeforeChange AS (
+                SELECT PriceChannelId FROM dbo.EffectivePriceChannelBusinesses WITH(HOLDLOCK)
+                WHERE TenantId={tenantId} AND BusinessId={businessId}
+            ), AfterChange AS (
+                SELECT PriceChannelId FROM dbo.PriceChannelsForSitePolicy({tenantId},{businessId},{shared},{active})
+            )
+            SELECT channel.PriceChannelId Id, channel.Name,
+                CONVERT(bit,IIF(next.PriceChannelId IS NULL,0,1)) AppliesAfter,
+                CONVERT(bit,CASE WHEN next.PriceChannelId IS NULL AND channel.Strategy=N'TieredProductPrice'
+                    AND NOT EXISTS(SELECT 1 FROM dbo.EffectivePriceChannelBusinesses other WITH(HOLDLOCK)
+                        WHERE other.PriceChannelId=channel.PriceChannelId AND other.BusinessId<>{businessId})
+                    THEN 1 ELSE 0 END) LosesLastSite
+            FROM BeforeChange previous FULL JOIN AfterChange next ON next.PriceChannelId=previous.PriceChannelId
+            JOIN dbo.PriceChannels channel WITH(HOLDLOCK) ON channel.PriceChannelId=COALESCE(previous.PriceChannelId,next.PriceChannelId)
+            WHERE channel.IsActive=1 AND (previous.PriceChannelId IS NULL OR next.PriceChannelId IS NULL)
+            ORDER BY channel.Name,channel.PriceChannelId
+            """).ToListAsync(ct);
+    }
+
     public Task<Business> CreateAsync(Business business)
     {
         _context.Businesses.Add(business);

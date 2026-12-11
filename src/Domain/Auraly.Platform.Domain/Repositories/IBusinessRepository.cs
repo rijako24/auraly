@@ -11,6 +11,8 @@ public interface IBusinessRepository
     Task<(IReadOnlyList<Business> Items, int TotalCount)> GetPagedAsync(int page, int pageSize, string? search = null, CancellationToken ct = default);
     Task<(IReadOnlyList<Business> Items, int TotalCount)> GetPagedByTenantIdAsync(
         Guid tenantId, int page, int pageSize, string? search = null, CancellationToken ct = default);
+    Task<IReadOnlyList<PriceChannelSiteChange>> GetPriceChannelChangesAsync(Guid tenantId, Guid businessId,
+        bool shared, bool active, CancellationToken ct);
     Task<Business> CreateAsync(Business business);
     Task<Business> UpdateAsync(Business business);
     Task<int> CountActiveForTenantAsync(Guid tenantId, IReadOnlyCollection<Guid>? ids, CancellationToken ct);
@@ -21,3 +23,5 @@ public interface IBusinessRepository
 
 public sealed record BusinessOrderWarehouse(Guid WarehouseId, string Code, string Name, bool AllowsNegativeStockSales);
 
+
+public sealed record PriceChannelSiteChange(Guid Id, string Name, bool AppliesAfter, bool LosesLastSite);

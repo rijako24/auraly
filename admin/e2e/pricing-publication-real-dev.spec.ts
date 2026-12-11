@@ -30,12 +30,37 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     await productDialog.getByText(/^Margen sobre el precio antes de IVA \*/).locator('..').locator('input').fill('20');
     await productDialog.getByText('Control de inventario', { exact: true }).locator('../..').getByRole('switch').setChecked(false);
     await productDialog.getByText('Permitir venta fraccionada', { exact: true }).locator('../..').getByRole('switch').setChecked(true);
+    const productChannel = `QA escala desde producto ${suffix}`;
+    await productDialog.getByRole('button', { name: 'Agregar escala' }).click();
+    await productDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' }).click();
+    await page.getByPlaceholder('Buscar canal').fill(productChannel);
+    await page.getByRole('option', { name: `Crear «${productChannel}»` }).click();
+    await productDialog.getByLabel('Desde', { exact: true }).fill('2');
+    await productDialog.getByLabel(/^Precio con IVA/).fill('20000');
     const created = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === api + '/products');
     await productDialog.getByRole('button', { name: 'Crear producto', exact: true }).click();
     const productResponse = await created;
     expect(productResponse.ok(), await productResponse.text()).toBe(true);
     const product: CatalogProductDetail = await productResponse.json();
     await expect(productDialog).toBeHidden();
+    expect(product.channelTiers?.rows).toMatchObject([
+        { channelName: productChannel, minimumQuantity: 2, amount: 20000 }
+    ]);
+    await page.getByPlaceholder('Buscar por nombre o SKU').fill(name);
+    await page.getByRole('row').filter({ hasText: name }).click();
+    const tierProductDialog = page.getByRole('dialog', { name });
+    await tierProductDialog.getByRole('button', { name: 'Editar información' }).click();
+    await expect(tierProductDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' })).toHaveText(productChannel);
+    await tierProductDialog.getByLabel(/^Precio con IVA/).fill('22000');
+    const productSaved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === api + '/products/' + product.productId);
+    await tierProductDialog.getByRole('button', { name: 'Guardar producto' }).click();
+    const productSaveResponse = await productSaved;
+    expect(productSaveResponse.ok(), await productSaveResponse.text()).toBe(true);
+    const updatedProduct: CatalogProductDetail = await productSaveResponse.json();
+    expect(updatedProduct.channelTiers?.rows).toMatchObject([
+        { channelName: productChannel, minimumQuantity: 2, amount: 22000 }
+    ]);
+    await expect(tierProductDialog).toBeHidden();
     const prepare = async (cost: number) => ctx.scopedJson('PUT', `${api}/pricing/products/${product.productId}/prepared-price`, { inputMode: 'Margin', targetMarginPercent: 20, salePrice: null, roundingIncrement: 1, roundingMode: 'Nearest', costBasisAmount: cost });
     const publish = async () => ctx.scopedJson('POST', `${api}/pricing/publish`, { productIds: [product.productId] });
     await prepare(3000);

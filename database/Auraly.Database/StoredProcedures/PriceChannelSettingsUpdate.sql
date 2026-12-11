@@ -7,13 +7,26 @@ CREATE PROCEDURE dbo.PriceChannelSettingsUpdate
     @AutoUpdatePrice BIT = NULL,
     @ItemSyncJson NVARCHAR(MAX) = N'[]',
     @NewItemsJson NVARCHAR(MAX) = NULL,
-    @RetiredItemsJson NVARCHAR(MAX) = NULL
+    @RetiredItemsJson NVARCHAR(MAX) = NULL,
+    @ExpectedVersion BINARY(8) = NULL,
+    @SavedVersion BINARY(8)=NULL OUTPUT,
+    @ScopeKind VARCHAR(12) = NULL,
+    @IndependentBusinessId UNIQUEIDENTIFIER = NULL,
+    @SelectedBusinessIds NVARCHAR(MAX) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @TenantId UNIQUEIDENTIFIER=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId);
     IF NOT EXISTS(SELECT 1 FROM dbo.PriceChannels WHERE PriceChannelId=@Id AND TenantId=@TenantId)
         THROW 51004, 'Segment not found', 1;
+    IF @ScopeKind IS NULL AND EXISTS(SELECT 1 FROM dbo.PriceChannels WHERE PriceChannelId=@Id AND
+        ((Strategy=N'TieredProductPrice' AND @Strategy<>N'TieredProductPrice') OR
+         (Strategy<>N'TieredProductPrice' AND @Strategy=N'TieredProductPrice')))
+        THROW 51005,N'Selecciona las sedes que aplican al nuevo modo del canal.',1;
+    IF @ExpectedVersion IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM dbo.PriceChannels WITH(UPDLOCK,HOLDLOCK) WHERE PriceChannelId=@Id AND RowVersion=@ExpectedVersion)
+        THROW 51007,N'El canal cambió. Vuelve a abrirlo antes de guardar.',1;
+
 
     DECLARE @Overrides TABLE(ProductId UNIQUEIDENTIFIER,MinimumQuantity DECIMAL(19,6),AutoUpdatePrice BIT);
     INSERT @Overrides SELECT ProductId,MinimumQuantity,AutoUpdatePrice
@@ -41,9 +54,18 @@ BEGIN
         SELECT 1 FROM @Changes changeValue WHERE changeValue.ProductId=selection.ProductId
             AND changeValue.MinimumQuantity=selection.MinimumQuantity))
         THROW 51005, N'Una condición de precio cambió o no pertenece al canal. Vuelve a abrirlo antes de guardar.', 1;
-    UPDATE dbo.PriceChannels SET Name=@Name,Strategy=@Strategy,Value=@Value
+    UPDATE dbo.PriceChannels SET Name=@Name,Strategy=@Strategy,Value=@Value,
+        ScopeKind=COALESCE(@ScopeKind,ScopeKind),
+        IndependentBusinessId=CASE WHEN @ScopeKind IS NULL THEN IndependentBusinessId ELSE @IndependentBusinessId END
     WHERE PriceChannelId=@Id AND TenantId=@TenantId;
     IF @@ROWCOUNT=0 THROW 51004, 'Segment not found', 1;
+    IF @ScopeKind IS NOT NULL
+    BEGIN
+        DELETE dbo.PriceChannelBusinesses WHERE PriceChannelId=@Id;
+        IF @ScopeKind='Selected'
+            INSERT dbo.PriceChannelBusinesses(PriceChannelId,BusinessId,TenantId)
+            SELECT @Id,CONVERT(UNIQUEIDENTIFIER,[value]),@TenantId FROM OPENJSON(@SelectedBusinessIds);
+    END;
 
     IF @NewItemsJson IS NOT NULL
     BEGIN
@@ -64,4 +86,5 @@ BEGIN
 
     IF @NewItemsJson IS NOT NULL
         SELECT COUNT(*) FROM dbo.PriceChannelItems WHERE PriceChannelId=@Id AND IsActive=1;
+    SELECT @SavedVersion=RowVersion FROM dbo.PriceChannels WHERE PriceChannelId=@Id;
 END

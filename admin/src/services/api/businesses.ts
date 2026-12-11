@@ -9,7 +9,14 @@ export type CreateBusinessRequest = Pick<
   priceSourceBusinessId: string;
 };
 
+export interface BusinessPriceChannelImpact {
+  confirmation: string | null;
+  channels: { id: string; name: string; appliesAfter: boolean; losesLastSite: boolean }[];
+}
+
 export const businessesApi = {
+  priceChannelImpact: (id: string, shared: boolean, active: boolean) =>
+    apiClient.get<BusinessPriceChannelImpact>(`/businesses/${id}/price-channel-impact`, {shared, active}),
   list: (params?: Partial<PagedRequest>) =>
     apiClient.get<PagedResponse<Business>>(
       "/businesses",
@@ -21,7 +28,7 @@ export const businessesApi = {
       `/businesses/${id}/order-sales-warehouses`, { page, search }),
   create: (data: CreateBusinessRequest) =>
     apiClient.post<Business>("/businesses", data),
-  update: (id: string, data: Partial<Business> & { clearOrderSalesWarehouse?: boolean }) =>
+  update: (id: string, data: Partial<Business> & { clearOrderSalesWarehouse?: boolean; priceChannelConfirmation?: string }) =>
     apiClient.put<Business>(`/businesses/${id}`, data),
   delete: (id: string) => apiClient.delete(`/businesses/${id}`),
   getWorkingHours: (id: string) =>

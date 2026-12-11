@@ -20,6 +20,8 @@ public static class PriceSegmentsApi
         group.MapPost("/", SaveAsync);
         group.MapGet("/{id:guid}/items", ItemsAsync);
         group.MapGet("/products/{productId:guid}/cost", ProductCostAsync);
+        group.MapGet("/tier-options", TierOptionsAsync);
+        group.MapGet("/products/{productId:guid}/tiers", ProductTiersAsync);
         group.MapGet("/{id:guid}/product-price-report", ProductPriceReportAsync);
         group.MapPut("/{id:guid}/items/{productId:guid}", SaveItemAsync);
         group.MapDelete("/{id:guid}/items/{productId:guid}", DeleteItemAsync);
@@ -45,7 +47,8 @@ public static class PriceSegmentsApi
             items.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2),
                 reader.GetBoolean(3), reader.GetFieldValue<DateTimeOffset>(4),
                 reader.GetInt32(5), reader.GetInt32(6), reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetDecimal(8)));
+                reader.IsDBNull(8) ? null : reader.GetDecimal(8), reader.GetString(9),
+                reader.GetString(10).Split(',').Select(Guid.Parse).ToArray(), (byte[])reader[11]));
         return Results.Ok(items);
     }
 
@@ -54,7 +57,6 @@ public static class PriceSegmentsApi
         SqlServerConnectionFactory connections,
         TimeProvider timeProvider,
         IExecutionAccessResolver access,
-        IPosPricingSynchronizationWriter pricingSynchronization,
         IPosSynchronizationOutboxDispatcher synchronization,
         CancellationToken ct)
     {
@@ -65,26 +67,30 @@ public static class PriceSegmentsApi
             return Results.Problem("El nombre es obligatorio.", statusCode: 400);
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
-        var businessIds = await GetDefaultBusinessIdsAsync(connection, transaction, identity.BusinessId, ct);
-        if (!await access.HasPermissionForBusinessesAsync(
-                identity.UserId, identity.TenantId, businessIds, "pricing.segments.manage", ct))
-            return Results.Forbid();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var id = Guid.NewGuid();
         var code = $"CNL-{id:N}".ToUpperInvariant()[..12];
         var requestedItems = request.Items ?? [];
+        if (requestedItems.Count > 500) return Results.Problem("Agrega hasta 500 escalas por operación.", statusCode: 400);
         var requestedExclusions = request.Exclusions ?? [];
         if (!TryNormalizeChannelStrategy(request.ChannelStrategy, out var strategy) ||
             !TryValidateChannelValue(strategy, request.ChannelValue, out var channelValue))
             return InvalidChannelSettings();
+        var scope = await ResolveScopeAsync(connection, transaction, strategy!, identity.BusinessId, request.BusinessIds, ct);
+        if (scope is null) return InvalidScope();
+        var businessIds = scope.BusinessIds;
+        if (!await access.HasPermissionForBusinessesAsync(
+                identity.UserId, identity.TenantId, businessIds, "pricing.segments.manage", ct))
+            return Results.Forbid();
         if (strategy == PriceChannelStrategies.TieredProductPrice &&
             requestedItems.Any(item => item.ProductId == Guid.Empty ||
                 item.InputMode != PriceInputModes.Margin && item.Amount <= 0 ||
                 item.MinimumQuantity <= 0))
             return Results.Problem("Cada producto necesita un precio y una cantidad mínima válidos.", statusCode: 400);
         var normalizedItems = strategy == PriceChannelStrategies.TieredProductPrice
-            ? await NormalizeTierItemsAsync(connection, transaction, identity.BusinessId,
-                requestedItems.Select(item => new TierInput(item.ProductId, item.Amount,
+            ? await SqlPriceSegmentCostStore.NormalizeTierItemsAsync(connection, transaction,
+                scope.BusinessIds.Contains(identity.BusinessId) ? identity.BusinessId : scope.BusinessIds[0],
+                requestedItems.Select(item => new PriceChannelTierInput(item.ProductId, item.Amount,
                     item.MinimumQuantity, item.TargetMarginPercent, item.AutoUpdatePrice,
                     item.InputMode)).ToArray(), timeProvider.GetUtcNow(), ct)
             : [];
@@ -100,6 +106,8 @@ public static class PriceSegmentsApi
                 ["exclusions"] = ["Cada exclusión debe tener un alcance válido y no puede repetirse."]
             });
         await using var command = Procedure("dbo.PriceSegmentCreate", connection, transaction);
+        AddScopeParameters(command, scope);
+        var savedVersion = AddVersionOutput(command);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@BusinessId", identity.BusinessId);
         command.Parameters.AddWithValue("@Code", code);
@@ -112,7 +120,7 @@ public static class PriceSegmentsApi
         try
         {
             await command.ExecuteNonQueryAsync(ct);
-            await transaction.CommitAsync(ct);
+            await EnqueueAndCommitAsync(connection, transaction, businessIds, ct);
         }
         catch (SqlException exception) when (exception.Number is 2601 or 2627)
         {
@@ -124,11 +132,10 @@ public static class PriceSegmentsApi
             await transaction.RollbackAsync(ct);
             return Results.Problem(exception.Message, statusCode: 400);
         }
-        await SynchronizeAsync(identity.TenantId, businessIds,
-            pricingSynchronization, synchronization, ct);
+        await synchronization.DispatchTenantPendingAsync(identity.TenantId, CancellationToken.None);
         return Results.Ok(new PriceSegmentSummary(id, code, name, true,
             DateTimeOffset.UtcNow, strategy == PriceChannelStrategies.TieredProductPrice ? requestedItems.Count : 0, 0,
-            strategy!, channelValue));
+            strategy!, channelValue, scope.Kind, businessIds, (byte[])savedVersion.Value));
     }
 
     private static async Task<IResult> ItemsAsync(
@@ -152,7 +159,8 @@ public static class PriceSegmentsApi
                     reader.GetString(2), reader.GetDecimal(3), reader.GetString(4),
                     reader.GetDecimal(5), reader.IsDBNull(6) ? null : reader.GetDecimal(6),
                     reader.GetBoolean(7)));
-        var costs = identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis)
+        var canReadCost = identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis);
+        var costs = canReadCost
             ? await SqlPriceSegmentCostStore.LoadAsync(connection, null, identity.BusinessId,
                 rows.Select(row => row.ProductId).Distinct().ToArray(), timeProvider.GetUtcNow(), ct)
             : [];
@@ -165,7 +173,7 @@ public static class PriceSegmentsApi
                     ? PriceMargin.CalculateMarginPercentFromGross(basis.Amount,
                         row.Amount, basis.SalesTaxRate) : null);
             return new PriceSegmentItem(row.ProductId, row.ProductCode, row.ProductName,
-                row.Amount, row.CurrencyCode, row.MinimumQuantity, margin,
+                row.Amount, row.CurrencyCode, row.MinimumQuantity, canReadCost ? margin : null,
                 row.AutoUpdatePrice, basis?.Amount, basis?.SalesTaxRate ?? 0);
         }).ToArray());
     }
@@ -192,6 +200,43 @@ public static class PriceSegmentsApi
         }
     }
 
+    private static async Task<IResult> TierOptionsAsync(HttpContext context, string? search, int? skip,
+        SqlServerConnectionFactory connections, CancellationToken ct)
+    {
+        var identity = context.User.ToPricingIdentity();
+        if (!identity.Permissions.Contains(PricingPermissionCodes.ManageSegments)) return Results.Forbid();
+        if (skip is < 0 || search?.Length > 120) return Results.BadRequest();
+        await using var connection = connections.Create();
+        await connection.OpenAsync(ct);
+        await using var cmd = Procedure("dbo.PriceChannelTierOptionsList", connection);
+        cmd.Parameters.AddWithValue("@TenantId",identity.TenantId);
+        cmd.Parameters.AddWithValue("@BusinessId",identity.BusinessId);
+        cmd.Parameters.AddWithValue("@Skip",skip ?? 0);
+        cmd.Parameters.Add("@Search",System.Data.SqlDbType.NVarChar,120).Value=search?.Trim() ?? "";
+        var rows = new List<object>();
+        await using var reader=await cmd.ExecuteReaderAsync(ct);
+        var totalCount=0;
+        while (await reader.ReadAsync(ct))
+        {
+            totalCount=reader.GetInt32(2);
+            rows.Add(new { id=reader.GetGuid(0),name=reader.GetString(1) });
+        }
+        return Results.Ok(new {items=rows,page=(skip ?? 0)/25+1,totalCount,totalPages=(totalCount+24)/25});
+    }
+
+    private static async Task<IResult> ProductTiersAsync(HttpContext context, Guid productId,
+        SqlServerConnectionFactory connections, TimeProvider timeProvider, CancellationToken ct)
+    {
+        var identity=context.User.ToPricingIdentity();
+        if (!identity.Permissions.Contains(PricingPermissionCodes.ManageSegments)) return Results.Forbid();
+        var canReadCost=identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis);
+        await using var connection=connections.Create();
+        await connection.OpenAsync(ct);
+        var summary = await SqlCatalogStore.ReadProductChannelTiersAsync(connection, null, identity.TenantId,
+            identity.BusinessId, productId, canReadCost, timeProvider.GetUtcNow(), ct);
+        return Results.Ok(summary);
+    }
+
     private static async Task<IResult> ProductCostAsync(
         HttpContext context, Guid productId,
         SqlServerConnectionFactory connections, TimeProvider timeProvider, CancellationToken ct)
@@ -214,7 +259,6 @@ public static class PriceSegmentsApi
         SavePriceSegmentItemRequest request, SqlServerConnectionFactory connections,
         TimeProvider timeProvider,
         IExecutionAccessResolver access,
-        IPosPricingSynchronizationWriter pricingSynchronization,
         IPosSynchronizationOutboxDispatcher synchronization,
         CancellationToken ct)
     {
@@ -225,13 +269,13 @@ public static class PriceSegmentsApi
             return Results.Problem("Precio y cantidad mínima deben ser mayores que cero.", statusCode: 400);
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
-        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct, transaction);
         if (businessIds.Length == 0) return Results.NotFound();
         if (!await access.HasPermissionForBusinessesAsync(identity.UserId, identity.TenantId,
                 businessIds, "pricing.segments.manage", ct)) return Results.Forbid();
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
-        var normalized = await NormalizeTierItemsAsync(connection, transaction,
-            identity.BusinessId, [new TierInput(productId, request.Amount,
+        var normalized = await SqlPriceSegmentCostStore.NormalizeTierItemsAsync(connection, transaction,
+            identity.BusinessId, [new PriceChannelTierInput(productId, request.Amount,
                 request.MinimumQuantity, request.TargetMarginPercent,
                 request.AutoUpdatePrice, request.InputMode)], timeProvider.GetUtcNow(), ct);
         if (normalized is null)
@@ -244,11 +288,10 @@ public static class PriceSegmentsApi
         command.Parameters.AddWithValue("@Amount", normalized[0].Amount);
         command.Parameters.AddWithValue("@TargetMarginPercent", (object?)normalized[0].TargetMarginPercent ?? DBNull.Value);
         command.Parameters.AddWithValue("@AutoUpdatePrice", normalized[0].AutoUpdatePrice);
-        try { await command.ExecuteNonQueryAsync(ct); await transaction.CommitAsync(ct); }
+        try { await command.ExecuteNonQueryAsync(ct); await EnqueueAndCommitAsync(connection, transaction, businessIds, ct); }
         catch (SqlException exception) when (exception.Number == 51004)
         { await transaction.RollbackAsync(ct); return Results.NotFound(); }
-        await SynchronizeAsync(identity.TenantId, businessIds,
-            pricingSynchronization, synchronization, ct);
+        await synchronization.DispatchTenantPendingAsync(identity.TenantId, CancellationToken.None);
         return Results.NoContent();
     }
 
@@ -284,7 +327,6 @@ public static class PriceSegmentsApi
         HttpContext context, Guid id, SavePriceChannelExclusionRequest request,
         SqlServerConnectionFactory connections,
         IExecutionAccessResolver access,
-        IPosPricingSynchronizationWriter pricingSynchronization,
         IPosSynchronizationOutboxDispatcher synchronization,
         CancellationToken ct)
     {
@@ -299,11 +341,12 @@ public static class PriceSegmentsApi
         var exclusionId = Guid.NewGuid();
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
-        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct, transaction);
         if (businessIds.Length == 0) return Results.NotFound();
         if (!await access.HasPermissionForBusinessesAsync(identity.UserId, identity.TenantId,
                 businessIds, "pricing.segments.manage", ct)) return Results.Forbid();
-        await using var command = Procedure("dbo.PriceChannelExclusionSave", connection);
+        await using var command = Procedure("dbo.PriceChannelExclusionSave", connection, transaction);
         command.Parameters.AddWithValue("@ExclusionId", exclusionId);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@BusinessId", identity.BusinessId);
@@ -312,8 +355,8 @@ public static class PriceSegmentsApi
         try
         {
             await command.ExecuteNonQueryAsync(ct);
-            await SynchronizeAsync(identity.TenantId, businessIds,
-                pricingSynchronization, synchronization, ct);
+            await EnqueueAndCommitAsync(connection, transaction, businessIds, ct);
+            await synchronization.DispatchTenantPendingAsync(identity.TenantId, CancellationToken.None);
             return Results.Created($"/api/commerce/v1/pricing/segments/{id:D}/exclusions/{exclusionId:D}",
                 new { exclusionId });
         }
@@ -331,7 +374,6 @@ public static class PriceSegmentsApi
         HttpContext context, Guid id, Guid exclusionId,
         SqlServerConnectionFactory connections,
         IExecutionAccessResolver access,
-        IPosPricingSynchronizationWriter pricingSynchronization,
         IPosSynchronizationOutboxDispatcher synchronization,
         CancellationToken ct)
     {
@@ -339,19 +381,23 @@ public static class PriceSegmentsApi
         if (!identity.Permissions.Contains("pricing.segments.manage")) return Results.Forbid();
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
-        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct, transaction);
         if (businessIds.Length == 0) return Results.NotFound();
         if (!await access.HasPermissionForBusinessesAsync(identity.UserId, identity.TenantId,
                 businessIds, "pricing.segments.manage", ct)) return Results.Forbid();
-        await using var command = Procedure("dbo.PriceChannelExclusionDelete", connection);
+        await using var command = Procedure("dbo.PriceChannelExclusionDelete", connection, transaction);
         command.Parameters.AddWithValue("@ExclusionId", exclusionId);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@BusinessId", identity.BusinessId);
         try
         {
             if (Convert.ToInt32(await command.ExecuteScalarAsync(ct)) > 0)
-                await SynchronizeAsync(identity.TenantId, businessIds,
-                    pricingSynchronization, synchronization, ct);
+            {
+                await EnqueueAndCommitAsync(connection, transaction, businessIds, ct);
+                await synchronization.DispatchTenantPendingAsync(identity.TenantId, CancellationToken.None);
+            }
+            else await transaction.CommitAsync(ct);
             return Results.NoContent();
         }
         catch (SqlException exception) when (exception.Number == 51004)
@@ -365,7 +411,6 @@ public static class PriceSegmentsApi
         SqlServerConnectionFactory connections,
         TimeProvider timeProvider,
         IExecutionAccessResolver access,
-        IPosPricingSynchronizationWriter pricingSynchronization,
         IPosSynchronizationOutboxDispatcher synchronization,
         CancellationToken ct)
     {
@@ -397,23 +442,36 @@ public static class PriceSegmentsApi
             return Results.Problem("Las escalas requieren el modo por producto y cantidad.", statusCode: 400);
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
-        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct, transaction);
-        if (businessIds.Length == 0) return Results.NotFound();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        var oldBusinessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct, transaction);
+        if (oldBusinessIds.Length == 0) return Results.NotFound();
+        PriceChannelScope? scope = null;
+        if (request.UpdateScope || request.BusinessIds is not null)
+        {
+            scope = await ResolveScopeAsync(connection, transaction, strategy!, identity.BusinessId, request.BusinessIds, ct);
+            if (scope is null) return InvalidScope();
+        }
+        var businessIds = oldBusinessIds.Union(scope?.BusinessIds ?? []).ToArray();
         if (!await access.HasPermissionForBusinessesAsync(
                 identity.UserId, identity.TenantId, businessIds, "pricing.segments.manage", ct))
             return Results.Forbid();
-        var addedItems = await NormalizeTierItemsAsync(connection, transaction, identity.BusinessId,
-            newItems.Select(item => new TierInput(item.ProductId, item.Amount, item.MinimumQuantity,
+        var costBusinessId = scope is not null && !scope.BusinessIds.Contains(identity.BusinessId)
+            ? scope.BusinessIds[0] : identity.BusinessId;
+        var addedItems = await SqlPriceSegmentCostStore.NormalizeTierItemsAsync(connection, transaction, costBusinessId,
+            newItems.Select(item => new PriceChannelTierInput(item.ProductId, item.Amount, item.MinimumQuantity,
                 item.TargetMarginPercent, item.AutoUpdatePrice, item.InputMode)).ToArray(), timeProvider.GetUtcNow(), ct);
         if (addedItems is null)
             return Results.Problem("Verifica el producto, el costo más IVA y el margen de cada escala antes de guardar.", statusCode: 400);
         await using var command = Procedure("dbo.PriceChannelSettingsUpdate", connection, transaction);
+        if (scope is not null) AddScopeParameters(command, scope);
+        var savedVersion = AddVersionOutput(command);
         command.Parameters.AddWithValue("@BusinessId", identity.BusinessId);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@Name", name);
         command.Parameters.AddWithValue("@Strategy", strategy);
         command.Parameters.AddWithValue("@Value", (object?)value ?? DBNull.Value);
+        if (request.Version is { Length: not 8 }) return Results.BadRequest();
+        command.Parameters.Add("@ExpectedVersion", System.Data.SqlDbType.Binary, 8).Value = (object?)request.Version ?? DBNull.Value;
         command.Parameters.AddWithValue("@AutoUpdatePrice", (object?)request.AutoUpdatePrice ?? DBNull.Value);
         command.Parameters.Add("@ItemSyncJson", System.Data.SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(itemSync);
         int? productCount = null;
@@ -427,7 +485,7 @@ public static class PriceSegmentsApi
                 productCount = (int)(await command.ExecuteScalarAsync(ct))!;
             }
             else await command.ExecuteNonQueryAsync(ct);
-            await transaction.CommitAsync(ct);
+            await EnqueueAndCommitAsync(connection, transaction, businessIds, ct);
         }
         catch (SqlException exception) when (exception.Number == 51004)
         {
@@ -449,13 +507,12 @@ public static class PriceSegmentsApi
             await transaction.RollbackAsync(ct);
             return Results.Problem("El canal ya tiene un precio para una de las cantidades seleccionadas. Revisa sus escalas antes de guardar.", statusCode: 409);
         }
-        await SynchronizeAsync(identity.TenantId, businessIds,
-            pricingSynchronization, synchronization, ct);
+        await synchronization.DispatchTenantPendingAsync(identity.TenantId, CancellationToken.None);
         var visibleItems = identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis)
             ? addedItems
-            : addedItems.Select(item => item with { CostBasisAmount = null, SalesTaxRate = 0 }).ToArray();
-        return request.AutoUpdatePrice.HasValue || itemSync.Count > 0 || changesTiers
-            ? Results.Ok(new { autoUpdatePrice = request.AutoUpdatePrice, itemSync, addedItems = visibleItems, productCount })
+            : addedItems.Select(item => item with { CostBasisAmount = null, TargetMarginPercent = null, SalesTaxRate = 0 }).ToArray();
+        return request.AutoUpdatePrice.HasValue || itemSync.Count > 0 || changesTiers || request.UpdateScope || request.Version is not null
+            ? Results.Ok(new { autoUpdatePrice = request.AutoUpdatePrice, itemSync, addedItems = visibleItems, productCount, scopeKind=scope?.Kind, businessIds=scope?.BusinessIds, version=(byte[])savedVersion.Value })
             : Results.NoContent();
     }
 
@@ -463,7 +520,6 @@ public static class PriceSegmentsApi
         HttpContext context, Guid id, Guid productId, decimal? minimumQuantity,
         SqlServerConnectionFactory connections,
         IExecutionAccessResolver access,
-        IPosPricingSynchronizationWriter pricingSynchronization,
         IPosSynchronizationOutboxDispatcher synchronization,
         CancellationToken ct)
     {
@@ -471,11 +527,12 @@ public static class PriceSegmentsApi
         if (!identity.Permissions.Contains("pricing.segments.manage")) return Results.Forbid();
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
-        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        var businessIds = await GetChannelBusinessIdsAsync(connection, id, identity.BusinessId, ct, transaction);
         if (businessIds.Length == 0) return Results.NotFound();
         if (!await access.HasPermissionForBusinessesAsync(identity.UserId, identity.TenantId,
                 businessIds, "pricing.segments.manage", ct)) return Results.Forbid();
-        await using var command = Procedure("dbo.PriceSegmentItemDelete", connection);
+        await using var command = Procedure("dbo.PriceSegmentItemDelete", connection, transaction);
         command.Parameters.AddWithValue("@Id", id);
         command.Parameters.AddWithValue("@ProductId", productId);
         command.Parameters.AddWithValue("@BusinessId", identity.BusinessId);
@@ -483,8 +540,11 @@ public static class PriceSegmentsApi
         try
         {
             if (Convert.ToInt32(await command.ExecuteScalarAsync(ct)) > 0)
-                await SynchronizeAsync(identity.TenantId, businessIds,
-                    pricingSynchronization, synchronization, ct);
+            {
+                await EnqueueAndCommitAsync(connection, transaction, businessIds, ct);
+                await synchronization.DispatchTenantPendingAsync(identity.TenantId, CancellationToken.None);
+            }
+            else await transaction.CommitAsync(ct);
             return Results.NoContent();
         }
         catch (SqlException exception) when (exception.Number == 51004)
@@ -506,34 +566,45 @@ public static class PriceSegmentsApi
         return result.ToArray();
     }
 
-    private static async Task<Guid[]> GetDefaultBusinessIdsAsync(
-        SqlConnection connection, SqlTransaction transaction, Guid currentBusinessId, CancellationToken ct)
+    private static IResult InvalidScope() => Results.Problem(
+        "Selecciona sedes activas. Para precios por cantidad elige una sede con precios propios o el grupo completo de precios compartidos.",
+        statusCode: 400);
+
+    private static async Task<PriceChannelScope?> ResolveScopeAsync(
+        SqlConnection connection, SqlTransaction transaction, string strategy, Guid currentBusinessId,
+        IReadOnlyList<Guid>? selectedIds, CancellationToken ct)
     {
         await using var command = Procedure("dbo.PriceChannelDefaultBusinessesList", connection, transaction);
         command.Parameters.AddWithValue("@BusinessId", currentBusinessId);
-        var result = new List<Guid>();
+        var sites = new List<PriceChannelSite>();
         await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct)) result.Add(reader.GetGuid(0));
-        return result.ToArray();
+        while (await reader.ReadAsync(ct)) sites.Add(new(reader.GetGuid(0), reader.GetBoolean(1)));
+        return PriceChannelScope.Resolve(strategy == PriceChannelStrategies.TieredProductPrice, currentBusinessId, sites, selectedIds);
     }
 
-    private static Task SynchronizeAsync(
-        Guid tenantId,
-        Guid businessId,
-        IPosPricingSynchronizationWriter pricingSynchronization,
-        IPosSynchronizationOutboxDispatcher synchronization,
-        CancellationToken ct) => SynchronizeAsync(tenantId, [businessId], pricingSynchronization, synchronization, ct);
-
-    private static async Task SynchronizeAsync(
-        Guid tenantId,
-        IReadOnlyCollection<Guid> businessIds,
-        IPosPricingSynchronizationWriter pricingSynchronization,
-        IPosSynchronizationOutboxDispatcher synchronization,
-        CancellationToken ct)
+    private static SqlParameter AddVersionOutput(SqlCommand command)
     {
-        await pricingSynchronization.EnqueueBusinessesAsync(businessIds, ct);
-        foreach (var businessId in businessIds)
-            await synchronization.DispatchPendingAsync(tenantId, businessId, CancellationToken.None);
+        var version = command.Parameters.Add("@SavedVersion", System.Data.SqlDbType.Binary, 8);
+        version.Direction = System.Data.ParameterDirection.Output;
+        return version;
+    }
+
+    private static void AddScopeParameters(SqlCommand command, PriceChannelScope scope)
+    {
+        command.Parameters.Add("@ScopeKind", System.Data.SqlDbType.VarChar, 12).Value = scope.Kind;
+        command.Parameters.Add("@IndependentBusinessId", System.Data.SqlDbType.UniqueIdentifier).Value =
+            (object?)scope.IndependentBusinessId ?? DBNull.Value;
+        command.Parameters.Add("@SelectedBusinessIds", System.Data.SqlDbType.NVarChar, -1).Value =
+            scope.Kind == "Selected" ? JsonSerializer.Serialize(scope.BusinessIds) : DBNull.Value;
+    }
+
+    private static async Task EnqueueAndCommitAsync(SqlConnection connection, SqlTransaction transaction,
+        IReadOnlyCollection<Guid> businessIds, CancellationToken ct)
+    {
+        await using var command = Procedure("dbo.PosPricingConfigurationEnqueue", connection, transaction);
+        command.Parameters.Add("@BusinessIdsJson", System.Data.SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(businessIds);
+        await command.ExecuteNonQueryAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     private static bool TryNormalizeChannelStrategy(string? strategy, out string normalized)
@@ -586,66 +657,15 @@ public static class PriceSegmentsApi
     private static SqlCommand Procedure(string name, SqlConnection connection, SqlTransaction? transaction = null) =>
         new(name, connection, transaction) { CommandType = System.Data.CommandType.StoredProcedure };
 
-    private sealed record TierInput(Guid ProductId, decimal Amount,
-        decimal MinimumQuantity, decimal? TargetMarginPercent,
-        bool AutoUpdatePrice, string? InputMode);
-    private sealed record NormalizedTierItem(Guid ProductId, decimal Amount,
-        decimal MinimumQuantity, decimal? TargetMarginPercent, bool AutoUpdatePrice, decimal? CostBasisAmount, decimal SalesTaxRate);
 
-    private static async Task<IReadOnlyList<NormalizedTierItem>?> NormalizeTierItemsAsync(
-        SqlConnection connection, SqlTransaction transaction, Guid businessId,
-        IReadOnlyList<TierInput> inputs, DateTimeOffset asOf, CancellationToken ct)
-    {
-        if (inputs.Count == 0) return [];
-        var costs = await SqlPriceSegmentCostStore.LoadAsync(connection, transaction, businessId,
-            inputs.Select(item => item.ProductId).Distinct().ToArray(), asOf, ct);
-        if (inputs.Any(item => !costs.ContainsKey(item.ProductId))) return null;
-
-        var result = new List<NormalizedTierItem>(inputs.Count);
-        foreach (var input in inputs)
-        {
-            var costInfo = costs[input.ProductId];
-            var cost = costInfo.Amount;
-            if (input.MinimumQuantity <= 0 ||
-                input.InputMode != PriceInputModes.Margin && input.Amount <= 0 ||
-                input.InputMode is not (null or PriceInputModes.SalePrice or PriceInputModes.Margin))
-                return null;
-            decimal amount;
-            decimal? margin;
-            try
-            {
-                if (input.InputMode == PriceInputModes.Margin)
-                {
-                    if (cost <= 0 || input.TargetMarginPercent is null or < 0 or >= 100)
-                        return null;
-                    margin = input.TargetMarginPercent;
-                    amount = PriceMargin.CalculateGrossSalePrice(cost, margin.Value,
-                        costInfo.SalesTaxRate);
-                }
-                else
-                {
-                    amount = input.Amount;
-                    margin = cost > 0 ? PriceMargin.CalculateMarginPercentFromGross(
-                        cost, amount, costInfo.SalesTaxRate) : null;
-                }
-            }
-            catch (OverflowException) { return null; }
-            if (amount < cost || amount <= 0 || margin is < 0 ||
-                amount > 999999999999999.9999m ||
-                input.AutoUpdatePrice && (cost <= 0 || margin is null or < 0 or >= 100))
-                return null;
-            result.Add(new(input.ProductId, amount, input.MinimumQuantity,
-                margin, input.AutoUpdatePrice, cost, costInfo.SalesTaxRate));
-        }
-        return result;
-    }
 }
 
-public sealed record PriceSegmentSummary(Guid Id, string Code, string Name, bool IsActive, DateTimeOffset CreatedAt, int ProductCount, int CustomerCount, string Strategy, decimal? Value);
+public sealed record PriceSegmentSummary(Guid Id, string Code, string Name, bool IsActive, DateTimeOffset CreatedAt, int ProductCount, int CustomerCount, string Strategy, decimal? Value,
+    string? ScopeKind = null, IReadOnlyList<Guid>? BusinessIds = null, byte[]? Version = null);
 public sealed record PriceSegmentItem(Guid ProductId, string ProductCode, string ProductName, decimal Amount, string CurrencyCode, decimal MinimumQuantity, decimal? TargetMarginPercent, bool AutoUpdatePrice, decimal? CostBasisAmount, decimal SalesTaxRate);
 public sealed record SavePriceSegmentRequest(string Name,
     string ChannelStrategy, decimal? ChannelValue, IReadOnlyList<CreatePriceSegmentItemRequest>? Items,
-    IReadOnlyList<CreatePriceChannelExclusionRequest>? Exclusions = null);
+    IReadOnlyList<CreatePriceChannelExclusionRequest>? Exclusions = null, IReadOnlyList<Guid>? BusinessIds = null);
 public sealed record CreatePriceSegmentItemRequest(Guid ProductId, decimal Amount, decimal MinimumQuantity,
     decimal? TargetMarginPercent = null, bool AutoUpdatePrice = false, string? InputMode = null);
 public sealed record CreatePriceChannelExclusionRequest(string ScopeType, Guid ScopeId);
@@ -654,7 +674,7 @@ public sealed record SavePriceSegmentItemRequest(decimal Amount, decimal Minimum
 public sealed record SavePriceChannelSettingsRequest(string Name, string ChannelStrategy, decimal? ChannelValue,
     bool? AutoUpdatePrice = null, IReadOnlyList<PriceChannelItemSyncSelection>? ItemSync = null,
     IReadOnlyList<CreatePriceSegmentItemRequest>? NewItems = null,
-    IReadOnlyList<PriceChannelTierKey>? RetiredItems = null);
+    IReadOnlyList<PriceChannelTierKey>? RetiredItems = null, IReadOnlyList<Guid>? BusinessIds = null, bool UpdateScope = false, byte[]? Version = null);
 public sealed record PriceChannelTierKey(Guid ProductId, decimal MinimumQuantity);
 public sealed record PriceChannelExclusion(Guid ExclusionId, string ScopeType, Guid ScopeId,
     string ScopeName, int? CategoryDepth, string? ProductCode);

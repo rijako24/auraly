@@ -585,6 +585,15 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         created.EnsureSuccessStatusCode();
         var channel = (await created.Content.ReadFromJsonAsync<
             Auraly.Api.PriceSegmentSummary>())!;
+        using var withoutCost = fixture.CreateAdminClient("pricing.segments.read");
+        var visibleTiers = await withoutCost.GetFromJsonAsync<Auraly.Api.PriceSegmentItem[]>(
+            $"/api/commerce/v1/pricing/segments/{channel.Id:D}/items");
+        Assert.Equal(2, visibleTiers!.Length);
+        Assert.All(visibleTiers, tier =>
+        {
+            Assert.Null(tier.CostBasisAmount);
+            Assert.Null(tier.TargetMarginPercent);
+        });
         Assert.Equal(9_520m, await ScalarAsync<decimal>(
             "SELECT Amount FROM dbo.PriceChannelItems WHERE PriceChannelId=@ChannelId AND ProductId=@Product AND MinimumQuantity=1 AND IsActive=1",
             productId, new SqlParameter("@ChannelId", channel.Id)));
@@ -601,6 +610,11 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         Assert.Equal(14_280m, await ScalarAsync<decimal>(
             "SELECT Amount FROM dbo.PriceChannelItems WHERE PriceChannelId=@ChannelId AND ProductId=@Product AND MinimumQuantity=1 AND IsActive=1",
             productId, new SqlParameter("@ChannelId", channel.Id)));
+        using var staleEdit = await pricing.PutAsJsonAsync(
+            $"/api/commerce/v1/pricing/segments/{channel.Id:D}/settings",
+            new Auraly.Api.SavePriceChannelSettingsRequest(channel.Name, channel.Strategy, null,
+                Version: channel.Version));
+        Assert.Equal(HttpStatusCode.Conflict, staleEdit.StatusCode);
         Assert.Equal(10_000m, await ScalarAsync<decimal>(
             "SELECT Amount FROM dbo.PriceChannelItems WHERE PriceChannelId=@ChannelId AND ProductId=@Product AND MinimumQuantity=3 AND IsActive=1",
             productId, new SqlParameter("@ChannelId", channel.Id)));
@@ -1424,6 +1438,7 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         var otherDeviceId = Guid.NewGuid();
         var otherDeviceSecret = $"Auraly-price-box-{Guid.NewGuid():N}";
         var otherCredential = PosDeviceCredentialHasher.Create(otherDeviceSecret);
+        var independentChannelId = Guid.NewGuid();
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync();
@@ -1452,7 +1467,13 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
                    CredentialIterations,IsActive,CreatedAt)
                 VALUES(@OtherDeviceId,@TenantId,N'Caja sede B',@CredentialSalt,@CredentialHash,
                        @CredentialIterations,1,SYSDATETIMEOFFSET());
+                DECLARE @Tier NVARCHAR(MAX)=(SELECT @ProductId ProductId, 1 MinimumQuantity,
+                    16000 Amount, 50 TargetMarginPercent, CAST(1 AS BIT) AutoUpdatePrice FOR JSON PATH);
+                EXEC dbo.PriceSegmentCreate @Id=@Channel, @BusinessId=@OtherBusinessId, @Code=N'ISOLATED-B',
+                    @Name=N'Escalas exclusivas sede B', @Strategy=N'TieredProductPrice',
+                    @ScopeKind='Independent', @IndependentBusinessId=@OtherBusinessId, @ItemsJson=@Tier;
                 """;
+            command.Parameters.AddWithValue("@Channel", independentChannelId);
             command.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
             command.Parameters.AddWithValue("@OtherBusinessId", otherBusinessId);
             command.Parameters.AddWithValue("@OtherWarehouseId", otherWarehouseId);
@@ -1498,12 +1519,20 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
             await secondSync.SynchronizeAsync();
             Assert.Equal(12_000m, (await firstBox.CaptureAsync(barcode))!.Product.UnitPrice);
             Assert.Equal(10_000m, (await secondBox.CaptureAsync(barcode))!.Product.UnitPrice);
+            Assert.Equal(1, await ScalarAsync<int>("""
+                SELECT COUNT(*) FROM dbo.PriceChannelItems WHERE PriceChannelId=@Channel
+                AND ProductId=@Product AND Amount=16000 AND IsActive=1 AND AutoUpdatePrice=1
+                """, productId, new SqlParameter("@Channel", independentChannelId)));
 
             await using (var connection = new SqlConnection(fixture.ConnectionString))
             {
                 await connection.OpenAsync();
                 await using var share = connection.CreateCommand();
-                share.CommandText = "UPDATE dbo.Businesses SET SharesProductPrices=1 WHERE BusinessId IN(@BusinessId,@OtherBusinessId);";
+                share.CommandText = """
+                    UPDATE dbo.PriceChannels SET IsActive=0 WHERE PriceChannelId=@Channel;
+                    UPDATE dbo.Businesses SET SharesProductPrices=1 WHERE BusinessId IN(@BusinessId,@OtherBusinessId);
+                    """;
+                share.Parameters.AddWithValue("@Channel", independentChannelId);
                 share.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
                 share.Parameters.AddWithValue("@OtherBusinessId", otherBusinessId);
                 await share.ExecuteNonQueryAsync();

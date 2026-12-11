@@ -53,6 +53,15 @@ public class BusinessesController : ControllerBase
             User.GetTenantId(), businessId, page, search, ct));
     }
 
+    [HttpGet("{businessId:guid}/price-channel-impact")]
+    public async Task<ActionResult<BusinessPriceChannelImpact>> PriceChannelImpact(Guid businessId,
+        [FromQuery] bool shared, [FromQuery] bool active, CancellationToken ct)
+    {
+        if (!User.HasPermission(active ? "businesses.update" : "businesses.delete"))
+            return Forbid();
+        return Ok(await _businessService.GetPriceChannelImpactAsync(User.GetTenantId(), businessId, shared, active, ct));
+    }
+
     [HttpPost]
     [PermissionAuthorize("businesses.create")]
     public async Task<ActionResult<BusinessDto>> Create(
@@ -77,10 +86,9 @@ public class BusinessesController : ControllerBase
 
     [HttpDelete("{businessId:guid}")]
     [PermissionAuthorize("businesses.delete")]
-    public async Task<IActionResult> Deactivate(Guid businessId, CancellationToken ct)
+    public async Task<IActionResult> Deactivate(Guid businessId, CancellationToken ct, [FromQuery] string? priceChannelConfirmation = null)
     {
-        await _businessService.DeactivateAsync(
-            User.GetTenantId(), false, businessId, ct);
+        await _businessService.DeactivateAsync(User.GetTenantId(), false, businessId, ct, priceChannelConfirmation);
         return NoContent();
     }
 

@@ -1,21 +1,18 @@
-CREATE PROCEDURE [dbo].[PriceSegmentCreate] @Id UNIQUEIDENTIFIER,@BusinessId UNIQUEIDENTIFIER,@Code NVARCHAR(32),@Name NVARCHAR(120),@Strategy NVARCHAR(48),@Value DECIMAL(19,6)=NULL,@ItemsJson NVARCHAR(MAX)=N'[]',@ExclusionsJson NVARCHAR(MAX)=N'[]' AS
+CREATE PROCEDURE [dbo].[PriceSegmentCreate] @Id UNIQUEIDENTIFIER,@BusinessId UNIQUEIDENTIFIER,@Code NVARCHAR(32),@Name NVARCHAR(120),@Strategy NVARCHAR(48),@Value DECIMAL(19,6)=NULL,@ItemsJson NVARCHAR(MAX)=N'[]',@ExclusionsJson NVARCHAR(MAX)=N'[]',
+ @SavedVersion BINARY(8)=NULL OUTPUT,
+    @ScopeKind VARCHAR(12),@IndependentBusinessId UNIQUEIDENTIFIER=NULL,@SelectedBusinessIds NVARCHAR(MAX)=NULL AS
 BEGIN SET NOCOUNT ON;
  DECLARE @TenantId UNIQUEIDENTIFIER=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId);
  IF @TenantId IS NULL THROW 51004,'Business not found',1;
- INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,Value,IsActive,CreatedAt)
- VALUES(@Id,@TenantId,@Code,@Name,@Strategy,@Value,1,SYSUTCDATETIME());
+ DECLARE @Headers NVARCHAR(MAX)=(SELECT @Id Id,@Code Code,@Name Name,@Strategy Strategy,
+     @Value Value,@ScopeKind ScopeKind,@IndependentBusinessId IndependentBusinessId FOR JSON PATH);
+ EXEC dbo.PriceChannelHeadersCreate @TenantId,@Headers;
+ IF @ScopeKind='Selected'
+    INSERT dbo.PriceChannelBusinesses(PriceChannelId,BusinessId,TenantId)
+    SELECT @Id,CONVERT(UNIQUEIDENTIFIER,[value]),@TenantId FROM OPENJSON(@SelectedBusinessIds);
 
- DECLARE @Items TABLE(ProductId UNIQUEIDENTIFIER NOT NULL,MinimumQuantity DECIMAL(19,6) NOT NULL,Amount DECIMAL(19,4) NOT NULL,TargetMarginPercent DECIMAL(9,6) NULL,AutoUpdatePrice BIT NOT NULL);
- INSERT @Items SELECT ProductId,MinimumQuantity,Amount,TargetMarginPercent,COALESCE(AutoUpdatePrice,0) FROM OPENJSON(@ItemsJson)
-   WITH(ProductId UNIQUEIDENTIFIER '$.ProductId',MinimumQuantity DECIMAL(19,6) '$.MinimumQuantity',Amount DECIMAL(19,4) '$.Amount',TargetMarginPercent DECIMAL(9,6) '$.TargetMarginPercent',AutoUpdatePrice BIT '$.AutoUpdatePrice');
- IF EXISTS(SELECT 1 FROM @Items WHERE MinimumQuantity<=0 OR Amount<=0)
-    OR EXISTS(SELECT ProductId,MinimumQuantity FROM @Items GROUP BY ProductId,MinimumQuantity HAVING COUNT(*)>1)
-    OR EXISTS(SELECT 1 FROM @Items itemValue LEFT JOIN dbo.Products product
-              ON product.ProductId=itemValue.ProductId AND product.TenantId=@TenantId AND product.IsActive=1
-              WHERE product.ProductId IS NULL)
-    THROW 51005,'Invalid product price tier.',1;
- INSERT dbo.PriceChannelItems(PriceChannelItemId,PriceChannelId,ProductId,MinimumQuantity,Amount,TargetMarginPercent,AutoUpdatePrice,CurrencyCode,ValidFrom,IsActive,CreatedAt)
- SELECT NEWID(),@Id,ProductId,MinimumQuantity,Amount,TargetMarginPercent,AutoUpdatePrice,N'COP',SYSDATETIMEOFFSET(),1,SYSDATETIMEOFFSET() FROM @Items;
+ IF EXISTS(SELECT 1 FROM OPENJSON(@ItemsJson))
+    EXEC dbo.PriceSegmentItemSave @Id=@Id,@BusinessId=@BusinessId,@NewItemsJson=@ItemsJson;
 
  DECLARE @Exclusions TABLE(ScopeType NVARCHAR(16) NOT NULL,ScopeId UNIQUEIDENTIFIER NOT NULL);
  INSERT @Exclusions SELECT ScopeType,ScopeId FROM OPENJSON(@ExclusionsJson)
@@ -33,4 +30,5 @@ BEGIN SET NOCOUNT ON;
         CASE WHEN ScopeType=N'Category' THEN ScopeId END,
         CASE WHEN ScopeType=N'Brand' THEN ScopeId END,SYSDATETIMEOFFSET()
  FROM @Exclusions;
+    SELECT @SavedVersion=RowVersion FROM dbo.PriceChannels WHERE PriceChannelId=@Id;
 END

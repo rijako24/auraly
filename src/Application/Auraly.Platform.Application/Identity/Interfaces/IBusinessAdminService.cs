@@ -14,5 +14,6 @@ public interface IBusinessAdminService
     Task<PagedResponse<BusinessDto>> GetPagedAsync(PagedRequest request, CancellationToken ct = default);
     Task<BusinessDto> CreateAsync(Guid tenantId, CreateBusinessRequest request, CancellationToken ct = default);
     Task<BusinessDto> UpdateAsync(Guid tenantId, bool canAccessAllTenants, Guid businessId, UpdateBusinessRequest request, CancellationToken ct = default);
-    Task DeactivateAsync(Guid tenantId, bool canAccessAllTenants, Guid businessId, CancellationToken ct = default);
+    Task<BusinessPriceChannelImpact> GetPriceChannelImpactAsync(Guid tenantId, Guid businessId, bool shared, bool active, CancellationToken ct);
+    Task DeactivateAsync(Guid tenantId, bool canAccessAllTenants, Guid businessId, CancellationToken ct = default, string? priceChannelConfirmation = null);
 }

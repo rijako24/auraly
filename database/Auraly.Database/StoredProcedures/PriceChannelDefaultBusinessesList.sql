@@ -3,7 +3,7 @@ CREATE PROCEDURE dbo.PriceChannelDefaultBusinessesList
 AS
 BEGIN
     SET NOCOUNT ON;
-    SELECT businessValue.BusinessId
+    SELECT businessValue.BusinessId,businessValue.SharesProductPrices
     FROM dbo.Businesses currentBusiness
     JOIN dbo.Businesses businessValue ON businessValue.TenantId=currentBusiness.TenantId
       AND businessValue.IsActive=1

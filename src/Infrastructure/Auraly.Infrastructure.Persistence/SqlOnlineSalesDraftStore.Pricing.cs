@@ -261,6 +261,10 @@ public sealed partial class SqlOnlineSalesDraftStore
             IF @SelectedChannelId IS NOT NULL
               SET @SelectedPriceChannelId=@SelectedChannelId;
 
+            IF @SelectedPriceChannelId IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM dbo.EffectivePriceChannelBusinesses
+                WHERE PriceChannelId=@SelectedPriceChannelId AND BusinessId=@BusinessId AND TenantId=@TenantId)
+                SET @SelectedPriceChannelId=NULL;
             SELECT @SelectedPriceChannelId;
 
             SELECT PriceChannelId,Strategy,Value FROM dbo.PriceChannels
