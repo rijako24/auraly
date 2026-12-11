@@ -1644,6 +1644,9 @@
           "Auraly.BuildingBlocks.Domain": "[1.0.0, )"
         }
       },
+      "auraly.contracts.pricing": {
+        "type": "Project"
+      },
       "auraly.contracts.purchasing": {
         "type": "Project",
         "dependencies": {
@@ -1798,6 +1801,7 @@
           "Auraly.Contracts.Organization": "[1.0.0, )",
           "Auraly.Contracts.Parties": "[1.0.0, )",
           "Auraly.Contracts.Payables": "[1.0.0, )",
+          "Auraly.Contracts.Pricing": "[1.0.0, )",
           "Auraly.Contracts.Purchasing": "[1.0.0, )",
           "Auraly.Contracts.Receivables": "[1.0.0, )",
           "Auraly.Contracts.Returns": "[1.0.0, )",
