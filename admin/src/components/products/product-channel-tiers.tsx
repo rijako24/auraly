@@ -111,7 +111,9 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
     </div>
     {productId && saved?.isPending && <p role="status">Cargando escalas…</p>}
     {saved?.isError && <Button type="button" variant="outline" onClick={()=>void saved.refetch()}>Reintentar carga de escalas</Button>}
-    {rows.length > 0 && canReadCost && cost > 0 && preparedCost != null && preparedCost !== cost && <p className="text-xs text-muted-foreground">Costo base para el margen del canal <strong>{formatCurrency(cost,"COP",4)}</strong></p>}
+    {rows.length > 0 && canReadCost && cost > 0 && preparedCost != null && preparedCost > 0 && preparedCost !== cost &&
+      <p className="text-xs text-muted-foreground">Costo base del canal <strong>{formatCurrency(cost,"COP",4)}</strong>
+        {" · "}Base al publicar <strong>{formatCurrency(preparedCost,"COP",4)}</strong></p>}
     {rows.length>0 && <div className="divide-y rounded-lg border">
     <div aria-hidden="true" className={`hidden items-center gap-2 rounded-t-lg bg-muted/50 px-2 py-1.5 text-xs font-medium text-muted-foreground lg:grid ${columns}`}>
       <span>Canal</span><span>Desde</span><span>Precio con IVA</span>{canReadCost && <span>Margen %</span>}<span>Sincronizar</span>
@@ -142,8 +144,7 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
         <Button className="justify-self-end" type="button" size="icon" variant="ghost" aria-label={"Retirar escala de "+(row.name || "canal")}
           onClick={()=>row.originalItemId ? edit(row,{remove:true}) : put(edits.filter(edit=>edit.key!==row.key))}><Trash2 className="size-4"/></Button>
         {canReadCost && row.autoUpdatePrice && target!=null && target>=0 && target<100 && preparedCost!=null && preparedCost>0 && preparedCost!==cost &&
-          <p className="col-span-full text-xs text-muted-foreground">Precio del canal al guardar <strong>{formatCurrency(price)}</strong>.
-            {" "}Si publicas el precio del producto con costo base {formatCurrency(preparedCost)}, el canal pasará a <strong>{formatCurrency(previewPriceChannelSalePrice(preparedCost,target,taxRate))}</strong>.</p>}
+          <p className="col-span-full text-xs text-muted-foreground">Precio del canal al publicar <strong>{formatCurrency(previewPriceChannelSalePrice(preparedCost,target,taxRate))}</strong></p>}
       </div>;
     })}</div>}
   </section>;

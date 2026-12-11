@@ -21,14 +21,14 @@ async function authenticate(page: Page, extraPermissions: string[] = []) {
   }, { tenant: tenantId, business: businessId, user: userId, granted: [...permissions, ...extraPermissions] });
 }
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, granted = permissions) {
   await page.route("**/api/**", route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
-    if (path.endsWith("/auth/me")) return json(route, { userId, tenantId, tenantKey: "AURALY", username: "e2e", email: "e2e@auraly.test", firstName: "Prueba", lastName: "E2E", avatarUrl: null, roles: ["Administrator"], permissions });
+    if (path.endsWith("/auth/me")) return json(route, { userId, tenantId, tenantKey: "AURALY", username: "e2e", email: "e2e@auraly.test", firstName: "Prueba", lastName: "E2E", avatarUrl: null, roles: ["Administrator"], permissions: granted });
     if (path.endsWith("/execution-context/tenants")) return json(route, [{ tenantId, name: "Auraly" }]);
     if (path.endsWith("/execution-context/businesses")) return json(route, [{ tenantId, businessId, name: "Auraly" }]);
-    if (path.endsWith("/execution-context/access")) return json(route, { tenantId, businessId, roles: ["Administrator"], permissions });
+    if (path.endsWith("/execution-context/access")) return json(route, { tenantId, businessId, roles: ["Administrator"], permissions: granted });
     if (path.endsWith(`/businesses/${businessId}/products`)) return json(route, { items: [{ productId, businessId, productCode: "PRD-001", sku: "REF-ORIGINAL", reference: "REF-ORIGINAL", name: "Producto base", description: "Producto para prueba", unitPrice: 12_000, currency: "COP", manageStock: true, isActive: true }], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 });
     if (path.endsWith(`/businesses/${businessId}/product-categories`)) return json(route, []);
     if (path.endsWith("/commerce/v1/product-brands")) return json(route, []);
@@ -60,8 +60,9 @@ type StoredDraft = { key: string; value: Record<string, unknown> };
 for (const width of [1280, 768, 390]) {
   test(`escalas compactas y comparación de publicación a ${width}px`, async ({page}, info) => {
     await page.setViewportSize({ width, height: 850 });
-    await authenticate(page, ["pricing.segments.manage","pricing.cost-basis.read","pricing.read"]);
-    await mockApi(page);
+    const grants = ["pricing.segments.manage","pricing.cost-basis.read","pricing.read"];
+    await authenticate(page, grants);
+    await mockApi(page, [...permissions, ...grants]);
     await page.route(`**/api/commerce/v1/pricing/products/${productId}/context`, route=>json(route,{
       productId,productName:"Producto base",preparedSalePrice:13685,publicSalePrice:27370.01,
       costBasisAmount:10000,costBasisOrigin:"Manual",currentMarginPercent:13.043478,inputMode:"SalePrice",salesTaxRate:19,

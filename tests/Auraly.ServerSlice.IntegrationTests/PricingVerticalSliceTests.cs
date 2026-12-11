@@ -662,6 +662,8 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         await Prepare(4_000m); await Publish();
         var contextUrl = $"/api/commerce/v1/pricing/products/{product:D}/context";
         Assert.Null((await pricing.GetFromJsonAsync<ProductPricingContext>(contextUrl))!.PublicationComparison);
+        await Prepare(4_000m);
+        Assert.Null((await pricing.GetFromJsonAsync<ProductPricingContext>(contextUrl))!.PublicationComparison);
         await Prepare(6_000m);
         var pending = await pricing.GetFromJsonAsync<ProductPricingContext>(contextUrl);
         Assert.Equal(4_000m, pending!.PublicationComparison!.Published!.Cost);
