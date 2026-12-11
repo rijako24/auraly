@@ -85,7 +85,9 @@ export type PublishPricesRequest =
   | { productIds: string[]; allMatching?: never }
   | { productIds?: never; allMatching: PricePublicationFilter };
 
+export interface ProductPriceSnapshot { price:number; cost:number | null; marginPercent:number | null }
 export interface ProductPricingContext {
+  publicationComparison?: { published:ProductPriceSnapshot | null; pending:ProductPriceSnapshot } | null;
   productId: string;
   productName: string;
   preparedSalePrice: number;

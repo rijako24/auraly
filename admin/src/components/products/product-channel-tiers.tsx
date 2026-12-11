@@ -10,7 +10,7 @@ import { marginFromCostAndGrossSale, previewPriceChannelSalePrice } from "@/lib/
 import { formatCurrency } from "@/lib/utils";
 import { priceSegmentsApi, type ProductChannelTierChange } from "@/services/api/price-segments";
 
-type Row = ProductChannelTierChange & {key:string;name:string};
+type Row = ProductChannelTierChange & {key:string;name:string;originalChannelId?:string};
 export interface ProductChannelDraft {
   businessId:string; productId:string | null; operationId:string; rows:Row[];
 }
@@ -28,29 +28,60 @@ export function channelChanges(draft:ProductChannelDraft | undefined,businessId:
   }
   return {
     operationId: draft.operationId,
-    rows: rows.map(row => ({
-      channelId: row.channelId,
-      newChannelName: row.newChannelName,
-      minimumQuantity: row.minimumQuantity,
-      amount: row.amount,
-      targetMarginPercent: row.targetMarginPercent,
-      autoUpdatePrice: row.autoUpdatePrice,
-      inputMode: row.inputMode,
-      originalItemId: row.originalItemId,
-      originalVersion: row.originalVersion,
-      remove: row.remove,
-    })),
+    rows: rows.flatMap((row): ProductChannelTierChange[] => {
+      const change:ProductChannelTierChange = {
+        channelId: row.channelId,
+        newChannelName: row.newChannelName,
+        minimumQuantity: row.minimumQuantity,
+        amount: row.amount,
+        targetMarginPercent: row.targetMarginPercent,
+        autoUpdatePrice: row.autoUpdatePrice,
+        inputMode: row.inputMode,
+        originalItemId: row.originalItemId,
+        originalVersion: row.originalVersion,
+        remove: row.remove,
+      };
+      if (!row.originalItemId || !row.originalChannelId || row.originalChannelId === row.channelId) return [change];
+      const retire = {...change, channelId:row.originalChannelId, newChannelName:null, remove:true};
+      return row.remove ? [retire] : [retire, {...change, originalItemId:null, originalVersion:null}];
+    }),
   };
 }
 
+function useProductChannelTiers(businessId:string | null | undefined, productId:string | null) {
+  return useQuery({queryKey:["product-channel-tiers",businessId,productId],enabled:!!businessId && !!productId,
+    queryFn:()=>priceSegmentsApi.productTiers(productId!),refetchOnWindowFocus:false});
+}
+
+export function ProductChannelTierGrid({businessId,productId,canReadCost}:{businessId?:string | null;productId:string;canReadCost:boolean}) {
+  const saved=useProductChannelTiers(businessId,productId);
+  const rows=saved.data?.rows ?? [];
+  return <section aria-label="Canales de precio por cantidad" className="space-y-3 rounded-xl border bg-background p-5">
+    <h3 className="font-semibold">Canales de precio por cantidad</h3>
+    {saved.isPending ? <p role="status" className="text-sm text-muted-foreground">Cargando escalas…</p> :
+      saved.isError ? <Button type="button" variant="outline" onClick={()=>void saved.refetch()}>Reintentar carga de escalas</Button> :
+      rows.length === 0 ? <p className="text-sm text-muted-foreground">Sin escalas para esta sede.</p> :
+      <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+        <thead className="text-xs text-muted-foreground"><tr><th scope="col" className="py-2">Canal</th>
+          <th scope="col" className="px-2 text-right">Desde</th><th scope="col" className="px-2 text-right">Precio con IVA</th>
+          {canReadCost && <th scope="col" className="px-2 text-right">Margen objetivo</th>}<th scope="col" className="pl-2">Actualización</th></tr></thead>
+        <tbody>{rows.map(row=><tr key={row.originalItemId} className="border-t">
+          <th scope="row" className="py-2 font-medium">{row.channelName}</th>
+          <td className="px-2 text-right tabular-nums">{row.minimumQuantity.toLocaleString("es-CO",{maximumFractionDigits:6})}</td>
+          <td className="whitespace-nowrap px-2 text-right tabular-nums">{formatCurrency(row.amount,"COP",4)}</td>
+          {canReadCost && <td className="px-2 text-right tabular-nums">{row.targetMarginPercent == null ? "—" : row.targetMarginPercent.toLocaleString("es-CO",{maximumFractionDigits:6})+" %"}</td>}
+          <td className="pl-2">{row.autoUpdatePrice ? "Sincronizado" : "Fijo"}</td></tr>)}</tbody>
+      </table></div>}
+  </section>;
+}
+
 export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,draft,onChange,canReadCost}:{
-  businessId:string; productId:string | null; preparedCost:number; taxRate:number;
+  businessId:string; productId:string | null; preparedCost?:number; taxRate:number;
   draft?:ProductChannelDraft; onChange:(value:ProductChannelDraft | undefined)=>void; canReadCost:boolean;
 }) {
-  const saved=useQuery({queryKey:["product-channel-tiers",businessId,productId],enabled:!!productId,
-    queryFn:()=>priceSegmentsApi.productTiers(productId!),refetchOnWindowFocus:false});
-  const cost=productId ? saved.data?.costBasisAmount ?? 0 : preparedCost;
-  const original:Row[]=(saved.data?.rows ?? []).map(row=>({...row,key:row.originalItemId,name:row.channelName,
+  const saved=useProductChannelTiers(businessId,productId);
+  const cost=(productId ? saved.data?.costBasisAmount : preparedCost) ?? 0;
+  const original:Row[]=(saved?.data?.rows ?? []).map(row=>({...row,key:row.originalItemId,name:row.channelName,
     inputMode:"SalePrice",remove:false,newChannelName:null}));
   const edits=draft?.businessId===businessId && draft.productId===productId ? draft.rows : [];
   const editsByKey = new Map(edits.map(row => [row.key, row]));
@@ -69,43 +100,52 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
     put([...edits,{key:crypto.randomUUID(),name:"",channelId:null,newChannelName:null,minimumQuantity:1,amount:0,
       targetMarginPercent:null,autoUpdatePrice:false,inputMode:"SalePrice",originalItemId:null,originalVersion:null,remove:false}]);
   }
-  return <section className="space-y-3 rounded-xl border bg-background p-5">
+  const columns = canReadCost
+    ? "md:grid-cols-[minmax(9rem,2fr)_minmax(4rem,.6fr)_minmax(6rem,1fr)_minmax(5rem,.8fr)_5rem_2rem]"
+    : "md:grid-cols-[minmax(9rem,2fr)_minmax(4rem,.6fr)_minmax(6rem,1fr)_5rem_2rem]";
+  return <section aria-label="Editar escalas por cantidad" className="space-y-2 rounded-xl border bg-background p-3 sm:p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Canales de precio por cantidad</h3>
-      <Button type="button" size="sm" variant="outline" disabled={!!productId && !saved.isSuccess} onClick={add}>
+      <Button type="button" size="sm" variant="outline" disabled={!!productId && !saved?.isSuccess} onClick={add}>
         <Plus className="mr-1 size-4"/>Agregar escala</Button>
     </div>
-    {productId && saved.isPending && <p role="status">Cargando escalas…</p>}
-    {saved.isError && <Button type="button" variant="outline" onClick={()=>void saved.refetch()}>Reintentar carga de escalas</Button>}
+    {productId && saved?.isPending && <p role="status">Cargando escalas…</p>}
+    {saved?.isError && <Button type="button" variant="outline" onClick={()=>void saved.refetch()}>Reintentar carga de escalas</Button>}
+    {rows.length > 0 && canReadCost && cost > 0 && preparedCost != null && preparedCost > 0 && preparedCost !== cost &&
+      <p className="text-xs text-muted-foreground">Costo base del canal <strong>{formatCurrency(cost,"COP",4)}</strong>
+        {" · "}Base al publicar <strong>{formatCurrency(preparedCost,"COP",4)}</strong></p>}
+    {rows.length>0 && <div className="divide-y rounded-lg border">
+    <div aria-hidden="true" className={`hidden items-center gap-2 rounded-t-lg bg-muted/50 px-2 py-1.5 text-xs font-medium text-muted-foreground md:grid ${columns}`}>
+      <span>Canal</span><span>Desde</span><span>Precio con IVA</span>{canReadCost && <span>Margen %</span>}<span>Sincronizar</span>
+    </div>
     {rows.map(row=>{
       const price=row.inputMode==="Margin" && cost>0 && row.targetMarginPercent!=null && row.targetMarginPercent < 100
         ? previewPriceChannelSalePrice(cost,row.targetMarginPercent,taxRate) : row.amount;
       const margin=row.inputMode==="Margin" ? row.targetMarginPercent : cost>0 && price>0
-        ? marginFromCostAndGrossSale(cost,price,taxRate) : row.targetMarginPercent;
-      const target=row.autoUpdatePrice ? row.inputMode==="Margin" || editsByKey.has(row.key)
-        ? margin : row.targetMarginPercent : null;
-      return <div key={row.key} className="grid grid-cols-2 items-end gap-3 rounded-xl border p-3 lg:grid-cols-[minmax(10rem,2fr)_1fr_1fr_1fr_auto_auto]">
-        <div className="col-span-2 space-y-1 lg:col-span-1"><span className="text-xs font-medium">Canal</span>
-          <PagedEntitySelect queryKey={["product-tier-options",businessId]} pageSize={25} openOnTyping
+        ? marginFromCostAndGrossSale(cost,price,taxRate,6) : row.targetMarginPercent;
+      const target=editsByKey.has(row.key) ? margin : row.targetMarginPercent;
+      return <div key={row.key} className={`grid grid-cols-3 items-end gap-x-2 gap-y-1.5 px-2 py-2 md:items-center md:py-1 ${columns}`}>
+        <div className="col-span-full min-w-0 md:col-span-1"><span className="text-xs font-medium md:sr-only">Canal</span>
+          <PagedEntitySelect className="h-9 md:h-8" queryKey={["product-tier-options",businessId]} pageSize={25} openOnTyping
             value={row.channelId ?? row.newChannelName ?? ""} selectedOption={row.name ? {value:row.channelId ?? row.name,label:row.name} : null}
             getOption={item=>({value:item.id,label:item.name})} loadPage={priceSegmentsApi.tierOptions}
-            ariaLabel="Canal de precios por cantidad" searchPlaceholder="Buscar canal" disabled={!!row.originalItemId}
-            onChange={(id,option)=>edit(row,{channelId:id,name:option.label,newChannelName:null})}
-            onCreateOption={name=>edit(row,{channelId:null,newChannelName:name,name})}/>
+            ariaLabel="Canal de precios por cantidad" searchPlaceholder="Buscar canal"
+            onChange={(id,option)=>edit(row,{originalChannelId:row.originalChannelId ?? row.channelId ?? undefined,channelId:id,name:option.label,newChannelName:null})}
+            onCreateOption={name=>edit(row,{originalChannelId:row.originalChannelId ?? row.channelId ?? undefined,channelId:null,newChannelName:name,name})}/>
         </div>
-        <label className="space-y-1 text-xs font-medium">Desde
-          <FormattedNumberInput value={row.minimumQuantity} onValueChange={value=>edit(row,{minimumQuantity:value ?? 0})}/></label>
-        <label className="space-y-1 text-xs font-medium">Precio con IVA
-          <FormattedNumberInput kind="currency" value={price} onValueChange={value=>edit(row,{inputMode:"SalePrice",amount:value ?? 0})}/></label>
-        {canReadCost && <label className="space-y-1 text-xs font-medium">Margen %
-          <FormattedNumberInput kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value=>edit(row,{inputMode:"Margin",targetMarginPercent:value})}/></label>}
-        <label className="flex items-center gap-2 py-2 text-sm"><Checkbox disabled={!canReadCost || cost<=0} checked={row.autoUpdatePrice}
-          onCheckedChange={checked=>edit(row,{autoUpdatePrice:checked===true})}/>Sincronizar</label>
-        <Button type="button" size="icon" variant="ghost" aria-label={"Retirar escala de "+(row.name || "canal")}
+        <label className="min-w-0 text-xs"><span className="md:sr-only">Desde</span>
+          <FormattedNumberInput className="h-9 md:h-8" value={row.minimumQuantity} onValueChange={value=>edit(row,{minimumQuantity:value ?? 0})}/></label>
+        <label className="min-w-0 text-xs"><span className="md:sr-only">Precio con IVA</span>
+          <FormattedNumberInput className="h-9 md:h-8" kind="currency" value={price} onValueChange={value=>edit(row,{inputMode:"SalePrice",amount:value ?? 0})}/></label>
+        {canReadCost && <label className="min-w-0 text-xs"><span className="md:sr-only">Margen %</span>
+          <FormattedNumberInput className="h-9 md:h-8" kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value=>edit(row,{inputMode:"Margin",targetMarginPercent:value})}/></label>}
+        <label className="col-span-2 flex min-h-9 items-center gap-2 text-xs md:col-span-1 md:justify-center"><Checkbox disabled={!canReadCost || cost<=0} checked={row.autoUpdatePrice}
+          onCheckedChange={checked=>edit(row,{autoUpdatePrice:checked===true})}/><span className="md:sr-only">Sincronizar</span></label>
+        <Button className="justify-self-end" type="button" size="icon" variant="ghost" aria-label={"Retirar escala de "+(row.name || "canal")}
           onClick={()=>row.originalItemId ? edit(row,{remove:true}) : put(edits.filter(edit=>edit.key!==row.key))}><Trash2 className="size-4"/></Button>
-        {canReadCost && target!=null && target>=0 && target<100 && preparedCost>0 && preparedCost!==cost &&
-          <p className="col-span-full text-xs text-muted-foreground">Al guardar {formatCurrency(price)} · Al publicar {formatCurrency(previewPriceChannelSalePrice(preparedCost,target,taxRate))}</p>}
+        {canReadCost && row.autoUpdatePrice && target!=null && target>=0 && target<100 && preparedCost!=null && preparedCost>0 && preparedCost!==cost &&
+          <p className="col-span-full text-xs text-muted-foreground">Precio del canal al publicar <strong>{formatCurrency(previewPriceChannelSalePrice(preparedCost,target,taxRate))}</strong></p>}
       </div>;
-    })}
+    })}</div>}
   </section>;
 }

@@ -29,6 +29,23 @@ public sealed class PriceChannelResolverTests
     }
 
     [Fact]
+    public void Fractional_threshold_applies_only_to_the_assigned_channel_and_selected_product()
+    {
+        var otherChannel = Guid.NewGuid();
+        PriceChannelRule[] channels = [new(ChannelId,"TieredProductPrice",null), new(otherChannel,"TieredProductPrice",null)];
+        PriceChannelTierRule[] tiers = [
+            new(otherChannel,ProductId,1.250m,109.95m,"COP"),
+            new(ChannelId,Guid.NewGuid(),1.250m,129.95m,"COP"),
+            new(ChannelId,ProductId,1.250m,119.95m,"COP"),
+        ];
+
+        Assert.False(PriceChannelResolver.Resolve(ChannelId,150m,1.249m,Product(),channels,tiers,[]).Applied);
+        var selected = PriceChannelResolver.Resolve(ChannelId,150m,1.250m,Product(),channels,tiers,[]);
+        Assert.Equal(119.95m, selected.Amount);
+        Assert.Equal(ChannelId, selected.PriceChannelId);
+    }
+
+    [Fact]
     public void Cost_and_margin_strategies_use_the_product_catalog_inputs()
     {
         Assert.Equal(137.5m,Resolve("MarginOverLatestCost",20m).Amount);

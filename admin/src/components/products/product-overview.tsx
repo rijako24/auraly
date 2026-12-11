@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Barcode, CircleDollarSign, Images, Link2, PackagePlus, Tags, Truck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ProductPublishedPriceHistory } from "@/components/pricing/product-published-price-history";
+import { ProductPriceComparison } from "@/components/products/product-price-publisher";
 import { ProductFormSection } from "@/components/products/product-create-workspace";
 import { ProductImageGallery } from "@/components/products/product-image-gallery";
 import { ProductInventoryByWarehouse } from "@/components/products/product-inventory-by-warehouse";
@@ -19,7 +20,7 @@ import { taxProfilesApi } from "@/services/api/tax-profiles";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 
-export function ProductOverview({ product }: { product: Product }) {
+export function ProductOverview({ product, channelTiers }: { product: Product; channelTiers?: React.ReactNode }) {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const canReadPriceHistory = useAuthStore((state) => state.user?.permissions.includes("pricing.history.read") ?? false);
   const detail = useQuery({ queryKey: ["catalog-product", businessId, product.productId], queryFn: () => productsApi.getCatalog(product.productId), enabled: !!businessId });
@@ -101,15 +102,17 @@ export function ProductOverview({ product }: { product: Product }) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Summary label="IVA de venta" value={salesTax ? `${salesTax.name} - ${salesTax.rate}%` : "Sin configurar"} />
         {capabilities.purchaseTax && <Summary label="IVA de compra" value={purchaseTax ? `${purchaseTax.name} - ${purchaseTax.rate}%` : "Sin configurar"} />}
-        {capabilities.catalogPricing && <>
-          <Summary label="Costo base" value={formatCurrency(pricing.data?.costBasisAmount ?? 0)} />
+        {capabilities.catalogPricing && !pricing.data?.publicationComparison && <>
+          <Summary label="Costo base" value={pricing.data?.costBasisAmount == null ? "—" : formatCurrency(pricing.data.costBasisAmount)} />
           <Summary label="Margen" value={pricing.data?.currentMarginPercent == null ? "Sin calcular" : `${pricing.data.currentMarginPercent.toLocaleString("es-CO")}%`} />
           <Summary label="Precio preparado" value={formatCurrency(pricing.data?.preparedSalePrice ?? 0)} />
           <Summary label="Precio publico" value={formatCurrency(pricing.data?.publicSalePrice ?? product.unitPrice)} accent />
         </>}
         {capabilities.purchaseTax && <Summary label="Tratamiento IVA compra" value={taxTreatment(info?.purchaseTaxTreatment)} />}
       </div>
+      {capabilities.catalogPricing && pricing.data?.publicationComparison && <ProductPriceComparison comparison={pricing.data.publicationComparison}/>}
     </ProductFormSection>
+    {capabilities.catalogPricing && !product.isIngredient && channelTiers}
     {canReadPriceHistory && capabilities.catalogPricing && <ProductPublishedPriceHistory productId={product.productId} />}
     <ProductFormSection id="product-images" icon={Images} title="Imágenes del producto" description="La portada y las demás vistas disponibles para reconocerlo.">
       <ProductImageGallery productId={product.productId} readOnly />

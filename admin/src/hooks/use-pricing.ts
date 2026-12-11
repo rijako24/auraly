@@ -27,12 +27,20 @@ export function usePriceProposals(params: {
   });
 }
 
-function usePricingMutation<T, TResult>(mutationFn: (value: T) => Promise<TResult>) {
+function usePricingMutation<T, TResult>(mutationFn: (value: T) => Promise<TResult>,
+  affectedProducts?: (result:TResult, input:T) => string[]) {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const client = useQueryClient();
   return useMutation({
     mutationFn,
-    onSuccess: () => {
+    onSuccess: (result,input) => {
+      if (affectedProducts) {
+        const ids = new Set(affectedProducts(result,input));
+        // The publication response omits the new tier versions and the two cost snapshots.
+        // Drop only closed product panels so their next opening reads the committed versions.
+        client.removeQueries({type:"inactive",predicate:({queryKey:[resource,,id]}) =>
+          (resource === "product-pricing" || resource === "product-channel-tiers") && typeof id === "string" && ids.has(id)});
+      }
       client.invalidateQueries({ queryKey: ["pricing-proposals", businessId] });
       client.invalidateQueries({ queryKey: ["products", businessId] });
     },
@@ -49,11 +57,11 @@ export const useReviewPrice = () =>
   }) => pricingApi.review(proposalId, request) });
 
 export const useRejectPrice = () =>
-  usePricingMutation((value: { proposalId: string; concurrencyToken: string; reason?: string }) =>
-    pricingApi.reject(value.proposalId, value.concurrencyToken, value.reason));
+  usePricingMutation((value: { proposalId: string; productId: string; concurrencyToken: string; reason?: string }) =>
+    pricingApi.reject(value.proposalId, value.concurrencyToken, value.reason), (_, value) => [value.productId]);
 
 export const usePublishPrices = () =>
-  usePricingMutation((request: PublishPricesRequest) => pricingApi.publish(request));
+  usePricingMutation((request: PublishPricesRequest) => pricingApi.publish(request), result => result.items.map(item=>item.productId));
 export function useProductPricingContext(productId?: string, enabled = true) {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   return useQuery({

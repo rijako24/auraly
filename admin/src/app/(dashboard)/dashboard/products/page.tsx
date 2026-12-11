@@ -55,7 +55,7 @@ import {
 } from "@/services/api/products";
 import { productMerchandisingApi } from "@/services/api/product-merchandising";
 import { useBusinessContextStore } from "@/stores/business-context-store";
-import { ProductChannelTiers, channelChanges, type ProductChannelDraft } from "@/components/products/product-channel-tiers";
+import { ProductChannelTierGrid, ProductChannelTiers, channelChanges, type ProductChannelDraft } from "@/components/products/product-channel-tiers";
 import { useAuthStore } from "@/stores/auth-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useCatalogDraft } from "@/hooks/use-catalog-draft";
@@ -105,6 +105,7 @@ export default function ProductsPage() {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const userId = useAuthStore((state) => state.user?.userId);
   const canManageChannels = useAuthStore(state => state.user?.permissions.includes("pricing.segments.manage") ?? false);
+  const canReadChannels = useAuthStore(state => state.user?.permissions.includes("pricing.segments.read") ?? false);
   const canReadChannelCost = useAuthStore(state => state.user?.permissions.includes("pricing.cost-basis.read") ?? false);
   const [channelDraft,setChannelDraft] = useState<ProductChannelDraft>();
   const tenantId = useTenantContextStore((state) => state.selectedTenantId);
@@ -663,7 +664,8 @@ export default function ProductsPage() {
               </DialogHeader>
 
               <div className="min-h-0 flex-1 overflow-y-auto scroll-smooth p-4 sm:p-6">
-              {modalMode !== "edit" && <div className="mx-auto w-full max-w-5xl space-y-5"><ProductOverview product={selectedProduct} />
+              {modalMode !== "edit" && <div className="mx-auto w-full max-w-5xl space-y-5"><ProductOverview product={selectedProduct}
+                channelTiers={(canReadChannels || canManageChannels) && <ProductChannelTierGrid businessId={businessId} productId={selectedProduct.productId} canReadCost={canReadChannelCost}/>} />
                 <section className="rounded-xl border bg-background p-5"><div className="flex items-start justify-between gap-3"><div><h3 className="font-semibold">Rotación por bodega</h3><p className="text-sm text-muted-foreground">Información calculada y almacenada por Reportes; no se edita manualmente.</p></div><BarChart3 className="h-5 w-5 text-primary"/></div>
                   {rotationQuery.isLoading&&<p className="mt-4 text-sm text-muted-foreground">Cargando rotación…</p>}
                   {!rotationQuery.isLoading&&(rotationQuery.data?.length??0)===0&&<p className="mt-4 rounded-lg bg-muted/40 p-4 text-sm text-muted-foreground">Todavía no hay ventas proyectadas para este producto en la sede.</p>}
@@ -702,7 +704,7 @@ export default function ProductsPage() {
                 </ProductFormSection>
                 {businessId && canManageChannels && editCapabilities.catalogPricing && !form.isIngredient &&
                   <ProductChannelTiers key={businessId+selectedProduct.productId} businessId={businessId} productId={selectedProduct.productId}
-                    preparedCost={compositionDraft?.costBasisAmount ?? Number(pricingDraft?.cost ?? 0)}
+                    preparedCost={compositionDraft?.costBasisAmount ?? (pricingDraft?.cost ? Number(pricingDraft.cost) : undefined)}
                     taxRate={editingSalesTaxRate ?? pricingDraft?.salesTaxRate ?? 0}
                     draft={channelDraft} onChange={setChannelDraft} canReadCost={canReadChannelCost}/>}
                 <ProductFormSection id="product-images" icon={Images} title="Imágenes del producto" description="Los archivos se transfieren al almacenamiento y su metadata se confirma con el único guardado del producto.">

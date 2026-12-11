@@ -228,7 +228,8 @@ public static class PriceSegmentsApi
         SqlServerConnectionFactory connections, TimeProvider timeProvider, CancellationToken ct)
     {
         var identity=context.User.ToPricingIdentity();
-        if (!identity.Permissions.Contains(PricingPermissionCodes.ManageSegments)) return Results.Forbid();
+        if (!identity.Permissions.Contains(PricingPermissionCodes.ReadSegments) &&
+            !identity.Permissions.Contains(PricingPermissionCodes.ManageSegments)) return Results.Forbid();
         var canReadCost=identity.Permissions.Contains(PricingPermissionCodes.ReadCostBasis);
         await using var connection=connections.Create();
         await connection.OpenAsync(ct);

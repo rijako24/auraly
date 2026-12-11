@@ -142,6 +142,9 @@ public sealed record PublishPricesRequest(
     IReadOnlyList<Guid>? ProductIds = null,
     PricePublicationFilter? AllMatching = null);
 
+public sealed record ProductPriceSnapshot(decimal Price, decimal? Cost, decimal? MarginPercent);
+public sealed record ProductPublicationComparison(ProductPriceSnapshot? Published, ProductPriceSnapshot Pending);
+
 public sealed record ProductPricingContext(
     Guid ProductId,
     string ProductName,
@@ -157,7 +160,8 @@ public sealed record ProductPricingContext(
     Guid? CostSourceProductId,
     string? CostSourceProductName,
     decimal? CostFactor,
-    string InputMode);
+    string InputMode,
+    ProductPublicationComparison? PublicationComparison = null);
 
 public sealed record PublishProductPriceRequest(
     string InputMode,
