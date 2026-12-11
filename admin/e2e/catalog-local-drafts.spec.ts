@@ -57,9 +57,9 @@ async function mockApi(page: Page, granted = permissions) {
 
 type StoredDraft = { key: string; value: Record<string, unknown> };
 
-for (const width of [1280, 768, 390]) {
+for (const width of [1440, 1366, 768, 390]) {
   test(`escalas compactas y comparación de publicación a ${width}px`, async ({page}, info) => {
-    await page.setViewportSize({ width, height: 850 });
+    await page.setViewportSize({ width, height: width === 1366 ? 768 : 850 });
     const grants = ["pricing.segments.manage","pricing.cost-basis.read","pricing.read"];
     await authenticate(page, grants);
     await mockApi(page, [...permissions, ...grants]);
@@ -71,16 +71,35 @@ for (const width of [1280, 768, 390]) {
     }));
     await page.route(`**/api/commerce/v1/pricing/segments/products/${productId}/tiers`,route=>json(route,{
       costBasisAmount:20000,rows:[1,5].map(n=>({channelId:"channel-"+n,channelName:"Escala "+n,originalItemId:"tier-"+n,
-        originalVersion:"0000000000000001",amount:26000,minimumQuantity:n,targetMarginPercent:8.461538,autoUpdatePrice:true}))
+        originalVersion:"0000000000000001",amount:27370.01,minimumQuantity:n,targetMarginPercent:13.04351,autoUpdatePrice:true}))
     }));
     await page.goto("/dashboard/products");
     await page.getByText("Producto base",{exact:true}).first().click();
     const dialog=page.getByRole("dialog");
-    const comparison=dialog.getByRole("region",{name:"Precio pendiente de publicación"});
-    await expect(comparison.getByRole("row",{name:/Vigente/})).toContainText(/27\D*370,01/);
-    await expect(comparison.getByRole("row",{name:/Preparado/})).toContainText(/13\D*685/);
+    const pricing=dialog.locator("#product-taxes");
+    const badge=dialog.getByText("Pendiente de publicar",{exact:true});
+    const published=dialog.getByRole("region",{name:"Valores vigentes"});
+    const preparedCard=pricing.getByText("Precio de venta preparado",{exact:true}).locator("..");
+    await expect(preparedCard.getByText("Pendiente de publicar",{exact:true})).toBeVisible();
+    await expect(preparedCard).toContainText(/13\D*685/);
+    await expect(published.locator("dt")).toHaveText(["Costo base vigente","Margen vigente","Precio vigente con IVA"]);
+    await expect(published.locator("dd")).toHaveText([/20\D*000/, /13,0435/, /27\D*370,01/]);
+    await expect(pricing.getByRole("table")).toHaveCount(0);
+    await pricing.screenshot({path:info.outputPath("precio-ver.png")});
     await expect(dialog.getByRole("region",{name:"Canales de precio por cantidad"}).getByRole("row")).toHaveCount(3);
     await dialog.getByRole("button",{name:"Editar información"}).click();
+    const prepared=dialog.getByRole("textbox",{name:/Precio de venta con IVA/});
+    await expect(prepared).toHaveValue(/13\D*685/);
+    expect((await prepared.boundingBox())!.width).toBeGreaterThanOrEqual(110);
+    await expect(badge).toBeVisible();
+    await expect(published).toContainText(/27\D*370,01/);
+    const preparedId=await prepared.getAttribute("id");
+    expect(await badge.evaluate((element,inputId)=>!!(element.compareDocumentPosition(document.getElementById(inputId)!) & Node.DOCUMENT_POSITION_FOLLOWING),preparedId ?? "")).toBe(true);
+    await prepared.locator("xpath=ancestor::section[1]/..").screenshot({path:info.outputPath("precio-editar.png")});
+    if (width === 390) await published.screenshot({path:info.outputPath("precio-vigente-movil.png")});
+    await prepared.fill("14000");
+    await expect(dialog.getByText("Preparado · sin guardar",{exact:true})).toBeVisible();
+    await expect(published).toContainText(/27\D*370,01/);
     const grid=dialog.getByRole("region",{name:"Editar escalas por cantidad"});
     const combos=grid.getByRole("combobox",{name:"Canal de precios por cantidad"});
     await expect(combos).toHaveCount(2);
@@ -91,6 +110,16 @@ for (const width of [1280, 768, 390]) {
       expect(Math.abs(a!.y-b!.y)).toBeLessThan(6);
     }
     expect(await grid.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
+    const price=grid.getByRole("textbox",{name:"Precio con IVA"}).first();
+    const margin=grid.getByRole("textbox",{name:"Margen %"}).first();
+    await price.fill("26000");
+    await margin.fill("0");
+    await expect(price).toHaveValue(/23\D*800/);
+    await margin.fill("");
+    await expect(margin).toHaveValue("");
+    await expect(price).toHaveValue(/23\D*800/);
+    await margin.blur();
+    await expect(margin).toHaveValue("0");
     await grid.screenshot({path:info.outputPath("escalas.png")});
     await grid.getByRole("button",{name:"Retirar escala de Escala 1"}).click();
     await expect(combos).toHaveCount(1);
@@ -296,8 +325,9 @@ test("tercero recupera creación y edición sin persistir claves", async ({ page
 
 for (const inputMode of ["Margin", "SalePrice"] as const) {
   test(`guardar un producto conserva el modo ${inputMode} y envía una preparación coherente`, async ({page}) => {
-    await mockApi(page);
-    await authenticate(page);
+    const grants = ["pricing.segments.manage","pricing.cost-basis.read","pricing.read"];
+    await mockApi(page, [...permissions, ...grants]);
+    await authenticate(page, grants);
     const detail = {productId,businessId,productCode:"PRD-001",reference:"REF-ORIGINAL",name:"Producto base",
       description:"Producto para prueba",isActive:true,isIngredient:false,isGenericProduct:false,barcodes:[],
       prices:[{amount:12000,currencyCode:"COP",costBasisAmount:10000,targetMarginPercent:20}],
@@ -306,7 +336,10 @@ for (const inputMode of ["Margin", "SalePrice"] as const) {
       salesTaxProfileId:taxProfileId,purchaseTaxProfileId:taxProfileId,purchaseTaxTreatment:"DeductibleInputVat",
       baseUnitCode:"EA",manageInventory:true,isWeighable:false,unitGrossWeightKg:0.75};
     let writes=0;
-    let saved: {prices:Array<{amount:number;preparedAmount:number;costBasisAmount:number;targetMarginPercent:number;inputMode:string}>}|undefined;
+    let saved: {
+      prices:Array<{amount:number;preparedAmount:number;costBasisAmount:number;targetMarginPercent:number;inputMode:string}>;
+      channelChanges?: {rows: Array<{channelId:string; targetMarginPercent:number; inputMode:string}>};
+    }|undefined;
     await page.route(`**/api/commerce/v1/products/${productId}`,async route=>{
       if(route.request().method()==="PUT"){
         writes++;
@@ -319,11 +352,25 @@ for (const inputMode of ["Margin", "SalePrice"] as const) {
       productId,productName:"Producto base",preparedSalePrice:12000,publicSalePrice:12000,costBasisAmount:10000,
       costBasisOrigin:"Manual",currentMarginPercent:20,inputMode,salesTaxRate:19,roundingIncrement:1,roundingMode:"Nearest",isCostLinked:false,
     }));
+    await page.route(`**/api/commerce/v1/pricing/segments/products/${productId}/tiers`,route=>json(route,{
+      costBasisAmount:20000,rows:[{channelId:"channel-existing",channelName:"Escala vigente",originalItemId:"tier-existing",
+        originalVersion:"0000000000000001",amount:27370.01,minimumQuantity:1,targetMarginPercent:13.04351,autoUpdatePrice:false}]
+    }));
     await page.goto("/dashboard/products");
     await page.getByRole("button",{name:"Editar",exact:true}).first().click();
     const dialog=page.getByRole("dialog");
     await expect.poll(async () => (await dialog.getByRole("textbox",{name:"Costo base *",exact:true}).inputValue()).replace(/\D/g,"" )).toBe("10000");
     await expect(dialog.getByText("Proveedor de prueba",{exact:true}).first()).toBeVisible();
+    await expect(dialog.getByText("Precio publicado",{exact:true})).toBeVisible();
+    await expect(dialog.getByRole("textbox",{name:/Precio de venta con IVA/})).toHaveValue(/12\D*000/);
+    await expect(dialog.getByRole("region",{name:"Valores vigentes"})).toHaveCount(0);
+    const tiers=dialog.getByRole("region",{name:"Editar escalas por cantidad"});
+    const channelPrice=tiers.getByRole("textbox",{name:"Precio con IVA"});
+    const channelMargin=tiers.getByRole("textbox",{name:"Margen %"});
+    await channelPrice.fill("26000");
+    await channelMargin.fill("0");
+    await channelMargin.fill("");
+    await expect(channelPrice).toHaveValue(/23\D*800/);
     await dialog.locator("#product-name").fill(`Producto con modo ${inputMode}`);
     await dialog.getByRole("button",{name:"Guardar producto",exact:true}).click();
     await expect.poll(()=>saved?.prices[0]?.inputMode).toBe(inputMode);
@@ -331,6 +378,7 @@ for (const inputMode of ["Margin", "SalePrice"] as const) {
     expect(saved!.prices[0].amount).toBe(12000);
     expect(saved!.prices[0].preparedAmount).toBe(inputMode==="Margin"?14875:12000);
     expect(saved!.prices[0].targetMarginPercent).toBe(inputMode==="Margin"?20:0.8333);
+    expect(saved!.channelChanges?.rows).toMatchObject([{channelId:"channel-existing",targetMarginPercent:0,inputMode:"Margin"}]);
     expect(writes).toBe(1);
   });
 }

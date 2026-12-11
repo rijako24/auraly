@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Barcode, CircleDollarSign, Images, Link2, PackagePlus, Tags, Truck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ProductPublishedPriceHistory } from "@/components/pricing/product-published-price-history";
-import { ProductPriceComparison } from "@/components/products/product-price-publisher";
+import { PendingPriceBadge, PublishedPriceSummary } from "@/components/products/product-price-publisher";
 import { ProductFormSection } from "@/components/products/product-create-workspace";
 import { ProductImageGallery } from "@/components/products/product-image-gallery";
 import { ProductInventoryByWarehouse } from "@/components/products/product-inventory-by-warehouse";
@@ -39,6 +39,7 @@ export function ProductOverview({ product, channelTiers }: { product: Product; c
   const purchaseTax = taxes.data?.find((item) => item.taxProfileId === info?.purchaseTaxProfileId);
   const classification = useMemo(() => categoryChain(categories.data ?? [], merch?.productCategoryId ?? null), [categories.data, merch?.productCategoryId]);
   const isLoading = detail.isLoading || merchandising.isLoading || (capabilities.catalogPricing && pricing.isLoading);
+  const publication = pricing.data?.publicationComparison;
 
   if (isLoading) return <div className="space-y-5">{Array.from({ length: 4 }).map((_, index) => <div key={index} className="h-44 animate-pulse rounded-2xl bg-muted" />)}</div>;
 
@@ -99,18 +100,23 @@ export function ProductOverview({ product, channelTiers }: { product: Product; c
         <strong>El costo está vinculado a {pricing.data.costSourceProductName ?? "su producto principal"}.</strong>
         <p className="mt-1 text-xs">Se calcula con el factor {pricing.data.costFactor?.toLocaleString("es-CO") ?? "configurado"} y no se puede editar desde este producto. Su margen, precio preparado y precio público siguen siendo independientes.</p>
       </div>}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Summary label="IVA de venta" value={salesTax ? `${salesTax.name} - ${salesTax.rate}%` : "Sin configurar"} />
         {capabilities.purchaseTax && <Summary label="IVA de compra" value={purchaseTax ? `${purchaseTax.name} - ${purchaseTax.rate}%` : "Sin configurar"} />}
-        {capabilities.catalogPricing && !pricing.data?.publicationComparison && <>
+        {capabilities.purchaseTax && <Summary label="Tratamiento IVA compra" value={taxTreatment(info?.purchaseTaxTreatment)} />}
+        {capabilities.catalogPricing && (publication ? <>
+          <Summary label="Costo base" value={publication.pending.cost == null ? "—" : formatCurrency(publication.pending.cost, "COP", 6)} />
+          <Summary label="Margen" value={publication.pending.marginPercent == null ? "Sin calcular" : publication.pending.marginPercent.toLocaleString("es-CO", { maximumFractionDigits: 4 }) + " %"} />
+          <Summary label="Precio de venta preparado" value={formatCurrency(publication.pending.price, "COP", 4)} pending accent />
+        </> : <>
           <Summary label="Costo base" value={pricing.data?.costBasisAmount == null ? "—" : formatCurrency(pricing.data.costBasisAmount)} />
           <Summary label="Margen" value={pricing.data?.currentMarginPercent == null ? "Sin calcular" : `${pricing.data.currentMarginPercent.toLocaleString("es-CO")}%`} />
-          <Summary label="Precio preparado" value={formatCurrency(pricing.data?.preparedSalePrice ?? 0)} />
-          <Summary label="Precio publico" value={formatCurrency(pricing.data?.publicSalePrice ?? product.unitPrice)} accent />
-        </>}
-        {capabilities.purchaseTax && <Summary label="Tratamiento IVA compra" value={taxTreatment(info?.purchaseTaxTreatment)} />}
+          {pricing.data && pricing.data.preparedSalePrice !== pricing.data.publicSalePrice &&
+            <Summary label="Precio preparado" value={formatCurrency(pricing.data.preparedSalePrice, "COP", 4)} />}
+          <Summary label="Precio publicado" value={formatCurrency(pricing.data?.publicSalePrice ?? product.unitPrice, "COP", 4)} accent />
+        </>)}
       </div>
-      {capabilities.catalogPricing && pricing.data?.publicationComparison && <ProductPriceComparison comparison={pricing.data.publicationComparison}/>}
+      {capabilities.catalogPricing && publication && <div className="mt-3"><PublishedPriceSummary published={publication.published} /></div>}
     </ProductFormSection>
     {capabilities.catalogPricing && !product.isIngredient && channelTiers}
     {canReadPriceHistory && capabilities.catalogPricing && <ProductPublishedPriceHistory productId={product.productId} />}
@@ -120,6 +126,12 @@ export function ProductOverview({ product, channelTiers }: { product: Product; c
   </div>;
 }
 
-function Summary({ label, value, accent = false }: { label: string; value: string; accent?: boolean }) { return <div className={`rounded-xl border p-4 ${accent ? "border-emerald-300 bg-emerald-50" : "bg-muted/10"}`}><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-semibold">{value}</p></div>; }
+function Summary({ label, value, accent = false, pending = false }: { label: string; value: string; accent?: boolean; pending?: boolean }) {
+  return <div className={`rounded-xl border p-4 ${accent ? "border-emerald-300 bg-emerald-50" : "bg-muted/10"} ${pending ? "col-span-2 sm:col-span-1" : ""}`}>
+    {pending && <PendingPriceBadge />}
+    <p className="text-xs text-muted-foreground">{label}</p>
+    <p className="mt-1 font-semibold">{value}</p>
+  </div>;
+}
 function taxTreatment(value?: string | null) { if (value === "CapitalizedCost") return "Mayor valor del costo"; if (value === "NotApplicable") return "No aplica"; return "IVA descontable"; }
 function categoryChain(categories: Array<{ productCategoryId: string; parentProductCategoryId: string | null; depth: number; name: string }>, selectedId: string | null) { const byId = new Map(categories.map((item) => [item.productCategoryId, item])); const result: typeof categories = []; let current = selectedId ? byId.get(selectedId) : undefined; while (current) { result.unshift(current); current = current.parentProductCategoryId ? byId.get(current.parentProductCategoryId) : undefined; } return result; }

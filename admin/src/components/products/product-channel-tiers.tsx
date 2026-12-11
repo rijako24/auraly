@@ -138,7 +138,7 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
         <label className="min-w-0 text-xs"><span className="md:sr-only">Precio con IVA</span>
           <FormattedNumberInput className="h-9 md:h-8" kind="currency" value={price} onValueChange={value=>edit(row,{inputMode:"SalePrice",amount:value ?? 0})}/></label>
         {canReadCost && <label className="min-w-0 text-xs"><span className="md:sr-only">Margen %</span>
-          <FormattedNumberInput className="h-9 md:h-8" kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value=>edit(row,{inputMode:"Margin",targetMarginPercent:value})}/></label>}
+          <FormattedNumberInput className="h-9 md:h-8" kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value=>edit(row,{inputMode:"Margin",targetMarginPercent:value ?? 0})}/></label>}
         <label className="col-span-2 flex min-h-9 items-center gap-2 text-xs md:col-span-1 md:justify-center"><Checkbox disabled={!canReadCost || cost<=0} checked={row.autoUpdatePrice}
           onCheckedChange={checked=>edit(row,{autoUpdatePrice:checked===true})}/><span className="md:sr-only">Sincronizar</span></label>
         <Button className="justify-self-end" type="button" size="icon" variant="ghost" aria-label={"Retirar escala de "+(row.name || "canal")}
