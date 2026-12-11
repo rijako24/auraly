@@ -15,7 +15,27 @@ import {
   recalculateProductPricingForSalesTaxChange,
   type ProductPricingField,
 } from "@/lib/product-pricing-calculator";
-import type { PreparedProductPrice, PricingRoundingMode } from "@/services/api/pricing";
+import type { PreparedProductPrice, PricingRoundingMode, ProductPricingContext, ProductPriceSnapshot } from "@/services/api/pricing";
+
+export function ProductPriceComparison({comparison}:{comparison: NonNullable<ProductPricingContext["publicationComparison"]>}) {
+  function row(label:string, snapshot:ProductPriceSnapshot | null) {
+    return <tr className="border-t">
+      <th scope="row" className="py-2 pr-2 text-left font-medium">{label}</th>
+      {snapshot ? <>
+        <td>{snapshot.cost == null ? "—" : formatCurrency(snapshot.cost,"COP",6)}</td>
+        <td>{formatCurrency(snapshot.price,"COP",4)}</td>
+        <td>{snapshot.marginPercent == null ? "—" : snapshot.marginPercent.toLocaleString("es-CO",{maximumFractionDigits:4})+" %"}</td>
+      </> : <td colSpan={3} className="text-left text-muted-foreground">Sin precio publicado</td>}
+    </tr>;
+  }
+  return <section aria-label="Precio pendiente de publicación" className="mt-3 rounded-xl border bg-muted/20 p-3">
+    <span className="inline-flex rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Pendiente de publicar</span>
+    <div className="overflow-x-auto"><table className="mt-2 w-full text-right text-xs tabular-nums sm:text-sm [&_td]:whitespace-nowrap [&_td]:pl-2">
+      <thead className="text-muted-foreground"><tr><th scope="col" className="text-left">Estado</th><th scope="col">Costo base</th><th scope="col">Precio de venta</th><th scope="col">Margen</th></tr></thead>
+      <tbody>{row("Vigente",comparison.published)}{row("Preparado",comparison.pending)}</tbody>
+    </table></div>
+  </section>;
+}
 
 export interface ProductPricingEditorValue {
   publicAmount: number;
@@ -243,7 +263,7 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
     ? `Vinculado a ${context.data.costSourceProductName ?? "producto principal"} × ${context.data.costFactor?.toLocaleString("es-CO") ?? "factor"}`
     : context.data?.costBasisOrigin === "ObservedSupplierCost"
     ? "Último proveedor"
-    : context.data?.costBasisOrigin === "Manual" ? "Costo manual" : "Sin costo registrado";
+    : context.data?.costBasisOrigin === "Manual" ? "Costo manual" : context.data?.costBasisAmount == null ? "Sin costo registrado" : "Base de cálculo del producto";
 
   if (context.isLoading) return <PricingState label="Preparando costo, margen y precios…" />;
   if (context.isError || !context.data) return <PricingState error label="No fue posible cargar la información de precios." />;
@@ -306,6 +326,7 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
         </Button>}
       </div>
 
+      {context.data.publicationComparison && <ProductPriceComparison comparison={context.data.publicationComparison}/>}
       {!valid && (dirty || validationAttempted) && <p className="text-sm text-destructive">El costo y el precio de venta deben ser mayores que cero; el margen puede ser 0 % y debe ser menor que 100 %.</p>}
       {resolvedMargin !== null && resolvedMargin < 0 && savesBySalePrice && <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">Este precio produce una pérdida de {editableNumber(Math.abs(resolvedMargin))} %. Revisa el costo y el precio antes de guardar.</p>}
       <p className="flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 className="h-4 w-4 text-emerald-600" />Guardar prepara el precio. Solo la vista Rentabilidad y precios lo publica en POS, pedidos y bot.</p>

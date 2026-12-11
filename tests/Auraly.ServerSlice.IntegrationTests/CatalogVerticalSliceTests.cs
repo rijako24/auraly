@@ -86,6 +86,23 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
             var persisted = Assert.Single((await client.GetFromJsonAsync<Auraly.Api.PriceSegmentItem[]>(
                 $"{channels}/{tier.ChannelId}/items"))!);
             Assert.Equal((product.ProductId, 2.5m, 16_000m), (persisted.ProductId, persisted.MinimumQuantity, persisted.Amount));
+            var tiersPath = $"{channels}/products/{product.ProductId}/tiers";
+            using var observer = fixture.CreateAdminClient(PricingPermissionCodes.ReadSegments);
+            var visible = await observer.GetFromJsonAsync<ProductChannelTierSummary>(tiersPath);
+            Assert.Null(visible!.CostBasisAmount);
+            Assert.Null(Assert.Single(visible.Rows).TargetMarginPercent);
+            var source = Assert.Single((await client.GetFromJsonAsync<ProductChannelTierSummary>(tiersPath))!.Rows);
+            var destinationName = $"Traslado {Guid.NewGuid():N}";
+            var move = new ProductChannelChanges(Guid.NewGuid(), [
+                pendingEdit with { OriginalItemId = source.OriginalItemId, OriginalVersion = source.OriginalVersion, Remove = true },
+                row with { NewChannelName = destinationName, Amount = source.Amount }
+            ]);
+            using var moved = await client.PutAsJsonAsync($"{path}/{product.ProductId}", modified with { ChannelChanges = move });
+            Assert.True(moved.IsSuccessStatusCode, await moved.Content.ReadAsStringAsync());
+            var destination = Assert.Single((await moved.Content.ReadFromJsonAsync<ProductDetail>())!.ChannelTiers!.Rows);
+            Assert.Equal((destinationName, source.MinimumQuantity, source.Amount),
+                (destination.ChannelName, destination.MinimumQuantity, destination.Amount));
+            Assert.Empty((await client.GetFromJsonAsync<Auraly.Api.PriceSegmentItem[]>($"{channels}/{source.ChannelId}/items"))!);
         }
         finally
         {

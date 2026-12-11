@@ -997,7 +997,9 @@ public sealed class SqlPricingStore(
               COALESCE(preparation.RoundingMode,price.RoundingMode,N'Nearest'),
               CASE WHEN costLink.ProductLinkId IS NULL AND (x.HasIngredients=0 AND x.IsCombo=0) THEN CAST(0 AS bit) ELSE CAST(1 AS bit) END,
               costLink.ParentProductId,costParent.Name,costLink.PriceFactor,
-              COALESCE(preparation.InputMode,price.InputMode,N'Margin') InputMode
+              COALESCE(preparation.InputMode,price.InputMode,N'Margin') InputMode,
+              price.Amount,price.CostBasisAmount,price.EffectiveMarginPercent,
+              preparation.PreparedAmount,preparation.CostBasisAmount,preparation.EffectiveMarginPercent
             FROM dbo.Products x
             INNER JOIN dbo.Businesses b ON b.BusinessId=@BusinessId
             LEFT JOIN dbo.TaxProfiles tax ON tax.TaxProfileId=x.TaxProfileId
@@ -1030,16 +1032,21 @@ public sealed class SqlPricingStore(
         command.Parameters.AddWithValue("@ProductId", productId);
         command.Parameters.AddWithValue("@AsOf", asOf);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct)
-            ? new(reader.GetGuid(0),reader.GetString(1),reader.GetDecimal(2),reader.GetDecimal(3),
+        if (!await reader.ReadAsync(ct)) return null;
+        ProductPriceSnapshot? Snapshot(int start) => reader.IsDBNull(start) ? null : new(reader.GetDecimal(start),
+            reader.IsDBNull(start + 1) ? null : reader.GetDecimal(start + 1),
+            reader.IsDBNull(start + 2) ? null : reader.GetDecimal(start + 2));
+        var published = Snapshot(15);
+        var pending = Snapshot(18);
+        return new(reader.GetGuid(0),reader.GetString(1),reader.GetDecimal(2),reader.GetDecimal(3),
                 reader.IsDBNull(4) ? null : reader.GetDecimal(4),
                 reader.IsDBNull(5) ? null : reader.GetString(5),
                 reader.IsDBNull(6) ? null : reader.GetDecimal(6),reader.GetDecimal(7),
                 reader.GetDecimal(8),reader.GetString(9),reader.GetBoolean(10),
                 reader.IsDBNull(11) ? null : reader.GetGuid(11),
                 reader.IsDBNull(12) ? null : reader.GetString(12),
-                reader.IsDBNull(13) ? null : reader.GetDecimal(13),reader.GetString(14))
-            : null;
+                reader.IsDBNull(13) ? null : reader.GetDecimal(13),reader.GetString(14),
+                pending is not null && pending != published ? new(published, pending) : null);
     }
 
     public async Task<PreparedProductPrice> SavePreparedProductAsync(

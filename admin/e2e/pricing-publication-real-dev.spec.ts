@@ -49,6 +49,8 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     await page.getByPlaceholder('Buscar por nombre o SKU').fill(name);
     await page.getByRole('row').filter({ hasText: name }).click();
     const tierProductDialog = page.getByRole('dialog', { name });
+    const tierTable = tierProductDialog.getByRole('region', { name: 'Canales de precio por cantidad' }).getByRole('table');
+    await expect(tierTable.getByRole('row', {name: new RegExp(productChannel)})).toContainText(/20\D*000/);
     await tierProductDialog.getByRole('button', { name: 'Editar información' }).click();
     await expect(tierProductDialog.getByRole('button', { name: 'Nueva unidad de venta' })).toBeVisible({ timeout: 60000 });
     for (const label of ['IVA de venta *', 'IVA de compra *']) {
@@ -57,6 +59,11 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     await expect(tierProductDialog.getByRole('textbox', { name: 'Costo base *' })).toHaveValue(/10\D*000/);
     await expect(tierProductDialog.getByText('Todavía no hay componentes configurados.')).toBeVisible();
     await expect(tierProductDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' })).toHaveText(productChannel);
+    await expect(tierProductDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' })).toBeEnabled();
+    const movedChannel = `QA escala reasignada ${suffix}`;
+    await tierProductDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' }).click();
+    await page.getByPlaceholder('Buscar canal').fill(movedChannel);
+    await page.getByRole('option', { name: `Crear «${movedChannel}»` }).click();
     await tierProductDialog.getByLabel(/^Precio con IVA/).fill('22000');
     const productSaved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === api + '/products/' + product.productId);
     await tierProductDialog.getByRole('button', { name: 'Guardar producto' }).click();
@@ -64,7 +71,7 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     expect(productSaveResponse.ok(), await productSaveResponse.text()).toBe(true);
     const updatedProduct: CatalogProductDetail = await productSaveResponse.json();
     expect(updatedProduct.channelTiers?.rows).toMatchObject([
-        { channelName: productChannel, minimumQuantity: 2, amount: 22000 }
+        { channelName: movedChannel, minimumQuantity: 2, amount: 22000 }
     ]);
     await expect(tierProductDialog).toBeHidden();
     const prepare = async (cost: number) => ctx.scopedJson('PUT', `${api}/pricing/products/${product.productId}/prepared-price`, { inputMode: 'Margin', targetMarginPercent: 20, salePrice: null, roundingIncrement: 1, roundingMode: 'Nearest', costBasisAmount: cost });
@@ -203,7 +210,7 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     expect(final.map(x => x.autoUpdatePrice)).toEqual([true, true]);
     // The channel created from Products belongs to the AURALY/Tienda price group in DEV.
     const channelId = updatedProduct.channelTiers!.rows[0].channelId;
-    const optionsPath = api + '/pricing/segments/tier-options?search=' + encodeURIComponent(productChannel);
+    const optionsPath = api + '/pricing/segments/tier-options?search=' + encodeURIComponent(movedChannel);
     for (const [site, expected] of [
         [ctx.businessId, [channelId]],
         ['2b8de478-3bce-4f28-b66d-3e53e5dc2c36', [channelId]], // Tienda

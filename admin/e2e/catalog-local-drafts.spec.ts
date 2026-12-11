@@ -12,13 +12,13 @@ test.use({ serviceWorkers: "block" });
 
 const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
-async function authenticate(page: Page) {
+async function authenticate(page: Page, extraPermissions: string[] = []) {
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: "http://127.0.0.1:3000", httpOnly: true, sameSite: "Lax" }]);
   await page.addInitScript(({ tenant, business, user, granted }) => {
     localStorage.setItem("selected_tenant_id", tenant);
     localStorage.setItem("selected_business_id", business);
     localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user: { userId: user, tenantId: tenant, tenantKey: "AURALY", username: "e2e", email: "e2e@auraly.test", firstName: "Prueba", lastName: "E2E", avatarUrl: null, roles: ["Administrator"], permissions: granted } }, version: 0 }));
-  }, { tenant: tenantId, business: businessId, user: userId, granted: permissions });
+  }, { tenant: tenantId, business: businessId, user: userId, granted: [...permissions, ...extraPermissions] });
 }
 
 async function mockApi(page: Page) {
@@ -56,6 +56,45 @@ async function mockApi(page: Page) {
 }
 
 type StoredDraft = { key: string; value: Record<string, unknown> };
+
+for (const width of [1280, 768, 390]) {
+  test(`escalas compactas y comparación de publicación a ${width}px`, async ({page}, info) => {
+    await page.setViewportSize({ width, height: 850 });
+    await authenticate(page, ["pricing.segments.manage","pricing.cost-basis.read","pricing.read"]);
+    await mockApi(page);
+    await page.route(`**/api/commerce/v1/pricing/products/${productId}/context`, route=>json(route,{
+      productId,productName:"Producto base",preparedSalePrice:13685,publicSalePrice:27370.01,
+      costBasisAmount:10000,costBasisOrigin:"Manual",currentMarginPercent:13.043478,inputMode:"SalePrice",salesTaxRate:19,
+      roundingIncrement:1,roundingMode:"Nearest",publicationComparison:{
+        published:{price:27370.01,cost:20000,marginPercent:13.0435},pending:{price:13685,cost:10000,marginPercent:13.043478}}
+    }));
+    await page.route(`**/api/commerce/v1/pricing/segments/products/${productId}/tiers`,route=>json(route,{
+      costBasisAmount:20000,rows:[1,5].map(n=>({channelId:"channel-"+n,channelName:"Escala "+n,originalItemId:"tier-"+n,
+        originalVersion:"0000000000000001",amount:26000,minimumQuantity:n,targetMarginPercent:8.461538,autoUpdatePrice:true}))
+    }));
+    await page.goto("/dashboard/products");
+    await page.getByText("Producto base",{exact:true}).first().click();
+    const dialog=page.getByRole("dialog");
+    const comparison=dialog.getByRole("region",{name:"Precio pendiente de publicación"});
+    await expect(comparison.getByRole("row",{name:/Vigente/})).toContainText(/27\D*370,01/);
+    await expect(comparison.getByRole("row",{name:/Preparado/})).toContainText(/13\D*685/);
+    await expect(dialog.getByRole("region",{name:"Canales de precio por cantidad"}).getByRole("row")).toHaveCount(3);
+    await dialog.getByRole("button",{name:"Editar información"}).click();
+    const grid=dialog.getByRole("region",{name:"Editar escalas por cantidad"});
+    const combos=grid.getByRole("combobox",{name:"Canal de precios por cantidad"});
+    await expect(combos).toHaveCount(2);
+    await expect(combos.first()).toBeEnabled();
+    const quantity=grid.getByLabel("Desde",{exact:true}).first();
+    if(width===1280) {
+      const a=await combos.first().boundingBox(), b=await quantity.boundingBox();
+      expect(Math.abs(a!.y-b!.y)).toBeLessThan(6);
+    }
+    expect(await grid.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
+    await grid.screenshot({path:info.outputPath("escalas.png")});
+    await grid.getByRole("button",{name:"Retirar escala de Escala 1"}).click();
+    await expect(combos).toHaveCount(1);
+  });
+}
 const pixel = {
   name: "producto-local.png",
   mimeType: "image/png",

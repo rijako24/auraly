@@ -660,6 +660,14 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
             response.EnsureSuccessStatusCode();
         }
         await Prepare(4_000m); await Publish();
+        var contextUrl = $"/api/commerce/v1/pricing/products/{product:D}/context";
+        Assert.Null((await pricing.GetFromJsonAsync<ProductPricingContext>(contextUrl))!.PublicationComparison);
+        await Prepare(6_000m);
+        var pending = await pricing.GetFromJsonAsync<ProductPricingContext>(contextUrl);
+        Assert.Equal(4_000m, pending!.PublicationComparison!.Published!.Cost);
+        Assert.Equal(6_000m, pending.PublicationComparison.Pending.Cost);
+        Assert.Equal(pending.PreparedSalePrice, pending.PublicationComparison.Pending.Price);
+        Assert.Equal(pending.PublicSalePrice, pending.PublicationComparison.Published.Price);
         using var created = await pricing.PostAsJsonAsync("/api/commerce/v1/pricing/segments",
             new Auraly.Api.SavePriceSegmentRequest($"IVA y escalas {Guid.NewGuid():N}", "TieredProductPrice", null,
                 [new(product, capturedPrice, 1m, null, true, PriceInputModes.SalePrice),
@@ -669,9 +677,9 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         async Task<Auraly.Api.PriceSegmentItem[]> Items() => (await pricing.GetFromJsonAsync<
             Auraly.Api.PriceSegmentItem[]>($"/api/commerce/v1/pricing/segments/{channel.Id:D}/items"))!;
         Assert.Equal(new decimal?[] { 60m, 50m }, (await Items()).Select(item => item.TargetMarginPercent));
-        await Prepare(6_000m);
         Assert.Equal(new[] { capturedPrice, fixedPrice }, (await Items()).Select(item => item.Amount));
         await Publish();
+        Assert.Null((await pricing.GetFromJsonAsync<ProductPricingContext>(contextUrl))!.PublicationComparison);
         var after = await Items();
         Assert.Equal(new[] { updatedPrice, fixedPrice }, after.Select(item => item.Amount));
         Assert.Equal(new decimal?[] { 60m, 50m }, after.Select(item => item.TargetMarginPercent));
