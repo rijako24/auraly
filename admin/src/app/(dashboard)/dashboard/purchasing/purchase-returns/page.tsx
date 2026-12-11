@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -196,10 +196,10 @@ function ReturnEditor({ receipt, open, canConfirm, onClose }: {
           className="grid grid-cols-[minmax(0,1fr)_8rem_9rem_9rem] items-center gap-3 border-t px-4 py-3">
           <div><p className="font-medium">{line.description}</p><p className="text-xs text-muted-foreground">Costo {formatCurrency(line.unitCost)} · Devuelto {line.returnedQuantity}</p></div>
           <span>{line.receivedQuantity}</span><span className="font-semibold text-primary">{line.availableQuantity}</span>
-          <Input type="number" min={0} max={line.availableQuantity} step="0.000001"
-            disabled={confirm.isPending || line.availableQuantity <= 0} value={quantities[line.originalLineNumber] ?? ""}
-            onChange={(event) => setQuantities((current) => ({ ...current,
-              [line.originalLineNumber]: Math.max(0, Number(event.target.value)) }))} />
+          <FormattedNumberInput maximumFractionDigits={6} ariaLabel={`Cantidad a devolver de ${line.description}`}
+            disabled={confirm.isPending || line.availableQuantity <= 0} value={quantities[line.originalLineNumber] || ""}
+            onValueChange={(amount) => setQuantities((current) => ({ ...current,
+              [line.originalLineNumber]: amount ?? 0 }))} />
         </div>)}
       </div>
 

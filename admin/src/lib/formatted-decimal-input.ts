@@ -32,8 +32,8 @@ export function formatDecimalInput(value: string, maximumFractionDigits = 4, all
   return negative ? `-${result}` : result;
 }
 
-export function parseDecimalInput(value: string, allowNegative = false): number | null {
-  const sanitized = sanitizeDecimalInput(value, 4, allowNegative);
+export function parseDecimalInput(value: string, allowNegative = false, maximumFractionDigits = 4): number | null {
+  const sanitized = sanitizeDecimalInput(value, maximumFractionDigits, allowNegative);
   if (!sanitized || sanitized === "." || sanitized === "-") return null;
   const parsed = Number(sanitized);
   return Number.isFinite(parsed) ? parsed : null;

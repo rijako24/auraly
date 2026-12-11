@@ -110,7 +110,7 @@ public sealed class SqlPurchaseOrderStore(SqlServerConnectionFactory connections
             var values=new List<PurchaseOrderSuggestionInput>();
             while(await reader.ReadAsync(ct))values.Add(new(reader.GetGuid(0),reader.GetDecimal(1),
                 reader.GetDecimal(2),reader.GetDecimal(3),reader.GetDecimal(4),reader.GetDecimal(5),
-                reader.GetString(6),reader.GetDecimal(7),reader.IsDBNull(8)?null:reader.GetFieldValue<DateTimeOffset>(8)));
+                reader.GetString(6),reader.GetDecimal(7),reader.IsDBNull(8)?null:reader.GetFieldValue<DateTimeOffset>(8),reader.GetString(9)));
             var sales=new List<RestaurantDemandSale>();
             var openDates=new List<DateOnly>();
             var recipes=new List<RestaurantRecipeComponent>();

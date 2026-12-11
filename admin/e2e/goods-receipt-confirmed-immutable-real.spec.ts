@@ -71,7 +71,7 @@ test("una recepción confirmada permite editar costos sin cambiar su entrada fí
   const editor = page.getByRole("dialog", { name: "Editar costos de la recepción" });
   await expect(editor).toBeVisible();
   const productRow = editor.getByRole("row").filter({ hasText: productName });
-  await expect(productRow.getByRole("spinbutton", { name: "Cantidad en Unidad" })).toHaveAttribute("readonly", "");
+  await expect(productRow.getByRole("textbox", { name: "Cantidad en Unidad" })).toHaveAttribute("readonly", "");
   await expect(productRow.locator("td").nth(2).locator("input")).toBeEditable();
   await editor.getByRole("button", { name: /Facturas y otros costos/ }).click();
   await expect(editor.getByRole("button", { name: "Agregar comprobante", exact: true })).toHaveCount(1);

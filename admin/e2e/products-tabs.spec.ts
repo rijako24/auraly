@@ -137,7 +137,7 @@ for (const width of [1440, 390]) {
     await recipeTable.screenshot({ path: info.outputPath("receta-ver.png") });
 
     await productDialog.getByRole("button", { name: "Editar información" }).click();
-    const quantity = recipeTable.getByRole("spinbutton", { name: "Cantidad de Arroz integral" });
+    const quantity = recipeTable.getByRole("textbox", { name: "Cantidad de Arroz integral" });
     await expect(quantity).toHaveValue("0.125");
     await quantity.fill("0.375");
     await expect(totalFor(446.25)).toBeVisible();
@@ -153,7 +153,7 @@ for (const width of [1440, 390]) {
     await createDialog.getByRole("option", { name: /Arroz integral/ }).click();
     const createTable = createDialog.getByRole("table", { name: "Costos de la composición" });
     await expect(createTable.getByText(formatCurrency(1190, "COP", 6), { exact: true })).toBeVisible();
-    await createTable.getByRole("spinbutton", { name: "Cantidad de Arroz integral" }).fill("0.05");
+    await createTable.getByRole("textbox", { name: "Cantidad de Arroz integral" }).fill("0.05");
     await expect(createTable.getByText(formatCurrency(59.5, "COP", 6), { exact: true })).toBeVisible();
     await expect(createDialog.getByRole("status").filter({ hasText: "Costo total por unidad con IVA" })).toContainText(formatCurrency(59.5, "COP", 6));
     expect(previews).toEqual([0.375, 1, 0.05]);

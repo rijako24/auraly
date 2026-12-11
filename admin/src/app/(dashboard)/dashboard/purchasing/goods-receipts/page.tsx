@@ -18,6 +18,7 @@ import { SupplierSiteSelect, type SupplierSiteSelection } from "@/components/par
 import { allowedPurchaseEvidenceTypes } from "@/lib/purchase-evidence-policy";
 import { GoodsReceiptVoucherDialog } from "@/components/purchasing/goods-receipt-voucher-dialog";
 import { SupplierChangeConfirmationDialog } from "@/components/purchasing/supplier-change-confirmation-dialog";
+import { SupplierProductAssociation } from "@/components/purchasing/supplier-product-association";
 import { DianQuotaNotice } from "@/components/fiscal/dian-quota-notice";
 import { AccountingDocumentDialog } from "@/components/accounting/accounting-document-dialog";
 import { PortfolioPaymentWizard } from "@/components/payments/portfolio-payment-wizard";
@@ -42,7 +43,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
-  useAssociateGoodsReceiptProduct, useConfirmGoodsReceipt, useDeleteGoodsReceiptDraft,
+  useConfirmGoodsReceipt, useDeleteGoodsReceiptDraft,
   useGoodsReceiptOptions, useGoodsReceiptProducts, useGoodsReceipts,
   useSaveGoodsReceiptDraft,
 } from "@/hooks/use-goods-receipts";
@@ -648,7 +649,7 @@ function ReceiptEditor({
 }) {
   const { timeZone, today: todayInput, dateInput } = useBusinessDates(businessId);
   const localToday = open && draft ? todayInput() : undefined;
-  const plusDaysFrom = (value: string, days: number) => value ? addCalendarDays(dateInput(value), days) : "";
+  const plusDaysFrom = useCallback((value: string, days: number) => value ? addCalendarDays(dateInput(value), days) : "", [dateInput]);
   const options = useGoodsReceiptOptions(open);
   const [voucherEditor, setVoucherEditor] = useState<GoodsReceiptVoucherCost | "new">();
   const availableOrders = useQuery({
@@ -677,9 +678,6 @@ function ReceiptEditor({
   const [includeUnassociated, setIncludeUnassociated] = useState(false);
   const [productMenuOpen, setProductMenuOpen] = useState(false);
   const [pendingAssociation, setPendingAssociation] = useState<GoodsReceiptProduct>();
-  const [supplierProductCode, setSupplierProductCode] = useState("");
-  const [purchasePresentationName, setPurchasePresentationName] = useState("Unidad");
-  const [unitsPerPresentation, setUnitsPerPresentation] = useState(1);
   const [costsExpanded, setCostsExpanded] = useState(false);
   const [financialDiscountExpanded, setFinancialDiscountExpanded] = useState(Boolean(draft?.financialDiscount));
   const [editingCostDocument, setEditingCostDocument] = useState<GoodsReceiptCostDocument | undefined>(
@@ -689,10 +687,36 @@ function ReceiptEditor({
   const [costSupplierPolicies, setCostSupplierPolicies] = useState<Record<string, SupplierSiteSelection["supplierPurchaseEvidencePolicy"]>>({});
   const [pendingSupplierChange, setPendingSupplierChange] = useState<PendingSupplierChange>();
   const [selectedSupplier, setSelectedSupplier] = useState<PartyRoleSelection | null>(null);
+  const orderSupplierId = draft?.purchaseOrderId ? draft.supplierId : undefined;
+  const linkedSupplier = useQuery({
+    queryKey: ["receipt-order-supplier", businessId, orderSupplierId],
+    queryFn: async () => {
+      const result = await partiesApi.portfolioSiteOptions({ role: "Supplier", roleId: orderSupplierId, page: 1, pageSize: 1 });
+      const supplier = result.items[0];
+      return { supplier: supplier ?? null, defaultSiteId: supplier && (supplier.isPrimary || result.totalCount === 1) ? supplier.partySiteId : "" };
+    },
+    enabled: open && !!businessId && !!orderSupplierId && !draft?.costEditOfReceiptId,
+    staleTime: 5 * 60 * 1000,
+  });
+  const receiptSupplier = orderSupplierId ? linkedSupplier.data?.supplier : selectedSupplier;
+  const [loadingOrder, setLoadingOrder] = useState(false);
+  const [showConfirmValidation, setShowConfirmValidation] = useState(false);
+  const orderRequest = useRef<AbortController | null>(null);
+  const draftRef = useRef(draft);
+  useEffect(() => { draftRef.current = draft; }, [draft]);
+  useEffect(() => () => orderRequest.current?.abort(), []);
+  useEffect(() => {
+    const supplier = linkedSupplier.data?.supplier;
+    const defaultSiteId = linkedSupplier.data?.defaultSiteId;
+    if (!draft?.purchaseOrderId || draft.costEditOfReceiptId || draft.partySiteId || !defaultSiteId || supplier?.roleId !== draft.supplierId) return;
+    const issueDate = draft.supplierInvoiceDate || todayInput();
+    onChange({ ...draft, partySiteId: defaultSiteId, supplierInvoiceDate: issueDate,
+      purchaseEvidenceType: draft.purchaseEvidenceType || supplier.supplierPurchaseEvidencePolicy || "",
+      dueDate: draft.dueDate || plusDaysFrom(issueDate, supplier.supplierDefaultPaymentDueDays ?? 30) });
+  }, [draft, linkedSupplier.data, onChange, todayInput, plusDaysFrom]);
   const products = useGoodsReceiptProducts(
-    draft?.costEditOfReceiptId ? undefined : draft?.supplierId || undefined, productSearch, includeUnassociated,
+    draft?.costEditOfReceiptId || draft?.purchaseOrderId ? undefined : draft?.supplierId || undefined, productSearch, includeUnassociated,
   );
-  const associateProduct = useAssociateGoodsReceiptProduct();
   const save = useSaveGoodsReceiptDraft();
   const remove = useDeleteGoodsReceiptDraft();
   const confirm = useConfirmGoodsReceipt();
@@ -832,7 +856,7 @@ function ReceiptEditor({
     supplierId,
     costSupplierNames[supplierId] ?? costSupplierById.get(supplierId)?.displayName ?? (costSupplierQuery.isPending ? "Cargando proveedor…" : "Proveedor no disponible"),
   ]));
-  const allowedEvidenceTypes = allowedPurchaseEvidenceTypes(selectedSupplier?.supplierPurchaseEvidencePolicy ?? null);
+  const allowedEvidenceTypes = allowedPurchaseEvidenceTypes(receiptSupplier?.supplierPurchaseEvidencePolicy ?? null);
   const visibleEvidenceTypes = options.data?.purchaseEvidenceTypes.filter((item) =>
     allowedEvidenceTypes.includes(item.code)) ?? [];
 
@@ -933,6 +957,7 @@ function ReceiptEditor({
       dueDate: supplier
         ? plusDaysFrom(issueDate, supplier.supplierDefaultPaymentDueDays ?? 30) : "" });
     setPendingSupplierChange(undefined);
+    setPendingAssociation(undefined);
     setIncludeUnassociated(false);
     setProductSearch("");
   };
@@ -1049,30 +1074,8 @@ function ReceiptEditor({
       toast.error("Necesitas permiso para asociar productos a este proveedor.");
       return;
     }
-    setPurchasePresentationName(product.purchasePresentationName || "Unidad");
-    setUnitsPerPresentation(product.unitsPerPresentation || 1);
-    setSupplierProductCode(product.productCode);
+    setProductSearch("");
     setPendingAssociation(product);
-  };
-
-  const confirmAssociation = async () => {
-    if (!pendingAssociation || !draft.supplierId) return;
-    try {
-      const associated = await associateProduct.mutateAsync({
-        supplierId: draft.supplierId,
-        productId: pendingAssociation.productId,
-        supplierProductCode: supplierProductCode.trim() || null,
-        isPrimary: false,
-        purchasePresentationName,
-        unitsPerPresentation,
-      });
-      setPendingAssociation(undefined);
-      setSupplierProductCode("");
-      toast.success(`${associated.name} quedó asociado al proveedor.`);
-      addProduct(associated);
-    } catch {
-      toast.error("No fue posible asociar el producto al proveedor.");
-    }
   };
 
   const moveEditorFocus = (
@@ -1139,26 +1142,29 @@ function ReceiptEditor({
     } catch { toast.error("No fue posible eliminar el borrador."); }
   };
 
+  const confirmIssues: string[] = [];
+  if (!draft.supplierId) confirmIssues.push("Selecciona el proveedor.");
+  else if (!costEdit && !draft.partySiteId) confirmIssues.push(draft.purchaseOrderId
+    ? "La recepción necesita una sede comercial activa del proveedor de la orden."
+    : "Selecciona la sede del proveedor.");
+  if (!draft.warehouseId) confirmIssues.push("Selecciona la bodega.");
+  if (!draft.purchaseEvidenceType) confirmIssues.push("Selecciona el tipo de soporte.");
+  if (!draft.lines.length) confirmIssues.push("Agrega al menos un producto.");
+  if (!draft.supplierInvoiceDate) confirmIssues.push("Indica la fecha de emisión del documento de compra.");
+  if (draft.supplierId && draft.supplierInvoiceDate && (!draft.dueDate || dateInput(draft.dueDate) < dateInput(draft.supplierInvoiceDate)))
+    confirmIssues.push("Indica un vencimiento igual o posterior a la fecha de emisión.");
+  if (["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(draft.purchaseEvidenceType) && !draft.supplierInvoiceNumber.trim())
+    confirmIssues.push("Indica el número de la factura del proveedor.");
+
   const confirmEntry = async () => {
-    if (!costEdit && (!allowEvidence(draft.purchaseEvidenceType as PurchaseEvidenceType)
+    const purchaseEvidenceType = draft.purchaseEvidenceType;
+    if (!purchaseEvidenceType || confirmIssues.length) {
+      setShowConfirmValidation(true);
+      return;
+    }
+    setShowConfirmValidation(false);
+    if (!costEdit && (!allowEvidence(purchaseEvidenceType)
       || draft.additionalCostDocuments.some(document => !allowEvidence(document.purchaseEvidenceType)))) return;
-    if (!draft.warehouseId || !draft.supplierId || (!costEdit && !draft.partySiteId) ||
-        !draft.purchaseEvidenceType || draft.lines.length === 0) {
-      toast.error("Selecciona proveedor, sede, bodega, tipo de soporte y agrega al menos un producto.");
-      return;
-    }
-    if (!draft.supplierInvoiceDate) {
-      toast.error("Indica la fecha de emisión del documento de compra.");
-      return;
-    }
-    if (!draft.dueDate || dateInput(draft.dueDate) < dateInput(draft.supplierInvoiceDate)) {
-      toast.error("Indica un vencimiento igual o posterior a la fecha de emisión.");
-      return;
-    }
-    if (["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(draft.purchaseEvidenceType) && !draft.supplierInvoiceNumber.trim()) {
-      toast.error("La factura requiere el número del documento del proveedor.");
-      return;
-    }
     try {
       const savedEdit = costEdit ? await persist(false) : null;
       if (costEdit && !savedEdit) return;
@@ -1179,7 +1185,7 @@ function ReceiptEditor({
         costEditDraftId: costEdit ? draft.draftId : null,
         baseCostRevisionNumber: draft.baseCostRevisionNumber ?? null,
         supplierId: draft.supplierId, partySiteId: draft.partySiteId || null,
-        supplierInvoiceNumber: ["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(draft.purchaseEvidenceType)
+        supplierInvoiceNumber: ["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(purchaseEvidenceType)
           ? draft.supplierInvoiceNumber.trim() || null : null,
         supplierInvoiceDate: toIsoOrNull(draft.supplierInvoiceDate, timeZone),
         receivedAt: draft.originalReceivedAt ?? goodsReceiptConfirmationReceivedAt(businessDateTimeAt(draft.receivedAt, timeZone)), createsPayable: true,
@@ -1190,7 +1196,7 @@ function ReceiptEditor({
         withholdingJurisdictionCode: null,
         withholdingAdjustments: draft.withholdingAdjustments ?? null,
         withholdingReviewHash: withholdingPreview.data?.reviewHash ?? null,
-        purchaseEvidenceType: draft.purchaseEvidenceType,
+        purchaseEvidenceType,
         purchaseOrderId: draft.purchaseOrderId || null,
         exchangeRate: draft.exchangeRate, exchangeRateDate: draft.exchangeRateDate || null,
         exchangeRateSource: draft.exchangeRateSource,
@@ -1265,18 +1271,31 @@ function ReceiptEditor({
         </div>}
         {!costEdit && <section className="rounded-2xl border border-primary/20 bg-primary/5 p-4">
           <Field label="Orden de compra (opcional)">
-            <Select value={draft.purchaseOrderId || "__none"} onValueChange={async (value) => {
+            <Select value={draft.purchaseOrderId || "__none"} disabled={loadingOrder} onValueChange={async (value) => {
               if (value === "__none") {
+                setPendingAssociation(undefined);
                 change({ purchaseOrderId: "", lines: [] });
                 return;
               }
+              const controller = new AbortController();
+              orderRequest.current = controller;
+              setLoadingOrder(true);
               try {
-                const order = await purchaseOrdersApi.receiptSource(value);
-                change({
+                const order = await purchaseOrdersApi.receiptSource(value, controller.signal);
+                const current = draftRef.current;
+                if (controller.signal.aborted || !current) return;
+                const sameSupplier = order.supplierId === current.supplierId;
+                setSelectedSupplier(null);
+                setPendingAssociation(undefined);
+                onChange({
+                  ...current,
                   purchaseOrderId: order.purchaseOrderId,
                   warehouseId: order.warehouseId,
                   supplierId: order.supplierId,
                   partySiteId: "",
+                  purchaseEvidenceType: sameSupplier ? current.purchaseEvidenceType : "",
+                  supplierInvoiceNumber: sameSupplier ? current.supplierInvoiceNumber : "",
+                  dueDate: sameSupplier ? current.dueDate : "",
                   notes: order.notes ?? "",
                   lines: order.lines.map((line, index) => ({
                     lineNumber: index + 1,
@@ -1303,7 +1322,12 @@ function ReceiptEditor({
                 });
                 toast.success(`${order.documentNumber} fue recuperada. Puedes ajustar las cantidades realmente recibidas.`);
               } catch {
-                toast.error("No fue posible recuperar la orden de compra.");
+                if (!controller.signal.aborted) toast.error("No fue posible recuperar la orden de compra.");
+              } finally {
+                if (!controller.signal.aborted) {
+                  orderRequest.current = null;
+                  setLoadingOrder(false);
+                }
               }
             }}>
               <SelectTrigger><SelectValue placeholder="Sin orden de compra" /></SelectTrigger>
@@ -1316,17 +1340,26 @@ function ReceiptEditor({
               </SelectContent>
             </Select>
           </Field>
-          <p className="mt-2 text-xs text-muted-foreground">Puedes recibir directamente sin orden. Si eliges una, Auraly propone únicamente su saldo pendiente.</p>
+          <p className="mt-2 text-xs text-muted-foreground">{draft.purchaseOrderId
+            ? "Puedes ajustar las cantidades de la orden. Para recibir otros productos, registra una recepción sin orden."
+            : "Puedes recibir directamente sin orden. Si eliges una, se carga su saldo pendiente."}</p>
         </section>}
         <section className="grid items-start gap-4 rounded-2xl border bg-muted/20 p-4 md:grid-cols-2 xl:grid-cols-3">
-          <Field label="Proveedor · sede">
+          <Field label={draft.purchaseOrderId || costEdit ? "Proveedor" : "Proveedor · sede"}>
             {costEdit ? <Input value={draft.costEditSupplierName ?? "Proveedor de la recepción"} readOnly aria-label="Proveedor de la recepción" /> :
-            <SupplierSiteSelect value={draft.partySiteId} placeholder="Buscar proveedor y sede"
-              preload
-              roleId={draft.purchaseOrderId ? draft.supplierId : undefined}
+            draft.purchaseOrderId ? <>
+              <Input readOnly aria-label="Proveedor de la orden" value={linkedSupplier.data?.supplier?.displayName ??
+                availableOrders.data?.find((order) => order.purchaseOrderId === draft.purchaseOrderId)?.supplierName ?? ""} />
+              {linkedSupplier.isError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                No fue posible cargar los datos del proveedor.
+                <Button type="button" size="sm" variant="outline" onClick={() => void linkedSupplier.refetch()}>Reintentar</Button>
+              </div>}
+              {linkedSupplier.isSuccess && !draft.partySiteId && !linkedSupplier.data.defaultSiteId &&
+                <p role="alert" className="text-xs text-destructive">Configura una sede principal activa en la ficha del proveedor.</p>}
+            </> : <SupplierSiteSelect value={draft.partySiteId} placeholder="Buscar proveedor y sede"
               onResolved={(supplier)=>{
-                setSelectedSupplier(supplier);
                 if(supplier?.supplierId===draft.supplierId){
+                  setSelectedSupplier(supplier);
                   const issueDate=draft.supplierInvoiceDate||todayInput();
                   const dueDate=draft.dueDate||plusDaysFrom(issueDate,supplier.supplierDefaultPaymentDueDays??30);
                   if(issueDate!==draft.supplierInvoiceDate||dueDate!==draft.dueDate)change({supplierInvoiceDate:issueDate,dueDate});
@@ -1388,7 +1421,7 @@ function ReceiptEditor({
           <Field label="Fecha de emisión">
             <DatePicker today={localToday} value={dateInput(draft.supplierInvoiceDate)} disabled={costEdit} onChange={(value) => change({
               supplierInvoiceDate:value,
-              dueDate:plusDaysFrom(value,selectedSupplier?.supplierDefaultPaymentDueDays??30),
+              dueDate:plusDaysFrom(value,receiptSupplier?.supplierDefaultPaymentDueDays??30),
             })} />
           </Field>
           <Field label="Moneda">
@@ -1423,7 +1456,7 @@ function ReceiptEditor({
           <Field label="Fecha de vencimiento">
             <DatePicker today={localToday} min={dateInput(draft.supplierInvoiceDate)||undefined} disabled={costEdit}
               value={dateInput(draft.dueDate)} onChange={(dueDate)=>change({dueDate})} />
-            <p className="text-xs text-muted-foreground">Se propone con los {selectedSupplier?.supplierDefaultPaymentDueDays??30} días configurados en el proveedor, pero puede ajustarse para este documento.</p>
+            <p className="text-xs text-muted-foreground">Se propone con los {receiptSupplier?.supplierDefaultPaymentDueDays??30} días configurados en el proveedor, pero puede ajustarse para este documento.</p>
           </Field>
         </section>
         <section className="space-y-3 rounded-2xl border p-4">
@@ -1459,13 +1492,16 @@ function ReceiptEditor({
             </p>
           </div>}
         </section>
+        {!draft.purchaseOrderId && pendingAssociation && <SupplierProductAssociation key={`${draft.supplierId}:${pendingAssociation.productId}`}
+          supplierId={draft.supplierId} product={pendingAssociation} onCancel={() => setPendingAssociation(undefined)}
+          onAssociated={(product) => { setPendingAssociation(undefined); addProduct(product); }} />}
         <section className="rounded-2xl border">
-          {!costEdit && <div ref={productPickerRef} className="relative" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setProductMenuOpen(false); }}>
+          {!costEdit && !draft.purchaseOrderId && <div ref={productPickerRef} className="relative" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setProductMenuOpen(false); }}>
           <div className="grid gap-3 border-b p-4 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
             <div className="relative">
               <Barcode className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-primary" />
               <Input ref={scanRef} className="pl-9" value={productSearch}
-                disabled={!draft.supplierId || !!draft.purchaseOrderId}
+                disabled={!draft.supplierId}
                 onFocus={() => setProductMenuOpen(true)}
                 onClick={() => setProductMenuOpen(true)}
                 onChange={(event) => { setProductSearch(event.target.value); setProductMenuOpen(true); }}
@@ -1475,7 +1511,7 @@ function ReceiptEditor({
                   : "Selecciona primero el proveedor"} />
             </div>
             <Button type="button" variant={includeUnassociated ? "secondary" : "outline"}
-              disabled={!draft.supplierId || !!draft.purchaseOrderId}
+              disabled={!draft.supplierId}
               onClick={() => {
                 setIncludeUnassociated((current) => !current);
                 setProductMenuOpen(true);
@@ -1485,7 +1521,7 @@ function ReceiptEditor({
               {includeUnassociated ? "Ver productos del proveedor" : "Buscar en todo el catálogo"}
             </Button>
             <Button type="button" variant="outline"
-              disabled={!!draft.purchaseOrderId || !productItems[activeProductIndex]}
+              disabled={!productItems[activeProductIndex]}
               onClick={() => productItems[activeProductIndex] && selectProduct(productItems[activeProductIndex])}>
               <Plus className="mr-2 h-4 w-4" /> Agregar
             </Button>
@@ -1541,16 +1577,16 @@ function ReceiptEditor({
                     <p className="text-xs text-muted-foreground">IVA de compra {line.taxRate} % · {purchaseTaxTreatmentLabels[line.taxTreatment] ?? line.taxTreatment}</p>
                     <p className="text-xs text-muted-foreground">Costo promedio {line.averageUnitCost == null ? "—" : formatCurrency(line.averageUnitCost)} · Último costo {line.latestUnitCost == null ? "—" : formatCurrency(line.latestUnitCost)}</p>
                     <p className="text-xs text-muted-foreground">{line.presentationQuantity} {line.presentationName.toLowerCase()} × {line.unitsPerPresentation} = {line.quantity} {goodsReceiptUnitLabel(line.baseUnitCode, line.quantity)}</p></td>
-                  <td className="px-3 py-2"><Input type="number" min="0.000001" step="0.001" readOnly={costEdit}
+                  <td className="px-3 py-2"><FormattedNumberInput maximumFractionDigits={6} readOnly={costEdit}
                     ref={(element) => {
                       const key = editorCellKey(line.productId, "quantity");
                       if (element) editorCellRefs.current.set(key, element);
                       else editorCellRefs.current.delete(key);
                     }}
-                    value={line.presentationQuantity}
-                    aria-label={`Cantidad en ${line.presentationName}`}
-                    onChange={(event) => {
-                      const presentationQuantity = Number(event.target.value);
+                    value={line.presentationQuantity || ""}
+                    ariaLabel={`Cantidad en ${line.presentationName}`}
+                    onValueChange={(amount) => {
+                      const presentationQuantity = amount ?? 0;
                       updateLine(line.productId, { presentationQuantity, quantity: calculateBaseQuantity(presentationQuantity, line.unitsPerPresentation) });
                     }}
                     onKeyDown={(event) => moveEditorFocus(event, line.productId, "quantity")} />
@@ -1868,43 +1904,8 @@ function ReceiptEditor({
       />
       <DianQuotaNotice open={quotaNoticeOpen} onClose={() => setQuotaNoticeOpen(false)}/>
 
-      {pendingAssociation && <section className="mx-6 mb-4 space-y-4 rounded-2xl border border-teal-200 bg-teal-50/30 p-5">
-          <div>
-            <h3 className="font-semibold">Asociar producto al proveedor</h3>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {pendingAssociation?.name} no pertenece todavía al catálogo de este proveedor.
-              Confirma la relación para poder recibirlo ahora y encontrarlo directamente en futuras entradas.
-            </p>
-          </div>
-          <Field label="Código utilizado por el proveedor">
-            <Input value={supplierProductCode}
-              onChange={(event) => setSupplierProductCode(event.target.value)}
-              placeholder="Opcional" maxLength={80} autoFocus />
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Presentación de compra">
-              <Input value={purchasePresentationName}
-                onChange={(event) => setPurchasePresentationName(event.target.value)}
-                placeholder="Caja, paquete, unidad..." maxLength={80} />
-            </Field>
-            <Field label="Unidades por presentación">
-              <Input type="number" min="0.000001" step="0.001" value={unitsPerPresentation}
-                onChange={(event) => setUnitsPerPresentation(Number(event.target.value))} />
-            </Field>
-          </div>
-          <p className="text-sm text-muted-foreground">Ejemplo: 3 cajas de 24 se registran como 72 unidades de inventario.</p>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline"
-              onClick={() => { setPendingAssociation(undefined); setSupplierProductCode(""); setPurchasePresentationName("Unidad"); setUnitsPerPresentation(1); }}>
-              Cancelar
-            </Button>
-            <Button type="button" disabled={associateProduct.isPending} onClick={confirmAssociation}>
-              Asociar y agregar
-            </Button>
-          </div>
-      </section>}
       {open && voucherEditor && businessId && options.data && <GoodsReceiptVoucherDialog businessId={businessId}
-        initialPartyId={selectedSupplier?.partyId}
+        initialPartyId={receiptSupplier?.partyId}
         existing={voucherEditor === "new" ? undefined : voucherEditor} receiptLines={draft.lines} options={options.data}
         associations={draft.referencedCostDocuments}
         onUpdateReceiptLine={costEdit ? undefined : updateReceiptWeight}
@@ -1916,6 +1917,11 @@ function ReceiptEditor({
             { ...value, associationId: changed ? crypto.randomUUID() : previous?.associationId ?? value.associationId }] });
           setVoucherEditor(undefined);
         }} />}
+      {showConfirmValidation && confirmIssues.length > 0 && <div role="alert"
+        className="max-h-28 overflow-y-auto border-t border-destructive/20 bg-destructive/5 px-6 py-2 text-sm text-destructive">
+        {confirmIssues.length === 1 ? <p>{confirmIssues[0]}</p> :
+          <ul className="list-disc space-y-0.5 pl-5">{confirmIssues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+      </div>}
       <DialogFooter className="border-t bg-background px-6 py-4 sm:justify-between">
         {draft.concurrencyToken
           ? <Button type="button" variant="ghost" className="text-destructive" disabled={remove.isPending} onClick={deleteDraft}>
@@ -1925,10 +1931,11 @@ function ReceiptEditor({
               <Trash2 className="mr-2 h-4 w-4" /> Descartar borrador
             </Button>}
         <div className="grid w-full gap-2 sm:flex sm:w-auto sm:justify-end">
-          <Button type="button" variant="secondary" disabled={save.isPending || !options.data} onClick={() => persist()}>
+          <Button type="button" variant="secondary" disabled={loadingOrder || save.isPending || !options.data} onClick={() => persist()}>
             <Save className="mr-2 h-4 w-4" /> Guardar borrador
           </Button>
-          {canConfirm && <Button type="button" disabled={confirm.isPending || !options.data} onClick={confirmEntry}>
+          {canConfirm && <Button type="button" disabled={loadingOrder || confirm.isPending || !options.data ||
+            (!!draft.purchaseOrderId && !costEdit && (!draft.partySiteId || !linkedSupplier.isSuccess))} onClick={confirmEntry}>
               <ArchiveRestore className="mr-2 h-4 w-4" /> {costEdit ? "Confirmar ajuste de costos" : "Confirmar entrada"}
             </Button>}
         </div>

@@ -7,7 +7,7 @@ const userId = "33333333-3333-3333-3333-333333333333";
 const supplierId = "44444444-4444-4444-4444-444444444444";
 const warehouseId = "55555555-5555-5555-5555-555555555555";
 const productId = "66666666-6666-6666-6666-666666666666";
-const permissions = ["dashboard.read", "purchasing.purchase-orders.read", "purchasing.purchase-orders.create"];
+const permissions = ["dashboard.read", "purchasing.purchase-orders.read", "purchasing.purchase-orders.create", "catalog.costs.manage"];
 
 const json = (route: Route, body: unknown) => route.fulfill({
   status: 200,
@@ -54,9 +54,12 @@ async function readLocalOrder(page: Page) {
   }, `purchase-order:${userId}:${businessId}`);
 }
 
-test("la orden precarga y explica el sugerido semanal y permite recalcularlo", async ({ page }) => {
+test("la orden precarga y explica el sugerido semanal y permite recalcularlo", async ({ page }, testInfo) => {
   const partyRequests: URL[] = [];
   const productSearches: string[] = [];
+  const unrelatedProduct = { productId: "88888888-8888-8888-8888-888888888888", productCode: "PRD-002", name: "Té verde",
+    latestUnitCost: 4000, taxCode: "01", taxRate: 19, taxTreatment: "DeductibleInputVat", barcodes: [],
+    isAssociated: false, purchasePresentationName: "Unidad", unitsPerPresentation: 1 };
   await page.route("**/api/auth/me", route => json(route, { userId, tenantId, tenantKey: "AURALY", username: "e2e", email: "e2e@auraly.test", firstName: "Prueba", lastName: "E2E", avatarUrl: null, roles: ["Administrator"], permissions }));
   await page.route("**/api/execution-context/tenants", route => json(route, [{ tenantId, name: "Auraly" }]));
   await page.route("**/api/execution-context/businesses", route => json(route, [{ tenantId, businessId, name: "Auraly", timeZone: "America/Bogota" }]));
@@ -75,16 +78,23 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
     });
   });
   await page.route("**/api/commerce/v1/goods-receipts/products?**", route => {
-    productSearches.push(new URL(route.request().url()).searchParams.get("search") ?? "");
+    const params = new URL(route.request().url()).searchParams;
+    productSearches.push(params.get("search") ?? "");
+    if (params.get("includeUnassociated") === "true")
+      return json(route, { items: [unrelatedProduct], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 });
     return json(route, {
     items: [{ productId, productCode: "PRD-001", reference: null, name: "Café tostado", supplierProductCode: null, latestUnitCost: 20_000, averageUnitCost: 19_000, taxCode: "01", taxRate: 19, taxTreatment: "DeductibleInputVat", barcodes: [], baseUnitCode: "94", isAssociated: true, purchasePresentationName: "Caja", unitsPerPresentation: 6, isPrimary: true }],
     page: 1, pageSize: 50, totalCount: 1, totalPages: 1,
     });
   });
+  await page.route("**/api/commerce/v1/goods-receipts/supplier-products", route => {
+    expect(route.request().postDataJSON()).toMatchObject({ supplierId, productId: unrelatedProduct.productId, isPrimary: false });
+    return json(route, { ...unrelatedProduct, isAssociated: true });
+  });
   await page.route("**/api/commerce/v1/purchase-orders/suggestions", async route => {
     const request = route.request().postDataJSON() as { targetCoverageDays: number };
     const presentations = request.targetCoverageDays === 7 ? 2 : 4;
-    return json(route, [{ productId, targetCoverageDays: request.targetCoverageDays, rotation30Days: 60, rotation90Days: 120, dailyDemand90Days: 1.33, forecastDailyDemand: 1.8, currentStock: 1, incomingQuantity: 0, presentationName: "Caja", unitsPerPresentation: 6, suggestedQuantity: presentations * 6, suggestedPresentationQuantity: presentations, rotationCalculatedAt: "2026-08-31T12:00:00Z" }]);
+    return json(route, [{ productId, targetCoverageDays: request.targetCoverageDays, rotation30Days: 60, rotation90Days: 120, dailyDemand90Days: 1.33, forecastDailyDemand: 1.8, currentStock: 1, incomingQuantity: 0, presentationName: "Caja", unitsPerPresentation: 6, suggestedQuantity: presentations * 6, suggestedPresentationQuantity: presentations, baseUnitName: "Kilogramo", rotationCalculatedAt: "2026-08-31T12:00:00Z" }]);
   });
 
   await authenticate(page);
@@ -126,8 +136,16 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
   await dialog.getByTestId("supplier-product-picker-search").fill("C");
   await page.getByRole("option", { name: /Café tostado/ }).click();
 
-  const quantity = dialog.locator("tbody tr").first().locator('input[type="number"]').first();
+  const quantity = dialog.getByRole("textbox", { name: "Cantidad de Café tostado" });
   await expect(quantity).toHaveValue("2");
+  await expect(dialog.getByRole("button", { name: /12.*Kilogramo/ })).toBeVisible();
+  await quantity.fill("");
+  await quantity.blur();
+  await expect(quantity).toHaveValue("");
+  await quantity.pressSequentially("0,333333");
+  await expect(quantity).toHaveValue("0.333333");
+  await dialog.getByTestId("purchase-order-lines").screenshot({ path: testInfo.outputPath("cantidad-y-unidad.png") });
+  await dialog.getByRole("button", { name: /12.*Kilogramo/ }).click();
   await dialog.getByText("Ver sugerido", { exact: true }).click();
   await expect(dialog.getByText(/rotación de 30 días \(60\).*90 días \(120\)/)).toBeVisible();
   await expect(dialog.locator("tbody tr").first().locator("td").nth(5).locator("input")).toHaveValue(/20\s000/);
@@ -152,7 +170,7 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
   await expect(restored.getByText("Fecha de orden", { exact: true }).locator("..").getByRole("button").first()).toHaveText(selectedOrderDate ?? "");
   await expect(restored.getByText("Entrega esperada", { exact: true }).locator("..").getByRole("button").first()).toHaveText(selectedExpectedDate ?? "");
   await expect(restored.locator("tbody tr").first()).toContainText("Café tostado");
-  await expect(restored.locator("tbody tr").first().locator('input[type="number"]')).toHaveValue("4");
+  await expect(restored.getByRole("textbox", { name: "Cantidad de Café tostado" })).toHaveValue("4");
   await restored.getByRole("button", { name: "Quitar selección de Seleccionar proveedor" }).click();
   const clearSupplier = page.getByRole("dialog", { name: "Quitar proveedor" });
   await expect(clearSupplier).toContainText("limpiaremos esas líneas");
@@ -163,6 +181,15 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
   await page.getByRole("dialog", { name: "Quitar proveedor" }).getByRole("button", { name: "Quitar y limpiar productos" }).click();
   await expect(restored.getByRole("combobox", { name: "Seleccionar proveedor" })).toContainText("Buscar proveedor");
   await expect(restored.locator("tbody tr")).toHaveCount(0);
+  await restored.getByRole("combobox", { name: "Seleccionar proveedor" }).click();
+  await page.getByRole("option", { name: /Proveedor Andino/ }).click();
+  await restored.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
+  await restored.getByTestId("supplier-product-picker-search").fill("Té verde");
+  await page.getByRole("option", { name: /Té verde/ }).click();
+  await expect(restored.getByRole("heading", { name: "Asociar producto al proveedor" })).toBeVisible();
+  await expect(restored.getByRole("textbox", { name: "Cantidad de Té verde" })).toHaveCount(0);
+  await restored.getByRole("button", { name: "Asociar y agregar" }).click();
+  await expect(restored.getByRole("textbox", { name: "Cantidad de Té verde" })).toHaveValue("1");
   await restored.getByRole("button", { name: "Descartar captura" }).click();
   await expect(restored).toBeHidden();
   await expect.poll(() => readLocalOrder(page)).toBeNull();

@@ -17,12 +17,14 @@ export const FormattedNumberInput = forwardRef<HTMLInputElement, {
   commitMode?: "change" | "blur";
   className?: string;
   disabled?: boolean;
+  readOnly?: boolean;
   id?: string;
   onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
   invalid?: boolean;
   ariaLabel?: string;
   placeholder?: string;
   allowNegative?: boolean;
+  maximumFractionDigits?: number;
 }>(function FormattedNumberInput({
   value,
   onValueChange,
@@ -31,16 +33,18 @@ export const FormattedNumberInput = forwardRef<HTMLInputElement, {
   commitMode = "change",
   className,
   disabled,
+  readOnly,
   id,
   onKeyDown,
   invalid = false,
   ariaLabel,
   placeholder,
   allowNegative = false,
+  maximumFractionDigits = 4,
 }, ref) {
   const canonical = decimalInputFromNumber(value);
-  const parsed = parseDecimalInput(canonical, allowNegative);
-  const formatted = formatDecimalInput(canonical, 4, allowNegative);
+  const parsed = parseDecimalInput(canonical, allowNegative, maximumFractionDigits);
+  const formatted = formatDecimalInput(canonical, maximumFractionDigits, allowNegative);
   const [editing, setEditing] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [draft, setDraft] = useState(formatted);
@@ -50,7 +54,7 @@ export const FormattedNumberInput = forwardRef<HTMLInputElement, {
   }, [dirty, editing, formatted]);
 
   const commitDraft = () => {
-    const next = parseDecimalInput(draft, allowNegative);
+    const next = parseDecimalInput(draft, allowNegative, maximumFractionDigits);
     setEditing(false);
     setDirty(false);
     if (!sameNumber(next, parsed)) onValueChange(next);
@@ -74,6 +78,7 @@ export const FormattedNumberInput = forwardRef<HTMLInputElement, {
       inputMode="decimal"
       value={editing ? draft : formatted}
       disabled={disabled}
+      readOnly={readOnly}
       onFocus={(event) => {
         setEditing(true);
         setDirty(false);
@@ -85,14 +90,14 @@ export const FormattedNumberInput = forwardRef<HTMLInputElement, {
         else {
           setEditing(false);
           setDirty(false);
-          if (dirty) onCommit?.(parseDecimalInput(draft, allowNegative));
+          if (dirty) onCommit?.(parseDecimalInput(draft, allowNegative, maximumFractionDigits));
         }
       }}
       onChange={(event) => {
-        const next = formatDecimalInput(event.target.value, 4, allowNegative);
+        const next = formatDecimalInput(event.target.value, maximumFractionDigits, allowNegative);
         setDirty(true);
         setDraft(next);
-        if (commitMode === "change") onValueChange(parseDecimalInput(next, allowNegative));
+        if (commitMode === "change") onValueChange(parseDecimalInput(next, allowNegative, maximumFractionDigits));
       }}
       onKeyDown={(event) => {
         if (allowNegative && event.key === "-") {
@@ -102,7 +107,7 @@ export const FormattedNumberInput = forwardRef<HTMLInputElement, {
           setEditing(true);
           setDirty(true);
           setDraft(next);
-          if (commitMode === "change") onValueChange(parseDecimalInput(next, true));
+          if (commitMode === "change") onValueChange(parseDecimalInput(next, true, maximumFractionDigits));
         }
         onKeyDown?.(event);
       }}

@@ -84,6 +84,14 @@ for (const width of [1440, 1366, 768, 390]) {
     await expect(preparedCard).toContainText(/13\D*685/);
     await expect(published.locator("dt")).toHaveText(["Costo base vigente","Margen vigente","Precio vigente con IVA"]);
     await expect(published.locator("dd")).toHaveText([/20\D*000/, /13,0435/, /27\D*370,01/]);
+    const detailsBounds = await dialog.boundingBox();
+    for (const content of [pricing, published, dialog.getByRole("button", { name: "Editar información" }),
+      dialog.getByRole("button", { name: "Desactivar" }), dialog.getByRole("button", { name: "Cerrar", exact: true })]) {
+      const bounds = await content.boundingBox();
+      expect(bounds!.x).toBeGreaterThanOrEqual(detailsBounds!.x - 1);
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(detailsBounds!.x + detailsBounds!.width + 1);
+    }
+    if (width === 390) await dialog.screenshot({ path: info.outputPath("producto-ver-movil.png") });
     await expect(pricing.getByRole("table")).toHaveCount(0);
     await pricing.screenshot({path:info.outputPath("precio-ver.png")});
     await expect(dialog.getByRole("region",{name:"Canales de precio por cantidad"}).getByRole("row")).toHaveCount(3);

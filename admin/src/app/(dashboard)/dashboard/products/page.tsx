@@ -620,9 +620,9 @@ export default function ProductsPage() {
       </Tabs>
 
       <Dialog open={selectedProduct !== null} onOpenChange={(open) => { if(!open)dismissModal() }}>
-        <DialogContent className="h-[96dvh] max-h-[96dvh] w-[96vw] max-w-[1480px] overflow-hidden p-0">
+        <DialogContent className="h-[96dvh] max-h-[96dvh] w-[96vw] max-w-[1480px] grid-cols-[minmax(0,1fr)] overflow-hidden p-0">
           {selectedProduct && (
-            <div className="grid h-full min-h-0 lg:grid-cols-[250px_1fr]">
+            <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] lg:grid-cols-[250px_minmax(0,1fr)]">
               <aside className="hidden border-r bg-slate-950 p-6 text-white lg:block">
                 <div className="sticky top-0">
                   <p className="text-xs font-bold uppercase tracking-[.2em] text-teal-300">{modalMode === "edit" ? "Editar producto" : "Ficha del producto"}</p>
@@ -644,17 +644,17 @@ export default function ProductsPage() {
                   </nav>
                 </div>
               </aside>
-              <div className="flex min-h-0 flex-col bg-muted/20">
-              <DialogHeader className="border-b bg-background px-6 py-5 pr-14">
-                <div className="flex flex-wrap items-center justify-between gap-3 pr-8">
-                  <div>
+              <div className="flex min-h-0 min-w-0 flex-col bg-muted/20">
+              <DialogHeader className="border-b bg-background px-4 py-4 text-left sm:px-6 sm:py-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 pr-8">
                     <div className="flex flex-wrap items-center gap-2">
-                      <DialogTitle className="text-2xl">{selectedProduct.name}</DialogTitle>
+                      <DialogTitle className="break-words text-2xl">{selectedProduct.name}</DialogTitle>
                       <Badge variant={selectedProduct.isActive ? "default" : "secondary"}>{selectedProduct.isActive ? "Activo" : "Inactivo"}</Badge>
                     </div>
                     <DialogDescription className="mt-1">Una sola ficha para consultar y administrar el producto, sin saltar entre ventanas.</DialogDescription>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2 sm:pr-8">
                     {modalMode === "details" && <Button type="button" onClick={beginEditing}><Pencil className="mr-2 h-4 w-4" />Editar información</Button>}
                     <Button type="button" variant="outline" disabled={updateStatus.isPending} onClick={() => void toggleStatus(selectedProduct)}>
                       <Power className="mr-2 h-4 w-4" />{selectedProduct.isActive ? "Desactivar" : "Activar"}
@@ -663,7 +663,7 @@ export default function ProductsPage() {
                 </div>
               </DialogHeader>
 
-              <div className="min-h-0 flex-1 overflow-y-auto scroll-smooth p-4 sm:p-6">
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scroll-smooth p-4 sm:p-6">
               {modalMode !== "edit" && <div className="mx-auto w-full max-w-5xl space-y-5"><ProductOverview product={selectedProduct}
                 channelTiers={(canReadChannels || canManageChannels) && <ProductChannelTierGrid businessId={businessId} productId={selectedProduct.productId} canReadCost={canReadChannelCost}/>} />
                 <section className="rounded-xl border bg-background p-5"><div className="flex items-start justify-between gap-3"><div><h3 className="font-semibold">Rotación por bodega</h3><p className="text-sm text-muted-foreground">Información calculada y almacenada por Reportes; no se edita manualmente.</p></div><BarChart3 className="h-5 w-5 text-primary"/></div>
@@ -717,8 +717,8 @@ export default function ProductsPage() {
               </div>}
               </div>
               <footer className="flex flex-col-reverse gap-3 border-t bg-background px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-xs text-muted-foreground">{modalMode === "edit" ? "El producto y su receta se guardan juntos." : "Toda la información se presenta en el mismo orden usado al crear y editar."}</p>
-                <div className="flex justify-end gap-2">
+                {modalMode === "edit" && <p className="text-xs text-muted-foreground">El producto y su receta se guardan juntos.</p>}
+                <div className="ml-auto flex flex-wrap justify-end gap-2">
                   <Button type="button" variant="outline" onClick={() => modalMode === "edit" ? void cancelModal() : dismissModal()}>{modalMode === "edit" ? "Cancelar" : "Cerrar"}</Button>
                   {modalMode === "edit" && <Button type="button" onClick={() => void saveProduct()} disabled={savingProduct}>{savingProduct ? "Guardando producto…" : "Guardar producto"}</Button>}
                 </div>
