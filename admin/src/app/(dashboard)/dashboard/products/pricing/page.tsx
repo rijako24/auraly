@@ -308,6 +308,7 @@ export default function PricingPage() {
         const draft = draftFor(row);
         await reject.mutateAsync({
           proposalId: draft.proposalId,
+          productId: row.productId,
           concurrencyToken: draft.concurrencyToken,
           reason: "Descartada desde la lista de precios",
         });
