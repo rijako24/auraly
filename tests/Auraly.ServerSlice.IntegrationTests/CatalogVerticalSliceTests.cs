@@ -18,7 +18,7 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
         var (tax, _, _) = await ConfigureCatalogAsync();
         using var client = fixture.CreateAdminClient(CatalogPermissionCodes.Create, CatalogPermissionCodes.Update,
             CatalogPermissionCodes.ManagePrices, CatalogPermissionCodes.ManageCosts,
-            PricingPermissionCodes.ManageSegments, PricingPermissionCodes.ReadCostBasis);
+            PricingPermissionCodes.ManageSegments, PricingPermissionCodes.ReadCostBasis, "pricing.segments.read");
         var name = $"Escala {Guid.NewGuid():N}";
         var row = new ProductChannelTierChange(null, name, 2.5m, 15_000m, null, false, "SalePrice", null, null);
         var request = ProductRequest(tax, [new ProductPriceInput(12_000m)], []) with
@@ -49,6 +49,11 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
             Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
             var product = (await created.Content.ReadFromJsonAsync<ProductDetail>())!;
             var tier = Assert.Single(product.ChannelTiers!.Rows);
+            const string channels = "/api/commerce/v1/pricing/segments";
+            async Task<Auraly.Api.PriceSegmentSummary> ReadChannel() =>
+                Assert.Single((await client.GetFromJsonAsync<Auraly.Api.PriceSegmentSummary[]>(channels))!,
+                    channel => channel.Id == tier.ChannelId);
+            var channelBeforeProductEdit = await ReadChannel();
             Assert.Equal((name, 2.5m, 15_000m), (tier.ChannelName, tier.MinimumQuantity, tier.Amount));
             using var replay = await client.PostAsJsonAsync(path, request);
             Assert.True(replay.IsSuccessStatusCode, await replay.Content.ReadAsStringAsync());
@@ -58,10 +63,29 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
                     OriginalVersion = tier.OriginalVersion, Amount = 15_500m }]) };
             using var updated = await client.PutAsJsonAsync($"{path}/{product.ProductId}", modified);
             Assert.True(updated.IsSuccessStatusCode, await updated.Content.ReadAsStringAsync());
-            Assert.Equal(15_500m, Assert.Single((await updated.Content.ReadFromJsonAsync<ProductDetail>())!.ChannelTiers!.Rows).Amount);
+            var editedTier = Assert.Single((await updated.Content.ReadFromJsonAsync<ProductDetail>())!.ChannelTiers!.Rows);
+            Assert.Equal(15_500m, editedTier.Amount);
             using var stale = await client.PutAsJsonAsync($"{path}/{product.ProductId}", modified with
                 { ChannelChanges = modified.ChannelChanges! with { OperationId = Guid.NewGuid() } });
             Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+
+            var channelEdit = new Auraly.Api.SavePriceChannelSettingsRequest(name, "TieredProductPrice", null,
+                NewItems: [new(product.ProductId, 16_000m, tier.MinimumQuantity)],
+                RetiredItems: [new(product.ProductId, tier.MinimumQuantity)], Version: channelBeforeProductEdit.Version);
+            var settings = $"{channels}/{tier.ChannelId}/settings";
+            using var staleChannel = await client.PutAsJsonAsync(settings, channelEdit);
+            Assert.Equal(HttpStatusCode.Conflict, staleChannel.StatusCode);
+            using var currentChannel = await client.PutAsJsonAsync(settings, channelEdit with { Version = (await ReadChannel()).Version });
+            Assert.True(currentChannel.IsSuccessStatusCode, await currentChannel.Content.ReadAsStringAsync());
+
+            var pendingEdit = modified.ChannelChanges!.Rows.Single() with
+                { OriginalItemId = editedTier.OriginalItemId, OriginalVersion = editedTier.OriginalVersion };
+            using var staleProduct = await client.PutAsJsonAsync($"{path}/{product.ProductId}", modified with
+                { ChannelChanges = new(Guid.NewGuid(), [pendingEdit]) });
+            Assert.Equal(HttpStatusCode.Conflict, staleProduct.StatusCode);
+            var persisted = Assert.Single((await client.GetFromJsonAsync<Auraly.Api.PriceSegmentItem[]>(
+                $"{channels}/{tier.ChannelId}/items"))!);
+            Assert.Equal((product.ProductId, 2.5m, 16_000m), (persisted.ProductId, persisted.MinimumQuantity, persisted.Amount));
         }
         finally
         {
