@@ -15,25 +15,19 @@ import {
   recalculateProductPricingForSalesTaxChange,
   type ProductPricingField,
 } from "@/lib/product-pricing-calculator";
-import type { PreparedProductPrice, PricingRoundingMode, ProductPricingContext, ProductPriceSnapshot } from "@/services/api/pricing";
+import type { PreparedProductPrice, PricingRoundingMode, ProductPriceSnapshot } from "@/services/api/pricing";
 
-export function ProductPriceComparison({comparison}:{comparison: NonNullable<ProductPricingContext["publicationComparison"]>}) {
-  function row(label:string, snapshot:ProductPriceSnapshot | null) {
-    return <tr className="border-t">
-      <th scope="row" className="py-2 pr-2 text-left font-medium">{label}</th>
-      {snapshot ? <>
-        <td>{snapshot.cost == null ? "—" : formatCurrency(snapshot.cost,"COP",6)}</td>
-        <td>{formatCurrency(snapshot.price,"COP",4)}</td>
-        <td>{snapshot.marginPercent == null ? "—" : snapshot.marginPercent.toLocaleString("es-CO",{maximumFractionDigits:4})+" %"}</td>
-      </> : <td colSpan={3} className="text-left text-muted-foreground">Sin precio publicado</td>}
-    </tr>;
-  }
-  return <section aria-label="Precio pendiente de publicación" className="mt-3 rounded-xl border bg-muted/20 p-3">
-    <span className="inline-flex rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Pendiente de publicar</span>
-    <div className="overflow-x-auto"><table className="mt-2 w-full text-right text-xs tabular-nums sm:text-sm [&_td]:whitespace-nowrap [&_td]:pl-2">
-      <thead className="text-muted-foreground"><tr><th scope="col" className="text-left">Estado</th><th scope="col">Costo base</th><th scope="col">Precio de venta</th><th scope="col">Margen</th></tr></thead>
-      <tbody>{row("Vigente",comparison.published)}{row("Preparado",comparison.pending)}</tbody>
-    </table></div>
+export function PendingPriceBadge() {
+  return <span className="mb-2 inline-flex rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Pendiente de publicar</span>;
+}
+
+export function PublishedPriceSummary({ published }: { published: ProductPriceSnapshot | null }) {
+  return <section aria-label="Valores vigentes" className="rounded-lg bg-muted/40 px-3 py-2.5 text-sm">
+    {published ? <dl className="flex flex-wrap gap-x-6 gap-y-1.5 tabular-nums [&_div]:flex [&_div]:flex-wrap [&_div]:gap-x-2 [&_dt]:text-muted-foreground [&_dd]:font-medium">
+      <div><dt>Costo base vigente</dt><dd>{published.cost == null ? "—" : formatCurrency(published.cost, "COP", 6)}</dd></div>
+      <div><dt>Margen vigente</dt><dd>{published.marginPercent == null ? "—" : published.marginPercent.toLocaleString("es-CO", { maximumFractionDigits: 4 }) + " %"}</dd></div>
+      <div><dt>Precio vigente con IVA</dt><dd>{formatCurrency(published.price, "COP", 4)}</dd></div>
+    </dl> : <p className="text-muted-foreground">Sin precio publicado</p>}
   </section>;
 }
 
@@ -83,7 +77,7 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
             context.data.preparedSalePrice,
             context.data.salesTaxRate,
           ));
-    let loadedSalePrice = context.data.preparedSalePrice;
+    const loadedSalePrice = context.data.preparedSalePrice;
     let coherentMargin = loadedMargin;
     setValidationAttempted(false);
     if (loadedCost !== null) {
@@ -91,7 +85,6 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
         const field = context.data.inputMode === "SalePrice" ? "salePrice" : "margin";
         const calculation = recalculateProductPricing(field, field === "salePrice" ? loadedSalePrice : loadedMargin,
           { cost: loadedCost, margin: loadedMargin, salePrice: loadedSalePrice, salesTaxRate: context.data.salesTaxRate });
-        loadedSalePrice = calculation.salePrice;
         coherentMargin = calculation.margin;
       } catch {
         // Keep invalid historical values visible with the existing field errors.
@@ -268,6 +261,9 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
   if (context.isLoading) return <PricingState label="Preparando costo, margen y precios…" />;
   if (context.isError || !context.data) return <PricingState error label="No fue posible cargar la información de precios." />;
 
+  const publicationStatus = dirty ? "draft" : context.data.publicationComparison ? "pending"
+    : resolvedSale !== null && resolvedSale > 0 && resolvedSale === publicSalePrice ? "published" : "prepared";
+
   return <section className={embedded ? "" : "overflow-hidden rounded-2xl border bg-card"}>
     {!embedded && <div className="flex flex-col gap-4 border-b bg-gradient-to-r from-emerald-950 to-teal-900 p-5 text-white sm:flex-row sm:items-center sm:justify-between">
       <div>
@@ -292,17 +288,20 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
         </div>
       </section>
 
-      <PricingFormula
-        cost={resolvedCost ?? 0}
-        marginPercent={resolvedMargin ?? 0}
-        marginAmount={marginAmount}
-        netSalePrice={netSalePrice}
-        salesTaxRate={salesTaxRate}
-        taxAmount={taxAmount}
-
-        salePrice={salePrice}
-        onSalePriceChange={(value) => change("salePrice", value)}
-      />
+      <div className="space-y-2">
+        <PricingFormula
+          cost={resolvedCost ?? 0}
+          marginPercent={resolvedMargin ?? 0}
+          marginAmount={marginAmount}
+          netSalePrice={netSalePrice}
+          salesTaxRate={salesTaxRate}
+          taxAmount={taxAmount}
+          salePrice={salePrice}
+          onSalePriceChange={(value) => change("salePrice", value)}
+          publicationStatus={publicationStatus}
+        />
+        {context.data.publicationComparison && <PublishedPriceSummary published={context.data.publicationComparison.published} />}
+      </div>
       <div className="flex flex-col gap-4 rounded-xl bg-muted/40 p-4 lg:flex-row lg:items-end">
         <div className="grid flex-1 gap-4 sm:grid-cols-2">
           <div className="space-y-2">
@@ -326,7 +325,6 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
         </Button>}
       </div>
 
-      {context.data.publicationComparison && <ProductPriceComparison comparison={context.data.publicationComparison}/>}
       {!valid && (dirty || validationAttempted) && <p className="text-sm text-destructive">El costo y el precio de venta deben ser mayores que cero; el margen puede ser 0 % y debe ser menor que 100 %.</p>}
       {resolvedMargin !== null && resolvedMargin < 0 && savesBySalePrice && <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">Este precio produce una pérdida de {editableNumber(Math.abs(resolvedMargin))} %. Revisa el costo y el precio antes de guardar.</p>}
       <p className="flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 className="h-4 w-4 text-emerald-600" />Guardar prepara el precio. Solo la vista Rentabilidad y precios lo publica en POS, pedidos y bot.</p>
@@ -334,7 +332,7 @@ export const ProductPricingEditor = forwardRef<ProductPricingEditorHandle, {
   </section>;
 });
 
-function PricingFormula({ cost, marginPercent, marginAmount, netSalePrice, salesTaxRate, taxAmount, salePrice, onSalePriceChange }: {
+function PricingFormula({ cost, marginPercent, marginAmount, netSalePrice, salesTaxRate, taxAmount, salePrice, onSalePriceChange, publicationStatus }: {
   cost: number;
   marginPercent: number;
   marginAmount: number;
@@ -343,18 +341,26 @@ function PricingFormula({ cost, marginPercent, marginAmount, netSalePrice, sales
   taxAmount: number;
   salePrice: string;
   onSalePriceChange: (value: string) => void;
+  publicationStatus: "draft" | "pending" | "published" | "prepared";
 }) {
   const priceInputId = useId();
   return <section className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 text-emerald-950">
     <div className="mb-3"><h4 className="font-semibold">Así se forma el precio de venta</h4><p className="text-xs text-emerald-900/75">El margen se calcula sobre el precio antes de IVA; después se agrega el IVA de venta.</p></div>
-    <div className="grid items-stretch gap-2 md:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr]">
+    <div className="grid items-stretch gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(10rem,1fr)]">
       <FormulaStep label="Costo base" value={formatCurrency(cost)} />
       <FormulaOperator value={`÷ (1 − ${editableNumber(marginPercent)}%)`} />
       <FormulaStep label="Precio antes de IVA" value={formatCurrency(netSalePrice)} detail={`Margen: ${formatCurrency(marginAmount)}`} />
       <FormulaOperator value="+" />
       <FormulaStep label={`IVA de venta (${editableNumber(salesTaxRate)}%)`} value={formatCurrency(taxAmount)} />
-      <FormulaOperator value="=" />
-      <div className="rounded-xl bg-emerald-600 p-3 text-white"><div className="mb-2 flex items-center justify-between gap-2"><Label htmlFor={priceInputId} className="text-xs text-white">Precio de venta preparado *</Label><span className="text-xs text-white/75">IVA incluido · editable</span></div><FormattedNumberInput id={priceInputId} className="h-11 border-white/30 bg-white text-lg font-bold text-emerald-950" kind="currency" value={salePrice} onValueChange={(next) => onSalePriceChange(next === null ? "" : next.toString())} /><p className="mt-2 text-xs text-white/75">Al cambiarlo se conserva el costo y se recalcula el margen.</p></div>
+      <FormulaOperator value="=" result />
+      <div className="min-w-0 rounded-xl bg-emerald-700 p-3 text-white md:col-span-full xl:col-span-1">
+        {publicationStatus === "pending" ? <PendingPriceBadge /> : <p className="mb-2 text-xs font-semibold text-white">
+          {publicationStatus === "published" ? "Precio publicado" : publicationStatus === "draft" ? "Preparado · sin guardar" : "Precio preparado"}
+        </p>}
+        <Label htmlFor={priceInputId} className="mb-2 block text-xs text-white">Precio de venta con IVA *</Label>
+        <FormattedNumberInput id={priceInputId} className="h-11 border-white/30 bg-white text-lg font-bold text-emerald-950" kind="currency" value={salePrice} onValueChange={(next) => onSalePriceChange(next === null ? "" : next.toString())} />
+        <p className="mt-2 text-xs text-white">Al cambiarlo se conserva el costo y se recalcula el margen.</p>
+      </div>
     </div>
     <p className="mt-3 rounded-lg bg-white/70 px-3 py-2 text-xs">Fórmula completa: precio antes de IVA = costo ÷ (1 − margen %). Precio de venta = precio antes de IVA + IVA.</p>
   </section>;
@@ -364,8 +370,8 @@ function FormulaStep({ label, value, detail, accent = false }: { label: string; 
   return <div className={`p-3 ${accent ? "rounded-xl bg-emerald-600 text-white" : ""}`}><p className={`text-xs ${accent ? "text-white/75" : "text-emerald-900/70"}`}>{label}</p><p className="mt-1 text-lg font-bold">{value}</p>{detail && <p className={`mt-1 text-xs ${accent ? "text-white/75" : "text-emerald-900/70"}`}>{detail}</p>}</div>;
 }
 
-function FormulaOperator({ value }: { value: string }) {
-  return <div className="flex min-w-12 items-center justify-center rounded-lg px-1 py-2 text-center text-xs font-bold text-emerald-800">{value}</div>;
+function FormulaOperator({ value, result = false }: { value: string; result?: boolean }) {
+  return <div className={`${result ? "hidden xl:flex" : "flex"} min-w-12 items-center justify-center rounded-lg px-1 py-2 text-center text-xs font-bold text-emerald-800`}>{value}</div>;
 }
 
 function PriceInput({ label, helper, kind, value, onChange, emphasized = false, disabled = false }: { label: string; helper: string; kind: "currency" | "percent"; value: string; onChange: (value: string) => void; emphasized?: boolean; disabled?: boolean }) {
