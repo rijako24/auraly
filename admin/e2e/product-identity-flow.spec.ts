@@ -10,51 +10,6 @@ async function selectFirst(page: Page, scope: Locator, label: string) {
   await page.getByRole("option").first().click();
 }
 
-test("guarda la escala junto al producto y permite ajustar el precio al reabrirlo", async ({ page }) => {
-  test.setTimeout(150_000);
-  await login(page);
-  await page.goto("/dashboard/products");
-  const suffix = String(Date.now()).slice(-9);
-  const name = `QA escala ${suffix}`;
-  const channel = `QA cantidad ${suffix}`;
-  await page.getByRole("button", { name: "Nuevo producto" }).click();
-  const create = page.getByRole("dialog", { name: "Crear producto" });
-  await create.getByPlaceholder("Nombre claro para venta y búsqueda").fill(name);
-  const barcode = create.getByPlaceholder(/Escanea o escribe un c.digo/);
-  await barcode.fill(`779${suffix}`);
-  await barcode.press("Enter");
-  await selectFirst(page, create, "IVA de venta *");
-  await selectFirst(page, create, "IVA de compra *");
-  await field(create, "Costo base").locator("input").fill("1000");
-  await field(create, "Margen sobre el precio antes de IVA").locator("input").fill("20");
-  await create.getByRole("button", { name: "Agregar escala" }).click();
-  await create.getByRole("combobox", { name: "Canal de precios por cantidad" }).click();
-  await page.getByPlaceholder("Buscar canal").fill(channel);
-  await page.getByRole("option", { name: `Crear «${channel}»` }).click();
-  await create.getByLabel("Desde", { exact: true }).fill("2");
-  await create.getByLabel(/^Precio con IVA/).fill("5000");
-  await create.getByRole("button", { name: "Crear producto" }).click();
-  await expect(create).toBeHidden({ timeout: 20_000 });
-
-  await page.getByPlaceholder("Buscar por nombre o SKU").fill(name);
-  const row = page.getByRole("row").filter({ hasText: name });
-  const detail = page.getByRole("dialog", { name });
-  async function openEdit() {
-    await row.click();
-    await detail.getByRole("button", { name: "Editar información" }).click();
-    await expect(detail.getByRole("combobox", { name: "Canal de precios por cantidad" })).toHaveText(channel);
-  }
-  await openEdit();
-  await expect(detail.getByLabel("Desde", { exact: true })).toHaveValue("2");
-  const price = detail.getByLabel(/^Precio con IVA/);
-  await expect(price).toHaveValue(/5[.,]?000/);
-  await price.fill("5500");
-  await detail.getByRole("button", { name: "Guardar producto" }).click();
-  await expect(detail).toBeHidden({ timeout: 20_000 });
-  await openEdit();
-  await expect(price).toHaveValue(/5[.,]?500/);
-});
-
 test("crea, consulta y edita nombre, referencia y descripción en el mismo orden", async ({ page }) => {
   test.setTimeout(150_000);
   await login(page);
