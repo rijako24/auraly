@@ -88,7 +88,9 @@ public sealed partial class AccountingVerticalSliceTests
             var accounts = (await client.GetFromJsonAsync<AccountingAccountView[]>("/api/commerce/v1/accounting/accounts"))!;
             var equity = accounts.First(item => item.AccountType == "Equity" && item.AllowsPosting && item.IsActive);
             var cash = await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture, client);
-            var cut = new DateOnly(2026, 12, receivable ? 11 : 10);
+            // The report observes both the accounting date and when the entry was recorded.
+            // Use distinct opening dates after registration for the two runs on this business.
+            var cut = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(receivable ? 2 : 1);
             var batchId = Guid.NewGuid();
             var reference = $"INI-{batchId:N}";
             var invoice = new AccountingOpeningInvoice(reference, cut.AddDays(-60), cut.AddDays(-30), siteId);

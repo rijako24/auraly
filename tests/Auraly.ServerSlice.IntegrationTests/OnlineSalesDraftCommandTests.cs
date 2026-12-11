@@ -508,6 +508,14 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
             VALUES(
               @VolumePriceChannelItemId,@PriceChannelId,@ProductId,3,7000,N'COP',
               DATEADD(day,-1,SYSDATETIMEOFFSET()),1,SYSDATETIMEOFFSET());
+            -- Same product, threshold and site, but this channel is not assigned to the customer.
+            DECLARE @OtherChannel uniqueidentifier=NEWID();
+            INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
+            VALUES(@OtherChannel,@TenantId,CONCAT(@ChannelCode,'-B'),N'Otro canal',N'TieredProductPrice',
+              1,SYSDATETIMEOFFSET(),'Independent',@BusinessId);
+            INSERT dbo.PriceChannelItems(PriceChannelItemId,PriceChannelId,ProductId,MinimumQuantity,Amount,
+              CurrencyCode,ValidFrom,IsActive,CreatedAt)
+            VALUES(NEWID(),@OtherChannel,@ProductId,1,3500,N'COP',SYSDATETIMEOFFSET(),1,SYSDATETIMEOFFSET());
             INSERT dbo.CustomerPricingSettings(
               CustomerId,PriceChannelId,UpdatedBy,UpdatedAt)
             VALUES(
@@ -631,8 +639,20 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
             Assert.Equal("Base", product.PriceSource);
         }
         await ExecuteAsync(
-            "UPDATE dbo.PriceChannels SET IsActive=1 WHERE PriceChannelId=@PriceChannelId;",
-            new SqlParameter("@PriceChannelId", priceChannelId));
+            "UPDATE dbo.PriceChannels SET IsActive=1,ScopeKind='Shared',IndependentBusinessId=NULL WHERE PriceChannelId=@Channel;",
+            new SqlParameter("@Channel", priceChannelId));
+        using (var outsideScope = await client.PostAsJsonAsync("/api/commerce/v1/pos/drafts/products/search",
+                   new SearchOnlineSalesRequest(context, "P-E2E", 0, 50, customerId)))
+        {
+            outsideScope.EnsureSuccessStatusCode();
+            var page = await outsideScope.Content.ReadFromJsonAsync<OnlineSalesProductPage>();
+            var product = Assert.Single(page!.Items, item => item.ProductId == fixture.ProductId);
+            Assert.Equal(10_000m, product.UnitPrice);
+            Assert.Equal("Base", product.PriceSource);
+        }
+        await ExecuteAsync(
+            "UPDATE dbo.PriceChannels SET ScopeKind='Independent',IndependentBusinessId=@Site WHERE PriceChannelId=@Channel;",
+            new SqlParameter("@Site", fixture.BusinessId), new SqlParameter("@Channel", priceChannelId));
 
         using (var catalogResponse = await client.PostAsJsonAsync(
                    "/api/commerce/v1/seller-orders/catalog",

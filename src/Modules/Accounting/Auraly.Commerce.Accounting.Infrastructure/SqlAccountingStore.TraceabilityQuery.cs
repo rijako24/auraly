@@ -94,8 +94,7 @@ public sealed partial class SqlAccountingStore
     private static string TraceabilityPartyMatchesSql(int dateRangeVersion, bool filterSearch) => $"""
             CREATE TABLE #PartyDocumentKeys(SourceDocumentId uniqueidentifier NOT NULL,
               SourceDocumentType nvarchar(64) COLLATE DATABASE_DEFAULT NOT NULL,
-              OccurredAt datetimeoffset(7) NULL,HasAcceptedJob bit NULL,
-              PRIMARY KEY(SourceDocumentId,SourceDocumentType));
+              OccurredAt datetimeoffset(7) NULL,HasAcceptedJob bit NULL);
             INSERT #PartyDocumentKeys(SourceDocumentId,SourceDocumentType,OccurredAt,HasAcceptedJob)
               SELECT source.SourceDocumentId,source.SourceDocumentType,source.OccurredAt,
                 CONVERT(bit,CASE WHEN source.AccountingPostingJobId IS NOT NULL THEN 1 ELSE 0 END) FROM accounting.SourcePartyIndex indexedParty
@@ -112,6 +111,10 @@ public sealed partial class SqlAccountingStore
                   AND (@DocumentType IS NULL OR source.SourceDocumentType=@DocumentType)
             """ + TraceabilitySearchCandidateSql("source", filterSearch) + $"""
               OPTION(RECOMPILE);
+            -- Each party membership is already unique by document. Build the lookup
+            -- after loading those rows, with the actual cardinality available to the sort.
+            CREATE UNIQUE CLUSTERED INDEX IX_PartyDocumentKeys_Source
+              ON #PartyDocumentKeys(SourceDocumentId,SourceDocumentType);
             -- Materialize native keys before deduplicating against manual keys.
             -- Otherwise the skewed manual set participates in optimization of
             -- every native owner even when none has a matching document.
