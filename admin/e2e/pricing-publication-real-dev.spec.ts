@@ -201,6 +201,18 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     expect(final.map(x => x.amount)).toEqual([15000, 8000]);
     expect(final.map(x => x.targetMarginPercent)).toEqual([60, 25]);
     expect(final.map(x => x.autoUpdatePrice)).toEqual([true, true]);
+    // The channel created from Products belongs to the AURALY/Tienda price group in DEV.
+    const channelId = updatedProduct.channelTiers!.rows[0].channelId;
+    const optionsPath = api + '/pricing/segments/tier-options?search=' + encodeURIComponent(productChannel);
+    for (const [site, expected] of [
+        [ctx.businessId, [channelId]],
+        ['2b8de478-3bce-4f28-b66d-3e53e5dc2c36', [channelId]], // Tienda
+        ['b24a3ab4-a226-4dab-bc0c-4d634e34c3fb', []], // Bar
+    ] as const) {
+        const options = await ctx.scopedJson<{ items: { id: string }[] }>(
+            'GET', optionsPath, undefined, { 'X-Business-Id': site });
+        expect(options.items.map(option => option.id)).toEqual(expected);
+    }
     await page.reload();
     await page.getByPlaceholder('Buscar por nombre', { exact: true }).fill(channelName);
     await page.getByRole('cell', { name: channelName, exact: true }).click();
