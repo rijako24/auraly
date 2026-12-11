@@ -50,6 +50,12 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     await page.getByRole('row').filter({ hasText: name }).click();
     const tierProductDialog = page.getByRole('dialog', { name });
     await tierProductDialog.getByRole('button', { name: 'Editar información' }).click();
+    await expect(tierProductDialog.getByRole('button', { name: 'Nueva unidad de venta' })).toBeVisible({ timeout: 60000 });
+    for (const label of ['IVA de venta *', 'IVA de compra *']) {
+        await expect(tierProductDialog.getByText(label, { exact: true }).locator('..').getByRole('combobox')).toHaveText(/%/, { timeout: 60000 });
+    }
+    await expect(tierProductDialog.getByRole('textbox', { name: 'Costo base *' })).toHaveValue(/10\D*000/);
+    await expect(tierProductDialog.getByText('Todavía no hay componentes configurados.')).toBeVisible();
     await expect(tierProductDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' })).toHaveText(productChannel);
     await tierProductDialog.getByLabel(/^Precio con IVA/).fill('22000');
     const productSaved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === api + '/products/' + product.productId);

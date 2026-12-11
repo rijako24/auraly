@@ -172,9 +172,9 @@ sin cambiar el criterio de éxito ni el comportamiento del endpoint. Estos
 resultados no demuestran la causa de aquel 400 ni una corrección funcional:
 se conserva el fallo original y se ejecuta la comprobación dirigida en CI.
 
-## Diseño propuesto para canales por sede y escalas en Productos
+## Canales por sede y escalas en Productos
 
-Estado: implementación y validación local. En DEV, los 21 canales por cantidad existentes del tenant `@auraly` se asignan al grupo compartido AURALY y Tienda. Bar y Restaurante y bar conservan precios propios. La migración conserva las identidades de canal, las asignaciones a clientes y las escalas vigentes. Un canal de alcance ambiguo que no tenga una decisión comercial registrada bloquea la migración.
+La versión RC80 está desplegada en DEV. Los 21 canales por cantidad que tenía el tenant `@auraly` se asignaron al grupo compartido AURALY y Tienda. Bar y Restaurante y bar conservan precios propios. La migración conserva las identidades de canal, las asignaciones a clientes y las escalas vigentes. Un canal de alcance ambiguo que no tenga una decisión comercial registrada bloquea la migración.
 
 ### Alcance comercial
 
@@ -187,7 +187,7 @@ El canal conserva una identidad por empresa. Sus escalas conservan un único imp
 
 ### Persistencia, permisos y concurrencia
 
-- **Pricing posee el alcance.** Extender `dbo.PriceChannels` con el tipo de alcance y una relación canal–sede para las selecciones explícitas. Para sede propia, exigir exactamente una relación y comprobar la política de la sede. Para el grupo compartido, derivar sus integrantes desde `Businesses.SharesProductPrices`. Para todas las sedes, derivarlas de la empresa. Indexar la relación por canal y por sede, con unicidad y claves que impidan cruces de tenant. Mantener los importes en `PriceChannelItems`.
+- **Pricing posee el alcance.** Extender `dbo.PriceChannels` con el tipo de alcance y una relación canal–sede para las selecciones explícitas. Para sede propia, `IndependentBusinessId` identifica la única sede y su clave foránea compuesta exige que pertenezca al tenant del canal. Para el grupo compartido, derivar sus integrantes desde `Businesses.SharesProductPrices`. Para todas las sedes, derivarlas de la empresa. Indexar la relación por canal y por sede, con unicidad y claves que impidan cruces de tenant. Mantener los importes en `PriceChannelItems`.
 - Concentrar la definición de sedes efectivas en una proyección SQL reutilizable y consultable por conjuntos, partiendo del tenant y de la sede o canales solicitados. Usarla para administración, selección comercial, publicación, reportes y sincronización. El servidor valida el tipo de estrategia, el alcance y las versiones dentro de la transacción. El permiso existente `pricing.segments.manage` se comprueba sobre todas las sedes afectadas, incluyendo las retiradas. Editar solo datos del producto requiere sus permisos habituales.
 - Cambiar el modo de un canal, desactivar una sede o modificar su política de precios exige calcular el impacto previo y comprobarlo otra vez al guardar. Mostrar al administrador los canales que ganarían o perderían sedes. Si la nueva configuración deja un canal activo por cantidad sin ámbito válido, resolver su alcance antes de confirmar. Una sede que sale del grupo pierde el beneficio; trasladarlo a una sede independiente requiere una decisión comercial explícita.
 - Usar la versión de canal existente y la identidad de la escala vigente como precondiciones. Incluir control de versión sobre los atributos mutables de la escala, incluida sincronización. Un conflicto devuelve la fila y el estado vigente para que el usuario decida. Ambas pantallas usan el mismo control. Un cambio de sede con el editor abierto no puede dirigir el borrador a otro ámbito.
