@@ -29,7 +29,8 @@ public static class SqlPriceSegmentCostStore
             SELECT product.ProductId,
               COALESCE(CASE WHEN costLink.ProductLinkId IS NOT NULL
                 THEN ROUND(parentCost.CostBasisAmount*costLink.PriceFactor,6)
-                ELSE COALESCE(price.CostBasisAmount,preparation.CostBasisAmount,latestCost.LatestUnitCost) END,0),
+                ELSE COALESCE(CASE WHEN preparation.PreparationOrigin=N'Composition' THEN preparation.CostBasisAmount END,
+                    price.CostBasisAmount,preparation.CostBasisAmount,latestCost.LatestUnitCost) END,0),
               COALESCE(tax.Rate,0),
               COALESCE(preparation.EffectiveMarginPercent,price.EffectiveMarginPercent)
             FROM Requested requested
@@ -51,7 +52,7 @@ public static class SqlPriceSegmentCostStore
               ORDER BY value.ValidFrom DESC,value.ProductPriceId
             ) price
             OUTER APPLY (
-              SELECT TOP(1) value.CostBasisAmount,value.EffectiveMarginPercent
+              SELECT TOP(1) value.CostBasisAmount,value.EffectiveMarginPercent,value.PreparationOrigin
               FROM dbo.ProductPricePreparations value
               WHERE value.BusinessId=@BusinessId AND value.ProductId=product.ProductId
                 AND value.Status=N'Pending'
@@ -75,11 +76,12 @@ public static class SqlPriceSegmentCostStore
                 THEN 0 ELSE 1 END,latest.ObservedAt DESC,latest.SupplierId
             ) latestCost
             OUTER APPLY (
-              SELECT COALESCE(parentPrice.CostBasisAmount,parentPreparation.CostBasisAmount,
+              SELECT COALESCE(CASE WHEN parentPreparation.PreparationOrigin=N'Composition' THEN parentPreparation.CostBasisAmount END,
+                parentPrice.CostBasisAmount,parentPreparation.CostBasisAmount,
                 parentLatest.LatestUnitCost) CostBasisAmount
               FROM (SELECT 1 AS Anchor) source
               OUTER APPLY (
-                SELECT TOP(1) value.CostBasisAmount
+                SELECT TOP(1) value.CostBasisAmount,value.PreparationOrigin
                 FROM dbo.ProductPricePreparations value
                 WHERE value.BusinessId=@BusinessId
                   AND value.ProductId=costLink.ParentProductId

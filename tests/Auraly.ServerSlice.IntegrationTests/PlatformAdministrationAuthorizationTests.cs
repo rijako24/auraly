@@ -289,7 +289,11 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         const string businessesPath = "/api/v1/businesses";
         var initial = (await platform.GetFromJsonAsync<TenantDto>(tenantPath))!;
         using var operatorClient = fixture.CreateAdminClient("businesses.create", "businesses.delete");
-        Guid? createdBusiness = null;
+        using var readOnly = fixture.CreateAdminClient("businesses.read");
+        using var deniedPreview = await readOnly.GetAsync(
+            $"{businessesPath}/{fixture.BusinessId:D}/price-channel-impact?shared=false&active=false");
+        Assert.Equal(HttpStatusCode.Forbidden, deniedPreview.StatusCode);
+        BusinessDto? createdBusiness = null;
         try
         {
             using var selfIncrease = await operatorClient.PutAsJsonAsync(tenantPath, new { maximumBusinesses = initial.MaximumBusinesses + 1 });
@@ -307,7 +311,7 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
             try
             {
                 var created = Assert.Single(posts, response => response.StatusCode == HttpStatusCode.Created);
-                createdBusiness = (await created.Content.ReadFromJsonAsync<BusinessDto>())!.BusinessId;
+                createdBusiness = (await created.Content.ReadFromJsonAsync<BusinessDto>())!;
                 Assert.Single(posts, response => response.StatusCode == HttpStatusCode.Conflict);
                 using var reduction = await platform.PutAsJsonAsync(tenantPath, new { maximumBusinesses = limit - 1 });
                 Assert.Equal(HttpStatusCode.Conflict, reduction.StatusCode);
@@ -320,9 +324,13 @@ public sealed class PlatformAdministrationAuthorizationTests(ServerSliceFixture 
         }
         finally
         {
-            if (createdBusiness is { } id)
+            if (createdBusiness is not null)
             {
-                using var removed = await operatorClient.DeleteAsync($"{businessesPath}/{id:D}");
+                var path = $"{businessesPath}/{createdBusiness.BusinessId:D}";
+                var impact = await operatorClient.GetFromJsonAsync<BusinessPriceChannelImpact>(
+                    $"{path}/price-channel-impact?shared={createdBusiness.SharesProductPrices}&active=false");
+                var confirmation = impact!.Confirmation is null ? "" : $"?priceChannelConfirmation={impact.Confirmation}";
+                using var removed = await operatorClient.DeleteAsync(path + confirmation);
                 removed.EnsureSuccessStatusCode();
             }
             using var restored = await platform.PutAsJsonAsync(tenantPath, new { maximumBusinesses = initial.MaximumBusinesses });

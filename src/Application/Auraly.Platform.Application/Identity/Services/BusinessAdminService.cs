@@ -249,6 +249,13 @@ public class BusinessAdminService : IBusinessAdminService
     public async Task<BusinessPriceChannelImpact> GetPriceChannelImpactAsync(Guid tenantId, Guid businessId,
         bool shared, bool active, CancellationToken ct)
     {
+        await GetBusinessForScopeAsync(tenantId, false, businessId);
+        return await ReadPriceChannelImpactAsync(tenantId, businessId, shared, active, ct);
+    }
+
+    private async Task<BusinessPriceChannelImpact> ReadPriceChannelImpactAsync(Guid tenantId, Guid businessId,
+        bool shared, bool active, CancellationToken ct)
+    {
         var rows = await _unitOfWork.Businesses.GetPriceChannelChangesAsync(tenantId, businessId, shared, active, ct);
         if (rows.Count == 0) return new(null, rows);
         var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { tenantId, businessId, shared, active, rows });
@@ -257,7 +264,7 @@ public class BusinessAdminService : IBusinessAdminService
 
     private async Task ValidatePriceChannelChangeAsync(Business business, bool active, string? confirmation, CancellationToken ct)
     {
-        var impact = await GetPriceChannelImpactAsync(business.TenantId, business.BusinessId, business.SharesProductPrices, active, ct);
+        var impact = await ReadPriceChannelImpactAsync(business.TenantId, business.BusinessId, business.SharesProductPrices, active, ct);
         if (impact.Channels.Any(channel => channel.LosesLastSite))
             throw new ConflictException("Reasigna primero los canales por cantidad que quedarían sin sede.");
         if (!string.Equals(impact.Confirmation, confirmation, StringComparison.Ordinal))
