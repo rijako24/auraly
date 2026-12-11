@@ -86,7 +86,7 @@ for (const width of [1280, 768, 390]) {
     await expect(combos).toHaveCount(2);
     await expect(combos.first()).toBeEnabled();
     const quantity=grid.getByLabel("Desde",{exact:true}).first();
-    if(width===1280) {
+    if(width>=768) {
       const a=await combos.first().boundingBox(), b=await quantity.boundingBox();
       expect(Math.abs(a!.y-b!.y)).toBeLessThan(6);
     }

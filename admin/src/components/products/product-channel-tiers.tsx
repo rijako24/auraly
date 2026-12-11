@@ -101,8 +101,8 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
       targetMarginPercent:null,autoUpdatePrice:false,inputMode:"SalePrice",originalItemId:null,originalVersion:null,remove:false}]);
   }
   const columns = canReadCost
-    ? "lg:grid-cols-[minmax(9rem,2fr)_minmax(4rem,.6fr)_minmax(6rem,1fr)_minmax(5rem,.8fr)_5rem_2rem]"
-    : "lg:grid-cols-[minmax(9rem,2fr)_minmax(4rem,.6fr)_minmax(6rem,1fr)_5rem_2rem]";
+    ? "md:grid-cols-[minmax(9rem,2fr)_minmax(4rem,.6fr)_minmax(6rem,1fr)_minmax(5rem,.8fr)_5rem_2rem]"
+    : "md:grid-cols-[minmax(9rem,2fr)_minmax(4rem,.6fr)_minmax(6rem,1fr)_5rem_2rem]";
   return <section aria-label="Editar escalas por cantidad" className="space-y-2 rounded-xl border bg-background p-3 sm:p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Canales de precio por cantidad</h3>
@@ -115,7 +115,7 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
       <p className="text-xs text-muted-foreground">Costo base del canal <strong>{formatCurrency(cost,"COP",4)}</strong>
         {" · "}Base al publicar <strong>{formatCurrency(preparedCost,"COP",4)}</strong></p>}
     {rows.length>0 && <div className="divide-y rounded-lg border">
-    <div aria-hidden="true" className={`hidden items-center gap-2 rounded-t-lg bg-muted/50 px-2 py-1.5 text-xs font-medium text-muted-foreground lg:grid ${columns}`}>
+    <div aria-hidden="true" className={`hidden items-center gap-2 rounded-t-lg bg-muted/50 px-2 py-1.5 text-xs font-medium text-muted-foreground md:grid ${columns}`}>
       <span>Canal</span><span>Desde</span><span>Precio con IVA</span>{canReadCost && <span>Margen %</span>}<span>Sincronizar</span>
     </div>
     {rows.map(row=>{
@@ -124,23 +124,23 @@ export function ProductChannelTiers({businessId,productId,preparedCost,taxRate,d
       const margin=row.inputMode==="Margin" ? row.targetMarginPercent : cost>0 && price>0
         ? marginFromCostAndGrossSale(cost,price,taxRate,6) : row.targetMarginPercent;
       const target=editsByKey.has(row.key) ? margin : row.targetMarginPercent;
-      return <div key={row.key} className={`grid grid-cols-3 items-end gap-x-2 gap-y-1.5 px-2 py-2 lg:items-center lg:py-1 ${columns}`}>
-        <div className="col-span-full min-w-0 lg:col-span-1"><span className="text-xs font-medium lg:sr-only">Canal</span>
-          <PagedEntitySelect className="h-9 lg:h-8" queryKey={["product-tier-options",businessId]} pageSize={25} openOnTyping
+      return <div key={row.key} className={`grid grid-cols-3 items-end gap-x-2 gap-y-1.5 px-2 py-2 md:items-center md:py-1 ${columns}`}>
+        <div className="col-span-full min-w-0 md:col-span-1"><span className="text-xs font-medium md:sr-only">Canal</span>
+          <PagedEntitySelect className="h-9 md:h-8" queryKey={["product-tier-options",businessId]} pageSize={25} openOnTyping
             value={row.channelId ?? row.newChannelName ?? ""} selectedOption={row.name ? {value:row.channelId ?? row.name,label:row.name} : null}
             getOption={item=>({value:item.id,label:item.name})} loadPage={priceSegmentsApi.tierOptions}
             ariaLabel="Canal de precios por cantidad" searchPlaceholder="Buscar canal"
             onChange={(id,option)=>edit(row,{originalChannelId:row.originalChannelId ?? row.channelId ?? undefined,channelId:id,name:option.label,newChannelName:null})}
             onCreateOption={name=>edit(row,{originalChannelId:row.originalChannelId ?? row.channelId ?? undefined,channelId:null,newChannelName:name,name})}/>
         </div>
-        <label className="min-w-0 text-xs"><span className="lg:sr-only">Desde</span>
-          <FormattedNumberInput className="h-9 lg:h-8" value={row.minimumQuantity} onValueChange={value=>edit(row,{minimumQuantity:value ?? 0})}/></label>
-        <label className="min-w-0 text-xs"><span className="lg:sr-only">Precio con IVA</span>
-          <FormattedNumberInput className="h-9 lg:h-8" kind="currency" value={price} onValueChange={value=>edit(row,{inputMode:"SalePrice",amount:value ?? 0})}/></label>
-        {canReadCost && <label className="min-w-0 text-xs"><span className="lg:sr-only">Margen %</span>
-          <FormattedNumberInput className="h-9 lg:h-8" kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value=>edit(row,{inputMode:"Margin",targetMarginPercent:value})}/></label>}
-        <label className="col-span-2 flex min-h-9 items-center gap-2 text-xs lg:col-span-1 lg:justify-center"><Checkbox disabled={!canReadCost || cost<=0} checked={row.autoUpdatePrice}
-          onCheckedChange={checked=>edit(row,{autoUpdatePrice:checked===true})}/><span className="lg:sr-only">Sincronizar</span></label>
+        <label className="min-w-0 text-xs"><span className="md:sr-only">Desde</span>
+          <FormattedNumberInput className="h-9 md:h-8" value={row.minimumQuantity} onValueChange={value=>edit(row,{minimumQuantity:value ?? 0})}/></label>
+        <label className="min-w-0 text-xs"><span className="md:sr-only">Precio con IVA</span>
+          <FormattedNumberInput className="h-9 md:h-8" kind="currency" value={price} onValueChange={value=>edit(row,{inputMode:"SalePrice",amount:value ?? 0})}/></label>
+        {canReadCost && <label className="min-w-0 text-xs"><span className="md:sr-only">Margen %</span>
+          <FormattedNumberInput className="h-9 md:h-8" kind="percent" disabled={cost<=0} value={margin ?? ""} onValueChange={value=>edit(row,{inputMode:"Margin",targetMarginPercent:value})}/></label>}
+        <label className="col-span-2 flex min-h-9 items-center gap-2 text-xs md:col-span-1 md:justify-center"><Checkbox disabled={!canReadCost || cost<=0} checked={row.autoUpdatePrice}
+          onCheckedChange={checked=>edit(row,{autoUpdatePrice:checked===true})}/><span className="md:sr-only">Sincronizar</span></label>
         <Button className="justify-self-end" type="button" size="icon" variant="ghost" aria-label={"Retirar escala de "+(row.name || "canal")}
           onClick={()=>row.originalItemId ? edit(row,{remove:true}) : put(edits.filter(edit=>edit.key!==row.key))}><Trash2 className="size-4"/></Button>
         {canReadCost && row.autoUpdatePrice && target!=null && target>=0 && target<100 && preparedCost!=null && preparedCost>0 && preparedCost!==cost &&
