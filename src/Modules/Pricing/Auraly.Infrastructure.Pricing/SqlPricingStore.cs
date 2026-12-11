@@ -945,6 +945,12 @@ public sealed class SqlPricingStore(
               Amount DECIMAL(19,4) NOT NULL);
             INSERT @Changes SELECT ItemId,Amount FROM OPENJSON(@ChangesJson)
               WITH(ItemId UNIQUEIDENTIFIER '$.ItemId',Amount DECIMAL(19,4) '$.Amount');
+            UPDATE channel SET Name=channel.Name
+            FROM dbo.PriceChannels channel
+            WHERE channel.TenantId=@TenantId AND EXISTS (
+                SELECT 1 FROM @Changes changed
+                JOIN dbo.PriceChannelItems item ON item.PriceChannelItemId=changed.ItemId
+                WHERE item.PriceChannelId=channel.PriceChannelId);
             UPDATE item SET IsActive=0,ValidUntil=@Now
             FROM dbo.PriceChannelItems item
             JOIN @Changes changeValue ON changeValue.ItemId=item.PriceChannelItemId

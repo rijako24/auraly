@@ -40,6 +40,15 @@ BEGIN
       AND c.TenantId=@TenantId AND c.Strategy=N'TieredProductPrice'))
     THROW 51004,'Segment not found',1;
 
+  -- Product edits and single-tier writes must also invalidate an open channel editor.
+  -- Channel create/settings already write the header in their transaction.
+  IF @Id IS NULL OR @NewItemsJson IS NULL
+    UPDATE channel SET Name=channel.Name
+    FROM dbo.PriceChannels channel
+    JOIN (SELECT PriceChannelId FROM @Items UNION SELECT PriceChannelId FROM @Retired) changed
+      ON changed.PriceChannelId=channel.PriceChannelId
+    WHERE channel.TenantId=@TenantId;
+
   UPDATE active SET IsActive=0
   FROM dbo.PriceChannelItems active
   JOIN @Retired retired ON retired.ProductId=active.ProductId AND retired.MinimumQuantity=active.MinimumQuantity

@@ -58,9 +58,5 @@ BEGIN
         e.OriginalId ExpectedId,e.OriginalVersion ExpectedVersion FROM @Edits e
         JOIN dbo.PriceChannelItems i ON i.PriceChannelItemId=e.OriginalId FOR JSON PATH);
     EXEC dbo.PriceSegmentItemSave @Id=NULL,@BusinessId=@BusinessId,@NewItemsJson=@Add,@RetiredItemsJson=@Retire;
-    -- Channel administration uses the header rowversion as its aggregate version.
-    UPDATE channel SET Name=channel.Name
-    FROM dbo.PriceChannels channel
-    WHERE channel.TenantId=@TenantId AND EXISTS(SELECT 1 FROM @Edits e WHERE e.ChannelId=channel.PriceChannelId);
     EXEC dbo.PosPricingConfigurationEnqueue @Ids;
 END;
