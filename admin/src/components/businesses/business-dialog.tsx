@@ -16,7 +16,7 @@ import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useBusiness, useBusinesses, useCreateBusiness, useUpdateBusiness } from "@/hooks/use-businesses";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
 import type { Business, BusinessOrderWarehouse } from "@/types/entities";
-import { businessesApi, type CreateBusinessRequest } from "@/services/api/businesses";
+import { businessesApi, type BusinessPriceChannelImpact, type CreateBusinessRequest } from "@/services/api/businesses";
 
 export type BusinessDialogMode = "create" | "view" | "edit";
 type Props = { mode: BusinessDialogMode; businessId?: string; initialBusiness?: Business; canCreate: boolean; canEdit: boolean; onEdit: () => void; onClose: () => void };
@@ -42,6 +42,8 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
   const posModes = useReferenceOptions("point-of-sale-mode");
   const readOnly = mode === "view" || mode === "edit" && !canEdit;
   const [error, setError] = useState<string | null>(null);
+  const [channelImpact, setChannelImpact] = useState<BusinessPriceChannelImpact>();
+  const [checkingChannels, setCheckingChannels] = useState(false);
   const [orderWarehouse, setOrderWarehouse] = useState<BusinessOrderWarehouse | null>();
   const [form, setForm] = useState<CreateBusinessRequest>(() => ({
     name: business?.name ?? "", description: business?.description ?? "", address: business?.address ?? "",
@@ -52,7 +54,7 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
     restaurantSuggestedTipPercent: business?.restaurantSuggestedTipPercent ?? 0, priceSourceBusinessId: "",
     restaurantOrdersWhatsAppNumber: business?.restaurantOrdersWhatsAppNumber ?? "",
   }));
-  const pending = create.isPending || update.isPending;
+  const pending = checkingChannels || create.isPending || update.isPending;
   const set = <K extends keyof CreateBusinessRequest>(key: K, value: CreateBusinessRequest[K]) => setForm(current => ({ ...current, [key]: value }));
   const valid = Boolean(form.name.trim() && form.timeZone.trim() && posModes.data?.some(option => option.code === form.pointOfSaleMode)
     && (mode !== "create" || form.address.trim() && form.phone.trim() && form.email.trim() && form.priceSourceBusinessId)
@@ -71,10 +73,20 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
     try {
       if (mode === "create") await create.mutateAsync(values);
       else if (business) {
+        if (business.sharesProductPrices !== form.sharesProductPrices && !channelImpact) {
+          setCheckingChannels(true);
+          const impact = await businessesApi.priceChannelImpact(business.businessId, form.sharesProductPrices, true);
+          if (impact.channels.length) {
+            setChannelImpact(impact);
+            return;
+          }
+        }
         const { priceSourceBusinessId, ...updated } = values;
         void priceSourceBusinessId;
         await update.mutateAsync({ id: business.businessId, values: {
           ...updated,
+          sharesProductPrices: business.sharesProductPrices === form.sharesProductPrices ? undefined : form.sharesProductPrices,
+          priceChannelConfirmation: channelImpact?.confirmation ?? undefined,
           orderSalesWarehouseId: orderWarehouse?.warehouseId === business.orderSalesWarehouseId
             ? undefined : orderWarehouse?.warehouseId,
           clearOrderSalesWarehouse: orderWarehouse === null && Boolean(business.orderSalesWarehouseId) || undefined,
@@ -82,8 +94,8 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
       }
       toast.success(mode === "create" ? "Sede creada." : "Sede actualizada.");
       onClose();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "No se pudo guardar la sede."); }
-    finally { onSaving(false); }
+    } catch (failure) { setChannelImpact(undefined); setError(failure instanceof Error ? failure.message : "No se pudo guardar la sede."); }
+    finally { onSaving(false); setCheckingChannels(false); }
   }
   return <form onSubmit={save} className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <div role="region" aria-label="Formulario de sede" className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
@@ -125,15 +137,23 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
       {mode === "create" && <BusinessPriceSource value={form.priceSourceBusinessId} onChange={value => set("priceSourceBusinessId", value)}/>}
       <section className="flex items-center justify-between gap-4 rounded-2xl border p-4">
         <div><Label htmlFor="business-shared-prices">Compartir precios y costos</Label><p className="mt-1 text-xs text-muted-foreground">Integra la sede al grupo que prepara, publica precios y calcula costo promedio en conjunto.</p></div>
-        <Switch id="business-shared-prices" disabled={readOnly} checked={form.sharesProductPrices} onCheckedChange={checked => set("sharesProductPrices", checked)}/>
+        <Switch id="business-shared-prices" disabled={readOnly} checked={form.sharesProductPrices} onCheckedChange={checked => { setChannelImpact(undefined); set("sharesProductPrices", checked); }}/>
       </section>
+      {channelImpact && <section className="space-y-2 rounded-xl border p-4" aria-live="polite">
+        <h3 className="font-semibold">Canales afectados en esta sede</h3>
+        <ul className="max-h-44 overflow-y-auto text-sm">{channelImpact.channels.map(channel =>
+          <li key={channel.id} className="flex flex-wrap justify-between gap-x-4 border-b py-1">
+            <span>{channel.name}</span><span>{channel.losesLastSite ? "Reasigna este canal antes de guardar" :
+              channel.appliesAfter ? "Se aplicará" : "Dejará de aplicarse"}</span>
+          </li>)}</ul>
+      </section>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </fieldset>
     </div>
     <DialogFooter className="shrink-0 border-t px-6 py-4">
       <Button type="button" variant="outline" disabled={pending} onClick={onClose}>Cancelar</Button>
       {readOnly ? canEdit && <Button key="edit" type="button" onClick={event => { event.preventDefault(); onEdit(); }}><Pencil className="mr-2 h-4 w-4"/>Editar</Button>
-        : <Button key="save" type="submit" disabled={pending || !valid}>{pending && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}{pending ? mode === "create" ? "Creando…" : "Guardando…" : mode === "create" ? "Crear" : "Guardar"}</Button>}
+        : <Button key="save" type="submit" disabled={pending || !valid || channelImpact?.channels.some(channel => channel.losesLastSite)}>{pending && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}{pending ? mode === "create" ? "Creando…" : "Guardando…" : mode === "create" ? "Crear" : channelImpact ? "Confirmar y guardar" : "Guardar"}</Button>}
     </DialogFooter>
   </form>;
 }

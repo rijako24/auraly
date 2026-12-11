@@ -46,6 +46,7 @@ export function PagedEntitySelect<T>({
   selectedOptions = [],
   onValuesChange,
   onSelectionComplete,
+  onCreateOption,
 }: {
   queryKey: readonly unknown[];
   value: string;
@@ -70,6 +71,7 @@ export function PagedEntitySelect<T>({
   values?: string[];
   selectedOptions?: PagedEntityOption[];
   onValuesChange?: (values: string[], options: PagedEntityOption[]) => void;
+  onCreateOption?: (name: string) => void;
   onSelectionComplete?: (trigger: HTMLButtonElement) => boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -162,6 +164,12 @@ export function PagedEntitySelect<T>({
             <Check className={cn("mr-2 mt-0.5 h-4 w-4 shrink-0", (values ? values.includes(option.value) : value === option.value) ? "opacity-100" : "opacity-0")}/>
             <span className={cn("min-w-0", wrapLabels && "flex-1")}><span className={cn("block", wrapLabels ? "whitespace-normal [overflow-wrap:anywhere]" : "truncate")}>{option.label}</span>{option.description && <small className={cn("block text-muted-foreground", wrapLabels ? "whitespace-normal [overflow-wrap:anywhere]" : "truncate")}>{option.description}</small>}</span>
           </CommandItem>)}
+          {onCreateOption && search.trim() && search.trim().length <= 120 && query.isSuccess && !waitingForSearch &&
+            !query.isFetching && !query.hasNextPage && !entries.some(({option}) =>
+              option.label.localeCompare(search.trim(),"es",{sensitivity:"base"}) === 0) &&
+            <CommandItem value={"create:" + search.trim()} onSelect={() => {
+              onCreateOption(search.trim()); setOpen(false); setSearch("");
+            }}>Crear «{search.trim()}»</CommandItem>}
           {query.hasNextPage && !(openOnTyping && (loading || query.isError)) && <Button type="button" variant="ghost" className="w-full" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}Cargar {pageSize} más</Button>}
         </CommandList>
       </Command>

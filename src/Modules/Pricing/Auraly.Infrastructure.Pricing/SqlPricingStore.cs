@@ -898,6 +898,8 @@ public sealed class SqlPricingStore(
               ON channelValue.PriceChannelId=item.PriceChannelId
               AND channelValue.TenantId=@TenantId AND channelValue.IsActive=1
               AND channelValue.Strategy=N'TieredProductPrice'
+            JOIN dbo.EffectivePriceChannelBusinesses scope ON scope.PriceChannelId=item.PriceChannelId
+              AND scope.BusinessId=@BusinessId
             JOIN dbo.Products product ON product.ProductId=target.ProductId
               AND product.TenantId=@TenantId
             LEFT JOIN dbo.TaxProfiles tax ON tax.TaxProfileId=product.TaxProfileId
@@ -956,19 +958,15 @@ public sealed class SqlPricingStore(
                    item.CurrencyCode,@Now,NULL,1,@Now
             FROM dbo.PriceChannelItems item
             JOIN @Changes changeValue ON changeValue.ItemId=item.PriceChannelItemId;
-            INSERT dbo.PosSynchronizationOutboxMessages
-              (NotificationId,BusinessId,Stream,AvailableThroughCursor,OccurredAt)
-            SELECT NEWID(),businessValue.BusinessId,N'Configuration',
-                   ISNULL(latest.CursorValue,0)+1,@Now
-            FROM dbo.Businesses businessValue
-            OUTER APPLY (
-              SELECT MAX(AvailableThroughCursor) CursorValue
-              FROM dbo.PosSynchronizationOutboxMessages WITH(UPDLOCK,HOLDLOCK)
-              WHERE BusinessId=businessValue.BusinessId AND Stream=N'Configuration'
-            ) latest
-            WHERE businessValue.TenantId=@TenantId AND businessValue.IsActive=1;
-            SELECT BusinessId FROM dbo.Businesses
-            WHERE TenantId=@TenantId AND IsActive=1;
+            DECLARE @Affected TABLE (BusinessId UNIQUEIDENTIFIER PRIMARY KEY);
+            INSERT @Affected
+            SELECT DISTINCT scope.BusinessId
+            FROM @Changes changes
+            JOIN dbo.PriceChannelItems item ON item.PriceChannelItemId=changes.ItemId
+            JOIN dbo.EffectivePriceChannelBusinesses scope ON scope.PriceChannelId=item.PriceChannelId;
+            DECLARE @Targets NVARCHAR(MAX)=(SELECT CONCAT('[',STRING_AGG(CONCAT('"',CONVERT(varchar(max),BusinessId),'"'),','),']') FROM @Affected);
+            EXEC dbo.PosPricingConfigurationEnqueue @Targets;
+            SELECT BusinessId FROM @Affected;
             """, connection, transaction);
         write.Parameters.AddWithValue("@ChangesJson", JsonSerializer.Serialize(changes));
         write.Parameters.AddWithValue("@Now", now);
@@ -1272,8 +1270,9 @@ public sealed class SqlPricingStore(
         await using var command = new SqlCommand("""
             SELECT PriceChannelId,Code,Name,Strategy,Value,IsActive
             FROM dbo.PriceChannels
-            WHERE PriceChannelId=@PriceChannelId
-              AND TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId);
+            WHERE PriceChannelId=@PriceChannelId AND TenantId=@TenantId
+              AND EXISTS (SELECT 1 FROM dbo.EffectivePriceChannelBusinesses
+                WHERE PriceChannelId=@PriceChannelId AND BusinessId=@BusinessId);
 
             ;WITH CategoryAncestors AS
             (

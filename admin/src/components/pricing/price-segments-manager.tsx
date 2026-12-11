@@ -54,6 +54,36 @@ export function PriceSegmentsManager() {
   const [name, setName] = useState("");
   const [channelStrategy, setChannelStrategy] = useState<PriceChannelStrategy>("TieredProductPrice");
   const [channelValue, setChannelValue] = useState(0);
+  const sites = useBusinessContextStore(state => state.businesses);
+  const [scopeIds, setScopeIds] = useState<string[] | null>(null);
+  const sharedSites = sites.filter(site => site.sharesProductPrices);
+  const groupForSite = (id: string) => sharedSites.some(site => site.businessId === id)
+    ? sharedSites.map(site => site.businessId) : [id];
+  const effectiveIds = scopeIds ?? (channelStrategy === "TieredProductPrice" && businessId ? groupForSite(businessId) : null);
+  const costBusinessId = businessId && effectiveIds && !effectiveIds.includes(businessId) ? effectiveIds[0] : businessId;
+
+  function scopeField(disabled: boolean) {
+    const tiered = channelStrategy === "TieredProductPrice";
+    const options = tiered
+      ? [...(sharedSites.length ? [{ ids: sharedSites.map(site => site.businessId), label: sharedSites.map(site => site.name).join(" · ") }] : []),
+          ...sites.filter(site => !site.sharesProductPrices).map(site => ({ ids: [site.businessId], label: site.name }))]
+      : sites.map(site => ({ ids: [site.businessId], label: site.name }));
+    return <fieldset disabled={disabled} className="space-y-2">
+      <legend className="text-sm font-medium">Sedes donde aplica</legend>
+      {tiered ? <div className="flex flex-wrap gap-2" role="group" aria-label="Grupo de precios">
+        {options.map(option => <Button key={option.ids[0]} type="button" disabled={disabled}
+          aria-pressed={effectiveIds?.includes(option.ids[0]) ?? false}
+          variant={effectiveIds?.includes(option.ids[0]) ? "default" : "outline"}
+          className="h-auto whitespace-normal py-2" onClick={() => setScopeIds(option.ids)}>{option.label}</Button>)}
+      </div> : <div className="flex flex-wrap gap-3 rounded-xl border p-3">
+        <label className="flex items-center gap-2"><Checkbox checked={scopeIds === null} disabled={disabled}
+          onCheckedChange={checked => setScopeIds(checked ? null : businessId ? [businessId] : [])}/>Todas las sedes, incluidas las nuevas</label>
+        {scopeIds !== null && options.map(({ ids: [id], label }) =>
+          <label key={id} className="flex items-center gap-2"><Checkbox checked={scopeIds.includes(id)} disabled={disabled}
+            onCheckedChange={checked => setScopeIds(checked ? [...scopeIds,id] : scopeIds.filter(value => value !== id))}/>{label}</label>)}
+      </div>}
+    </fieldset>;
+  }
   const [createSyncPrice, setCreateSyncPrice] = useState(false);
   const [itemSyncChanges, setItemSyncChanges] = useState<Record<string, PriceChannelItemSyncSelection>>({});
   const [syncPriceChange, setSyncPriceChange] = useState<boolean | null>(null);
@@ -128,14 +158,18 @@ export function PriceSegmentsManager() {
     mutationFn: async () => {
       return priceSegmentsApi.create({
         name: name.trim(),
+        businessIds: effectiveIds,
         channelStrategy,
         channelValue: requiresChannelValue(channelStrategy) ? channelValue : null,
         items: channelStrategy === "TieredProductPrice" ? createItems.map(tierRequest) : undefined,
         exclusions: createExclusions.map((item) => ({ scopeType: item.scopeType, scopeId: item.scopeId })),
       });
     },
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ["price-segments"] });
+    onSuccess: (created) => {
+      for (const id of created.businessIds ?? []) {
+        client.setQueryData<PriceSegmentSummary[]>(["price-segments", id], current =>
+          current ? [...current, created].sort((a,b) => a.name.localeCompare(b.name, "es")) : current);
+      }
       setCreateOpen(false);
       setName("");
       setChannelStrategy("TieredProductPrice");
@@ -168,7 +202,7 @@ export function PriceSegmentsManager() {
       const result = await priceSegmentsApi.saveChannelSettings(selected.id, name.trim(), channelStrategy, value,
         tiered ? syncPriceChange : null, overrides,
         newItems.length ? newItems.map(tierRequest) : undefined,
-        retired.length ? retired : undefined);
+        retired.length ? retired : undefined, {businessIds: effectiveIds, updateScope: true, version: selected.version});
       if ((newItems.length && result?.addedItems?.length !== newItems.length) ||
           (retired.length && result?.productCount == null))
         throw new Error("No se pudieron confirmar todas las escalas. Actualiza la aplicación y vuelve a revisar el canal.");
@@ -179,12 +213,21 @@ export function PriceSegmentsManager() {
         return { ...item, productCode: source.productCode, productName: source.productName, currencyCode: "COP" };
       });
       return { autoUpdatePrice: result?.autoUpdatePrice ?? null, itemSync: result?.itemSync ?? [], addedItems, retiredKeys,
+        scopeKind: result?.scopeKind, businessIds: result?.businessIds, version: result?.version,
         productCount: result?.productCount, businessId, id: selected.id, name: name.trim(), strategy: channelStrategy, value };
     },
     onSuccess: (result) => {
       const update = (current: PriceSegmentSummary) => current.id === result.id
-        ? { ...current, name: result.name, strategy: result.strategy, value: result.value, productCount: result.productCount ?? current.productCount } : current;
-      client.setQueryData<PriceSegmentSummary[]>(["price-segments", result.businessId], (current) => current?.map(update));
+        ? { ...current, scopeKind: result.scopeKind ?? current.scopeKind, businessIds: result.businessIds ?? current.businessIds, version: result.version, name: result.name, strategy: result.strategy, value: result.value, productCount: result.productCount ?? current.productCount } : current;
+      if (selected) {
+        const saved = update(selected);
+        for (const id of new Set([...(selected.businessIds ?? []), ...(result.businessIds ?? [])])) {
+          client.setQueryData<PriceSegmentSummary[]>(["price-segments", id], current => current &&
+            [...current.filter(channel => channel.id !== saved.id), ...(result.businessIds?.includes(id) ? [saved] : [])]
+              .sort((a,b) => a.name.localeCompare(b.name, "es")));
+        }
+        if (result.businessId && !result.businessIds?.includes(result.businessId)) setDetailOpen(false);
+      }
       setSelected((current) => current ? update(current) : current);
       const autoUpdatePrice = result.autoUpdatePrice;
       if (autoUpdatePrice !== null || result.itemSync.length > 0 || result.addedItems.length > 0 || result.retiredKeys.size > 0) {
@@ -214,7 +257,7 @@ export function PriceSegmentsManager() {
     let costBasisAmount: number | null = existing[0]?.costBasisAmount ?? null;
     let salesTaxRate = existing[0]?.salesTaxRate ?? 0;
     if (costBasisAmount === null && permissions.includes("pricing.cost-basis.read")) {
-      try { const cost = await priceSegmentsApi.productCost(product.productId); costBasisAmount = cost.costBasisAmount; salesTaxRate = cost.salesTaxRate; }
+      try { const cost = await priceSegmentsApi.productCost(product.productId, costBusinessId); costBasisAmount = cost.costBasisAmount; salesTaxRate = cost.salesTaxRate; }
       catch (error) { toast.error(error instanceof Error ? error.message : "No se pudo consultar el costo del producto."); return; }
     }
     setCreateProduct(product);
@@ -277,7 +320,7 @@ export function PriceSegmentsManager() {
         <h1 className="text-3xl font-semibold tracking-tight">Canales de precios</h1>
         <p className="mt-1 max-w-3xl text-muted-foreground">Define una regla general o precios por producto y cantidad. Si no aplica un canal se usa el precio público.</p>
       </div>
-      {canManage && <Button onClick={() => { setName(""); setChannelStrategy("TieredProductPrice"); setChannelValue(0); setCreateSyncPrice(false); setCreateItems([]); setCreateProduct(null); setCreateProductPrices([]); setCreateExclusions([]); setCreateOpen(true); }}><Plus className="mr-2 h-4 w-4" />Nuevo canal</Button>}
+      {canManage && <Button onClick={() => { setName(""); setScopeIds(null); setChannelStrategy("TieredProductPrice"); setChannelValue(0); setCreateSyncPrice(false); setCreateItems([]); setCreateProduct(null); setCreateProductPrices([]); setCreateExclusions([]); setCreateOpen(true); }}><Plus className="mr-2 h-4 w-4" />Nuevo canal</Button>}
     </header>
 
     <Card>
@@ -289,7 +332,7 @@ export function PriceSegmentsManager() {
         <div className="overflow-hidden rounded-xl border">
           <table className="w-full text-sm"><thead className="bg-muted/60 text-xs uppercase tracking-wide text-muted-foreground"><tr><th className="px-4 py-3 text-left">Nombre</th><th className="px-4 py-3 text-right">Modo</th><th className="px-4 py-3 text-right">Clientes</th><th className="px-4 py-3 text-right">Estado</th><th className="px-4 py-3 text-right">Informe</th></tr></thead><tbody>
           {filtered.map((segment) =>
-            <tr key={segment.id} className="cursor-pointer border-t transition hover:bg-muted/40" onClick={() => { setSelected(segment); setEditedProducts({}); setItemSyncChanges({}); setSyncPriceChange(null); setDetailOpen(true); setEditingChannel(false); setName(segment.name); setChannelStrategy(segment.strategy ?? "TieredProductPrice"); setChannelValue(segment.value ?? 0); }}><td className="px-4 py-4 font-semibold">{segment.name}</td><td className="px-4 py-4 text-right">{channelStrategyLabel(segment.strategy)}</td><td className="px-4 py-4 text-right tabular-nums">{segment.customerCount}</td><td className="px-4 py-4 text-right"><Badge variant={segment.isActive ? "secondary" : "outline"}>{segment.isActive ? "Activo" : "Inactivo"}</Badge></td><td className="px-4 py-3 text-right"><Button type="button" size="sm" variant="outline" disabled={Boolean(loadingReportId)} onClick={(event) => { event.stopPropagation(); void openProductPriceReport(segment); }}><FileText className="mr-2 h-4 w-4" />{loadingReportId === segment.id ? "Cargando…" : "Lista de precios"}</Button></td></tr>)}
+            <tr key={segment.id} className="cursor-pointer border-t transition hover:bg-muted/40" onClick={() => { setSelected(segment); setScopeIds(segment.scopeKind === "All" ? null : segment.businessIds ?? null); setEditedProducts({}); setItemSyncChanges({}); setSyncPriceChange(null); setDetailOpen(true); setEditingChannel(false); setName(segment.name); setChannelStrategy(segment.strategy ?? "TieredProductPrice"); setChannelValue(segment.value ?? 0); }}><td className="px-4 py-4 font-semibold">{segment.name}</td><td className="px-4 py-4 text-right">{channelStrategyLabel(segment.strategy)}</td><td className="px-4 py-4 text-right tabular-nums">{segment.customerCount}</td><td className="px-4 py-4 text-right"><Badge variant={segment.isActive ? "secondary" : "outline"}>{segment.isActive ? "Activo" : "Inactivo"}</Badge></td><td className="px-4 py-3 text-right"><Button type="button" size="sm" variant="outline" disabled={Boolean(loadingReportId)} onClick={(event) => { event.stopPropagation(); void openProductPriceReport(segment); }}><FileText className="mr-2 h-4 w-4" />{loadingReportId === segment.id ? "Cargando…" : "Lista de precios"}</Button></td></tr>)}
           {!segments.isLoading && filtered.length === 0 && <tr><td colSpan={5} className="p-12 text-center text-muted-foreground">Sin datos</td></tr>}
           </tbody></table>
         </div>
@@ -304,7 +347,8 @@ export function PriceSegmentsManager() {
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2"><Label>Nombre *</Label><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Mayoristas" maxLength={120} /></div>
-          <div className="space-y-3"><Label>Modo de precio</Label><div className="grid gap-2 sm:grid-cols-2">{channelStrategies.map((mode) => <Button key={mode.value} type="button" variant={channelStrategy === mode.value ? "default" : "outline"} className="h-auto justify-start whitespace-normal py-3 text-left" onClick={() => { setChannelStrategy(mode.value); setChannelValue(0); }}>{mode.label}</Button>)}</div>{requiresChannelValue(channelStrategy) && <div className="space-y-2"><Label>{channelValueLabel(channelStrategy)}</Label><FormattedNumberInput kind="percent" allowNegative={allowsNegativeChannelValue(channelStrategy)} value={channelValue} invalid={!validChannelValue(channelStrategy, channelValue)} onValueChange={(value) => setChannelValue(value ?? 0)} /></div>}<p className="text-xs text-muted-foreground">{channelStrategyHelp(channelStrategy)}</p></div>
+          <div className="space-y-3"><Label>Modo de precio</Label><div className="grid gap-2 sm:grid-cols-2">{channelStrategies.map((mode) => <Button key={mode.value} type="button" variant={channelStrategy === mode.value ? "default" : "outline"} className="h-auto justify-start whitespace-normal py-3 text-left" onClick={() => { setChannelStrategy(mode.value); setScopeIds(null); setChannelValue(0); }}>{mode.label}</Button>)}</div>{requiresChannelValue(channelStrategy) && <div className="space-y-2"><Label>{channelValueLabel(channelStrategy)}</Label><FormattedNumberInput kind="percent" allowNegative={allowsNegativeChannelValue(channelStrategy)} value={channelValue} invalid={!validChannelValue(channelStrategy, channelValue)} onValueChange={(value) => setChannelValue(value ?? 0)} /></div>}<p className="text-xs text-muted-foreground">{channelStrategyHelp(channelStrategy)}</p></div>
+          {scopeField(create.isPending || createItems.length > 0)}
           {channelStrategy === "TieredProductPrice" && <div className="space-y-4 rounded-2xl border bg-muted/15 p-4">
             <div><h3 className="font-semibold">Productos y precios por cantidad</h3><p className="text-sm text-muted-foreground">Configura el precio y el margen de cada escala.</p></div>
             <SynchronizePrices checked={createSyncState} disabled={create.isPending} onChange={(checked) => {
@@ -321,7 +365,7 @@ export function PriceSegmentsManager() {
           </div>}
           {businessId && <PriceChannelExclusionDraftEditor businessId={businessId} value={createExclusions} onChange={setCreateExclusions} disabled={create.isPending} />}
         </div>
-        <DialogFooter><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancelar</Button><Button disabled={!name.trim() || create.isPending || !validChannelValue(channelStrategy, channelValue)} onClick={() => create.mutate()}>{create.isPending ? "Guardando…" : `Crear canal${channelStrategy === "TieredProductPrice" && createItems.length ? ` · ${createItems.length} precios` : ""}`}</Button></DialogFooter>
+        <DialogFooter><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancelar</Button><Button disabled={scopeIds?.length === 0 || !name.trim() || create.isPending || !validChannelValue(channelStrategy, channelValue)} onClick={() => create.mutate()}>{create.isPending ? "Guardando…" : `Crear canal${channelStrategy === "TieredProductPrice" && createItems.length ? ` · ${createItems.length} precios` : ""}`}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
 
@@ -356,7 +400,8 @@ export function PriceSegmentsManager() {
           </DialogHeader>
           <section className="space-y-4 rounded-2xl border bg-muted/15 p-5">
             <div className="space-y-2"><Label>Nombre *</Label><Input value={name} disabled={!editingChannel || saveChannel.isPending} onChange={(event) => setName(event.target.value)} maxLength={120} /></div>
-            <div className="space-y-3"><Label>Modo de precio</Label><div className="grid gap-2 sm:grid-cols-2">{channelStrategies.map((mode) => <Button key={mode.value} type="button" disabled={!editingChannel || saveChannel.isPending} variant={channelStrategy === mode.value ? "default" : "outline"} className="h-auto justify-start whitespace-normal py-3 text-left" onClick={() => { setChannelStrategy(mode.value); setChannelValue(0); }}>{mode.label}</Button>)}</div>{requiresChannelValue(channelStrategy) && <div className="space-y-2"><Label>{channelValueLabel(channelStrategy)}</Label><FormattedNumberInput disabled={!editingChannel || saveChannel.isPending} kind="percent" allowNegative={allowsNegativeChannelValue(channelStrategy)} value={channelValue} invalid={!validChannelValue(channelStrategy, channelValue)} onValueChange={(value) => setChannelValue(value ?? 0)} /></div>}<p className="text-xs text-muted-foreground">{channelStrategyHelp(channelStrategy)}</p></div>
+            <div className="space-y-3"><Label>Modo de precio</Label><div className="grid gap-2 sm:grid-cols-2">{channelStrategies.map((mode) => <Button key={mode.value} type="button" disabled={!editingChannel || saveChannel.isPending} variant={channelStrategy === mode.value ? "default" : "outline"} className="h-auto justify-start whitespace-normal py-3 text-left" onClick={() => { setChannelStrategy(mode.value); setScopeIds(null); setChannelValue(0); }}>{mode.label}</Button>)}</div>{requiresChannelValue(channelStrategy) && <div className="space-y-2"><Label>{channelValueLabel(channelStrategy)}</Label><FormattedNumberInput disabled={!editingChannel || saveChannel.isPending} kind="percent" allowNegative={allowsNegativeChannelValue(channelStrategy)} value={channelValue} invalid={!validChannelValue(channelStrategy, channelValue)} onValueChange={(value) => setChannelValue(value ?? 0)} /></div>}<p className="text-xs text-muted-foreground">{channelStrategyHelp(channelStrategy)}</p></div>
+            {scopeField(!editingChannel || saveChannel.isPending || changedDrafts.length > 0)}
           </section>
           {channelStrategy === "TieredProductPrice" && <section className="space-y-4 rounded-2xl border bg-muted/15 p-4">
             <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center"><div><h3 className="font-semibold">Productos y precios por cantidad</h3><p className="text-sm text-muted-foreground">Un producto puede tener varias escalas por cantidad.</p></div>{editingChannel && canManage && <Button disabled={items.isFetching || items.isError || saveChannel.isPending || changedDrafts.length >= 500} onClick={() => { setDetailOpen(false); setDraft([{ ...emptyDraft(), autoUpdatePrice: syncPriceChange ?? storedSyncPrice }]); }}><Plus className="mr-2 h-4 w-4" />Agregar producto</Button>}</div>
@@ -378,8 +423,8 @@ export function PriceSegmentsManager() {
           </section>}
           {businessId && <PriceChannelExclusions channelId={selected.id} businessId={businessId} canManage={editingChannel && canManage} />}
           <DialogFooter>
-            <Button variant="outline" disabled={saveChannel.isPending} onClick={() => { if (editingChannel) { setEditingChannel(false); setName(selected.name); setChannelStrategy(selected.strategy); setChannelValue(selected.value ?? 0); setItemSyncChanges({}); setSyncPriceChange(null); setEditedProducts({}); } else { setDetailOpen(false); setSelected(null); } }}>{editingChannel ? "Cancelar" : "Cerrar"}</Button>
-            {editingChannel && <Button disabled={saveChannel.isPending || !name.trim() || !validChannelValue(channelStrategy, channelValue)
+            <Button variant="outline" disabled={saveChannel.isPending} onClick={() => { if (editingChannel) { setEditingChannel(false); setName(selected.name); setScopeIds(selected.scopeKind === "All" ? null : selected.businessIds ?? null); setChannelStrategy(selected.strategy); setChannelValue(selected.value ?? 0); setItemSyncChanges({}); setSyncPriceChange(null); setEditedProducts({}); } else { setDetailOpen(false); setSelected(null); } }}>{editingChannel ? "Cancelar" : "Cerrar"}</Button>
+            {editingChannel && <Button disabled={saveChannel.isPending || scopeIds?.length === 0 || !name.trim() || !validChannelValue(channelStrategy, channelValue)
               || channelStrategy === "TieredProductPrice" && (items.isError || items.isFetching || changedDrafts.length > 500
                 || retiredItems.length > 500 || changedDrafts.some(item => !validTierPrice(item)))}
               onClick={() => saveChannel.mutate()}>{saveChannel.isPending ? "Guardando…" : "Guardar canal"}</Button>}
@@ -388,7 +433,7 @@ export function PriceSegmentsManager() {
       </DialogContent>
     </Dialog>
 
-    {draft && channelStrategy === "TieredProductPrice" && <PriceItemDialog initial={draft} listedItems={listedItems}
+    {draft && channelStrategy === "TieredProductPrice" && <PriceItemDialog costBusinessId={costBusinessId} initial={draft} listedItems={listedItems}
       onClose={closeItemEditor} onSave={saveItemEditor}/>}
 
   </div>;
@@ -466,7 +511,8 @@ function SynchronizePrices({ checked, disabled, onChange }: {
   </label>;
 }
 
-function PriceItemDialog({ initial, listedItems, onClose, onSave }: {
+function PriceItemDialog({ initial, listedItems, costBusinessId, onClose, onSave }: {
+  costBusinessId: string | null;
   initial: ItemDraft[];
   listedItems: ListedPriceItem[];
   onClose: () => void;
@@ -478,8 +524,8 @@ function PriceItemDialog({ initial, listedItems, onClose, onSave }: {
   const [drafts, setDrafts] = useState(initial);
   const first = drafts[0];
   const cost = useQuery({
-    queryKey: ["price-segment-cost", businessId, first.productId],
-    queryFn: () => priceSegmentsApi.productCost(first.productId),
+    queryKey: ["price-segment-cost", costBusinessId, first.productId],
+    queryFn: () => priceSegmentsApi.productCost(first.productId, costBusinessId),
     enabled: adding && canReadCost && Boolean(first.productId),
     staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });

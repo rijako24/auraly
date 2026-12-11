@@ -33,6 +33,17 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
             await ExecuteAsync(connection, transaction,
                 "DECLARE @TenantExists bit; SELECT @TenantExists=1 FROM dbo.Tenants WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId; IF @TenantExists IS NULL THROW 51021,'La organización no existe.',1;",
                 [P("@TenantId",user.TenantId)],ct);
+            byte[]? requestHash = null;
+            if (request.ChannelChanges is { } changes)
+            {
+                if (request.IsIngredient == true || request.IsGenericProduct)
+                    throw new CatalogValidationException("Los ingredientes y los productos genéricos no admiten escalas de precio.");
+                ValidateChannelChanges(user, changes);
+                requestHash = System.Security.Cryptography.SHA256.HashData(
+                    JsonSerializer.SerializeToUtf8Bytes(new { ProductId = create ? (Guid?)null : productId, Request = request }));
+                var replay = await ReadChannelSaveReceiptAsync(connection, transaction, user, changes.OperationId, requestHash, ct);
+                if (replay is not null) return replay;
+            }
             var wasGenericProduct = !create && await ReadIsGenericProductAsync(
                 connection, transaction, user.TenantId, productId, ct);
             await EnsureBarcodesAvailableAsync(connection, transaction, user.TenantId, productId, request.Barcodes.Select(value => value.Value), ct);
@@ -517,9 +528,26 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
                     "EXEC catalog.ProductVariantAssignmentSave @TenantId,@ProductId,@ProductColorId,@ProductSizeId;",
                     [P("@TenantId", user.TenantId), P("@ProductId", productId),
                      P("@ProductColorId", variant.ProductColorId), P("@ProductSizeId", variant.ProductSizeId)], ct);
+            if (request.ChannelChanges is { } tiers)
+            {
+                await SaveProductChannelTiersAsync(connection, transaction, user, productId, tiers,
+                    create ? request.Prices.Single().CostBasisAmount : null, now, ct);
+                var saved = await ReadDetailAsync(connection, transaction, user.TenantId, user.BusinessId, productId, true, ct)
+                    ?? throw new CatalogConflictException("El producto guardado ya no está disponible.");
+                saved = saved with { ChannelTiers = await ReadProductChannelTiersAsync(connection, transaction,
+                    user.TenantId, user.BusinessId, productId,
+                    user.Permissions.Contains(Auraly.Contracts.Pricing.PricingPermissionCodes.ReadCostBasis), now, ct) };
+                await ExecuteAsync(connection, transaction, """
+                    INSERT catalog.ProductChannelSaveReceipts(BusinessId,OperationId,UserId,ProductId,RequestHash,ResultJson,CreatedAt)
+                    VALUES(@BusinessId,@OperationId,@UserId,@ProductId,@Hash,@Result,@Now);
+                    """, [P("@BusinessId",user.BusinessId),P("@OperationId",tiers.OperationId),P("@UserId",user.UserId),
+                    P("@ProductId",productId),P("@Hash",requestHash),P("@Result",JsonSerializer.Serialize(saved)),P("@Now",now)],ct);
+                await transaction.CommitAsync(ct);
+                return saved;
+            }
             await transaction.CommitAsync(ct);
         }
-        catch (SqlException exception) when (exception.Number is 51020 or 51024)
+        catch (SqlException exception) when (exception.Number is 51020 or 51024 or 51005 or 51004)
         {
             await transaction.RollbackAsync(ct);
             throw new CatalogValidationException(exception.Message);
@@ -528,6 +556,11 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
         {
             await transaction.RollbackAsync(ct);
             throw new CatalogForbiddenException(exception.Message);
+        }
+        catch (SqlException exception) when (exception.Number is 51006 or 51007)
+        {
+            await transaction.RollbackAsync(ct);
+            throw new CatalogConflictException(exception.Message);
         }
         catch (SqlException exception) when (exception.Number is 2601 or 2627)
         {
@@ -567,7 +600,14 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
+        return await ReadDetailAsync(connection, null, tenantId, businessId, productId, includeCosts, ct);
+    }
+
+    private static async Task<ProductDetail?> ReadDetailAsync(SqlConnection connection, SqlTransaction? transaction,
+        Guid tenantId, Guid businessId, Guid productId, bool includeCosts, CancellationToken ct)
+    {
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = ProductSelect + """
              WHERE p.TenantId=@TenantId AND b.TenantId=@TenantId AND p.ProductId=@ProductId
             """;

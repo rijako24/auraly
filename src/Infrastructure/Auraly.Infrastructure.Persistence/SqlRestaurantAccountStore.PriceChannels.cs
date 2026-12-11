@@ -14,6 +14,7 @@ public sealed partial class SqlRestaurantAccountStore
         const string sql = """
             SELECT channel.PriceChannelId,channel.Name FROM dbo.PriceChannels channel
             JOIN dbo.Businesses business ON business.TenantId=channel.TenantId
+            JOIN dbo.EffectivePriceChannelBusinesses scope ON scope.PriceChannelId=channel.PriceChannelId AND scope.BusinessId=business.BusinessId
             WHERE business.BusinessId=@BusinessId AND business.TenantId=@TenantId
               AND business.PointOfSaleMode=N'RestaurantBar' AND channel.IsActive=1
               AND (@Search IS NULL OR CHARINDEX(@Search,channel.Name)>0
@@ -81,7 +82,8 @@ public sealed partial class SqlRestaurantAccountStore
                   AND party.TenantId=customer.TenantId AND party.IsActive=1
                 LEFT JOIN dbo.CustomerPricingSettings setting ON setting.CustomerId=customer.CustomerId
                 LEFT JOIN dbo.PriceChannels channel ON channel.PriceChannelId=setting.PriceChannelId
-                  AND channel.TenantId=customer.TenantId
+                  AND channel.TenantId=customer.TenantId AND EXISTS (SELECT 1 FROM dbo.EffectivePriceChannelBusinesses scope
+                    WHERE scope.PriceChannelId=channel.PriceChannelId AND scope.BusinessId=@BusinessId)
                 OUTER APPLY (SELECT TOP(1) candidate.PartySiteId FROM dbo.PartySites candidate
                   WHERE candidate.PartyId=customer.PartyId AND candidate.IsActive=1
                     AND (@CustomerPartySiteId IS NULL OR candidate.PartySiteId=@CustomerPartySiteId)
@@ -91,6 +93,7 @@ public sealed partial class SqlRestaurantAccountStore
                   AND (@CustomerPartySiteId IS NULL OR site.PartySiteId IS NOT NULL);
                 """;
             await using var command = new SqlCommand(customerSql, connection, transaction);
+            command.Parameters.AddWithValue("@BusinessId", actor.BusinessId);
             command.Parameters.AddWithValue("@CustomerId", customerId);
             command.Parameters.AddWithValue("@TenantId", actor.TenantId);
             command.Parameters.Add("@CustomerPartySiteId", SqlDbType.UniqueIdentifier).Value =
@@ -151,10 +154,13 @@ public sealed partial class SqlRestaurantAccountStore
     {
         const string sql = """
             SELECT CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.PriceChannels
-                WHERE PriceChannelId=@PriceChannelId AND TenantId=@TenantId AND IsActive=1)
+                WHERE PriceChannelId=@PriceChannelId AND TenantId=@TenantId AND IsActive=1
+                  AND EXISTS (SELECT 1 FROM dbo.EffectivePriceChannelBusinesses
+                    WHERE PriceChannelId=@PriceChannelId AND BusinessId=@BusinessId))
                 THEN 1 ELSE 0 END AS bit);
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
+        command.Parameters.AddWithValue("@BusinessId", actor.BusinessId);
         command.Parameters.AddWithValue("@PriceChannelId", channelId);
         command.Parameters.AddWithValue("@TenantId", actor.TenantId);
         return (bool)(await command.ExecuteScalarAsync(ct) ?? false);

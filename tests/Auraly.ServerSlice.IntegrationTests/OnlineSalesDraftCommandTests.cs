@@ -493,9 +493,9 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
             VALUES(@PartySiteId,@PartyId,N'PRINCIPAL',N'Sede principal',@CountryId,
               @DivisionId,@CityId,N'Calle prueba 1',1,1,@UserId,SYSDATETIMEOFFSET());
             INSERT dbo.PriceChannels(
-              PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt)
+              PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
             VALUES(
-              @PriceChannelId,@TenantId,@ChannelCode,N'Canal online',N'TieredProductPrice',1,SYSDATETIMEOFFSET());
+              @PriceChannelId,@TenantId,@ChannelCode,N'Canal online',N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Independent',@BusinessId);
             INSERT dbo.PriceChannelItems(
               PriceChannelItemId,PriceChannelId,ProductId,MinimumQuantity,Amount,
               CurrencyCode,ValidFrom,ValidUntil,IsActive,CreatedAt)

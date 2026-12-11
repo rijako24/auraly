@@ -13,6 +13,63 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture)
 {
     [Fact]
+    public async Task Product_and_quantity_channel_share_one_commit_and_replay_the_saved_result()
+    {
+        var (tax, _, _) = await ConfigureCatalogAsync();
+        using var client = fixture.CreateAdminClient(CatalogPermissionCodes.Create, CatalogPermissionCodes.Update,
+            CatalogPermissionCodes.ManagePrices, CatalogPermissionCodes.ManageCosts,
+            PricingPermissionCodes.ManageSegments, PricingPermissionCodes.ReadCostBasis);
+        var name = $"Escala {Guid.NewGuid():N}";
+        var row = new ProductChannelTierChange(null, name, 2.5m, 15_000m, null, false, "SalePrice", null, null);
+        var request = ProductRequest(tax, [new ProductPriceInput(12_000m)], []) with
+        {
+            Reference = Guid.NewGuid().ToString("N"),
+            ChannelChanges = new(Guid.NewGuid(), [row])
+        };
+        const string path = "/api/commerce/v1/products";
+        using var denied = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var grantId = Guid.NewGuid();
+        await ExecuteAsync("""
+            INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
+            SELECT @Grant,@Role,PermissionId,SYSUTCDATETIME() FROM dbo.Permissions
+            WHERE Resource=N'pricing.segments.manage';
+            """, new SqlParameter("@Grant", grantId), new SqlParameter("@Role", fixture.RoleId));
+        try
+        {
+            var invalid = request with { ChannelChanges = new(Guid.NewGuid(), [row, row]) };
+            using var rejected = await client.PostAsJsonAsync(path, invalid);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Products WHERE Reference=@Ref;",
+                new SqlParameter("@Ref", request.Reference)));
+            Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.PriceChannels WHERE Name=@Name;",
+                new SqlParameter("@Name", name)));
+
+            using var created = await client.PostAsJsonAsync(path, request);
+            Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+            var product = (await created.Content.ReadFromJsonAsync<ProductDetail>())!;
+            var tier = Assert.Single(product.ChannelTiers!.Rows);
+            Assert.Equal((name, 2.5m, 15_000m), (tier.ChannelName, tier.MinimumQuantity, tier.Amount));
+            using var replay = await client.PostAsJsonAsync(path, request);
+            Assert.True(replay.IsSuccessStatusCode, await replay.Content.ReadAsStringAsync());
+            Assert.Equal(await created.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
+            var modified = request with { ProductCode = product.ProductCode, ChannelChanges = new(Guid.NewGuid(),
+                [row with { ChannelId = tier.ChannelId, NewChannelName = null, OriginalItemId = tier.OriginalItemId,
+                    OriginalVersion = tier.OriginalVersion, Amount = 15_500m }]) };
+            using var updated = await client.PutAsJsonAsync($"{path}/{product.ProductId}", modified);
+            Assert.True(updated.IsSuccessStatusCode, await updated.Content.ReadAsStringAsync());
+            Assert.Equal(15_500m, Assert.Single((await updated.Content.ReadFromJsonAsync<ProductDetail>())!.ChannelTiers!.Rows).Amount);
+            using var stale = await client.PutAsJsonAsync($"{path}/{product.ProductId}", modified with
+                { ChannelChanges = modified.ChannelChanges! with { OperationId = Guid.NewGuid() } });
+            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        }
+        finally
+        {
+            await ExecuteAsync("DELETE dbo.RolePermissions WHERE RolePermissionId=@Grant;", new SqlParameter("@Grant", grantId));
+        }
+    }
+
+    [Fact]
     public async Task Product_price_below_its_untaxed_cost_explains_the_invalid_margin_without_partial_creation()
     {
         var (tax, _, _) = await ConfigureCatalogAsync();
@@ -984,13 +1041,13 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
             "SELECT CountryId FROM dbo.Countries WHERE Code=N'CO';");
         await ExecuteAsync(
             """
-            INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt)
-              VALUES(@TierChannel,@Tenant,N'VIP',N'VIP',N'TieredProductPrice',1,SYSDATETIMEOFFSET());
+            INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
+              VALUES(@TierChannel,@Tenant,N'VIP',N'VIP',N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Independent',@Business);
             INSERT dbo.PriceChannelItems
               (PriceChannelItemId,PriceChannelId,ProductId,MinimumQuantity,Amount,CurrencyCode,ValidFrom,IsActive,CreatedAt)
               VALUES(@TierItem,@TierChannel,@Product,1,11000,N'COP',SYSDATETIMEOFFSET(),1,SYSDATETIMEOFFSET());
             UPDATE dbo.PriceChannels
-              SET Strategy=N'PercentageOverBasePrice',Value=10
+              SET Strategy=N'PercentageOverBasePrice',Value=10,ScopeKind='All',IndependentBusinessId=NULL
               WHERE PriceChannelId=@Channel AND TenantId=@Tenant;
             INSERT dbo.Parties
               (PartyId,TenantId,PartyType,IdentificationCountryId,IdentificationTypeCode,
@@ -1616,11 +1673,11 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
               INSERT dbo.TaxProfiles(TaxProfileId,TenantId,Code,Name,Rate,IsActive,CreatedAt)
               VALUES(@Tax,@Tenant,N'VAT19',N'IVA 19%',19,1,SYSDATETIMEOFFSET());
             IF NOT EXISTS (SELECT 1 FROM dbo.PriceChannels WHERE PriceChannelId=@Channel)
-              INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,IsActive,CreatedAt)
-              VALUES(@Channel,@Tenant,N'POS',N'POS',1,SYSDATETIMEOFFSET());
+              INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
+              VALUES(@Channel,@Tenant,N'POS',N'POS',1,SYSDATETIMEOFFSET(),'Independent',@Business);
             IF NOT EXISTS (SELECT 1 FROM dbo.PriceChannels WHERE PriceChannelId=@Second)
-              INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,IsActive,CreatedAt)
-              VALUES(@Second,@Tenant,N'WHOLESALE',N'Wholesale',1,SYSDATETIMEOFFSET());
+              INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
+              VALUES(@Second,@Tenant,N'WHOLESALE',N'Wholesale',1,SYSDATETIMEOFFSET(),'Independent',@Business);
             """;
         await ExecuteAsync(
             sql,

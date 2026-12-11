@@ -61,6 +61,7 @@
     <ProjectReference Include="..\..\Modules\Dispatching\Auraly.Contracts.Dispatching\Auraly.Contracts.Dispatching.csproj" />
     <ProjectReference Include="..\..\Modules\Dispatching\Auraly.Application.Dispatching\Auraly.Application.Dispatching.csproj" />
     <ProjectReference Include="..\..\Modules\Payables\Auraly.Domain.Payables\Auraly.Domain.Payables.csproj" />
+    <ProjectReference Include="..\..\Modules\Pricing\Auraly.Contracts.Pricing\Auraly.Contracts.Pricing.csproj" />
     <ProjectReference Include="..\..\Modules\Pricing\Auraly.Domain.Pricing\Auraly.Domain.Pricing.csproj" />
     <ProjectReference Include="..\..\Modules\WorkSessions\Auraly.Application.WorkSessions\Auraly.Application.WorkSessions.csproj" />
     <ProjectReference Include="..\..\Modules\WorkSessions\Auraly.Domain.WorkSessions\Auraly.Domain.WorkSessions.csproj" />

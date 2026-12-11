@@ -92,8 +92,8 @@ public sealed class PartyCustomerVerticalSliceTests(ServerSliceFixture fixture)
         var priceChannelId = Guid.NewGuid();
         await ExecuteAsync(
             """
-            INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt)
-            VALUES(@PriceChannelId,@TenantId,N'CLI-MAY',N'Mayorista clientes',N'TieredProductPrice',1,SYSDATETIMEOFFSET());
+            INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
+            VALUES(@PriceChannelId,@TenantId,N'CLI-MAY',N'Mayorista clientes',N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Independent',@BusinessId);
             """,
             new SqlParameter("@PriceChannelId", priceChannelId),
             new SqlParameter("@BusinessId", fixture.BusinessId),
@@ -384,8 +384,8 @@ public sealed class PartyCustomerVerticalSliceTests(ServerSliceFixture fixture)
         var priceChannelId = Guid.NewGuid();
         await ExecuteAsync(
             """
-            INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt)
-            VALUES(@PriceChannelId,@TenantId,N'POS-NO',N'POS cannot assign',N'TieredProductPrice',1,SYSDATETIMEOFFSET());
+            INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
+            VALUES(@PriceChannelId,@TenantId,N'POS-NO',N'POS cannot assign',N'TieredProductPrice',1,SYSDATETIMEOFFSET(),'Independent',@BusinessId);
             """,
             new SqlParameter("@PriceChannelId", priceChannelId),
             new SqlParameter("@BusinessId", fixture.BusinessId),

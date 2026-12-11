@@ -32,6 +32,11 @@
     <Build Include="Schemas\WorkSessions.sql" />
     <Build Include="StoredProcedures\WorkSessionClosureAccept.sql" />
     <Build Include="StoredProcedures\WorkSessionDispatchEnsure.sql" />
+    <Build Include="StoredProcedures\ProductChannelTiersSave.sql" />
+    <Build Include="StoredProcedures\PriceChannelHeadersCreate.sql" />
+    <Build Include="StoredProcedures\PosPricingConfigurationEnqueue.sql" />
+    <Build Include="Functions\PriceChannelsForSitePolicy.sql" />
+    <Build Include="Views\EffectivePriceChannelBusinesses.sql" />
     <Build Include="Views\DispatchClosures.sql" />
     <Build Include="Schemas\Billing.sql" />
     <Build Include="Functions\TenantDianQuotaSnapshot.sql" />

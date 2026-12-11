@@ -55,6 +55,7 @@ import {
 } from "@/services/api/products";
 import { productMerchandisingApi } from "@/services/api/product-merchandising";
 import { useBusinessContextStore } from "@/stores/business-context-store";
+import { ProductChannelTiers, channelChanges, type ProductChannelDraft } from "@/components/products/product-channel-tiers";
 import { useAuthStore } from "@/stores/auth-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useCatalogDraft } from "@/hooks/use-catalog-draft";
@@ -89,7 +90,7 @@ function productToForm(product: Product): ProductFormState {
     isIngredient: product.isIngredient ?? false,
   };
 }
-interface ProductEditDraft { form:ProductFormState;merchandising?:ProductMerchandisingEditorDraft;pricing?:ProductPricingEditorDraft;supplier?:ProductSupplierEditorDraft;taxes?:ProductTaxEditorDraft;recognition?:ProductRecognitionEditorDraft;images?:ProductImageEditorDraft }
+interface ProductEditDraft { channelDraft?: ProductChannelDraft; form:ProductFormState;merchandising?:ProductMerchandisingEditorDraft;pricing?:ProductPricingEditorDraft;supplier?:ProductSupplierEditorDraft;taxes?:ProductTaxEditorDraft;recognition?:ProductRecognitionEditorDraft;images?:ProductImageEditorDraft }
 
 type TriState = "all" | "yes" | "no";
 
@@ -103,6 +104,9 @@ export default function ProductsPage() {
   const queryClient = useQueryClient();
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const userId = useAuthStore((state) => state.user?.userId);
+  const canManageChannels = useAuthStore(state => state.user?.permissions.includes("pricing.segments.manage") ?? false);
+  const canReadChannelCost = useAuthStore(state => state.user?.permissions.includes("pricing.cost-basis.read") ?? false);
+  const [channelDraft,setChannelDraft] = useState<ProductChannelDraft>();
   const tenantId = useTenantContextStore((state) => state.selectedTenantId);
   const { viewMode, setViewMode } = useProductViewPreference(tenantId, userId);
   const [page, setPage] = useState(1);
@@ -189,8 +193,8 @@ export default function ProductsPage() {
   const [reportRows,setReportRows]=useState<Array<Record<string,string|number>>|null>(null);
   const [loadingReport,setLoadingReport]=useState(false);
   const productEditDraftKey=businessId&&userId&&selectedProduct?catalogDraftKey("product-edit",userId,businessId,selectedProduct.productId):null;
-  const productEditDraft=useMemo<ProductEditDraft>(()=>({form,merchandising:merchandisingDraft,pricing:pricingDraft,supplier:supplierDraft,taxes:taxDraft,recognition:recognitionDraft,images:imageDraft}),[form,imageDraft,merchandisingDraft,pricingDraft,recognitionDraft,supplierDraft,taxDraft]);
-  const clearProductEditDraft=useCatalogDraft({draftKey:productEditDraftKey,enabled:Boolean(selectedProduct&&modalMode==="edit"),value:productEditDraft,restore:stored=>{setForm({...emptyForm,...stored.form});setRestoredEditDraft(stored);setMerchandisingDraft(stored.merchandising);setPricingDraft(stored.pricing);setSupplierDraft(stored.supplier);setTaxDraft(stored.taxes);setRecognitionDraft(stored.recognition);setImageDraft(stored.images)},onError:operation=>toast.error(operation==="load"?"No fue posible recuperar la edición guardada de este producto.":operation==="save"?"No fue posible guardar la recuperación automática del producto.":"No fue posible limpiar la recuperación local del producto.")});
+  const productEditDraft=useMemo<ProductEditDraft>(()=>({form,channelDraft,merchandising:merchandisingDraft,pricing:pricingDraft,supplier:supplierDraft,taxes:taxDraft,recognition:recognitionDraft,images:imageDraft}),[form,channelDraft,imageDraft,merchandisingDraft,pricingDraft,recognitionDraft,supplierDraft,taxDraft]);
+  const clearProductEditDraft=useCatalogDraft({draftKey:productEditDraftKey,enabled:Boolean(selectedProduct&&modalMode==="edit"),value:productEditDraft,restore:stored=>{setChannelDraft(stored.channelDraft);setForm({...emptyForm,...stored.form});setRestoredEditDraft(stored);setMerchandisingDraft(stored.merchandising);setPricingDraft(stored.pricing);setSupplierDraft(stored.supplier);setTaxDraft(stored.taxes);setRecognitionDraft(stored.recognition);setImageDraft(stored.images)},onError:operation=>toast.error(operation==="load"?"No fue posible recuperar la edición guardada de este producto.":operation==="save"?"No fue posible guardar la recuperación automática del producto.":"No fue posible limpiar la recuperación local del producto.")});
 
   const openReport=async()=>{if(!businessId||loadingReport)return;setLoadingReport(true);try{const products:Product[]=[];let next=1,totalPages=1;do{const result=await productsApi.list(businessId,{page:next,pageSize:200,includeInactive});products.push(...result.items);totalPages=result.totalPages;next+=1}while(next<=totalPages);setReportRows(products.sort((left,right)=>left.name.localeCompare(right.name,"es",{sensitivity:"base"})).map(product=>({id:product.productId,code:product.productCode??product.sku??"Sin código",description:product.name,price:product.unitPrice,currency:product.currency||"COP"})))}catch{toast.error("No fue posible cargar todos los productos para el reporte.")}finally{setLoadingReport(false)}};
 
@@ -228,7 +232,7 @@ export default function ProductsPage() {
     setModalMode("edit");
   };
 
-  function resetProductEditState(){setCompositionDraft(undefined);setRestoredEditDraft(undefined);setMerchandisingDraft(undefined);setPricingDraft(undefined);setSupplierDraft(undefined);setTaxDraft(undefined);setRecognitionDraft(undefined);setImageDraft(undefined)}
+  function resetProductEditState(){setChannelDraft(undefined);setCompositionDraft(undefined);setRestoredEditDraft(undefined);setMerchandisingDraft(undefined);setPricingDraft(undefined);setSupplierDraft(undefined);setTaxDraft(undefined);setRecognitionDraft(undefined);setImageDraft(undefined)}
 
   const handleReviewLearning = async (
     alias: ProductAlias,
@@ -312,6 +316,7 @@ export default function ProductsPage() {
       const recipe = !merchandising.isGenericProduct && (!form.isIngredient || merchandising.manageInventory)
         ? recipeEditorRef.current?.getValue() : null;
       const savedProduct = await productsApi.updateCatalog(selectedProduct.productId, {
+        channelChanges: canManageChannels && capabilities.catalogPricing && !form.isIngredient ? channelChanges(channelDraft,businessId,selectedProduct.productId) : undefined,
         businessId,
         productCode: selectedProduct.productCode ?? selectedProduct.sku ?? "",
         reference: form.reference.trim() || null,
@@ -351,6 +356,8 @@ export default function ProductsPage() {
         images,
         ...recipe,
       });
+      if (savedProduct.channelTiers)
+        queryClient.setQueryData(["product-channel-tiers", businessId, savedProduct.productId], savedProduct.channelTiers);
       await cancelModal();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["products"] }),
@@ -693,6 +700,11 @@ export default function ProductsPage() {
                     </div>}
                   </div>
                 </ProductFormSection>
+                {businessId && canManageChannels && editCapabilities.catalogPricing && !form.isIngredient &&
+                  <ProductChannelTiers key={businessId+selectedProduct.productId} businessId={businessId} productId={selectedProduct.productId}
+                    preparedCost={compositionDraft?.costBasisAmount ?? Number(pricingDraft?.cost ?? 0)}
+                    taxRate={editingSalesTaxRate ?? pricingDraft?.salesTaxRate ?? 0}
+                    draft={channelDraft} onChange={setChannelDraft} canReadCost={canReadChannelCost}/>}
                 <ProductFormSection id="product-images" icon={Images} title="Imágenes del producto" description="Los archivos se transfieren al almacenamiento y su metadata se confirma con el único guardado del producto.">
                   <ProductImageEditor ref={imageEditorRef} productId={selectedProduct.productId} initialDraft={restoredEditDraft?.images} onDraftChange={setImageDraft} />
                 </ProductFormSection>

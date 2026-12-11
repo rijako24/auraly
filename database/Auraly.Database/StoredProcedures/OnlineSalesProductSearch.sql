@@ -165,6 +165,10 @@ BEGIN
     FROM dbo.Customers customer
     LEFT JOIN dbo.CustomerPricingSettings setting ON setting.CustomerId=customer.CustomerId
     WHERE customer.CustomerId=@CustomerId AND customer.TenantId=@TenantId AND customer.IsActive=1;
+    IF @SelectedPriceChannelId IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM dbo.EffectivePriceChannelBusinesses
+        WHERE PriceChannelId=@SelectedPriceChannelId AND BusinessId=@BusinessId AND TenantId=@TenantId)
+        SET @SelectedPriceChannelId=NULL;
     SELECT @SelectedPriceChannelId;
 
     SELECT PriceChannelId,Strategy,Value FROM dbo.PriceChannels

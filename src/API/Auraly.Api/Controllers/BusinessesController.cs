@@ -53,6 +53,16 @@ public class BusinessesController : ControllerBase
             User.GetTenantId(), businessId, page, search, ct));
     }
 
+    [HttpGet("{businessId:guid}/price-channel-impact")]
+    [PermissionAuthorize("businesses.read")]
+    public async Task<ActionResult<BusinessPriceChannelImpact>> PriceChannelImpact(Guid businessId,
+        [FromQuery] bool shared, [FromQuery] bool active, CancellationToken ct)
+    {
+        if (!await HasBusinessPermissionAsync(businessId, active ? "businesses.update" : "businesses.delete", ct))
+            return Forbid();
+        return Ok(await _businessService.GetPriceChannelImpactAsync(User.GetTenantId(), businessId, shared, active, ct));
+    }
+
     [HttpPost]
     [PermissionAuthorize("businesses.create")]
     public async Task<ActionResult<BusinessDto>> Create(
@@ -69,7 +79,7 @@ public class BusinessesController : ControllerBase
     {
         var changesOrderSettings = request.RestaurantOrdersWhatsAppNumber is not null ||
             request.OrderSalesWarehouseId is not null || request.ClearOrderSalesWarehouse;
-        if (changesOrderSettings && !await HasBusinessPermissionAsync(businessId, "businesses.update", ct))
+        if ((changesOrderSettings || request.SharesProductPrices.HasValue) && !await HasBusinessPermissionAsync(businessId, "businesses.update", ct))
             return Forbid();
         return Ok(await _businessService.UpdateAsync(
             User.GetTenantId(), false, businessId, request, ct));
@@ -77,10 +87,10 @@ public class BusinessesController : ControllerBase
 
     [HttpDelete("{businessId:guid}")]
     [PermissionAuthorize("businesses.delete")]
-    public async Task<IActionResult> Deactivate(Guid businessId, CancellationToken ct)
+    public async Task<IActionResult> Deactivate(Guid businessId, CancellationToken ct, [FromQuery] string? priceChannelConfirmation = null)
     {
-        await _businessService.DeactivateAsync(
-            User.GetTenantId(), false, businessId, ct);
+        if (!await HasBusinessPermissionAsync(businessId, "businesses.delete", ct)) return Forbid();
+        await _businessService.DeactivateAsync(User.GetTenantId(), false, businessId, ct, priceChannelConfirmation);
         return NoContent();
     }
 

@@ -80,7 +80,13 @@ public sealed record SaveProductRequest(
     IReadOnlyCollection<ProductRecipeIngredientInput>? RecipeIngredients = null,
     int? RecipeExpectedVersion = null,
     string? CompositionKind = null,
-    ProductVariantInput? Variant = null);
+    ProductVariantInput? Variant = null,
+    ProductChannelChanges? ChannelChanges = null);
+
+public sealed record ProductChannelChanges(Guid OperationId, IReadOnlyList<ProductChannelTierChange> Rows);
+public sealed record ProductChannelTierChange(Guid? ChannelId, string? NewChannelName, decimal MinimumQuantity,
+    decimal Amount, decimal? TargetMarginPercent, bool AutoUpdatePrice, string InputMode,
+    Guid? OriginalItemId, string? OriginalVersion, bool Remove = false);
 
 public sealed record ProductDetail(
     Guid ProductId,
@@ -103,7 +109,12 @@ public sealed record ProductDetail(
     bool IsGenericProduct = false,
     bool IsIngredient = false,
     bool HasIngredients = false,
-    bool IsCombo = false);
+    bool IsCombo = false,
+    ProductChannelTierSummary? ChannelTiers = null);
+
+public sealed record ProductChannelTierSummary(decimal? CostBasisAmount, IReadOnlyList<SavedProductChannelTier> Rows);
+public sealed record SavedProductChannelTier(Guid ChannelId, string ChannelName, Guid OriginalItemId, string OriginalVersion,
+    decimal MinimumQuantity, decimal Amount, decimal? TargetMarginPercent, bool AutoUpdatePrice);
 
 public sealed record ProductPageRequest(
     int PageSize = 50,

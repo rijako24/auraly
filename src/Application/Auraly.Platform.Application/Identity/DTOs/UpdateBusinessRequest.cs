@@ -15,4 +15,8 @@ public record UpdateBusinessRequest(
     decimal? RestaurantSuggestedTipPercent = null,
     string? RestaurantOrdersWhatsAppNumber = null,
     Guid? OrderSalesWarehouseId = null,
-    bool ClearOrderSalesWarehouse = false);
+    bool ClearOrderSalesWarehouse = false,
+    string? PriceChannelConfirmation = null);
+
+public sealed record BusinessPriceChannelImpact(string? Confirmation,
+    IReadOnlyList<Auraly.Platform.Domain.Repositories.PriceChannelSiteChange> Channels);

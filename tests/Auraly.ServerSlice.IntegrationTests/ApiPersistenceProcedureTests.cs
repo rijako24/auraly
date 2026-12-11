@@ -277,9 +277,9 @@ public sealed class ApiPersistenceProcedureTests(ServerSliceFixture fixture)
             await connection.OpenAsync();
             await using var seed = new SqlCommand("""
                 INSERT dbo.PriceChannels
-                    (PriceChannelId,TenantId,Code,Name,Strategy,Value,IsActive,CreatedAt)
+                    (PriceChannelId,TenantId,Code,Name,Strategy,Value,IsActive,CreatedAt,ScopeKind,IndependentBusinessId)
                 VALUES
-                    (@Id,@TenantId,@Code,N'Canal integración',N'TieredProductPrice',NULL,1,SYSDATETIMEOFFSET());
+                    (@Id,@TenantId,@Code,N'Canal integración',N'TieredProductPrice',NULL,1,SYSDATETIMEOFFSET(),'Independent',@BusinessId);
                 """, connection);
             seed.Parameters.AddWithValue("@Id", channelId);
             seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);

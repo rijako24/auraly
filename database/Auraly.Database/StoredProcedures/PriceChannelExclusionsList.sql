@@ -6,8 +6,8 @@ BEGIN
     SET NOCOUNT ON;
 
     IF NOT EXISTS (
-        SELECT 1 FROM dbo.PriceChannels
-        WHERE PriceChannelId = @Id AND TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId))
+        SELECT 1 FROM dbo.EffectivePriceChannelBusinesses
+        WHERE PriceChannelId=@Id AND BusinessId=@BusinessId)
     BEGIN
         THROW 51004, 'Price channel not found', 1;
     END

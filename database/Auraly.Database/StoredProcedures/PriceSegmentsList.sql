@@ -5,9 +5,11 @@ BEGIN SET NOCOUNT ON;
    (SELECT COUNT(*) FROM dbo.CustomerPricingSettings s JOIN dbo.Customers customer ON customer.CustomerId=s.CustomerId
     WHERE customer.TenantId=c.TenantId AND customer.IsActive=1 AND s.PriceChannelId=c.PriceChannelId
       AND s.ValidFrom<=SYSDATETIMEOFFSET() AND(s.ValidUntil IS NULL OR s.ValidUntil>SYSDATETIMEOFFSET())),
-   c.Strategy,c.Value
+   c.Strategy,c.Value,c.ScopeKind,
+   (SELECT STRING_AGG(CONVERT(varchar(max),scope.BusinessId),',') FROM dbo.EffectivePriceChannelBusinesses scope
+    WHERE scope.PriceChannelId=c.PriceChannelId),c.RowVersion
  FROM dbo.PriceChannels c
- JOIN dbo.Businesses businessValue ON businessValue.TenantId=c.TenantId
+ JOIN dbo.EffectivePriceChannelBusinesses businessValue ON businessValue.PriceChannelId=c.PriceChannelId
  WHERE businessValue.BusinessId=@BusinessId
  ORDER BY c.Name;
 END
