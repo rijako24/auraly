@@ -48,19 +48,19 @@ test('DEV canales: editor, sincronizacion por escala, precio y costo', async ({ 
     ]);
     await page.getByPlaceholder('Buscar por nombre o SKU').fill(name);
     await page.getByRole('row').filter({ hasText: name }).click();
-    const editProduct = page.getByRole('dialog', { name });
-    await editProduct.getByRole('button', { name: 'Editar información' }).click();
-    await expect(editProduct.getByRole('combobox', { name: 'Canal de precios por cantidad' })).toHaveText(productChannel);
-    await editProduct.getByLabel(/^Precio con IVA/).fill('22000');
+    const tierProductDialog = page.getByRole('dialog', { name });
+    await tierProductDialog.getByRole('button', { name: 'Editar información' }).click();
+    await expect(tierProductDialog.getByRole('combobox', { name: 'Canal de precios por cantidad' })).toHaveText(productChannel);
+    await tierProductDialog.getByLabel(/^Precio con IVA/).fill('22000');
     const productSaved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === api + '/products/' + product.productId);
-    await editProduct.getByRole('button', { name: 'Guardar producto' }).click();
+    await tierProductDialog.getByRole('button', { name: 'Guardar producto' }).click();
     const productSaveResponse = await productSaved;
     expect(productSaveResponse.ok(), await productSaveResponse.text()).toBe(true);
     const updatedProduct: CatalogProductDetail = await productSaveResponse.json();
     expect(updatedProduct.channelTiers?.rows).toMatchObject([
         { channelName: productChannel, minimumQuantity: 2, amount: 22000 }
     ]);
-    await expect(editProduct).toBeHidden();
+    await expect(tierProductDialog).toBeHidden();
     const prepare = async (cost: number) => ctx.scopedJson('PUT', `${api}/pricing/products/${product.productId}/prepared-price`, { inputMode: 'Margin', targetMarginPercent: 20, salePrice: null, roundingIncrement: 1, roundingMode: 'Nearest', costBasisAmount: cost });
     const publish = async () => ctx.scopedJson('POST', `${api}/pricing/publish`, { productIds: [product.productId] });
     await prepare(3000);
