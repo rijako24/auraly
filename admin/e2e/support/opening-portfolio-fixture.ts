@@ -37,9 +37,9 @@ export function openingQaScope(fixture: OpeningPortfolioFixture): DevOpeningQaSc
   return { purpose: "OpeningBalanceQa", tenantId: fixture.TenantId, businessId: fixture.BusinessId, tenantKey: fixture.TenantKey };
 }
 
-export async function closeOpeningNotificationHint(page: Page) {
+export async function closeOpeningNotificationHint(page: Page, expectHint = false) {
   const close = page.getByRole("button", { name: "Cerrar aviso de notificaciones", exact: true });
-  if (await close.isVisible()) await close.click();
+  if (expectHint || await close.isVisible()) await close.click();
 }
 
 export async function openingPortfolioContext(page: Page) {
