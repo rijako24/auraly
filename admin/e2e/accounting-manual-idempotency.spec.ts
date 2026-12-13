@@ -29,10 +29,12 @@ test("reintenta el mismo comprobante sin duplicarlo cuando se pierde la primera 
   await page.goto(`/dashboard/financial-traceability?document=${documentId}`);
   const optionsRequest = page.waitForRequest(request => {
     const url = new URL(request.url());
-    return url.pathname.endsWith("/accounting/account-options") && url.searchParams.get("voucherDate") === "2026-10-23";
+    return url.pathname.endsWith("/accounting/account-options");
   });
   await page.getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true }).last().click();
-  await optionsRequest;
+  const params = new URL((await optionsRequest).url()).searchParams;
+  expect(params.has("voucherDate")).toBe(false);
+  expect(params.get("page")).toBe("1");
   await page.keyboard.press("Escape");
   const send = page.getByRole("button", { name: "Guardar comprobante", exact: true });
   await send.click();
