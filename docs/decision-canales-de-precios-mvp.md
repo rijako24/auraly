@@ -473,8 +473,9 @@ Todos los importes y porcentajes usan `DECIMAL`.
 
 El permiso `sales.price_channels.select` habilita la selección explícita en la
 cabecera del borrador. El catálogo paginado solo ofrece canales activos de la
-sede. El permiso se concede inicialmente a Administrador y Administrativo.
-El cajero no lo recibe por defecto. La autorización se comprueba al listar y
+sede. La creación de una empresa lo incluye para Administrador y Administrativo.
+El despliegue registra el permiso sin alterar asignaciones existentes. En empresas
+ya creadas se concede desde Roles. El cajero no lo recibe por defecto. La autorización se comprueba al listar y
 al cambiar el canal, también en la caja instalada.
 
 Al elegir, sustituir o quitar un canal se recalculan todas las partidas con

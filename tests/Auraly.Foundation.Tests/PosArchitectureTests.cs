@@ -434,7 +434,11 @@ public sealed class PosArchitectureTests
         Assert.Contains(" Aprobar", notifications, StringComparison.Ordinal);
         Assert.Contains("setRequests(pending)", notifications, StringComparison.Ordinal);
         Assert.Contains("reconnectTimer", client, StringComparison.Ordinal);
-        Assert.Contains("data?.stream ?? data?.Stream", messageParser, StringComparison.Ordinal);
+        Assert.Contains("readWorkspaceInvalidation(raw)", messageParser, StringComparison.Ordinal);
+        Assert.Contains("notice?.stream === \"Approvals\"", messageParser, StringComparison.Ordinal);
+        var workspaceParser = File.ReadAllText(Path.Combine(
+            repositoryRoot, "admin", "src", "services", "pos", "pos-workspace-synchronization.ts"));
+        Assert.Contains("data?.stream ?? data?.Stream", workspaceParser, StringComparison.Ordinal);
         Assert.Contains("void connect();", client, StringComparison.Ordinal);
         Assert.Contains("createPortal(", notifications, StringComparison.Ordinal);
         Assert.Contains("Recibe aprobaciones con Auraly cerrada", notifications, StringComparison.Ordinal);

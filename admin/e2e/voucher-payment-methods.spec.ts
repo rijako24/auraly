@@ -153,7 +153,7 @@ for (const supplier of [false, true]) test(`${supplier ? "egreso" : "recibo"} co
     await panel.getByRole("combobox", { name: supplier ? "Cuenta de salida 1" : "Forma de pago 1", exact: true }).click();
     await page.getByRole("option", { name: supplier ? /Auxiliar de caja 1/ : /Caja configurada 1/ }).click();
     await panel.getByLabel(`${supplier ? "Valor pagado" : "Valor recibido"} por la forma 1`, { exact: true }).fill("60");
-    else {
+    if (!supplier) {
       await expect(panel.getByText(/Observación del pago|Otra forma de pago/)).toHaveCount(0);
       await expect(panel.getByRole("button",{name:"Quitar forma de pago 1"})).toHaveText("");
     }
@@ -228,7 +228,7 @@ for (const supplier of [false,true]) for (const methodCode of ["Cash", "DebitCar
       }
       await route.fallback();
     });
-    await page.goto(`/dashboard/cash-receipts?document=${draft.documentId}`);
+    await page.goto(`/dashboard/${supplier ? "financial-traceability" : "cash-receipts"}?document=${draft.documentId}`);
     const panel = page.getByRole("region", { name: "Formas de pago del comprobante", exact: true });
     const add = panel.getByRole("group", { name: supplier ? "Agregar cuenta" : "Agregar forma de pago", exact: true });
     await panel.getByRole("button",{name: supplier ? "Agregar cuenta" : "Agregar forma de pago",exact:true}).click();
@@ -257,6 +257,8 @@ for (const supplier of [false,true]) for (const methodCode of ["Cash", "DebitCar
       for (const width of [390, 768, 1366]) {
         await page.setViewportSize({width,height:844});
         await activeForm.scrollIntoViewIfNeeded();
+        const account = activeForm.getByRole("combobox", { name: "Cuenta de salida 1" });
+        expect(await account.locator("span").first().evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
         expect(await activeForm.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
         await page.screenshot({path:test.info().outputPath(`egreso-${width}.png`)});
       }

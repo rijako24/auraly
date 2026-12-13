@@ -41,7 +41,7 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied, dire
   const franchises = useReferenceOptions("card-franchise", !readOnly && hasCard);
   return <section aria-label="Formas de pago del comprobante" className="divide-y rounded-xl border bg-card px-4">
     <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-      <h2 className="font-semibold">{outgoing ? "Cuenta de salida" : "Formas de pago"}</h2>
+      <h2 className="font-semibold">{outgoing ? "Pagos" : "Formas de pago"}</h2>
       {!readOnly && <Button type="button" size="sm" variant="outline"
         disabled={disabled || !canAdd || !!addBlockReason || adding}
         onClick={() => setAdding(true)}>{addLabel}</Button>}
@@ -54,7 +54,7 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied, dire
       return <fieldset key={line.value.lineId} disabled={disabled || readOnly}
         aria-label={`Forma de pago ${ordinal + 1}`} className={rowClass}>
         <div className="min-w-0 space-y-1"><Label>{label}</Label>
-          <PaymentMethodSelect tenantId={tenantId} businessId={businessId} usage={usage}
+          <PaymentMethodSelect tenantId={tenantId} businessId={businessId} usage={usage} wrapLabels
             value={evidence.paymentMethodId ?? ""} name={used?.name ?? evidence.paymentMethodName}
             accountLabel={`${used?.accountCode ?? line.accountCode} · ${used?.accountName ?? line.accountName}`}
             ariaLabel={`${label} ${ordinal + 1}`} disabled={disabled || readOnly}
@@ -90,7 +90,7 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied, dire
     {!readOnly && addBlockReason && <p role="status" className="text-sm text-muted-foreground">{addBlockReason}</p>}
     {!readOnly && adding && <fieldset disabled={disabled} aria-label={addLabel} className={rowClass}>
       <div className="min-w-0 space-y-1"><Label>{label}</Label>
-        <PaymentMethodSelect tenantId={tenantId} businessId={businessId} usage={usage} value=""
+        <PaymentMethodSelect tenantId={tenantId} businessId={businessId} usage={usage} wrapLabels value=""
           ariaLabel={outgoing ? "Seleccionar cuenta de salida" : "Seleccionar forma de pago"}
           disabled={disabled || !canAdd || !!addBlockReason}
           onChange={method => {
