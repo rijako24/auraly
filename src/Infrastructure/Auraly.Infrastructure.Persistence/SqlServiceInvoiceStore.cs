@@ -314,6 +314,8 @@ public sealed class SqlServiceInvoiceStore(
                 return replay;
             }
 
+            if (request.CostCenterId is not { } center || center == Guid.Empty)
+                throw new ServiceInvoiceValidationException("Selecciona un centro de costo para facturar.");
             var now = time.GetUtcNow();
             var configuration = await SqlOnlineSalesDraftStore.ReadCheckoutConfigurationAsync(
                 connection, transaction, request.BusinessId,
@@ -434,7 +436,7 @@ public sealed class SqlServiceInvoiceStore(
                     user.TenantId, request.CustomerId, snapshot, configuration,
                     $"service-invoice:{idempotencyKey}", requestHash,
                     request.CreditAmount, request.CreditDueDate, paymentMethod,
-                    request.PaymentReference?.Trim(), now),
+                    request.PaymentReference?.Trim(), now, center),
                 now, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return new(documentId, number.FullNumber, fiscalNumber, cufe.Cufe,
@@ -443,7 +445,7 @@ public sealed class SqlServiceInvoiceStore(
         }
         catch
         {
-            await transaction.RollbackAsync(CancellationToken.None);
+            if (transaction.Connection is not null) await transaction.RollbackAsync(CancellationToken.None);
             throw;
         }
     }

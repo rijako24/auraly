@@ -69,7 +69,8 @@ public sealed record IssueServiceInvoiceRequest(
     DateTimeOffset? CreditDueDate = null,
     Guid? PartySiteId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PaymentMethodId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PaymentMethodVersion = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PaymentMethodVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CostCenterId = null);
 
 public sealed record IssuedServiceInvoice(
     Guid DocumentId,

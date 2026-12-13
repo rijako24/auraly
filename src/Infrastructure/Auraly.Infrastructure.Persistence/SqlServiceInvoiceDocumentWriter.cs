@@ -1,4 +1,5 @@
 using System.Data;
+using Auraly.Application.Sales;
 using Auraly.BuildingBlocks.Domain.Identifiers;
 using Auraly.Contracts.Sales;
 using Microsoft.Data.SqlClient;
@@ -16,7 +17,7 @@ internal sealed record ServiceInvoiceDocumentWrite(
     DateTimeOffset? CreditDueDate,
     string PaymentMethodCode,
     string? PaymentReference,
-    DateTimeOffset PaymentRegisteredAt);
+    DateTimeOffset PaymentRegisteredAt, Guid? CostCenterId = null);
 
 /// <summary>
 /// Canonical persistence boundary for every online service invoice. The caller owns
@@ -39,15 +40,18 @@ internal static class SqlServiceInvoiceDocumentWriter
         var hash = ServiceInvoiceSnapshotSerializer.Hash(snapshot);
         await using var command = new SqlCommand("""
             SET XACT_ABORT ON;
+            IF @Center IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters
+                WHERE TenantId=@TenantId AND CostCenterId=@Center AND IsActive=1)
+                THROW 51412,'El centro de costo no está activo en esta empresa.',1;
             INSERT dbo.SalesDocuments
-              (DocumentId,BusinessId,WarehouseId,DeviceId,SourceMode,DocumentSeriesId,
+              (DocumentId,BusinessId,CostCenterId,WarehouseId,DeviceId,SourceMode,DocumentSeriesId,
                DocumentNumber,DocumentPrefix,DocumentSeriesCode,DocumentConsecutive,
                FiscalSeriesId,FiscalAuthorizationId,DocumentType,IdempotencyKey,PayloadHash,RequestHash,
                FiscalNumber,FiscalPrefix,FiscalConsecutive,IssuedAt,CustomerIdentification,
                CustomerId,CustomerPartySiteId,UntaxedAmount,TaxAmount,PayableAmount,CreditAmount,CreditDueDate,
                CufeReceived,CufeCalculated,FiscalStatus,ProcessingStatus,ReceivedAt,ProcessedAt,
                SoldByUserId,SoldByNameSnapshot,CustomerNameSnapshot,SellerIdSnapshot,SellerNameSnapshot,AttributionSnapshotVersion)
-            VALUES(@DocumentId,@BusinessId,NULL,NULL,N'Online',@DocumentSeriesId,
+            VALUES(@DocumentId,@BusinessId,@Center,NULL,NULL,N'Online',@DocumentSeriesId,
                @DocumentNumber,@DocumentPrefix,@SeriesCode,@DocumentConsecutive,
                @FiscalSeriesId,@AuthorizationId,N'ServiceInvoice',@IdempotencyKey,@Hash,@RequestHash,
                @FiscalNumber,@FiscalPrefix,@FiscalConsecutive,@Now,@CustomerIdentification,
@@ -144,7 +148,10 @@ internal static class SqlServiceInvoiceDocumentWriter
         Add(command, "@Environment", (byte)configuration.Environment);
         Add(command, "@TenantId", write.TenantId);
         Add(command, "@AccountingJobId", ids.NewId());
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        command.Parameters.Add("@Center", SqlDbType.UniqueIdentifier).Value = (object?)write.CostCenterId ?? DBNull.Value;
+        try { await command.ExecuteNonQueryAsync(cancellationToken); }
+        catch (SqlException error) when (error.Number == 51412)
+        { throw new ServiceInvoiceValidationException(error.Message); }
 
         await SqlSalesReportingJobWriter.InsertServiceInvoiceAsync(connection, transaction,
             ids.NewId(), snapshot.BusinessId, snapshot.DocumentId, payload, hash, now, cancellationToken);

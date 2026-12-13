@@ -113,9 +113,9 @@ public sealed partial class PayablesVerticalSliceTests
         var batchId = Guid.NewGuid();
         var payload = new AccountingReconciledOpeningPayload(batchId, fixture.BusinessId, at.AddDays(1),
             "OPENING_BALANCE", "Conciliación explícita de obligación histórica",
-            [new(1, accountId, partyId, null, "Obligación original", 0, 2_000_000, Guid.NewGuid(),
+            [new(1, accountId, partyId, fixture.BusinessId, "Obligación original", 0, 2_000_000, Guid.NewGuid(),
                 new(AccountingSubledgerKinds.Payable, positionId)),
-             new(2, counterpartId, null, null, "Contrapartida aprobada", 2_000_000, 0, Guid.NewGuid(), null)],
+             new(2, counterpartId, null, fixture.BusinessId, "Contrapartida aprobada", 2_000_000, 0, Guid.NewGuid(), null)],
             HistoricalCatchup: true);
         using var scope = fixture.CreateScope();
         await using (var transaction = (SqlTransaction)await connection.BeginTransactionAsync())

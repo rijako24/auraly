@@ -741,6 +741,20 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
         await command.ExecuteNonQueryAsync();
     }
 
+    // Synthetic pre-cutover sources have no session or employee classification to resolve.
+    public async Task FreezeLegacyTestCenterAsync(SqlConnection connection, SqlTransaction transaction, Guid documentId)
+    {
+        await using var command = new SqlCommand("""
+            UPDATE dbo.AccountingPostingJobs SET ResolvedCostCenterId=@Center
+            WHERE SourceDocumentId=@Document AND TenantId=@Tenant AND BusinessId=@Business
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@Document", documentId);
+        command.Parameters.AddWithValue("@Tenant", TenantId);
+        command.Parameters.AddWithValue("@Business", BusinessId);
+        command.Parameters.AddWithValue("@Center", BusinessId);
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+    }
+
     public PosSaleUploadRequest CreateValidRequest(long consecutive, Guid? documentId = null)
     {
         var issuedAt = new DateTimeOffset(

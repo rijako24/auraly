@@ -591,6 +591,9 @@ public sealed partial class SqlPayablesStore(
         CancellationToken cancellationToken)
     {
         var requestHash = HashRequest(request, settlement, tenders);
+        // A replay without a center keeps the pre-cutover fingerprint. New payments require one at acceptance.
+        if (request.CostCenterId is { } centerId)
+            requestHash = SHA256.HashData(requestHash.Concat(centerId.ToByteArray()).ToArray());
         if(request.PaidOn is {} selectedDay)
             requestHash=SHA256.HashData(requestHash.Concat(Encoding.UTF8.GetBytes(selectedDay.ToString("O",System.Globalization.CultureInfo.InvariantCulture))).ToArray());
         for (var attempt = 1; ; attempt++)
@@ -767,13 +770,13 @@ public sealed partial class SqlPayablesStore(
             return SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             {
                 request.PaymentId, request.BusinessId, request.SupplierId, request.PaidAt,
-                Currency = request.CurrencyCode, request.Notes, request.WorkSessionId, request.CostCenterId,
+                Currency = request.CurrencyCode, request.Notes, request.WorkSessionId,
                 settlement.TotalAmount, settlement.Allocations, tenders.Tenders
             }));
         return SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             request.PaymentId, request.BusinessId, request.SupplierId, request.PaidAt,
-            Currency = request.CurrencyCode, request.Notes, request.WorkSessionId, request.CostCenterId,
+            Currency = request.CurrencyCode, request.Notes, request.WorkSessionId,
             settlement.TotalAmount, settlement.Allocations,
             DiscountDecisions = request.Allocations.Select(item => new { item.PayableId, item.FinancialDiscountEarned }),
             tenders.Tenders

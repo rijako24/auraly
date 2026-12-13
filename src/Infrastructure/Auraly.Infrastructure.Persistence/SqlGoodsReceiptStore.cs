@@ -1076,7 +1076,6 @@ public sealed partial class SqlGoodsReceiptStore(
         {
             request.DocumentId,
             request.BusinessId,
-            request.CostCenterId,
             request.WarehouseId,
             request.SupplierId,
             request.SupplierInvoiceNumber,

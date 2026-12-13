@@ -282,7 +282,7 @@ public sealed partial class ProductionVerticalSliceTests
             var command = new PosEdgeIssueCommand(user, new DocumentId(Guid.NewGuid()), context, DateTimeOffset.UtcNow,
                 null, "222222222", null, null, null,
                 [new OfflineSaleLine(product, 2, 10000, 0, 0, 3000, 20000, 20000)],
-                [new OfflineSalePayment("Cash", 20000)], DocumentType: PosSaleDocumentTypes.Receipt);
+                [new OfflineSalePayment("Cash", 20000)], DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId);
             var issued = await local.IssueAsync(command);
             Assert.True((await local.IssueAsync(command)).WasAlreadyIssued);
             local = new PosEdgeSaleStore($"Data Source={path}", confirm);

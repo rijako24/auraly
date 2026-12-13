@@ -48,7 +48,10 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
         client.DefaultRequestHeaders.Add("Idempotency-Key", context.IdempotencyKey);
         var request = new IssueServiceInvoiceRequest(fixture.BusinessId, context.CustomerId,
             [new(context.ServiceId, 1)], "Cash", PartySiteId: context.CustomerSiteId,
-            PaymentMethodId: form.PaymentMethodId, PaymentMethodVersion: form.Version);
+            PaymentMethodId: form.PaymentMethodId, PaymentMethodVersion: form.Version, CostCenterId: fixture.BusinessId);
+        using var invalid = await client.PostAsJsonAsync("/api/commerce/v1/service-invoices/issue",
+            request with { CostCenterId = Guid.NewGuid() });
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, invalid.StatusCode);
         using var issuedResponse = await client.PostAsJsonAsync("/api/commerce/v1/service-invoices/issue", request);
         Assert.True(issuedResponse.IsSuccessStatusCode, await issuedResponse.Content.ReadAsStringAsync());
         var issued = (await issuedResponse.Content.ReadFromJsonAsync<IssuedServiceInvoice>())!;
@@ -73,11 +76,12 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
               payment.AccountId,
               (SELECT COUNT(*) FROM dbo.AccountingEntries entry JOIN dbo.AccountingEntryLines line ON line.EntryId=entry.EntryId
                 WHERE entry.SourceDocumentId=@Document AND entry.DebitTotal=entry.CreditTotal
-                  AND line.AccountId=@Account AND line.Debit=payment.Amount)
+                  AND line.AccountId=@Account AND line.Debit=payment.Amount AND line.CostCenterId=@Center)
             FROM dbo.SalesPayments payment WHERE DocumentId=@Document;
             """, connection);
         query.Parameters.AddWithValue("@Document", issued.DocumentId);
         query.Parameters.AddWithValue("@Account", form.AccountId);
+        query.Parameters.AddWithValue("@Center", fixture.BusinessId);
         await using var reader = await query.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         Assert.Equal(form.PaymentMethodId, reader.GetGuid(0));
@@ -98,7 +102,7 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
             SalesReportingPermissionCodes.Read,SalesReportingPermissionCodes.ReadAll);
         client.DefaultRequestHeaders.Add("Idempotency-Key",context.IdempotencyKey);
         using var response=await client.PostAsJsonAsync("/api/commerce/v1/service-invoices/issue",
-            new IssueServiceInvoiceRequest(fixture.BusinessId,context.CustomerId,[new(context.ServiceId,1)],"Transfer"));
+            new IssueServiceInvoiceRequest(fixture.BusinessId,context.CustomerId,[new(context.ServiceId,1)],"Transfer", CostCenterId: fixture.BusinessId));
         Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
         var invoice=(await response.Content.ReadFromJsonAsync<IssuedServiceInvoice>())!;
         await using var connection=new SqlConnection(fixture.ConnectionString);await connection.OpenAsync();
@@ -150,7 +154,7 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
         using var client=fixture.CreateAdminClient(ServiceInvoicePermissionCodes.Create,ServiceInvoicePermissionCodes.Issue,
             SalesReportingPermissionCodes.Read,SalesReportingPermissionCodes.ReadAll);
         client.DefaultRequestHeaders.Add("Idempotency-Key",context.IdempotencyKey);
-        var request=new IssueServiceInvoiceRequest(fixture.BusinessId,context.CustomerId,[new(context.ServiceId,2)],"Transfer");
+        var request=new IssueServiceInvoiceRequest(fixture.BusinessId,context.CustomerId,[new(context.ServiceId,2)],"Transfer", CostCenterId: fixture.BusinessId);
         using var response=await client.PostAsJsonAsync("/api/commerce/v1/service-invoices/issue",request);
         Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
         var invoice=(await response.Content.ReadFromJsonAsync<IssuedServiceInvoice>())!;
@@ -215,7 +219,7 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
         using var response = await client.PostAsJsonAsync("/api/commerce/v1/service-invoices/issue",
             new IssueServiceInvoiceRequest(fixture.BusinessId, context.CustomerId,
                 [new(context.ServiceId, 1)], "Transfer", "SNAPSHOT-PAYMENT",
-                credit, due));
+                credit, due, CostCenterId: fixture.BusinessId));
         response.EnsureSuccessStatusCode();
         var issued = (await response.Content.ReadFromJsonAsync<IssuedServiceInvoice>())!;
         await AcceptAtDianAsync(issued.DocumentId);
@@ -342,7 +346,7 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
                     fixture.BusinessId, context.CustomerId,
                     [new(context.ServiceId, 1)], "Transfer", "SERVICE-CREDIT",
                     CreditAmount: 50_000m,
-                    CreditDueDate: DateTimeOffset.UtcNow.AddDays(30)));
+                    CreditDueDate: DateTimeOffset.UtcNow.AddDays(30), CostCenterId: fixture.BusinessId));
             var body = await response.Content.ReadAsStringAsync();
             Assert.True(response.IsSuccessStatusCode, body);
             var issued = (await response.Content
@@ -396,7 +400,7 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
             context.CustomerId,
             [new(context.ServiceId, 2, "Consultoría online", null, "Percentage", 10)],
             "Transfer",
-            "TRX-TEST-1");
+            "TRX-TEST-1", CostCenterId: fixture.BusinessId);
         client.DefaultRequestHeaders.Add("Idempotency-Key", context.IdempotencyKey);
 
         using var firstResponse = await client.PostAsJsonAsync(
@@ -555,7 +559,7 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
         client.DefaultRequestHeaders.Add("Idempotency-Key", context.IdempotencyKey);
         var first = new IssueServiceInvoiceRequest(
             fixture.BusinessId, context.CustomerId,
-            [new(context.ServiceId, 1)], "Transfer");
+            [new(context.ServiceId, 1)], "Transfer", CostCenterId: fixture.BusinessId);
         using var firstResponse = await client.PostAsJsonAsync(
             "/api/commerce/v1/service-invoices/issue", first);
         firstResponse.EnsureSuccessStatusCode();
@@ -590,7 +594,7 @@ public sealed class ServiceInvoiceTests(ServerSliceFixture fixture)
         using var response = await client.PostAsJsonAsync(
             "/api/commerce/v1/service-invoices/issue",
             new IssueServiceInvoiceRequest(fixture.BusinessId, context.CustomerId,
-                [new(context.ServiceId, 1)], "Transfer"));
+                [new(context.ServiceId, 1)], "Transfer", CostCenterId: fixture.BusinessId));
         response.EnsureSuccessStatusCode();
         var issued = (await response.Content.ReadFromJsonAsync<IssuedServiceInvoice>())!;
 

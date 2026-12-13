@@ -828,9 +828,9 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
         {
             await connection.OpenAsync();
             await using var order = new SqlCommand("""
-                INSERT dbo.Orders(OrderId,BusinessId,OrdersWarehouseId,Status,
+                INSERT dbo.Orders(OrderId,BusinessId,CostCenterId,OrdersWarehouseId,Status,
                   CustomerConfirmed,Subtotal,Total,CreatedAt)
-                VALUES(@OrderId,@BusinessId,@WarehouseId,2,1,10000,11900,SYSDATETIMEOFFSET());
+                VALUES(@OrderId,@BusinessId,@BusinessId,@WarehouseId,2,1,10000,11900,SYSDATETIMEOFFSET());
                 """, connection);
             order.Parameters.AddWithValue("@OrderId", orderId);
             order.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);

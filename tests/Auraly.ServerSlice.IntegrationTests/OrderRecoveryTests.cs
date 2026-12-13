@@ -1338,12 +1338,12 @@ public sealed partial class OrderRecoveryTests(
             WHERE BusinessId=@BusinessId AND WarehouseId=@WarehouseId AND ProductId=@ProductId;
 
             INSERT dbo.Orders(
-              OrderId,BusinessId,Source,FulfillmentMode,Status,CustomerId,PartySiteId,SellerId,WarehouseId,OrdersWarehouseId,
+              OrderId,BusinessId,CostCenterId,Source,FulfillmentMode,Status,CustomerId,PartySiteId,SellerId,WarehouseId,OrdersWarehouseId,
               CustomerNameSnapshot,CustomerDocumentSnapshot,Currency,
               Subtotal,DiscountTotal,Total,CustomerConfirmed,
               ExternalDocumentNumber,CustomAttributesJson,CreatedAt)
             VALUES(
-              @OrderId,@BusinessId,1,0,2,@CustomerId,@PartySiteId,@SellerId,@WarehouseId,@OrdersWarehouseId,
+              @OrderId,@BusinessId,@BusinessId,1,0,2,@CustomerId,@PartySiteId,@SellerId,@WarehouseId,@OrdersWarehouseId,
               N'Cliente edición',N'900100200',N'COP',
               20000,1000,19000,1,@OrderNumber,@Attributes,SYSUTCDATETIME());
 
@@ -1805,14 +1805,14 @@ public sealed partial class OrderRecoveryTests(
               N'Relevo',N'Pedido',1,SYSDATETIMEOFFSET());
 
             INSERT dbo.Orders(
-              OrderId,BusinessId,Source,FulfillmentMode,Status,WarehouseId,
+              OrderId,BusinessId,CostCenterId,Source,FulfillmentMode,Status,WarehouseId,
               CustomerNameSnapshot,CustomerDocumentSnapshot,Currency,
               Subtotal,DiscountTotal,Total,CustomerConfirmed,
               ExternalDocumentNumber,CreatedAt)
             VALUES
-              (@FirstOrderId,@BusinessId,0,0,2,@WarehouseId,N'Cliente A',N'1001',N'COP',
+              (@FirstOrderId,@BusinessId,@BusinessId,0,0,2,@WarehouseId,N'Cliente A',N'1001',N'COP',
                10000,0,10000,1,N'PED-CAMBIO-A',SYSUTCDATETIME()),
-              (@SecondOrderId,@BusinessId,0,0,2,@WarehouseId,N'Cliente B',N'1002',N'COP',
+              (@SecondOrderId,@BusinessId,@BusinessId,0,0,2,@WarehouseId,N'Cliente B',N'1002',N'COP',
                12000,0,12000,1,N'PED-CAMBIO-B',SYSUTCDATETIME());
 
             INSERT dbo.OrderItems(

@@ -148,7 +148,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         var payment=new ConfirmCustomerPaymentRequest(Guid.NewGuid(),fixture.BusinessId,customerId,null,issued.AddDays(1),"COP",null,
             [new(invoice1,500),new(invoice2,500)],[
                 new("Cash",600,600,PaymentMethodId:form1.PaymentMethodId,PaymentMethodVersion:form1.Version),
-                new("Cash",400,400,PaymentMethodId:form2.PaymentMethodId,PaymentMethodVersion:form2.Version)],PaidOn:new(2026,8,2), CostCenterId: fixture.BusinessId);
+                new("Cash",400,400,PaymentMethodId:form2.PaymentMethodId,PaymentMethodVersion:form2.Version)],PaidOn:new(2026,8,2), CostCenterId: historical ? null : fixture.BusinessId);
         if (historical)
         {
             // Reconstruct a receipt accepted before the new capture policy using
@@ -170,7 +170,7 @@ public sealed partial class ReceivablesVerticalSliceTests
                 payment.PaidAt, "COP", null, 1000, settlement.Allocations.Select((item,index) => new CustomerPaymentAllocationSnapshot(index+1,item.ReceivableId,item.Amount)).ToArray(),
                 resolved.Select((item,index) => new CustomerPaymentTenderSnapshot(index+1,item.MethodCode,item.Amount,item.TenderedAmount,
                     item.BankAccountId,item.Reference,item.Notes,item.CardFranchiseCode,item.ApprovalNumber,item.PaymentMethodId,
-                    item.PaymentMethodVersion,item.PaymentMethodCode,item.PaymentMethodName,item.AccountId)).ToArray()));
+                    item.PaymentMethodVersion,item.PaymentMethodCode,item.PaymentMethodName,item.AccountId)).ToArray(), CostCenterId: fixture.BusinessId));
             await using var seed = new SqlCommand("accounting.PortfolioPaymentAccept", seedConnection, transaction) { CommandType = CommandType.StoredProcedure };
             seed.Parameters.AddWithValue("@TenantId", fixture.TenantId); seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
             seed.Parameters.AddWithValue("@UserId", userId); seed.Parameters.AddWithValue("@SubledgerKind", "Receivable");

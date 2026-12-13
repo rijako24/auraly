@@ -303,11 +303,11 @@ public sealed class AccountingObligationAvailabilityTests(ServerSliceFixture fix
                 ? SupplierPaymentContractSerializer.Serialize(new(fixture.TenantId, fixture.BusinessId, id, fixture.SupplierId,
                     fixture.UserId, number.FullNumber, number.SeriesId, number.Prefix, number.SeriesCode, number.Consecutive,
                     now, "COP", null, count, selected.Select((position, index) =>
-                        new SupplierPaymentAllocationSnapshot(index + 1, position, 1m)).ToArray(), [new(1, "Cash", count, count)]))
+                        new SupplierPaymentAllocationSnapshot(index + 1, position, 1m)).ToArray(), [new(1, "Cash", count, count)], CostCenterId: fixture.BusinessId))
                 : CustomerPaymentContractSerializer.Serialize(new(fixture.TenantId, fixture.BusinessId, id, customerId,
                     fixture.UserId, null, number.FullNumber, number.SeriesId, number.Prefix, number.SeriesCode, number.Consecutive,
                     now, "COP", null, count, selected.Select((position, index) =>
-                        new CustomerPaymentAllocationSnapshot(index + 1, position, 1m)).ToArray(), [new(1, "Cash", count, count)]));
+                        new CustomerPaymentAllocationSnapshot(index + 1, position, 1m)).ToArray(), [new(1, "Cash", count, count)], CostCenterId: fixture.BusinessId));
             transaction.Save("BeforePayment");
             await AcceptAsync();
             transaction.Rollback("BeforePayment");

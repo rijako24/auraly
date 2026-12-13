@@ -38,6 +38,6 @@ public sealed partial class PayrollVerticalSliceTests
         var profile=await service.SaveProfileAsync(new(fixture.UserId,fixture.TenantId,fixture.BusinessId,
             new HashSet<string>{PayrollPermissionCodes.Configure}),new(Guid.NewGuid(),Guid.NewGuid().ToString("N"),
                 "Parámetro de contrato de prueba",ruleSetId,true,null,mappings));
-        return new(profile.ProfileId,health,pension,severance,risk,compensation,null);
+        return new(profile.ProfileId,health,pension,severance,risk,compensation,fixture.BusinessId);
     }
 }

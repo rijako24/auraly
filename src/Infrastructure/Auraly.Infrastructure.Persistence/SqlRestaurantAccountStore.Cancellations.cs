@@ -249,7 +249,7 @@ public sealed partial class SqlRestaurantAccountStore
                         "La tirilla está saliendo. Reintenta cuando termine la impresión.");
             }
             inventoryDocumentId = await RegisterCancellationLossAsync(connection, transaction, actor, current,
-                account!.WarehouseId, now, ct);
+                account!.WarehouseId, null, now, ct);
             await using var correction = new SqlCommand("""
                 UPDATE sales.RestaurantAccountAdditions
                 SET Quantity=CASE WHEN Quantity=@Quantity THEN Quantity
@@ -345,15 +345,15 @@ public sealed partial class SqlRestaurantAccountStore
     }
 
     private async Task<Guid?> RegisterCancellationLossAsync(SqlConnection connection, SqlTransaction transaction,
-        RestaurantAccountActor actor, RestaurantCancellation cancellation, Guid warehouseId, DateTimeOffset now,
-        CancellationToken ct, bool allowOrdersWarehouse = false)
+        RestaurantAccountActor actor, RestaurantCancellation cancellation, Guid warehouseId, Guid? costCenterId,
+        DateTimeOffset now, CancellationToken ct, bool allowOrdersWarehouse = false)
     {
         if (cancellation.ConsumedComponents is not { Count: > 0 } components) return null;
         var documentId = Guid.NewGuid();
         var identity = new InventoryUserIdentity(actor.UserId, actor.TenantId, actor.BusinessId,
             new HashSet<string>(StringComparer.Ordinal) { InventoryPermissionCodes.Damage });
         var damage = new ConfirmInventoryDamageRequest(documentId, actor.BusinessId, warehouseId, now,
-            "RESTAURANT_LOSS", null, $"Cancelación de comanda {cancellation.CancellationId:D}: {cancellation.Explanation}",
+            "RESTAURANT_LOSS", costCenterId, $"Cancelación de comanda {cancellation.CancellationId:D}: {cancellation.Explanation}",
             components.Select((item, index) => new InventoryDamageLineRequest(index + 1, item.ProductId, item.Quantity)).ToArray(),
             "Irreversible");
         try

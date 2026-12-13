@@ -64,14 +64,14 @@ public sealed partial class PayrollVerticalSliceTests
         await using(var connection=new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync();await using var assign=new SqlCommand("""
-              UPDATE payroll.Employments SET AccountingProfileId=@Profile,HealthPartyId=@Health,PensionPartyId=@Pension,
+              UPDATE payroll.Employments SET CostCenterId=@Center,AccountingProfileId=@Profile,HealthPartyId=@Health,PensionPartyId=@Pension,
                 SeverancePartyId=@Severance,RiskPartyId=@Risk,CompensationPartyId=@Compensation
               WHERE TenantId=@Tenant AND BusinessId=@Business;
               """,connection);
             assign.Parameters.AddWithValue("@Profile",configuration.AccountingProfileId);assign.Parameters.AddWithValue("@Health",configuration.HealthPartyId);
             assign.Parameters.AddWithValue("@Pension",configuration.PensionPartyId);assign.Parameters.AddWithValue("@Severance",configuration.SeverancePartyId);
             assign.Parameters.AddWithValue("@Risk",configuration.RiskPartyId);assign.Parameters.AddWithValue("@Compensation",configuration.CompensationPartyId);
-            assign.Parameters.AddWithValue("@Tenant",fixture.TenantId);assign.Parameters.AddWithValue("@Business",businessId);await assign.ExecuteNonQueryAsync();
+            assign.Parameters.AddWithValue("@Center",fixture.BusinessId);assign.Parameters.AddWithValue("@Tenant",fixture.TenantId);assign.Parameters.AddWithValue("@Business",businessId);await assign.ExecuteNonQueryAsync();
         }
         using var scope=fixture.CreateScope();var store=scope.ServiceProvider.GetRequiredService<IPayrollStore>();
         var service=scope.ServiceProvider.GetRequiredService<PayrollService>();

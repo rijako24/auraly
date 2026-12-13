@@ -275,7 +275,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var first = await OpenAsync(client, new OpenWorkSessionRequest(
             fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var resumed = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, otherWarehouseId, Guid.NewGuid()));
+            fixture.BusinessId, otherWarehouseId, Guid.NewGuid(), CostCenterId: fixture.BusinessId));
 
         Assert.Equal(first.WorkSessionId, resumed.WorkSessionId);
         Assert.Null(resumed.WarehouseId);

@@ -14,6 +14,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
+import type { AccountingCostCenter } from "@/services/api/accounting";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
@@ -55,6 +57,10 @@ export default function ServiceInvoicesPage() {
   const [customer, setCustomer] = useState<ServiceInvoiceCustomerItem>();
   const [lines, setLines] = useState<CartLine[]>([]);
   const tenantId = useTenantContextStore((state) => state.selectedTenantId);
+  const [chosenCenter, chooseCenter] = useState<AccountingCostCenter>();
+  const selectedCenter = chosenCenter?.tenantId === tenantId ? chosenCenter : undefined;
+  const centers = useSingleActiveCostCenter(tenantId, !!businessId && online && canIssue && !selectedCenter);
+  const center = selectedCenter ?? centers.sole;
   const [paymentSelection, setPaymentSelection] = useState<{ tenantId: string | null; form: PaymentMethod }>();
   const paymentMethod = paymentSelection?.tenantId === tenantId ? paymentSelection?.form : undefined;
   const setPaymentMethod = (form: PaymentMethod | undefined) => setPaymentSelection(form ? { tenantId, form } : undefined);
@@ -137,14 +143,14 @@ export default function ServiceInvoicesPage() {
     current.map((line) => line.billableServiceId === id ? { ...line, ...patch } : line));
 
   async function issue() {
-    if (!businessId || !customer || !lines.length || !online || !canIssue || !paymentMethod) return;
+    if (!businessId || !customer || !lines.length || !online || !canIssue || !paymentMethod || !center) return;
     const issuedLines = lines.map((line) => ({
       billableServiceId: line.billableServiceId, quantity: line.quantity,
       description: line.description ?? line.name,
       discountKind: line.discountValue > 0 ? line.discountKind : undefined,
       discountValue: line.discountValue,
     }));
-    const fingerprint = JSON.stringify({ businessId, customerId: customer.customerId,
+    const fingerprint = JSON.stringify({ businessId, costCenterId: center.costCenterId, customerId: customer.customerId,
       partySiteId: customer.partySiteId, lines: issuedLines, paymentMethodId: paymentMethod.paymentMethodId,
       paymentMethodVersion: paymentMethod.version, paymentReference });
     if (issueAttempt.current?.fingerprint !== fingerprint)
@@ -154,7 +160,7 @@ export default function ServiceInvoicesPage() {
       const result = await serviceInvoicesApi.issue(
         businessId, customer.customerId, customer.partySiteId,
         issuedLines, paymentMethod.methodCode, paymentReference || undefined, issueAttempt.current.key,
-        paymentMethod.paymentMethodId, paymentMethod.version);
+        center.costCenterId, paymentMethod.paymentMethodId, paymentMethod.version);
       issueAttempt.current = null;
       setTicket(result);
       setConfirming(false);
@@ -204,7 +210,12 @@ export default function ServiceInvoicesPage() {
         <Card className="rounded-3xl"><CardHeader><CardTitle>2. Agregar servicios</CardTitle></CardHeader><CardContent className="space-y-4"><div className="relative"><Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground"/><Input className="pl-9" value={serviceQuery} onChange={(event) => setServiceQuery(event.target.value)} placeholder="Buscar por código o nombre"/></div>{loading ? <div className="flex justify-center p-10"><Loader2 className="h-6 w-6 animate-spin"/></div> : <div className="grid gap-3 sm:grid-cols-2">{services.map((service) => <button key={service.billableServiceId} type="button" onClick={() => add(service)} className="group rounded-2xl border p-4 text-left transition hover:-translate-y-0.5 hover:border-teal-400 hover:shadow-md"><div className="flex justify-between gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-teal-50 text-teal-700"><FileText className="h-5 w-5"/></span><Plus className="h-5 w-5 text-muted-foreground group-hover:text-teal-700"/></div><strong className="mt-3 block">{service.name}</strong><p className="line-clamp-2 text-xs text-muted-foreground">{service.description || service.code}</p><div className="mt-3 flex items-center justify-between"><span className="font-bold text-teal-800">{money.format(service.unitPrice)}</span><Badge variant="secondary">{service.taxName} {service.taxRate}%</Badge></div></button>)}</div>}</CardContent></Card>
         {!!lines.length && <Card className="rounded-3xl"><CardHeader><CardTitle>3. Detalle</CardTitle></CardHeader><CardContent className="space-y-3">{lines.map((line) => <div key={line.billableServiceId} className="rounded-2xl border p-4"><div className="flex items-start justify-between gap-3"><div><strong>{line.name}</strong><p className="text-xs text-muted-foreground">{line.code} · {money.format(line.unitPrice)} · {line.taxName} {line.taxRate}%</p></div><Button size="icon" variant="ghost" onClick={() => setLines((current) => current.filter((value) => value !== line))}><Trash2 className="h-4 w-4 text-red-600"/></Button></div><div className="mt-4 grid gap-3 sm:grid-cols-[150px_1fr_130px]"><div><Label>Cantidad</Label><div className="mt-1 flex items-center rounded-md border"><Button size="icon" variant="ghost" onClick={() => update(line.billableServiceId, { quantity: Math.max(1, line.quantity - 1) })}><Minus className="h-3 w-3"/></Button><Input className="border-0 text-center shadow-none" type="number" min={1} value={line.quantity} onChange={(event) => update(line.billableServiceId, { quantity: Math.max(1, Number(event.target.value)) })}/><Button size="icon" variant="ghost" onClick={() => update(line.billableServiceId, { quantity: line.quantity + 1 })}><Plus className="h-3 w-3"/></Button></div></div>{canDiscount ? <><div><Label>Tipo de descuento</Label><Select value={line.discountKind} onValueChange={(value: "Percentage" | "Value") => update(line.billableServiceId, { discountKind: value })}><SelectTrigger className="mt-1"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="Percentage">Porcentaje</SelectItem><SelectItem value="Value">Valor</SelectItem></SelectContent></Select></div><div><Label>{line.discountKind === "Percentage" ? "%" : "Valor"}</Label><Input className="mt-1" type="number" min={0} value={line.discountValue} onChange={(event) => update(line.billableServiceId, { discountValue: Math.max(0, Number(event.target.value)) })}/></div></> : <div className="sm:col-span-2"/>}</div></div>)}</CardContent></Card>}
       </div>
-      <aside className="xl:sticky xl:top-24 xl:h-fit"><Card className="overflow-hidden rounded-3xl border-slate-900 bg-slate-950 text-white shadow-xl"><CardHeader><CardTitle className="flex items-center gap-2"><ReceiptText className="h-5 w-5 text-teal-300"/>Resumen</CardTitle></CardHeader><CardContent className="space-y-5"><div className="space-y-2 text-sm"><Row label="Base" value={money.format(totals.base)}/><Row label="Descuentos" value={`− ${money.format(totals.discount)}`}/><Row label="Impuestos" value={money.format(totals.tax)}/><div className="my-3 border-t border-white/15"/><Row label="Total" value={money.format(totals.total)} strong/></div><div className="space-y-2"><Label className="text-white">Medio de pago</Label><PagedEntitySelect<PaymentMethod>
+      <aside className="xl:sticky xl:top-24 xl:h-fit"><Card className="overflow-hidden rounded-3xl border-slate-900 bg-slate-950 text-white shadow-xl"><CardHeader><CardTitle className="flex items-center gap-2"><ReceiptText className="h-5 w-5 text-teal-300"/>Resumen</CardTitle></CardHeader><CardContent className="space-y-5"><div className="space-y-2 text-sm"><Row label="Base" value={money.format(totals.base)}/><Row label="Descuentos" value={`− ${money.format(totals.discount)}`}/><Row label="Impuestos" value={money.format(totals.tax)}/><div className="my-3 border-t border-white/15"/><Row label="Total" value={money.format(totals.total)} strong/></div><div className="space-y-2"><Label className="text-white">Centro de costo</Label>
+        <CostCenterSelect ariaLabel="Centro de costo de la factura de servicios" className="bg-white text-slate-900"
+          disabled={!businessId || !online || !canIssue || issuing} value={center?.costCenterId ?? null}
+          selected={center} onChange={(_, row) => chooseCenter(row)} />
+        {centers.isError && !selectedCenter && <Button variant="link" className="text-white" onClick={() => void centers.refetch()}>Reintentar centros</Button>}
+        <Label className="text-white">Medio de pago</Label><PagedEntitySelect<PaymentMethod>
           queryKey={["payment-method-choices", tenantId, businessId, "ServiceInvoices"]}
           value={paymentMethod?.paymentMethodId ?? ""}
           selectedOption={paymentMethod ? { value: paymentMethod.paymentMethodId, label: paymentMethod.name } : null}
@@ -215,9 +226,9 @@ export default function ServiceInvoicesPage() {
           }}
           getOption={(item) => ({ value: item.paymentMethodId, label: item.name,
             description: `${item.typeLabel} · ${item.code}` })}
-          ariaLabel="Forma de pago" placeholder="Selecciona la forma de pago"
+          ariaLabel="Forma de pago" className="bg-white text-slate-900" placeholder="Selecciona la forma de pago"
           searchPlaceholder="Buscar forma de pago…" disabled={!businessId || !online || !canIssue}
-        /><Input className="border-white/20 bg-white/10 text-white placeholder:text-white/50" value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Referencia opcional"/></div><Button className="h-12 w-full bg-teal-400 font-bold text-slate-950 hover:bg-teal-300" disabled={!customer || !lines.length || !online || !canIssue || !paymentMethod} onClick={() => setConfirming(true)}>Revisar y emitir</Button>{!canIssue && <p className="text-xs text-amber-200">Tu rol no tiene permiso para emitir facturas de servicio.</p>}</CardContent></Card></aside>
+        /><Input className="border-white/20 bg-white/10 text-white placeholder:text-white/50" value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Referencia opcional"/></div><Button className="h-12 w-full bg-teal-400 font-bold text-slate-950 hover:bg-teal-300" disabled={!customer || !lines.length || !online || !canIssue || !paymentMethod || !center} onClick={() => setConfirming(true)}>Revisar y emitir</Button>{!canIssue && <p className="text-xs text-amber-200">Tu rol no tiene permiso para emitir facturas de servicio.</p>}</CardContent></Card></aside>
     </div>
     <Dialog open={confirming} onOpenChange={setConfirming}><DialogContent className="max-w-xl"><DialogHeader><DialogTitle>Confirmar factura electrónica</DialogTitle><DialogDescription>Esta acción consume numeración y cupo DIAN. Los impuestos se recalcularán en servidor.</DialogDescription></DialogHeader><div className="space-y-3 rounded-2xl bg-muted p-4 text-sm"><Row label="Cliente" value={customer?.displayName ?? "—"}/><Row label="Servicios" value={`${lines.length}`}/><Row label="Total estimado" value={money.format(totals.total)} strong/></div><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setConfirming(false)}>Volver</Button><Button disabled={issuing} onClick={() => void issue()}>{issuing && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}Emitir factura</Button></div></DialogContent></Dialog>
     <Dialog open={Boolean(ticket)} onOpenChange={(open) => !open && setTicket(undefined)}><DialogContent className="max-w-sm"><DialogHeader><DialogTitle className="flex items-center gap-2"><CheckCircle2 className="h-6 w-6 text-emerald-600"/>Pago y factura registrados</DialogTitle><DialogDescription>El documento quedó en la cola fiscal existente.</DialogDescription></DialogHeader>{ticket && <><div className="rounded-2xl border bg-white p-5 font-mono text-sm shadow-inner"><div className="text-center"><strong className="text-lg">AURALY</strong><p className="text-xs text-muted-foreground">Factura de servicios</p></div><div className="my-4 border-t border-dashed"/><Row label="Documento" value={ticket.documentNumber}/><Row label="Número fiscal" value={ticket.fiscalNumber}/><Row label="Base" value={money.format(ticket.untaxedAmount)}/><Row label="IVA" value={money.format(ticket.taxAmount)}/><Row label="Total" value={money.format(ticket.payableAmount)} strong/><div className="my-4 border-t border-dashed"/><p className="break-all text-[10px] text-muted-foreground">CUFE {ticket.cufe}</p><Badge className="mt-4 w-full justify-center" variant="secondary">{fiscalStatusLabel(ticket.fiscalStatus)}</Badge></div><Button onClick={() => void printInvoice(ticket.documentId)}><Printer className="mr-2 h-4 w-4"/>Ver e imprimir</Button></>}</DialogContent></Dialog>

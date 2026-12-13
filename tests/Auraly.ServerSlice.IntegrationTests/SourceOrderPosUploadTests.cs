@@ -286,12 +286,12 @@ public sealed class SourceOrderPosUploadTests(ServerSliceFixture fixture)
                 VALUES(@BusinessId,@OrdersWarehouseId,@ProductId,1,5000,5000,1,SYSDATETIMEOFFSET());
 
                 INSERT dbo.Orders(
-                  OrderId,BusinessId,Source,FulfillmentMode,Status,WarehouseId,
+                  OrderId,BusinessId,CostCenterId,Source,FulfillmentMode,Status,WarehouseId,
                   CustomerNameSnapshot,CustomerDocumentSnapshot,Currency,
                   Subtotal,DiscountTotal,Total,CustomerConfirmed,
                   ExternalDocumentNumber,OrdersWarehouseId,ExternalStatus,CustomAttributesJson,CreatedAt)
                 VALUES(
-                  @OrderId,@BusinessId,0,0,2,@WarehouseId,N'Cliente POS',N'900100200',N'COP',
+                  @OrderId,@BusinessId,@BusinessId,0,0,2,@WarehouseId,N'Cliente POS',N'900100200',N'COP',
                   10000,0,10000,1,@OrderNumber,@OrdersWarehouseId,N'InventoryReleasedForInvoice',@Attributes,SYSUTCDATETIME());
 
                 INSERT dbo.OrderItems(

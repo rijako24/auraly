@@ -62,10 +62,10 @@ public sealed partial class AccountingVerticalSliceTests
                 description = "Conciliación de deuda antigua", rowVersion = (string?)null,
                 lines = new object[]
                 {
-                    new { accountId, partyId = fixture.SupplierPartyId,
+                    new { costCenterId = fixture.BusinessId, accountId, partyId = fixture.SupplierPartyId,
                         description = "Deuda después del abono histórico", debit = receivable ? 1500m : 0m, credit = receivable ? 0m : 1500m,
                         existingPosition = new { subledgerKind = kind, subledgerId = payableId } },
-                    new { accountId = equity.AccountId, description = "Contrapartida de apertura", debit = receivable ? 0m : 1500m, credit = receivable ? 1500m : 0m }
+                    new { costCenterId = fixture.BusinessId, accountId = equity.AccountId, description = "Contrapartida de apertura", debit = receivable ? 0m : 1500m, credit = receivable ? 1500m : 0m }
                 }
             });
             Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());

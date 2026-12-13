@@ -192,7 +192,7 @@ public sealed partial class PortfolioManualAdvanceTests
 
         async Task<VoucherDraftView> SaveAnnulmentAsync(decimal amount)
         {
-            var lines = annulPreparation.Lines.Select(item => item.Value).ToArray();
+            var lines = annulPreparation.Lines.Select(item => item.Value with { CostCenterId = fixture.BusinessId }).ToArray();
             lines[0] = lines[0] with { Debit = supplier ? 0m : amount, Credit = supplier ? amount : 0m, LineId = Guid.NewGuid() };
             lines[1] = lines[1] with { Debit = supplier ? amount : 0m,
                 Credit = supplier ? 0m : amount, LineId = Guid.NewGuid() };

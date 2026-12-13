@@ -517,6 +517,9 @@ public sealed partial class AccountingService(
         if (!user.Permissions.Contains(AccountingPermissionCodes.Read) &&
             !user.Permissions.Contains(Auraly.Commerce.Payroll.Contracts.PayrollPermissionCodes.Manage) &&
             !user.Permissions.Contains(Auraly.Commerce.Payroll.Contracts.PayrollPermissionCodes.Calculate) &&
+            !user.Permissions.Contains(Auraly.Contracts.Sales.ServiceInvoicePermissionCodes.Issue) &&
+            !user.Permissions.Contains(Auraly.Contracts.Purchasing.PurchasingPermissionCodes.CreateGoodsReceipts) &&
+            !user.Permissions.Contains(Auraly.Contracts.Purchasing.PurchasingPermissionCodes.CreatePurchaseOrders) &&
             !user.Permissions.Contains(Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCreate) &&
             !user.Permissions.Contains(AccountingPermissionCodes.ManualCreate) &&
             !user.Permissions.Contains(ExpensePermissionCodes.Create) &&

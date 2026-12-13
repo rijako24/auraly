@@ -509,8 +509,11 @@ public sealed partial class SqlReceivablesStore(
         PaymentTenderBreakdown tenders,CancellationToken token)
     {
         var hash=SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { request.PaymentId,request.BusinessId,
-            request.CustomerId,request.WorkSessionId,request.CostCenterId,request.PaidAt,request.CurrencyCode,request.Notes,
+            request.CustomerId,request.WorkSessionId,request.PaidAt,request.CurrencyCode,request.Notes,
             settlement.Allocations,tenders.Tenders }));
+        // A replay without a center keeps the pre-cutover fingerprint. New payments require one at acceptance.
+        if (request.CostCenterId is { } centerId)
+            hash = SHA256.HashData(hash.Concat(centerId.ToByteArray()).ToArray());
         if(request.PaidOn is {} selectedDay)
             hash=SHA256.HashData(hash.Concat(Encoding.UTF8.GetBytes(selectedDay.ToString("O",System.Globalization.CultureInfo.InvariantCulture))).ToArray());
         for(var attempt=1;;attempt++)

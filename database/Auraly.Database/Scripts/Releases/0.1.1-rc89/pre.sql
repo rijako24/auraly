@@ -45,7 +45,10 @@ BEGIN
           WHERE s.Status=N''Open'' AND s.CostCenterId IS NULL;
         UPDATE o SET CostCenterId=m.CostCenterId FROM dbo.Orders o
           JOIN #CenterCutover m ON m.BusinessId=o.BusinessId
-          WHERE o.CostCenterId IS NULL AND o.Status NOT IN (6,91) AND m.CostCenterId IS NOT NULL
+          WHERE o.CostCenterId IS NULL AND m.CostCenterId IS NOT NULL
+            AND (o.Status NOT IN (6,91) OR (o.Status=6 AND o.Source=3 AND EXISTS (
+                SELECT 1 FROM sales.RestaurantCancellationRequests c
+                WHERE c.OrderId=o.OrderId AND c.Status IN (N''Requested'',N''Confirmed''))))
             AND NOT EXISTS(SELECT 1 FROM dbo.OrderInvoiceLinks l WHERE l.OrderId=o.OrderId);';
     DROP TABLE #CenterCutover;
     DROP TABLE IF EXISTS dbo.AccountingCostCenterAssignments;

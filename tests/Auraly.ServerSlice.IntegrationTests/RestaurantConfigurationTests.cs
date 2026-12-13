@@ -173,11 +173,11 @@ public sealed class RestaurantConfigurationTests(ServerSliceFixture fixture)
         Assert.Equal(1, options.TotalCount);
         foreach (var invalid in new[] { foreign, system, inactive, noSales })
         {
-            using var rejected = await client.PutAsJsonAsync(url, new { orderSalesWarehouseId = invalid });
+            using var rejected = await client.PutAsJsonAsync(url, new { orderCostCenterId = fixture.BusinessId, orderSalesWarehouseId = invalid });
             Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
         }
 
-        using var saved = await client.PutAsJsonAsync(url, new { orderSalesWarehouseId = eligible });
+        using var saved = await client.PutAsJsonAsync(url, new { orderCostCenterId = fixture.BusinessId, orderSalesWarehouseId = eligible });
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
         Assert.Equal(eligible, (await saved.Content.ReadFromJsonAsync<BusinessDto>())!.OrderSalesWarehouseId);
         Assert.Equal(eligible, (await client.GetFromJsonAsync<BusinessDto>(url))!.OrderSalesWarehouseId);

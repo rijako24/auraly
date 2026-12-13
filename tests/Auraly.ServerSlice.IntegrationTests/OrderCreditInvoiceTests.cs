@@ -407,15 +407,15 @@ public sealed class OrderCreditInvoiceTests(
             WHERE BusinessId=@BusinessId AND WarehouseId=@WarehouseId AND ProductId=@ProductId;
 
             INSERT dbo.Orders(
-              OrderId,BusinessId,Source,FulfillmentMode,Status,CustomerId,PartySiteId,
+              OrderId,BusinessId,CostCenterId,Source,FulfillmentMode,Status,CustomerId,PartySiteId,
               CustomerNameSnapshot,CustomerDocumentSnapshot,Currency,
               Subtotal,DiscountTotal,Total,CustomerConfirmed,ExternalDocumentNumber,
               OrdersWarehouseId,CreatedAt,CustomAttributesJson)
             VALUES
-              (@FirstOrderId,@BusinessId,0,0,2,@CustomerId,@PartySiteId,N'Cliente crédito por lote',
+              (@FirstOrderId,@BusinessId,@BusinessId,0,0,2,@CustomerId,@PartySiteId,N'Cliente crédito por lote',
                @Identification,N'COP',10000,0,10000,1,@FirstNumber,@OrdersWarehouseId,
                DATEADD(day,-2,SYSUTCDATETIME()),CONCAT(N'{"WarehouseId":"',CONVERT(nvarchar(36),@WarehouseId),N'"}')),
-              (@SecondOrderId,@BusinessId,0,0,2,@CustomerId,@PartySiteId,N'Cliente crédito por lote',
+              (@SecondOrderId,@BusinessId,@BusinessId,0,0,2,@CustomerId,@PartySiteId,N'Cliente crédito por lote',
                @Identification,N'COP',20000,0,20000,1,@SecondNumber,@OrdersWarehouseId,
                DATEADD(day,-1,SYSUTCDATETIME()),CONCAT(N'{"WarehouseId":"',CONVERT(nvarchar(36),@WarehouseId),N'"}'));
 

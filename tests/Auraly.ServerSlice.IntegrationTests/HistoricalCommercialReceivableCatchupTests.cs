@@ -143,13 +143,13 @@ public sealed partial class ReceivablesVerticalSliceTests
         var uncollectedLineId = Guid.NewGuid();
         var payload = new AccountingReconciledOpeningPayload(batchId, fixture.BusinessId, openingAt,
             "OPENING_BALANCE", "Regularización de cartera comercial histórica",
-            [new(1, receivableAccountId, partyId, null, "Cartera original", 218_778.51m, 0m,
+            [new(1, receivableAccountId, partyId, fixture.BusinessId, "Cartera original", 218_778.51m, 0m,
                 lineId, new(AccountingSubledgerKinds.Receivable, positionId)),
-             new(2, receivableAccountId, partyId, null, "Otra cartera original", 200_000m, 0m,
+             new(2, receivableAccountId, partyId, fixture.BusinessId, "Otra cartera original", 200_000m, 0m,
                 otherLineId, new(AccountingSubledgerKinds.Receivable, otherPositionId)),
-             new(3, migratedAccountId, partyId, null, "Cartera sin pagos previos", 300_000m, 0m,
+             new(3, migratedAccountId, partyId, fixture.BusinessId, "Cartera sin pagos previos", 300_000m, 0m,
                 uncollectedLineId, new(AccountingSubledgerKinds.Receivable, uncollectedPositionId)),
-             new(4, revenueAccountId, null, null, "Ingreso de las ventas originales", 0m,
+             new(4, revenueAccountId, null, fixture.BusinessId, "Ingreso de las ventas originales", 0m,
                 718_778.51m, Guid.NewGuid(), null)], HistoricalCatchup: true);
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {

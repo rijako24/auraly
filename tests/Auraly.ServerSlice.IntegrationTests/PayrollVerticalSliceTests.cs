@@ -99,6 +99,9 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
                 false, false, false, false, true,
                 new DateOnly(2026, 1, 1), null, true, null));
 
+        var payrollCenterId=Guid.NewGuid();
+        var noveltyCenter=await PostAsync<AccountingCostCenterView>(client,"/api/commerce/v1/accounting/cost-centers",
+            new CreateCostCenterRequest(payrollCenterId,fixture.TenantId,"PN"+Guid.NewGuid().ToString("N")[..18],"Centro de nómina"));
         var employmentId = Guid.NewGuid();
         var employmentRequest = new SavePayrollEmploymentRequest(employmentId, partyId, fixture.BusinessId, null,
                 Option(PayrollCatalogCodes.ContractType, "Indefinite"),
@@ -111,7 +114,7 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
                 "CERT-EMP-001", new DateOnly(2026, 8, 1), null, 3_000_000m,
                   null, null, Option(PayrollCatalogCodes.Bank, "Bancolombia"),
                   Option(PayrollCatalogCodes.BankAccountType, "Savings"),
-                  "12345678901", true, null, Configuration:await CreateProfileFixtureAsync(ruleSetId));
+                  "12345678901", true, null, Configuration:(await CreateProfileFixtureAsync(ruleSetId)) with { CostCenterId = payrollCenterId });
         var employment = await PutAsync<PayrollEmploymentView>(client,
             $"/api/commerce/v1/payroll/employments/{employmentId:D}", employmentRequest);
         Assert.Equal(employeeOption.EmployeeId, employment.EmployeeId);
@@ -123,9 +126,6 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
                 Option(PayrollCatalogCodes.DeductionAuthority, "WrittenAuthorization"), null,
                 "AUTH-CERT-001", "https://evidence.auraly.test/payroll/auth-cert-001",
                 new DateOnly(2026, 8, 1), null, 500_000m, 100_000m, 100, true, true, null));
-        var payrollCenterId=Guid.NewGuid();
-        var noveltyCenter=await PostAsync<AccountingCostCenterView>(client,"/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(payrollCenterId,fixture.TenantId,"PN"+Guid.NewGuid().ToString("N")[..18],"Centro de nómina"));
         var noveltyRequest=new SavePayrollNoveltyRequest(Guid.NewGuid(), employmentId, loanConceptId,
             Option(PayrollCatalogCodes.NoveltyType, "Amount"), null, agreementId,
             new DateOnly(2026, 8, 1), new DateOnly(2026, 8, 31), 0m, null,
@@ -765,7 +765,7 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
         var count = 0;
         while (await reader.ReadAsync())
         {
-            Assert.Equal(expectedCenterId, reader.GetGuid(0));
+            Assert.True(reader.IsDBNull(0)); // Payroll is attributed per line, never by a header default.
             Assert.Equal(expectedCenterId, reader.GetGuid(1));
             Assert.Equal(expectedCode, reader.GetString(2));
             Assert.Equal(expectedName, reader.GetString(3));

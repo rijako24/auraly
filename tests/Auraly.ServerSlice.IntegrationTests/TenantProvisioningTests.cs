@@ -615,7 +615,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         Assert.Equal(1, await CountGeneralCashAccountsAsync(result.TenantId));
         Assert.Equal(0, state.UnmappedPosPaymentMethods);
         Assert.Equal(1, state.OpenAccountingPeriods);
-        Assert.Equal(1, state.DefaultCostCenters);
+        Assert.Equal(1, state.SiteCostCenters);
         Assert.Equal(1, state.AccountingVoucherCursors);
         Assert.Equal("Configuring", await ReadAccountingStatusAsync(result.TenantId));
         Assert.Equal(6, state.Roles);
@@ -1256,7 +1256,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         Assert.Equal(4, await CountProductBalancesAsync(
             business.BusinessId,
             fixture.ProductId));
-        Assert.Equal(1, await CountDefaultCostCentersAsync(fixture.TenantId, business.BusinessId));
+        Assert.Equal(1, await CountSiteCostCentersAsync(fixture.TenantId, business.BusinessId));
         Assert.Equal(3, await CountOnlineSalesDocumentSeriesAsync(fixture.TenantId, business.BusinessId));
         Assert.Equal(14, await CountDefaultDocumentSeriesAsync(
             fixture.TenantId, business.BusinessId));
@@ -1395,7 +1395,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
               (SELECT COUNT(*) FROM dbo.AccountingAccounts WHERE TenantId=@TenantId),
               (SELECT COUNT(*) FROM dbo.AccountingAccountMappings WHERE TenantId=@TenantId AND BusinessId IS NULL),
               (SELECT COUNT(*) FROM dbo.AccountingPeriods WHERE TenantId=@TenantId AND Status=N'Open'),
-              (SELECT COUNT(*) FROM dbo.AccountingCostCenters c WHERE c.TenantId=@TenantId AND c.CostCenterId=@BusinessId AND c.IsActive=1),
+              (SELECT COUNT(*) FROM dbo.AccountingCostCenters c WHERE c.TenantId=@TenantId AND EXISTS(SELECT 1 FROM dbo.Businesses b WHERE b.TenantId=c.TenantId AND b.BusinessId=c.CostCenterId AND b.Name=c.Name) AND c.IsActive=1),
               (SELECT COUNT(*) FROM dbo.AccountingVoucherCursors WHERE TenantId=@TenantId),
               (SELECT COUNT(*) FROM reference.Options optionValue
                  WHERE optionValue.CatalogCode=N'payment-method' AND optionValue.IsActive=1
@@ -1702,7 +1702,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 
-    private async Task<int> CountDefaultCostCentersAsync(Guid tenantId, Guid businessId)
+    private async Task<int> CountSiteCostCentersAsync(Guid tenantId, Guid businessId)
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
@@ -1711,7 +1711,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
             FROM dbo.AccountingCostCenters c
             INNER JOIN dbo.Businesses b ON b.TenantId=c.TenantId AND b.BusinessId=@BusinessId
             WHERE b.TenantId=@TenantId AND b.BusinessId=@BusinessId
-              AND c.IsDefault=1 AND c.IsActive=1;
+              AND c.CostCenterId=b.BusinessId AND c.Name=b.Name AND c.IsActive=1;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         command.Parameters.AddWithValue("@BusinessId", businessId);
@@ -2105,7 +2105,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
     private sealed record ProvisionedState(
         int Businesses, int Warehouses, int InventoryReasons, int ProductUnits,
         int DefaultCustomers, int AccountingAccounts, int AccountingMappings,
-        int OpenAccountingPeriods, int DefaultCostCenters, int AccountingVoucherCursors,
+        int OpenAccountingPeriods, int SiteCostCenters, int AccountingVoucherCursors,
         int UnmappedPosPaymentMethods, int Roles, int OnlineSalesDocumentSeries, int UserRoles,
         bool? UserActive, string? PasswordHash, string InvitationStatus);
 

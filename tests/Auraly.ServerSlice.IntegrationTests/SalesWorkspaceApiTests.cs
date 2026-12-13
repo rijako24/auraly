@@ -43,7 +43,7 @@ public sealed class SalesWorkspaceApiTests(ServerSliceFixture fixture)
             "/api/commerce/v1/pos/workspace/select",
             new SalesWorkspaceSelection(
                 option.BusinessId,
-                option.WarehouseId));
+                option.WarehouseId, fixture.BusinessId));
         response.EnsureSuccessStatusCode();
         var selected =
             await response.Content.ReadFromJsonAsync<SalesWorkspaceContext>();
@@ -146,7 +146,7 @@ public sealed class SalesWorkspaceApiTests(ServerSliceFixture fixture)
     {
         using var waiter = fixture.CreateAdminClient("restaurant.attend");
         var selection = new SalesWorkspaceSelection(
-            fixture.BusinessId, fixture.WarehouseId);
+            fixture.BusinessId, fixture.WarehouseId, fixture.BusinessId);
         using (var direct = await waiter.GetAsync(
             "/api/commerce/v1/pos/workspace/bootstrap"))
         {
@@ -270,7 +270,7 @@ public sealed class SalesWorkspaceApiTests(ServerSliceFixture fixture)
     [Fact]
     public async Task Changing_the_active_sales_site_requires_its_own_supervisor_permission()
     {
-        var selection = new SalesWorkspaceSelection(fixture.BusinessId, fixture.WarehouseId);
+        var selection = new SalesWorkspaceSelection(fixture.BusinessId, fixture.WarehouseId, fixture.BusinessId);
         using var cashier = fixture.CreateAdminClient(CommercePermissionCodes.SalesCreate);
         using var denied = await cashier.PostAsJsonAsync("/api/commerce/v1/pos/workspace/change", selection);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
@@ -292,7 +292,7 @@ public sealed class SalesWorkspaceApiTests(ServerSliceFixture fixture)
             "/api/commerce/v1/pos/workspace/select",
             new SalesWorkspaceSelection(
                 Guid.NewGuid(),
-                fixture.WarehouseId));
+                fixture.WarehouseId, fixture.BusinessId));
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
@@ -329,7 +329,7 @@ public sealed class SalesWorkspaceApiTests(ServerSliceFixture fixture)
 
             using var response = await client.PostAsJsonAsync(
                 "/api/commerce/v1/pos/workspace/select",
-                new SalesWorkspaceSelection(fixture.BusinessId, warehouseId));
+                new SalesWorkspaceSelection(fixture.BusinessId, warehouseId, fixture.BusinessId));
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         }
         finally

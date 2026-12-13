@@ -1618,12 +1618,18 @@ lookup, timezone default or historical transaction rewrite is introduced.
 - La sede guarda el centro para pedidos junto a la bodega. El procedimiento
   compartido de alta lo copia en el pedido. Al facturarlo en caja o por lote
   prevalece el del pedido, incluso si cambió la configuración de la sede.
+  La pérdida de una comanda del pedido conserva ese centro tanto en PED
+  como en la bodega de venta.
+- La captura manual de facturas de servicios registra el centro seleccionado
+  en el documento de venta y en la identidad del comando de emisión.
 - Orden y recepción de compra, incluidos borradores, conservan el centro del
   documento. La revisión de costos usa la recepción. Un gasto previamente
   contabilizado conserva su asiento. La contrapartida del gasto usa el centro
   general y se respetan sus partidas distribuidas.
 - Recibos, comprobantes y apertura registran el centro por partida. Los pagos y
-  la importación de cartera llevan el centro del movimiento. Las novedades de
+  la importación de cartera llevan el centro del movimiento. Los reintentos
+  de pagos anteriores sin centro conservan la firma de la solicitud original.
+  El alta de un pago nuevo exige un centro activo. Las novedades de
   nómina pueden identificar un centro distinto al contractual. El pago conserva
   la distribución de la obligación causada.
 - El motivo de inventario aporta la categoría y el concepto de caja la contrapartida. Ninguno
@@ -1644,7 +1650,8 @@ El publicador ejecuta `Scripts/Releases/0.1.1-rc89/pre.sql` en su transacción
 antes de generar el plan del DACPAC. Guarda las reglas anteriores en auditoría.
 Para el corte se conserva la asignación explícita vigente de la sede o el único
 centro activo de la empresa. Solo se inicializan la configuración de pedidos,
-las sesiones abiertas y los pedidos aún sin facturar ni cancelar. La presencia
+las sesiones abiertas y los pedidos aún sin facturar que estén abiertos
+o tengan una comanda cancelada pendiente de resolución. La presencia
 de reglas específicas o de sedes sin una decisión inequívoca bloquea el corte.
 En caja se conservan identificadores, alcance por sede e historial. Se comprueba
 el trabajo del motor para documentos antiguos aceptados. Un trabajo ya terminado

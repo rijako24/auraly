@@ -121,7 +121,7 @@ public sealed partial class GoodsReceiptProcessingTests
         // The original uses its resolved center, not today's default or the
         // nullable center captured before the original was posted.
         if (cancellation.Lines[0].CostCenterId is not null)
-            Assert.False((await accounting.PreviewFiscalVoucherAsync(identity, changed)).CanConfirm);
+            await Assert.ThrowsAsync<AccountingValidationException>(() => accounting.PreviewFiscalVoucherAsync(identity, changed));
         var draft = new SaveVoucherDraftRequest(cancellation.VoucherId, "ManualAccountingVoucher", cancellation.OccurredAt,
             cancellation.ConceptCode, cancellation.Description, cancellation.Reference, cancellation.Lines.Select(line => new VoucherDraftLine(
                 line.AccountId, line.PartyId, line.CostCenterId, line.Description, line.Debit, line.Credit,
