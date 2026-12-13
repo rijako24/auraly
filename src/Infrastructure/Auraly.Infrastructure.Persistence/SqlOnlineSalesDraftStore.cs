@@ -749,7 +749,7 @@ public sealed partial class SqlOnlineSalesDraftStore(
         command.Transaction = transaction;
         command.CommandText = """
             SELECT d.BusinessId,d.WarehouseId,d.WorkSessionId,d.Version,d.Status,
-                   d.CustomerId,w.AllowNegativeStockSales,d.SourceOrderId,d.CustomerPartySiteId,d.OrderRecoveryClaimId
+                   d.CustomerId,w.AllowNegativeStockSales,d.SourceOrderId,d.CustomerPartySiteId,d.OrderRecoveryClaimId,d.SelectedPriceChannelId
             FROM dbo.SalesDrafts d WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.Businesses b ON b.BusinessId=d.BusinessId
             JOIN dbo.Warehouses w ON w.WarehouseId=d.WarehouseId
@@ -769,7 +769,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
             reader.GetInt64(3), reader.GetString(4),
             reader.IsDBNull(5) ? null : reader.GetGuid(5),
             reader.GetBoolean(6),reader.IsDBNull(7) ? null : reader.GetGuid(7),
-            reader.IsDBNull(8) ? null : reader.GetGuid(8), reader.IsDBNull(9) ? null : reader.GetGuid(9));
+            reader.IsDBNull(8) ? null : reader.GetGuid(8), reader.IsDBNull(9) ? null : reader.GetGuid(9),
+            reader.IsDBNull(10) ? null : reader.GetGuid(10));
     }
 
     private static void DemandActiveVersion(DraftState state, long expectedVersion)
@@ -1294,8 +1295,9 @@ public sealed partial class SqlOnlineSalesDraftStore(
             SELECT draft.SalesDraftId,draft.BusinessId,draft.WarehouseId,draft.WorkSessionId,draft.UserId,
                    draft.CustomerId,draft.SellerId,draft.Status,draft.Name,draft.Reference,draft.Observation,
                    draft.Version,draft.UpdatedAt,draft.SourceOrderId,draft.CustomerPartySiteId,sellerParty.DisplayName,
-                   draft.OrderRecoveryClaimId
+                   draft.OrderRecoveryClaimId,draft.SelectedPriceChannelId,channel.Name
             FROM dbo.SalesDrafts draft
+            LEFT JOIN dbo.PriceChannels channel ON channel.PriceChannelId=draft.SelectedPriceChannelId
             LEFT JOIN dbo.CommerceSellers seller ON seller.SellerId=draft.SellerId
             LEFT JOIN dbo.Parties sellerParty ON sellerParty.PartyId=seller.PartyId AND sellerParty.TenantId=seller.TenantId
             JOIN OPENJSON(@DraftIdsJson) WITH(DraftId uniqueidentifier '$') input
@@ -1341,7 +1343,9 @@ public sealed partial class SqlOnlineSalesDraftStore(
                 reader.IsDBNull(13) ? null : reader.GetGuid(13),
                 reader.IsDBNull(14) ? null : reader.GetGuid(14),
                 reader.IsDBNull(15) ? null : reader.GetString(15),
-                reader.IsDBNull(16) ? null : reader.GetGuid(16));
+                reader.IsDBNull(16) ? null : reader.GetGuid(16),
+                reader.IsDBNull(17) ? null : reader.GetGuid(17),
+                reader.IsDBNull(18) ? null : reader.GetString(18));
             lines[draftId] = [];
         }
         await reader.NextResultAsync(ct);
@@ -1384,7 +1388,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
                 header.UpdatedAt, draftLines, draftLines.Sum(line => line.Net) + charges.Sum(x => x.InvoicedUntaxedAmount),
                 draftLines.Sum(line => line.Tax) + charges.Sum(x => x.InvoicedTaxAmount),
                 draftLines.Sum(line => line.Total) + charges.Sum(x => x.InvoicedAmount),
-                header.SourceOrderId,header.CustomerPartySiteId,charges,header.SellerName,header.OrderRecoveryClaimId);
+                header.SourceOrderId,header.CustomerPartySiteId,charges,header.SellerName,header.OrderRecoveryClaimId,
+                header.SelectedPriceChannelId,header.SelectedPriceChannelName);
         });
     }
 
@@ -1460,7 +1465,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
         bool WarehouseAllowsNegativeStock,
         Guid? SourceOrderId,
         Guid? CustomerPartySiteId,
-        Guid? OrderRecoveryClaimId = null);
+        Guid? OrderRecoveryClaimId = null,
+        Guid? SelectedPriceChannelId = null);
     private sealed record DraftLineMatch(Guid LineId, decimal Quantity);
     private sealed record FiscalLineAmounts(
         decimal UnitPrice,
@@ -1511,7 +1517,9 @@ public sealed partial class SqlOnlineSalesDraftStore(
         Guid? SourceOrderId,
         Guid? CustomerPartySiteId,
         string? SellerName,
-        Guid? OrderRecoveryClaimId);
+        Guid? OrderRecoveryClaimId,
+        Guid? SelectedPriceChannelId,
+        string? SelectedPriceChannelName);
 
     private static void DemandAllowedQuantity(bool allowsFractionalSale, decimal quantity)
     {

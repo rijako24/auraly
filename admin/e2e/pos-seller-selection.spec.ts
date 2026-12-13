@@ -2,25 +2,29 @@ import { paymentCatalogFixture } from "./support/payment-catalog";
 import { expect, test } from "@playwright/test";
 
 test.use({serviceWorkers:"block"});
-for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
+for(const viewport of [{width:1366,height:768},{width:390,height:844},{width:1024,height:768}]) {
  test(`vendedor opcional usa catálogo y respuesta del comando sin recargar borrador ${viewport.width}`,async({page,baseURL})=>{
   test.setTimeout(120_000);await page.setViewportSize(viewport);
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
   const warehouseId = "33333333-3333-3333-3333-333333333333";
   const user = { userId: "44444444-4444-4444-4444-444444444444", tenantId, tenantKey: "TEST",
-    username: "cajero", firstName: "Caja", lastName: "Prueba", roles: ["Cajero"], permissions: ["sales.create"] };
+    username: "cajero", firstName: "Caja", lastName: "Prueba", roles: [viewport.width === 390 ? "Cajero" : "Administrador"], permissions: viewport.width === 390 ? ["sales.create"] : ["sales.create","sales.price_channels.select"] };
   const workspace = { businessId, warehouseId, businessName: "Tienda de prueba", warehouseName: "Principal",
-    warehouseCode: "B01", warehouseAllowsNegativeStockSales: true, hasActiveEdgeEnrollment: false, pointOfSaleMode: "Store" };
+    warehouseCode: "B01", warehouseAllowsNegativeStockSales: true, hasActiveEdgeEnrollment: false, pointOfSaleMode: viewport.width===1024?"DirectSale":"Store" };
   const products = ["S", "M"].map((size, index) => ({ productId: `product-${index}`, productCode: `PRD-${index}`,
     imageUrl: "/demo/products/shirt-black.svg", name: `Camiseta negra ${size}`, baseUnitCode: "EA", unitPrice: 49_900, taxCode: "IVA", taxRate: 0,
     currencyCode: "COP", isActive: true, isWeighable: false, allowsFractionalSale: false, priceSource: "Base",
     presentation: { familyProductId: "product-0", colorName: "Negro", sizeName: size } }));
   let lines: Array<Record<string, unknown>> = [];
   let version = 1;
+  let observation:string|null=null;
+  let selectedPriceChannelId:string|null=null;
+  let channelWrites=0;
   let selectedSeller: string | null = null;
   let sellerQueries=0;let draftReads=0;let sellerWrites=0;
   const draft = () => ({ draftId: "same-direct-sale-draft", ...workspace, workSessionId: "session", userId: user.userId,
+    observation,selectedPriceChannelId,selectedPriceChannelName:selectedPriceChannelId?"Mayorista":null,
     sellerId:selectedSeller, sellerName:selectedSeller ? "Vendedora de prueba con nombre largo para móvil" : null,
     status: "Active", version, lines, untaxedAmount: lines.length ? 49_900 * Number(lines[0].quantity) : 0,
     taxAmount: 0, payableAmount: lines.length ? 49_900 * Number(lines[0].quantity) : 0 });
@@ -49,6 +53,18 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
     else if(path.endsWith("/parties/role-options")) {
       sellerQueries++;const query=new URL(route.request().url());expect(query.searchParams.get("role")).toBe("Seller");
       body={items:[{roleId:"seller-1",partyId:"party-1",displayName:"Vendedora de prueba con nombre largo para móvil",identification:"100200"}],page:1,pageSize:20,totalCount:1,totalPages:1};
+    }
+    else if(path.endsWith("/same-direct-sale-draft/price-channels")) {
+      body=[{priceChannelId:"channel",name:"Mayorista"}];
+    }
+    else if(path.endsWith("/same-direct-sale-draft/price-channel")) {
+      channelWrites++;
+      const input=route.request().postDataJSON();expect(input.expectedVersion).toBe(version);
+      selectedPriceChannelId=input.priceChannelId;version++;body=draft();
+    }
+    else if(path.endsWith("/same-direct-sale-draft/observation")) {
+      const input=route.request().postDataJSON();expect(input.expectedVersion).toBe(version);
+      observation=input.observation;version++;body=draft();
     }
     else if(path.endsWith("/same-direct-sale-draft/seller")) {
       sellerWrites++;const input=route.request().postDataJSON();expect(input.expectedVersion).toBe(version);
@@ -82,10 +98,10 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
   const choose=page.getByRole("button",{name:"Seleccionar vendedor",exact:true});
   await expect(choose).toBeEnabled();
   expect(sellerQueries).toBe(0);
-  await expect(page.getByRole("region",{name:"Catálogo de tiendas"}).getByText("Camiseta negra S",{exact:true})).toBeVisible();
+  if(workspace.pointOfSaleMode==="Store") await expect(page.getByRole("region",{name:"Catálogo de tiendas"}).getByText("Camiseta negra S",{exact:true})).toBeVisible();
   const before=draftReads;
   const browseBefore=browseRequests.length;
-  if(viewport.width>1000){await page.getByPlaceholder("Código o referencia",{exact:true}).focus();await page.keyboard.press("Control+v");}
+  if(viewport.width>1000){await page.getByPlaceholder(workspace.pointOfSaleMode === "Store" ? "Código o referencia" : "Código de barras, interno o referencia",{exact:true}).focus();await page.keyboard.press("Control+v");}
   else await choose.click();
   const dialog=page.getByRole("dialog",{name:"Seleccionar vendedor"});
   await expect(dialog.getByRole("button",{name:/Vendedora de prueba/})).toBeVisible();
@@ -97,7 +113,26 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
   await expect(choose).toContainText("Vendedora de prueba");
   await page.screenshot({path:test.info().outputPath("seller-selected.png"),fullPage:true});
   expect(sellerWrites).toBe(1);expect(draftReads).toBe(before);
-  expect(categoriesReads).toBe(1);expect(browseRequests).toHaveLength(browseBefore);
+  expect(categoriesReads).toBe(workspace.pointOfSaleMode==="Store"?1:0);expect(browseRequests).toHaveLength(browseBefore);
+  const note=page.getByRole("button",{name:"Observación del pedido",exact:true});
+  await note.click();
+  const noteDialog=page.getByRole("dialog",{name:"Observación del pedido"});
+  await noteDialog.getByRole("textbox").fill("Entregar antes de las 3");
+  await noteDialog.getByRole("button",{name:"Aplicar"}).click();
+  await expect(page.getByText(/Observación · Entregar antes de las 3/)).toBeVisible();
+  const channel=page.getByRole("button",{name:/Seleccionar canal/});
+  if(viewport.width===390) await expect(channel).toHaveCount(0);
+  else {
+    await channel.click();
+    await page.getByRole("button",{name:"Mayorista"}).click();
+    await expect(channel).toContainText("Mayorista");
+    await page.screenshot({path:test.info().outputPath("channel-selected.png"),fullPage:true});
+    await channel.click();
+    await page.getByRole("button",{name:"Quitar selección"}).click();
+    await expect(channel).toContainText("Automático");
+    expect(channelWrites).toBe(2);
+  }
+  expect(draftReads).toBe(before);
   await page.reload();await expect(choose).toContainText("Vendedora de prueba");
   await choose.click();await page.getByRole("button",{name:"Vendedor automático",exact:true}).click();
   await expect(choose).toContainText("Automático");expect(sellerWrites).toBe(2);

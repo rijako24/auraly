@@ -2,6 +2,7 @@ using Auraly.Commerce.Accounting.Infrastructure;
 using System.Data;
 using System.Text.Json;
 using Auraly.Application.DocumentProcessing;
+using Auraly.BuildingBlocks.Application.Synchronization;
 using Auraly.BuildingBlocks.Domain.Identifiers;
 using Auraly.Contracts.DocumentProcessing;
 using Auraly.Contracts.Purchasing;
@@ -163,6 +164,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
         for (var index = 0; index < lines.Length; index++)
         {
             var line = lines[index];
+            if (IsSupplierBonus(line)) continue;
             var state = states[line.ProductId];
             var observed = state.ManageStock && state.PriceFormationCostBasis == "WeightedAverageCost"
                 ? byLine[line.LineNumber].AverageUnitCostAfter * inventoryTargets[line.ProductId].Factor
@@ -192,12 +194,17 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
         // Resolve linked costs against the pre-receipt pricing state plus the
         // ordered family requests. Later parent lines must not rewrite earlier
         // child preparations; all effects remain in this document transaction.
+        if (effects.Count == 0) return;
         await SqlLinkedProductCostPreparation.PrepareFamiliesAsync(session.Connection, session.Transaction,
             receipt.BusinessId, families, receipt.ConfirmedByUserId, now, cancellationToken);
         await PersistLineEffectsAsync(session, receipt.BusinessId, receipt.SupplierId,
             receipt.DocumentId, receipt.ConfirmedByUserId, receipt.ReceivedAt,
             effects, now, cancellationToken);
     }
+
+    // An invoiced VAT amount on a free unit is not a new commercial purchase price.
+    private static bool IsSupplierBonus(GoodsReceiptLineSnapshot line) =>
+        line.UnitCost == 0m && line.TaxAmount > 0m;
 
     private static async Task<IReadOnlyDictionary<Guid, ReceiptLineState>> LoadLineStatesAsync(
         SqlDocumentProcessingSessionAccessor.Session session, Guid businessId, Guid warehouseId,
@@ -383,9 +390,20 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
             INSERT dbo.ServerOutboxMessages
               (MessageId,DocumentId,DocumentType,Type,Payload,OccurredAt)
             VALUES(@Id,@DocumentId,N'GoodsReceipt',N'purchasing.goods-receipt.processed',@Payload,@Now);
+
+            DECLARE @Cursor bigint;
+            SELECT @Cursor=COALESCE(MAX(AvailableThroughCursor),0)+1
+            FROM dbo.PosSynchronizationOutboxMessages WITH(UPDLOCK,HOLDLOCK)
+            WHERE BusinessId=@BusinessId AND Stream=@Stream;
+            INSERT dbo.PosSynchronizationOutboxMessages
+              (NotificationId,BusinessId,Stream,AvailableThroughCursor,OccurredAt,EntityType,EntityId,ChangeKind)
+            VALUES(@NotificationId,@BusinessId,@Stream,@Cursor,@Now,N'GoodsReceipt',@DocumentId,N'Upsert');
             """;
         await using var command = new SqlCommand(sql, session.Connection, session.Transaction);
         command.Parameters.AddWithValue("@Id", ids.NewId());
+        command.Parameters.AddWithValue("@NotificationId", ids.NewId());
+        command.Parameters.AddWithValue("@BusinessId", receipt.BusinessId);
+        command.Parameters.Add("@Stream", SqlDbType.NVarChar, 32).Value = PosSynchronizationStreams.GoodsReceipts;
         command.Parameters.AddWithValue("@DocumentId", receipt.DocumentId);
         command.Parameters.AddWithValue("@Payload", payload);
         command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());

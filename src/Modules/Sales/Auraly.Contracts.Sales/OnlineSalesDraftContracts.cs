@@ -34,6 +34,9 @@ public sealed record UpdateSalesDraftLineRequest(
     decimal Discount,
     decimal DocumentUnitCost = 0);
 
+public sealed record SelectSalesPriceChannelRequest(Guid? PriceChannelId, long ExpectedVersion);
+public sealed record SetOrderObservationRequest(string? Observation, long ExpectedVersion);
+
 public sealed record SelectOnlineSalesDraftSellerRequest(Guid? SellerId, long ExpectedVersion);
 
 public sealed record SelectOnlineSalesDraftCustomerRequest(
@@ -166,7 +169,9 @@ public sealed record OnlineSalesDraft(
     Guid? CustomerPartySiteId = null,
     IReadOnlyList<AppliedInvoiceCharge>? Charges = null,
     string? SellerName = null,
-    Guid? OrderRecoveryClaimId = null);
+    Guid? OrderRecoveryClaimId = null,
+    Guid? SelectedPriceChannelId = null,
+    string? SelectedPriceChannelName = null);
 
 public sealed record OnlineSalesInventoryIssue(
     Guid LineId,

@@ -56,12 +56,11 @@ Un mismo componente y una misma API paginada alimentan:
 - el modo expandido dentro del POS;
 - el módulo propio `/dashboard/orders`.
 
-Restaurante ofrece la misma bandeja dentro de un panel lateral del encabezado.
-Recuperar abre el contexto online de pedidos sin mesa en `/pos?workspace=orders`;
-reutiliza claim y borrador actuales, conserva el cliente/sede al refrescar y solo
-habilita captura y cobro para un pedido recuperado. La emisión mantiene
-`OrderInvoiceLinks` y deja `SalesDocuments.TableId` nulo. Volver regresa al POS de
-mesas; no se agrega una cuenta de restaurante ni se copia el pedido a ella.
+El POS de Restaurante ofrece la misma bandeja dentro de un panel lateral del
+encabezado para consultar los pedidos, aceptarlos y editar sus cantidades según
+permisos. La facturación se realiza desde el módulo de Pedidos. Venta directa y
+Tienda ofrecen **Recuperar**, que abre el POS habitual de la sede con
+`/pos?recoverOrder=…` y reutiliza el bloqueo y el borrador de venta.
 
 La bandeja compacta muestra los pedidos disponibles más recientes con número,
 cliente, hora, total y cantidad de líneas. Cada tarjeta se puede expandir para
@@ -95,8 +94,8 @@ Atajos:
 
 ## Llevar a venta
 
-La acción **Llevar a venta** reemplaza el término ambiguo “recuperar pedido” en
-la interfaz y siempre actúa sobre un solo pedido.
+En Venta directa y Tienda, la acción **Recuperar** lleva un solo pedido a la
+venta actual.
 
 Requiere:
 
@@ -178,3 +177,12 @@ Permisos:
 - Un duplicado o reintento no crea otra factura.
 - Un fallo parcial no repite las facturas ya emitidas.
 - Cada vínculo pedido-factura queda trazable.
+
+## Observación del pedido
+
+Mi ruta y la caja guardan la observación general en `Orders.Notes` por el flujo
+de guardado de pedidos. El detalle de Pedidos permite consultarla antes de
+facturar. Al recuperar el pedido, la caja copia el texto a la cabecera del
+borrador. En Venta directa y Tienda se puede consultar, modificar o vaciar
+desde el botón junto al vendedor. El límite es de 1.000 caracteres. Esta
+observación no se incorpora a la impresión de comprobantes ni de facturas.

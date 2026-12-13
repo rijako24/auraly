@@ -1,9 +1,9 @@
 "use client";
 
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
-  goodsReceiptsApi, type GoodsReceiptStatus, type SaveGoodsReceiptDraftRequest,
+  goodsReceiptsApi, type GoodsReceiptPage, type GoodsReceiptStatus, type SaveGoodsReceiptDraftRequest,
 } from "@/services/api/goods-receipts";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 
@@ -16,6 +16,10 @@ export function useGoodsReceiptOptions(enabled = true) {
   });
 }
 
+function hasPendingReceipts(page?: GoodsReceiptPage) {
+  return page?.items.some(item => item.status === "Accepted") ?? false;
+}
+
 export function useGoodsReceipts(params: {
   page: number; pageSize: number; search?: string; status?: GoodsReceiptStatus;
 }) {
@@ -24,8 +28,23 @@ export function useGoodsReceipts(params: {
     queryKey: ["goods-receipts", businessId, params],
     queryFn: () => goodsReceiptsApi.list(params),
     enabled: !!businessId,
+    // A completion notice may have arrived while this page was unmounted.
+    refetchOnMount: query => hasPendingReceipts(query.state.data) ? "always" : true,
     placeholderData: keepPreviousData,
   });
+}
+
+export async function refreshPendingGoodsReceipts(client: QueryClient, businessId: string) {
+  const list = client.getQueryCache().find<GoodsReceiptPage>({
+    queryKey: ["goods-receipts", businessId], type: "active", exact: false,
+  });
+  if (!list) return;
+  // Acceptance and push can race. Let the current read settle before deciding
+  // whether the visible page still has any pending receipts.
+  if (list.state.fetchStatus === "fetching" && list.promise)
+    await Promise.allSettled([list.promise]);
+  if (list.isActive() && list.state.status === "success" && hasPendingReceipts(list.state.data))
+    await client.refetchQueries({ queryKey: list.queryKey, exact: true, type: "active" }, { cancelRefetch: false });
 }
 
 export function useGoodsReceiptProducts(

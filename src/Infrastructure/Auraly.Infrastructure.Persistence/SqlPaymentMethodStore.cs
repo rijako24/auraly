@@ -39,12 +39,15 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
             AND (@Active IS NULL OR IsActive=@Active)
             AND (@Method IS NULL OR MethodCode=@Method)
             AND (@ExcludedMethod IS NULL OR MethodCode<>@ExcludedMethod)
-            AND (@Search IS NULL OR Code LIKE @Search OR Name LIKE @Search)
+            AND (@Search IS NULL OR (@Usage=N'DisbursementAccounts' AND
+                (LEFT(AccountCode,LEN(@Search))=@Search OR LEFT(AccountName,LEN(@Search))=@Search))
+                OR ((@Usage IS NULL OR @Usage<>N'DisbursementAccounts') AND (Code LIKE @Search OR Name LIKE @Search)))
             AND (@Usage IS NULL OR IsActive=1 AND IsReady=1 AND
               ((@Usage=N'Sales' AND UseForSales=1)
                OR (@Usage=N'OrderReceipts' AND UseForSales=1) OR (@Usage=N'Receipts' AND UseForReceipts=1)
                OR (@Usage=N'ServiceInvoices' AND UseForSales=1 AND MethodCode IN(N'Cash',N'Transfer',N'DebitCard',N'CreditCard'))
                OR (@Usage=N'TipPayments' AND UseForSupplierPayments=1 AND MethodCode IN(N'Cash',N'Transfer'))
+               OR (@Usage=N'DisbursementAccounts' AND UseForSupplierPayments=1 AND MethodCode IN(N'Cash',N'Transfer'))
                OR (@Usage=N'SupplierPayments' AND UseForSupplierPayments=1) OR (@Usage=N'Payroll' AND UseForPayroll=1)
                OR (@Usage=N'VoucherReceipts' AND UseForVouchers=1 AND IsReceiptAccountReady=1)
                OR (@Usage=N'VoucherPayments' AND UseForVouchers=1 AND IsSupplierPaymentAccountReady=1)))
@@ -53,10 +56,24 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
             """;
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand($"""
-            SET NOCOUNT ON;
+        // One eligible cash/transfer form per auxiliary, in configured list order.
+        // Other catalogs keep their original query without the account partition.
+        var disbursement = query.Usage == "DisbursementAccounts";
+        var candidates = disbursement ? $"""
+            SELECT PaymentMethodId,SortOrder,Code INTO #EligiblePaymentForms
+            FROM (
+                SELECT PaymentMethodId,SortOrder,Code,
+                  ROW_NUMBER() OVER(PARTITION BY AccountId ORDER BY SortOrder,Code,PaymentMethodId) AccountOrder
+                FROM reference.PaymentMethodDetails WHERE {filter}
+            ) eligible
+            WHERE AccountOrder=1;
+            """ : $"""
             SELECT PaymentMethodId,SortOrder,Code INTO #EligiblePaymentForms
             FROM reference.PaymentMethodDetails WHERE {filter};
+            """;
+        await using var command = new SqlCommand($"""
+            SET NOCOUNT ON;
+            {candidates}
             WITH PageForms AS (
               SELECT PaymentMethodId FROM #EligiblePaymentForms
               ORDER BY SortOrder,Code,PaymentMethodId OFFSET @Offset ROWS FETCH NEXT @Size ROWS ONLY
@@ -73,7 +90,7 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
         command.Parameters.Add(new("@Active", SqlDbType.Bit) { Value = (object?)query.IsActive ?? DBNull.Value });
         command.Parameters.Add(new("@Method", SqlDbType.NVarChar, 32) { Value = (object?)query.MethodCode ?? DBNull.Value });
         command.Parameters.Add(new("@ExcludedMethod", SqlDbType.NVarChar, 32) { Value = (object?)query.ExcludeMethodCode ?? DBNull.Value });
-        command.Parameters.Add(new("@Search", SqlDbType.NVarChar, 162) { Value = string.IsNullOrEmpty(query.Search) ? DBNull.Value : $"%{query.Search}%" });
+        command.Parameters.Add(new("@Search", SqlDbType.NVarChar, 162) { Value = string.IsNullOrEmpty(query.Search) ? DBNull.Value : query.Usage == "DisbursementAccounts" ? query.Search : $"%{query.Search}%" });
         command.Parameters.Add(new("@Usage", SqlDbType.NVarChar, 64) { Value = (object?)query.Usage ?? DBNull.Value });
         command.Parameters.AddWithValue("@Offset", checked((query.Page - 1) * query.PageSize));
         command.Parameters.AddWithValue("@Size", query.PageSize);
@@ -114,10 +131,19 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
               THROW 51221,N'Una forma utilizada conserva su tipo de pago. Crea otra forma para un tipo distinto.',1;
             SELECT @Type=Code FROM reference.Options WITH(HOLDLOCK)
               WHERE OptionId=@TypeId AND CatalogCode=N'payment-method' AND (@Active=0 OR IsActive=1);
-            IF @Type IS NULL OR NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK)
-              WHERE TenantId=@Tenant AND AccountId=@Account
-                AND (@Active=0 OR IsActive=1 AND AllowsPosting=1 AND FinancialFunction IS NOT NULL))
-              THROW 51220,N'El tipo o auxiliar de la forma de pago no está disponible.',1;
+            IF @Type IS NULL
+              THROW 51220,N'El tipo de pago seleccionado no está disponible. Revisa el tipo de la forma de pago.',1;
+            DECLARE @AccountCode nvarchar(32),@Postable bit,@AccountActive bit,@Function nvarchar(64);
+            SELECT @AccountCode=Code,@Postable=AllowsPosting,@AccountActive=IsActive,@Function=FinancialFunction
+              FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@Tenant AND AccountId=@Account;
+            IF @AccountCode IS NULL THROW 51220,N'Selecciona un auxiliar contable de esta empresa.',1;
+            IF @Active=1 BEGIN
+              DECLARE @AccountError nvarchar(2048)=CASE
+                WHEN @AccountActive=0 THEN CONCAT(N'El auxiliar ',@AccountCode,N' está inactivo. Selecciona un auxiliar activo.')
+                WHEN @Postable=0 THEN CONCAT(N'La cuenta ',@AccountCode,N' es de agrupación. Selecciona un auxiliar que permita movimientos.')
+                WHEN @Function IS NULL THEN CONCAT(N'Configura la función financiera del auxiliar ',@AccountCode,N' en el PUC para activar esta forma de pago.') END;
+              IF @AccountError IS NOT NULL THROW 51220,@AccountError,1;
+            END;
             IF (@Type<>N'Transfer' AND @Bank IS NOT NULL) OR (@Bank IS NOT NULL AND NOT EXISTS(
               SELECT 1 FROM accounting.BankAccounts WITH(HOLDLOCK) WHERE TenantId=@Tenant AND BankAccountId=@Bank AND (@Active=0 OR IsActive=1)))
               OR (@Type=N'Transfer' AND @Active=1 AND @Bank IS NULL)

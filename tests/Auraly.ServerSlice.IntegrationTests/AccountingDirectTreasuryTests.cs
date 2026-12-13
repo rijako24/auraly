@@ -88,7 +88,7 @@ public sealed class AccountingDirectTreasuryTests(ServerSliceFixture fixture)
             new ActivateAccountingRequest(new(2026, 1, 1), "COP", "ZeroDeclared"))) activate.EnsureSuccessStatusCode();
         var cash = await CreateTreasuryAuxiliaryAsync(client, method, outgoing);
         var card = method is "DebitCard" or "CreditCard";
-        var reference = method == "Cash" ? null : "TESORERIA-REF";
+        var reference = method == "Cash" || (outgoing && method == "Transfer") ? null : "TESORERIA-REF";
         var counterpart = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             outgoing ? "5194" : "4194", outgoing ? "Expense" : "Revenue", "General", outgoing ? "Debit" : "Credit");
         using var opened = await client.PostAsJsonAsync("/api/commerce/v1/work-sessions/current",

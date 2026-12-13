@@ -337,6 +337,49 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
     }
 
     [Fact]
+    public async Task Retiring_a_legacy_form_preserves_its_configuration_and_requires_a_valid_auxiliary_to_reactivate()
+    {
+        var id = Guid.NewGuid();
+        var account = Guid.NewGuid();
+        var code = $"RET-{id:N}";
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var setup = new SqlCommand("""
+            INSERT dbo.AccountingAccounts(AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,CreatedAt)
+            VALUES(@Account,@Tenant,LEFT(@Code,32),N'Auxiliar anterior',N'Asset',1,0,SYSUTCDATETIME());
+            INSERT reference.PaymentMethods(TenantId,PaymentMethodId,Code,Name,PaymentTypeId,AccountId,
+                UseForSales,UseForReceipts,UseForSupplierPayments,UseForPayroll,IsActive,SortOrder,CreatedAt,UpdatedAt)
+            SELECT @Tenant,@Id,@Code,N'Caja anterior',OptionId,@Account,1,1,0,0,1,10,SYSUTCDATETIME(),SYSUTCDATETIME()
+            FROM reference.Options WHERE CatalogCode=N'payment-method' AND Code=N'Cash';
+            """, connection);
+        setup.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+        setup.Parameters.AddWithValue("@Id",id);
+        setup.Parameters.AddWithValue("@Account",account);
+        setup.Parameters.AddWithValue("@Code",code);
+        await setup.ExecuteNonQueryAsync();
+        using var client = fixture.CreateAdminClient(CatalogPermissionCodes.Update);
+        var form = Assert.Single((await client.GetFromJsonAsync<PaymentMethodPage>($"/api/commerce/v1/payment-methods?search={code}"))!.Items);
+        var request = new SavePaymentMethodRequest(id,code,form.Name,form.PaymentTypeId,account,true,true,false,false,false,10,RowVersion: form.RowVersion);
+        var url = $"/api/commerce/v1/payment-methods/{id}";
+        using var deactivated = await client.PutAsJsonAsync(url,request);
+        Assert.True(deactivated.IsSuccessStatusCode, await deactivated.Content.ReadAsStringAsync());
+        var updated = (await deactivated.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!.Method;
+        Assert.False(updated.IsActive);
+        Assert.True(updated.UseForReceipts);
+        using var rejected = await client.PutAsJsonAsync(url,request with {IsActive=true,RowVersion=updated.RowVersion});
+        Assert.Equal(HttpStatusCode.BadRequest,rejected.StatusCode);
+        var details = await rejected.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("función financiera",details.GetProperty("detail").GetString());
+        await using var configure = new SqlCommand("UPDATE dbo.AccountingAccounts SET FinancialFunction=N'Cash',BalanceSide=N'Debit' WHERE AccountId=@Account AND TenantId=@Tenant",connection);
+        configure.Parameters.AddWithValue("@Account", account);
+        configure.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+        Assert.Equal(1,await configure.ExecuteNonQueryAsync());
+        using var activated = await client.PutAsJsonAsync(url,request with { IsActive=true,RowVersion=updated.RowVersion });
+        Assert.True(activated.IsSuccessStatusCode,await activated.Content.ReadAsStringAsync());
+
+    }
+
+    [Fact]
     public async Task Catalog_pages_and_concurrent_mutations_share_the_tenant_owner()
     {
         var accountId=Guid.NewGuid();
@@ -363,6 +406,13 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
         var first=(await created.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!;
         Assert.Single(first.Page.Items);Assert.Equal(1,first.Page.TotalCount);
         Assert.Equal(accountId,first.Method.AccountId);
+        var accounts = (await client.GetFromJsonAsync<PaymentMethodPage>(
+            $"/api/commerce/v1/payment-methods/?usage=DisbursementAccounts&search={code[..20]}&pageSize=1"))!;
+        Assert.Equal(first.Method.PaymentMethodId, Assert.Single(accounts.Items).PaymentMethodId);
+        Assert.Equal(1, accounts.TotalCount);
+        var inside = (await client.GetFromJsonAsync<PaymentMethodPage>(
+            $"/api/commerce/v1/payment-methods/?usage=DisbursementAccounts&search={code[3..]}"))!;
+        Assert.Empty(inside.Items);
         var excluded = (await client.GetFromJsonAsync<PaymentMethodPage>(
             $"/api/commerce/v1/payment-methods/?usage=Sales&excludeMethodCode=Cash&search={code}&pageSize=1"))!;
         Assert.Empty(excluded.Items); Assert.Equal(0, excluded.TotalCount);

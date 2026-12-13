@@ -127,7 +127,9 @@ public static partial class AccountingVoucherFinancialValidation
             if (!accounts.TryGetValue(line.AccountId, out var account))
                 throw new AccountingValidationException("Una partida no tiene un auxiliar disponible para esta sede.");
             if (account.Function == "Unclassified" && line.ExistingPosition is null)
-                throw new AccountingValidationException("Configura la función financiera del auxiliar antes de enviar el comprobante. No se infiere por su código o nombre.");
+                throw new AccountingValidationException(account.AccountCode is { } code
+                    ? $"Configura la función financiera del auxiliar {code} en Plan de cuentas antes de contabilizar."
+                    : "Configura la función financiera del auxiliar en Plan de cuentas antes de contabilizar.");
             if (line.PaymentEvidence is not null && !IsTreasury(account.Function))
                 throw new AccountingValidationException("La evidencia de pago corresponde a las partidas de tesorería.");
             if (line.FinancialDiscountEarned is not null &&
@@ -218,7 +220,8 @@ public static partial class AccountingVoucherFinancialValidation
                 .Select(line => NormalizeTender(line, accounts[line.AccountId], line.Credit > 0)).ToArray();
             try
             {
-                PaymentTenderBreakdown.Create(money.Select(AsPaymentTender), money.Sum(item => item.Amount), 1, PortfolioPaymentMethods.Supported, requireEffectiveCash: true);
+                PaymentTenderBreakdown.Create(money.Select(AsPaymentTender), money.Sum(item => item.Amount), 1, PortfolioPaymentMethods.Supported, requireEffectiveCash: true,
+                    requireTransferReference: request.VoucherTypeCode != "Disbursement");
             }
             catch (ArgumentException error)
             {
@@ -361,7 +364,8 @@ public static partial class AccountingVoucherFinancialValidation
                 {
                     try
                     {
-                        PaymentTenderBreakdown.Create([AsPaymentTender(tender)], tender.Amount, 1, PortfolioPaymentMethods.Supported, requireEffectiveCash: true);
+                        PaymentTenderBreakdown.Create([AsPaymentTender(tender)], tender.Amount, 1, PortfolioPaymentMethods.Supported, requireEffectiveCash: true,
+                            requireTransferReference: request.VoucherTypeCode != "Disbursement");
                     }
                     catch (ArgumentException error)
                     {
@@ -504,7 +508,8 @@ public static partial class AccountingVoucherFinancialValidation
                 var amount = appliedAmount + (advance?.Amount ?? 0m) + additionalAmount;
                 var normalizedTenders = tenders.Select(line => NormalizeTender(line, accounts[line.AccountId], payable)).ToArray();
                 PaymentTenderBreakdown.Create(normalizedTenders.Select(AsPaymentTender),
-                    amount, applications.Length + groupAdvances.Length, PortfolioPaymentMethods.Supported, requireEffectiveCash: true);
+                    amount, applications.Length + groupAdvances.Length, PortfolioPaymentMethods.Supported, requireEffectiveCash: true,
+                    requireTransferReference: request.VoucherTypeCode != "Disbursement");
                 if (advance is not null)
                     openings[openings.IndexOf(advance)] = advance with { GroupId = group.Key };
                 if (moneyAllocations.Length == 0 && advance is null)

@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CircleAlert, Clock3, FileCheck2, Loader2 } from "lucide-react";
 import { accountingApi, type AccountingPosting } from "@/services/api/accounting";
 import { fiscalDocumentsApi, type FiscalDocumentView } from "@/services/api/fiscal-documents";
-import { accountingStatusLabel, fiscalStatusLabel } from "@/lib/accounting-labels";
+import { accountingStatusLabel, canRetryAccountingPosting, fiscalStatusLabel } from "@/lib/accounting-labels";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
@@ -49,7 +49,8 @@ export function DocumentProcessingActions({ documentId, accountingStatus, accoun
   const noPosting = accountingStatus === "CommercialEffectsApplied" || accountingStatus === "AccountingDisabled" || accountingStatus === "NotRequired";
   const retryQueued = !!accountingRetryQueued && !posted && !noPosting;
   const postingBusy = retryQueued || accountingStatus === "Pending" || accountingStatus === "Processing" || accountingStatus === "RetryScheduled";
-  const canRetryPosting = ["AccountingPendingConfiguration", "NeedsIntervention", "DeadLettered", "Failed"].includes(accountingStatus ?? "") && permissions.includes("accounting.postings.retry");
+  const canRetryPosting = canRetryAccountingPosting(accountingStatus, accountingErrorMessage) &&
+    permissions.includes("accounting.postings.retry");
   const accepted = fiscalStatus === "DianAccepted";
   const fiscalFailure = ["SchemaValidationFailed", "SignatureFailed", "PermanentFailure", "DianRejected", "FiscalIntegrityConflict"].includes(fiscalStatus ?? "");
   const fiscalBlocked = fiscalStatus === "BlockedByQuota" || fiscalStatus === "MissingMandatoryFiscalData";

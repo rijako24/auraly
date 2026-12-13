@@ -28,7 +28,7 @@ export function CloneVoucherButton({ documentId, disabled, onCloned }: {
     },
   });
   return <div className="space-y-1">
-    <Button variant="outline" disabled={disabled || clone.isPending} onClick={() => {
+    <Button variant="outline" className="text-foreground disabled:opacity-80" disabled={disabled || clone.isPending} onClick={() => {
       if (running.current) return;
       running.current = true;
       clone.mutate(undefined, { onSuccess: value => {

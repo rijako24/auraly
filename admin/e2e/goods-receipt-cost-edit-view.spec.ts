@@ -1,8 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type WebSocketRoute } from "@playwright/test";
 
 test.use({ timezoneId: "Pacific/Kiritimati" });
 
-test("la recepción confirmada abre edición de costos sin habilitar cantidades", async ({ page, baseURL }) => {
+test("actualiza la recepción en proceso y abre edición de costos sin habilitar cantidades", async ({ page, baseURL }) => {
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
   const documentId = "33333333-3333-3333-3333-333333333333";
@@ -14,6 +14,10 @@ test("la recepción confirmada abre edición de costos sin habilitar cantidades"
     tenantKey: "TEST", username: "test", firstName: "Prueba", lastName: "Compras",
     roles: ["ACCOUNTANT"], permissions };
   const receivedAt = "2026-10-20T12:00:00Z";
+  let status = "Accepted";
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket("wss://qa.invalid/receipts", socket => { sockets.push(socket); });
+  const listRequests: URLSearchParams[] = [];
   const detail = { documentId, documentNumber: "EMC-EDITAR", status: "Processed",
     businessId, supplierId, supplierName: "Proveedor de prueba", warehouseId,
     warehouseName: "Principal", partySiteId: null, supplierInvoiceNumber: null,
@@ -40,7 +44,7 @@ test("la recepción confirmada abre edición de costos sin habilitar cantidades"
     localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
   }, { tenantId, businessId, user });
   await page.route("**/api/**", async route => {
-    const path = new URL(route.request().url()).pathname;
+    const { pathname: path, searchParams } = new URL(route.request().url());
     if (path.includes("/goods-receipts/drafts/") && route.request().method() === "PUT") {
       const submitted = route.request().postDataJSON() as {
         draftId: string; costEditOfReceiptId: string; baseCostRevisionNumber: number;
@@ -58,6 +62,8 @@ test("la recepción confirmada abre edición de costos sin habilitar cantidades"
     }
     let body: unknown = [];
     if (path === "/api/auth/me") body = user;
+    else if (path.endsWith("/pos/approvals/synchronization/negotiate"))
+      body = { clientAccessUri: "wss://qa.invalid/receipts" };
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Prueba" }];
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Prueba", timeZone: "America/Bogota" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions };
@@ -66,8 +72,10 @@ test("la recepción confirmada abre edición de costos sin habilitar cantidades"
     else if (path.endsWith(`/goods-receipts/${documentId}`)) body = detail;
     else if (path.endsWith("/goods-receipts/withholding-preview"))
       body = { lines: [], adjustments: [], withholdingTotal: 0, netAmount: 50000 };
-    else if (path.endsWith("/goods-receipts"))
-      body = { items: [detail], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 };
+    else if (path.endsWith("/goods-receipts")) {
+      listRequests.push(searchParams);
+      body = { items: [{ ...detail, status }], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 };
+    }
     else if (path.endsWith("/goods-receipts/options")) body = {
       warehouses: [{ warehouseId, name: "Principal" }], suppliers: [],
       purchaseEvidenceTypes: [], withholdingConcepts: [], withholdingJurisdictions: [],
@@ -80,12 +88,42 @@ test("la recepción confirmada abre edición de costos sin habilitar cantidades"
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
   await page.goto("/dashboard/purchasing/goods-receipts");
+  const row = page.getByRole("row").filter({ hasText: "EMC-EDITAR" });
+  await expect(row.getByText("En proceso", { exact: true })).toBeVisible();
+  const search = page.getByPlaceholder("Documento, proveedor, factura o bodega");
+  await search.fill("EMC-EDITAR");
+  await expect.poll(() => listRequests.at(-1)?.get("search")).toBe("EMC-EDITAR");
+  const refresh = page.getByRole("button", { name: "Actualizar recepciones" });
+  await expect(refresh).toBeEnabled();
+  await expect.poll(() => sockets.length).toBeGreaterThan(0);
+  const socket = sockets.at(-1)!;
+  const notice = JSON.stringify({ type: "message", data: {
+    Stream: "GoodsReceipts", TenantId: tenantId, BusinessId: businessId,
+  } });
+  const previousReads = listRequests.length;
+  status = "Processed";
+  socket.send(notice);
+  await expect(row.getByText("Procesada", { exact: true })).toBeVisible();
+  expect(listRequests).toHaveLength(previousReads + 1);
+  socket.send(notice);
+  status = "Accepted";
+  await refresh.click();
+  await expect(row.getByText("En proceso", { exact: true })).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  expect(listRequests).toHaveLength(previousReads + 2);
+  await socket.close({ code: 1012, reason: "Reconexión con una compra en proceso" });
+  status = "Processed";
+  await expect(row.getByText("Procesada", { exact: true })).toBeVisible();
+  expect(listRequests).toHaveLength(previousReads + 3);
+  expect(listRequests.at(-1)?.get("search")).toBe("EMC-EDITAR");
+  await expect(search).toHaveValue("EMC-EDITAR");
   await page.getByText("EMC-EDITAR", { exact: true }).click();
   const detailDialog = page.getByRole("dialog", { name: "EMC-EDITAR" });
   await detailDialog.getByRole("button", { name: "Editar costos" }).click();
   const editor = page.getByRole("dialog", { name: "Editar costos de la recepción" });
   await expect(editor).toBeVisible();
   await expect(editor.getByRole("columnheader", { name: "Cantidad recibida" })).toBeVisible();
+  await expect(editor.getByRole("combobox", { name: "IVA de compra de Producto de prueba" })).toHaveCount(0);
   await expect(editor.getByRole("row").filter({ hasText: "Producto de prueba" })
     .getByRole("textbox", { name: /^Cantidad en / }).first()).toHaveAttribute("readonly", "");
   await editor.getByRole("button", { name: /Facturas y otros costos/ }).click();

@@ -22,9 +22,9 @@ export type VoucherCreditTarget = VoucherDraftLineView & { availableForCreditAmo
 const supportedKind = (value: string): value is Kind =>
   value === "Payable" || value === "Receivable" || value === "SupplierCredit" || value === "CustomerCredit";
 
-function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, linked, remainingLineCapacity, crossTargets, onCross, onAdd, onOpenOrigin, addBlockReason }: {
+function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, details, linked, remainingLineCapacity, crossTargets, onCross, onAdd, onOpenOrigin, addBlockReason }: {
   position: AccountingOpenPosition; kind: Kind; voucherTypeCode?: string | null;
-  sourceTypeLabel: string;
+  sourceTypeLabel: string; details: boolean;
   linked: LinkedPosition[]; remainingLineCapacity: number;
   crossTargets: ReadonlyArray<VoucherCreditTarget>;
   onCross: (position: AccountingOpenPosition, targetLineId: string, amount: number) => void;
@@ -36,6 +36,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, 
       ? { style: "currency", currency: position.currencyCode } as const : {}),
     maximumFractionDigits: 4,
   }), [position.currencyCode]);
+  const documentLabel = position.supplierInvoiceNumber || position.documentNumber;
   const assistedCredit = (voucherTypeCode === "CashReceipt" || voucherTypeCode === "Disbursement") &&
     (kind === "CustomerCredit" || kind === "SupplierCredit");
   const linkedAmount = linked.length === 0 ? null : linked.reduce((total, item) => total + item.amount, 0);
@@ -78,41 +79,41 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, 
     onAdd(createVoucherPositionLines(position, amount, decision));
   }
 
-  return <><tr className="border-t align-top text-sm" aria-label={`Documento ${position.documentNumber}`}>
-    <td className="p-2"><button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => onOpenOrigin(position.sourceDocumentId)}>{position.documentNumber}</button>
-      <p className="text-xs text-muted-foreground">{sourceTypeLabel} · {position.occurredAt.slice(0, 10)}</p>
-      <p className="text-xs text-muted-foreground">{position.partyName}{position.partyIdentification ? ` · ${position.partyIdentification}` : ""}</p>
+  return <><tr className={`border-t align-top text-sm ${details ? "" : "grid grid-cols-2 items-end sm:table-row"}`} aria-label={`Documento ${documentLabel}`}>
+    <td className="p-2"><button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => onOpenOrigin(position.sourceDocumentId)}>{documentLabel}</button>
+      <p className="text-xs text-muted-foreground">{sourceTypeLabel} · {position.occurredAt.slice(0, 10)}{details && position.supplierInvoiceNumber && ` · ${position.documentNumber}`}</p>
+      {details && <p className="text-xs text-muted-foreground">{position.partyName}{position.partyIdentification ? ` · ${position.partyIdentification}` : ""}</p>}
       {position.creditNature === "Advance" && <p className="text-xs font-medium text-primary">Anticipo</p>}
       {position.currencyCode !== "COP" && <p className="text-xs text-muted-foreground">Moneda: {position.currencyCode ?? "Por conciliar"}</p>}
-      <p className="text-xs text-muted-foreground">Vence: {position.dueDate?.slice(0, 10) ?? "Sin vencimiento"}</p></td>
-    <td className="p-2">{position.accountCode ? `${position.accountCode} · ${position.accountName}` : "Sin cuenta conciliada"}
+      {details && <p className="text-xs text-muted-foreground">Vence: {position.dueDate?.slice(0, 10) ?? "Sin vencimiento"}</p>}</td>
+    {details && <><td className="p-2">{position.accountCode ? `${position.accountCode} · ${position.accountName}` : "Sin cuenta conciliada"}
       <p className="text-xs text-muted-foreground">D origen: {position.openingDebit == null ? "—" : money.format(position.openingDebit)} · C origen: {position.openingCredit == null ? "—" : money.format(position.openingCredit)}</p></td>
     <td className="p-2 text-right">{money.format(position.originalAmount)}</td>
     <td className="p-2 text-right">{position.paidAmount == null ? "—" : money.format(position.paidAmount)}</td>
-    <td className="p-2 text-right">{position.otherMovementsAmount == null ? "—" : money.format(position.otherMovementsAmount)}</td>
-    <td className="p-2 text-right">{money.format(position.outstandingAmount)}<p className="text-xs text-muted-foreground">Disponible: {money.format(position.availableAmount)}</p>
-      {linkedAmount !== null && <p className="text-xs text-primary">En este comprobante: {money.format(linkedAmount)}</p>}</td>
-    <td className="p-2 whitespace-nowrap">{position.overdueDays == null ? "—" : position.overdueDays === 0 ? "Al día" : `${position.overdueDays} días`}</td>
-    <td className="p-2"><FormattedNumberInput kind="currency" ariaLabel={`Abono a ${position.documentNumber}`} value={amount ?? ""} onValueChange={setAmount} />
+    <td className="p-2 text-right">{position.otherMovementsAmount == null ? "—" : money.format(position.otherMovementsAmount)}</td></>}
+    <td className="p-2 text-right">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Saldo</span>}{money.format(position.outstandingAmount)}{(details || position.availableAmount !== position.outstandingAmount) && <p className="text-xs text-muted-foreground">Disponible: {money.format(position.availableAmount)}</p>}
+      {linkedAmount !== null && linkedAmount !== amount && <p className="text-xs text-primary">En este comprobante: {money.format(linkedAmount)}</p>}</td>
+    {details && <td className="p-2 whitespace-nowrap">{position.overdueDays == null ? "—" : position.overdueDays === 0 ? "Al día" : `${position.overdueDays} días`}</td>}
+    <td className="min-w-0 p-2">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Abono</span>}<FormattedNumberInput kind="currency" ariaLabel={`Abono a ${documentLabel}`} value={amount ?? ""} onValueChange={setAmount} />
       {amount !== null && amount > (assistedCredit ? remainingCredit : availableForMoney) && <p role="alert" className="text-xs text-destructive">Supera el disponible.</p>}
-      {assistedCredit && <p className="text-xs text-muted-foreground">Por aplicar aquí: {money.format(remainingCredit)}</p>}</td>
-    <td className="p-2">{assistedCredit
+      {assistedCredit && remainingCredit !== amount && remainingCredit !== position.availableAmount && <p className="text-xs text-muted-foreground">Por aplicar aquí: {money.format(remainingCredit)}</p>}</td>
+    <td className={details ? "p-2" : "p-2 text-right sm:text-left"}>{assistedCredit
       ? <Button size="sm" disabled={remainingCredit <= 0 || !!position.openingLinkIssue || position.currencyCode !== "COP" || !position.accountId}
           onClick={() => setCrossOpen(current => !current)}>Cruzar</Button>
-      : <Button size="sm" disabled={!canAdd || !!addBlockReason} onClick={add}>{editableLinked.length === 1 ? "Actualizar" : "Agregar"}</Button>}
+      : <Button size="sm" disabled={!canAdd || !!addBlockReason} onClick={add}>{editableLinked.length === 1 ? "Actualizar abono" : "Agregar a partidas"}</Button>}
       {addBlockReason && <p className="mt-1 max-w-56 text-xs text-muted-foreground">{addBlockReason}</p>}</td>
   </tr>
-  {crossOpen && assistedCredit && <tr className="border-t bg-muted/20"><td colSpan={9} className="space-y-2 px-3 py-3 text-sm">
+  {crossOpen && assistedCredit && <tr className="border-t bg-muted/20"><td colSpan={details ? 9 : 4} className="space-y-2 px-3 py-3 text-sm">
     <p>Selecciona la obligación que cubrirá este saldo a favor. El cruce agrega sus dos partidas y reduce el importe pendiente de cubrir con dinero nuevo; no cambia el dinero registrado.</p>
     {targets.length === 0 ? <p>Agrega primero la factura que quieres cubrir desde esta lista.</p> : <div className="flex flex-wrap items-center gap-3">
-      <Select value={target ? targetId : ""} onValueChange={setTargetId}><SelectTrigger className="w-80" aria-label={`Factura para cruzar ${position.documentNumber}`}><SelectValue placeholder="Seleccionar factura agregada" /></SelectTrigger>
+      <Select value={target ? targetId : ""} onValueChange={setTargetId}><SelectTrigger className="w-full max-w-80" aria-label={`Factura para cruzar ${position.documentNumber}`}><SelectValue placeholder="Seleccionar factura agregada" /></SelectTrigger>
         <SelectContent>{targets.map(line => <SelectItem key={line.value.lineId} value={line.value.lineId!}>{line.value.reference ?? line.value.description} · {money.format(line.availableForCreditAmount)}</SelectItem>)}</SelectContent></Select>
       <Button size="sm" disabled={!canCross} onClick={() => { if (canCross && amount !== null) { onCross(position, targetId, amount); setCrossOpen(false); setTargetId(""); } }}>Agregar cruce</Button>
       {target && amount !== null && amount > targetAmount && <p role="alert" className="text-xs text-destructive">El cruce supera el abono seleccionado para esa factura.</p>}
     </div>}
   </td></tr>}
   {(discountAvailable || position.openingLinkIssue || position.currencyCode !== "COP" || !assistedCredit && editableLinked.length > 1 || linked.some(item => item.financialDiscountEarned != null)) &&
-    <tr className="border-t bg-muted/20"><td colSpan={9} className="px-3 py-2 text-xs">
+    <tr className="border-t bg-muted/20"><td colSpan={details ? 9 : 4} className="px-3 py-2 text-xs">
       {position.openingLinkIssue && <p role="alert" className="text-destructive">{position.openingLinkIssue}</p>}
       {position.currencyCode !== "COP" && <p role="alert" className="text-destructive">Este saldo requiere conciliación de moneda antes de aplicarse en COP.</p>}
       {!assistedCredit && editableLinked.length > 1 && <p role="alert" className="text-destructive">Este documento tiene varias partidas. Corrige sus valores en el comprobante.</p>}
@@ -138,6 +139,7 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
   onAdd: (lines: VoucherDraftLineView[]) => void;
   receivableSelectionLimit?: number;
 }) {
+  const [details, setDetails] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const kinds = useReferenceOptions("accounting-subledger-kind", filtersOpen);
   const documentTypes = useReferenceOptions("accounting-document-type");
@@ -162,11 +164,12 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
   const totalPages = Math.ceil((positions.data?.totalCount ?? 0) / 10);
   const selectedReceivables = new Set(linkedPositions.filter(item => item.subledgerKind === "Receivable" && item.amount > 0).map(item => item.subledgerId));
 
-  return <section aria-label="Documentos pendientes del tercero" className="space-y-3 rounded-xl border bg-muted/10 p-4">
-    <div><h3 className="font-semibold">Documentos pendientes del tercero</h3>
-      <p className="text-xs text-muted-foreground">Escribe el abono y agrega la partida. Guardar no paga; contabilizar valida el saldo y aplica el cruce.</p>
-      {positions.data?.referenceDate && <p className="text-xs text-muted-foreground">Saldos y edad consultados al {positions.data.referenceDate.split("-").reverse().join("/")}. La fecha del pago se registra por separado.</p>}</div>
-    <details className="text-sm" onToggle={event => setFiltersOpen(event.currentTarget.open)}><summary className="cursor-pointer font-medium">Filtros</summary>
+  return <section id="voucher-pending-documents" aria-label="Documentos pendientes del tercero" className="min-w-0 space-y-2 border-t p-3">
+    <div>
+      <p className="text-xs text-muted-foreground">Escribe el abono en cada documento y pulsa Agregar a partidas. El saldo se actualiza al contabilizar.</p>
+      {details && positions.data?.referenceDate && <p className="text-xs text-muted-foreground">Saldos y edad consultados al {positions.data.referenceDate.split("-").reverse().join("/")}. La fecha del pago se registra por separado.</p>}</div>
+    <div className="flex items-start justify-between gap-2">
+    <details className="min-w-0 flex-1 text-sm" onToggle={event => setFiltersOpen(event.currentTarget.open)}><summary className="cursor-pointer font-medium">Filtros</summary>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <div className="space-y-1"><Label>Tipo de saldo</Label><div className="flex gap-1"><Select value={effectiveKind === "All" ? "" : effectiveKind} onValueChange={value => { if (supportedKind(value)) { setKind(value); setPage(1); } }}>
           <SelectTrigger aria-label="Tipo de saldo pendiente"><SelectValue placeholder="Todos los saldos" /></SelectTrigger>
@@ -181,15 +184,19 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
       </div>
       {kinds.isError && <p role="alert" className="mt-2 text-sm text-destructive">No se pudieron cargar los tipos de saldo. <Button variant="link" onClick={() => void kinds.refetch()}>Reintentar tipos de saldo</Button></p>}
     </details>
+      <Button type="button" size="sm" variant="ghost" aria-expanded={details} onClick={() => setDetails(current => !current)}>
+        {details ? "Ocultar detalle" : "Ver detalle"}
+      </Button>
+    </div>
     {positions.isPending && <p role="status" className="text-sm">Consultando documentos…</p>}
     {positions.isError && <p role="alert" className="text-sm text-destructive">No se pudieron consultar los documentos. <Button variant="link" onClick={() => void positions.refetch()}>Reintentar</Button></p>}
-    {positions.data && <><div className="overflow-x-auto"><table className="w-full min-w-[1020px] text-left">
-      <thead className="bg-muted/50 text-xs"><tr><th className="p-2">Documento / tercero</th><th className="p-2">Cuenta</th>
-        <th className="p-2 text-right">Original</th><th className="p-2 text-right">Abonado / pagado</th><th className="p-2 text-right">Otros movimientos</th>
+    {positions.data && <><div className="overflow-x-auto"><table className={`w-full text-left ${details ? "min-w-[1020px]" : "block sm:table"}`}>
+      <thead className={`bg-muted/50 text-xs ${details ? "" : "sr-only sm:not-sr-only sm:table-header-group"}`}><tr><th className="p-2">Documento</th>{details && <><th className="p-2">Cuenta</th>
+        <th className="p-2 text-right">Original</th><th className="p-2 text-right">Abonado / pagado</th><th className="p-2 text-right">Otros movimientos</th></>}
         <th className="p-2 text-right">Saldo</th>
-        <th className="p-2">Edad de cartera</th>
-        <th className="p-2">Valor a aplicar</th><th className="p-2">Acción</th></tr></thead><tbody>
-        {positions.data.items.map(position => <PendingDocumentRow key={`${position.subledgerKind}:${position.subledgerId}`} position={position} kind={position.subledgerKind}
+        {details && <th className="p-2">Edad de cartera</th>}
+        <th className="p-2">Valor a aplicar</th><th className="p-2">Acción</th></tr></thead><tbody className={details ? undefined : "block sm:table-row-group"}>
+        {positions.data.items.map(position => <PendingDocumentRow key={`${position.subledgerKind}:${position.subledgerId}`} position={position} details={details} kind={position.subledgerKind}
           sourceTypeLabel={documentTypes.data?.find(item => item.code === position.sourceDocumentType)?.label ?? position.sourceDocumentType}
           voucherTypeCode={voucherTypeCode} remainingLineCapacity={remainingLineCapacity}
           addBlockReason={position.subledgerKind === "Receivable" && receivableSelectionLimit !== undefined &&

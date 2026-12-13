@@ -7,6 +7,21 @@ namespace Auraly.Foundation.Tests;
 
 public sealed class GoodsReceiptDomainTests
 {
+    [Theory]
+    [InlineData(100000, 18990, 118990)]
+    [InlineData(0, 1900, 1900)]
+    public void Receipt_uses_the_supplier_tax_even_for_bonus_units(decimal unitCost, decimal supplierTax, decimal expected)
+    {
+        var input = new GoodsReceiptLineInput(1, Guid.NewGuid(), "Mercancía", 1, unitCost, 0, "01", 19,
+            PurchaseTaxTreatment.DeductibleInputVat, SupplierTaxAmount: supplierTax);
+        var result = GoodsReceiptCalculator.Calculate([input]);
+        Assert.Equal(expected, result.GrandTotal);
+        Assert.Equal(supplierTax, result.TaxAmount);
+        Assert.Equal(unitCost, result.NetAmount);
+        Assert.ThrowsAny<ArgumentException>(() => GoodsReceiptCalculator.Calculate([input with { SupplierTaxAmount = -1 }]));
+        Assert.ThrowsAny<ArgumentException>(() => GoodsReceiptCalculator.Calculate([input with { TaxRate = 0, TaxTreatment = PurchaseTaxTreatment.NotApplicable }]));
+    }
+
     [Fact]
     public void Receipt_rejects_text_that_cannot_be_persisted_without_truncation()
     {

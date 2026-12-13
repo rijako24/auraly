@@ -4,6 +4,17 @@ namespace Auraly.Application.Purchasing;
 
 internal static class GoodsReceiptLineNormalizer
 {
+    public static void ValidateEvidenceTaxTreatment(string? evidence, IReadOnlyCollection<GoodsReceiptLineRequest> lines)
+    {
+        if (evidence == PurchaseEvidenceTypes.InternalReceiptVoucher &&
+            lines.FirstOrDefault(line => line.TaxRate > 0 && line.TaxTreatment == PurchasingTaxTreatments.DeductibleInputVat) is { } deductible)
+            throw new PurchasingValidationException(
+                $"Un comprobante interno no puede registrar IVA descontable. {deductible.Description} tiene IVA descontable. Selecciona un soporte compatible.");
+        if (evidence == PurchaseEvidenceTypes.ForeignCommercialInvoice && lines.FirstOrDefault(line => line.TaxRate > 0) is { } domestic)
+            throw new PurchasingValidationException(
+                $"Una factura del exterior no puede registrar IVA colombiano. Revisa {domestic.Description} y registra el IVA de importación en la declaración correspondiente.");
+    }
+
     public static GoodsReceiptLineRequest[] Normalize(IReadOnlyCollection<GoodsReceiptLineRequest> lines) =>
         lines.Select(Normalize).ToArray();
 

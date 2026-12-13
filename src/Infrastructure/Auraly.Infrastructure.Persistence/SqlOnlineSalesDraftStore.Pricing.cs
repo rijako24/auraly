@@ -101,7 +101,7 @@ public sealed partial class SqlOnlineSalesDraftStore
         DraftState state,
         Guid draftId,
         Guid? customerId,
-        CancellationToken ct)
+        CancellationToken ct, bool resetManualPrices = false)
     {
         var lines = await ReadLineProductsAsync(connection, transaction, draftId, ct);
         if (lines.Count == 0)
@@ -115,9 +115,10 @@ public sealed partial class SqlOnlineSalesDraftStore
             connection, transaction, state.BusinessId, state.WarehouseId, customerId,
             lines.Select(line => new SalePriceRequest(
                 line.LineId.ToString("D"), line.ProductId, line.Quantity,
-                !string.Equals(line.PriceSource, "Manual", StringComparison.Ordinal))).ToArray(), ct);
+                resetManualPrices || line.PriceSource != "Manual")).ToArray(), ct,
+            selectedChannelId: state.SelectedPriceChannelId);
         var updates = lines
-            .Where(line => !string.Equals(line.PriceSource, "Manual", StringComparison.Ordinal))
+            .Where(line => resetManualPrices || line.PriceSource != "Manual")
             .Select(line =>
             {
                 var price = prices[line.LineId.ToString("D")];

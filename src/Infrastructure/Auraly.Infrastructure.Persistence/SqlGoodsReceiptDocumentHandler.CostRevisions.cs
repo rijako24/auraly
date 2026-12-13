@@ -99,6 +99,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
         var families = new List<SqlLinkedProductCostPreparation.Family>(affectedLines.Length);
         foreach (var line in affectedLines)
         {
+            if (IsSupplierBonus(line)) continue;
             var state = states[line.ProductId];
             var target = targets[line.ProductId];
             var acquisition = decimal.Round(

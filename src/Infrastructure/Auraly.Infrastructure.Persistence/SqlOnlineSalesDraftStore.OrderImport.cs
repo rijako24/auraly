@@ -155,12 +155,14 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
                     AND ownerClaim.WorkSessionId=staleDraft.WorkSessionId AND ownerClaim.UserId=staleDraft.UserId
                     AND (staleDraft.OrderRecoveryClaimId IS NULL OR ownerClaim.OrderClaimId=staleDraft.OrderRecoveryClaimId)));
 
-            UPDATE dbo.SalesDrafts
+            UPDATE draft
             SET CustomerId=@CustomerId,CustomerPartySiteId=@PartySiteId,SourceOrderId=@OrderId,
                 OrderRecoveryClaimId=@ClaimId,
-                SellerId=(SELECT source.SellerId FROM dbo.Orders source WHERE source.OrderId=@OrderId AND source.BusinessId=@BusinessId),
+                SellerId=source.SellerId,Observation=source.Notes,SelectedPriceChannelId=NULL,
                 Reference=@Reference,UpdatedAt=@Now
-            WHERE SalesDraftId=@DraftId;
+            FROM dbo.SalesDrafts draft
+            JOIN dbo.Orders source ON source.OrderId=@OrderId AND source.BusinessId=draft.BusinessId
+            WHERE draft.SalesDraftId=@DraftId AND draft.BusinessId=@BusinessId;
             """,
             [
                 P("@CustomerId", request.CustomerId),

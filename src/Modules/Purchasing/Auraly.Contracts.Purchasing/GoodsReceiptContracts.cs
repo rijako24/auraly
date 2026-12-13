@@ -210,7 +210,9 @@ public sealed record GoodsReceiptLineRequest(
     decimal? TotalVolumeM3 = null,
     decimal? UnitGrossWeightKg = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    decimal? CommercialDiscountPercent = null);
+    decimal? CommercialDiscountPercent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    decimal? SupplierTaxAmount = null);
 
 public sealed record GoodsReceiptFinancialDiscountRequest(
     decimal Percent, DateOnly? ExpectedOn, bool AnticipateInCost);
@@ -505,7 +507,8 @@ public sealed record GoodsReceiptWorkspaceOptions(
     IReadOnlyList<PurchaseEvidenceTypeOption> PurchaseTaxTreatments,
     IReadOnlyList<PurchaseEvidenceTypeOption> PurchaseCurrencies,
     IReadOnlyList<PurchaseEvidenceTypeOption> ExchangeRateSources,
-    IReadOnlyList<PurchaseEvidenceTypeOption>? PurchaseCostAssociationModes = null);
+    IReadOnlyList<PurchaseEvidenceTypeOption>? PurchaseCostAssociationModes = null,
+    IReadOnlyList<GoodsReceiptTaxProfileOption>? PurchaseTaxProfiles = null);
 
 public sealed record GoodsReceiptWarehouseOption(Guid WarehouseId, string Code, string Name);
 public sealed record GoodsReceiptSupplierOption(
@@ -514,6 +517,7 @@ public sealed record GoodsReceiptSupplierOption(
     IReadOnlyList<string> AllowedPurchaseEvidenceTypes);
 public sealed record PurchaseEvidenceTypeOption(string Code, string Label, string? Description);
 public sealed record GoodsReceiptTaxOption(string Code, string Label);
+public sealed record GoodsReceiptTaxProfileOption(string Code, string Name, decimal Rate);
 
 public sealed record GoodsReceiptProductOption(
     Guid ProductId, string ProductCode, string? Reference, string Name,

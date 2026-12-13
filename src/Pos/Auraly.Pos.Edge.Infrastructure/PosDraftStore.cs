@@ -98,7 +98,9 @@ public sealed record PosDraft(
     Guid? CustomerPartySiteId = null,
     IReadOnlyList<AppliedInvoiceCharge>? Charges = null,
     string? SellerName = null,
-    Guid? OrderRecoveryClaimId = null)
+    Guid? OrderRecoveryClaimId = null,
+    Guid? SelectedPriceChannelId = null,
+    string? SelectedPriceChannelName = null)
 {
     public decimal UntaxedAmount => Lines.Sum(line => line.Net) + (Charges?.Sum(charge => charge.InvoicedUntaxedAmount) ?? 0);
     public decimal TaxAmount => Lines.Sum(line => line.Tax) + (Charges?.Sum(charge => charge.InvoicedTaxAmount) ?? 0);
@@ -209,6 +211,16 @@ public sealed partial class PosDraftStore
             command.CommandText = "ALTER TABLE PosDrafts ADD COLUMN CustomerPartySiteId TEXT NULL;";
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (!columns.Contains("SelectedPriceChannelId"))
+        {
+            command.CommandText = "ALTER TABLE PosDrafts ADD COLUMN SelectedPriceChannelId TEXT NULL;";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        if (!columns.Contains("SelectedPriceChannelName"))
+        {
+            command.CommandText = "ALTER TABLE PosDrafts ADD COLUMN SelectedPriceChannelName TEXT NULL;";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
         if (!columns.Contains("SellerName"))
         {
             command.CommandText = "ALTER TABLE PosDrafts ADD COLUMN SellerName TEXT NULL;";
@@ -295,6 +307,20 @@ public sealed partial class PosDraftStore
               WHERE SourceOrderId IS NOT NULL AND Status<>'Deleted';
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<Guid?> ActivePriceChannelAsync(PosDraftScope scope, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT SelectedPriceChannelId FROM PosDrafts
+            WHERE BusinessId=@BusinessId AND WorkSessionId=@WorkSessionId
+              AND UserId=@UserId AND Status='Active';
+            """;
+        command.Parameters.AddRange([P("@BusinessId",scope.BusinessId.Value),P("@WorkSessionId",scope.WorkSessionId.Value),
+            P("@UserId",scope.UserId.Value)]);
+        return await command.ExecuteScalarAsync(ct) is string id ? Guid.Parse(id) : null;
     }
 
     public async Task<PosDraft> GetOrCreateActiveAsync(
@@ -711,7 +737,8 @@ public sealed partial class PosDraftStore
         Guid? customerId,
         Guid? customerPartySiteId,
         IReadOnlyCollection<PosDraftLinePriceUpdate> prices,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTimeOffset? expectedUpdate = null, bool changeChannel = false, Guid? channelId = null)
     {
         if (customerId.HasValue != customerPartySiteId.HasValue)
             throw new ArgumentException("Customer and site must be assigned together.");
@@ -720,11 +747,23 @@ public sealed partial class PosDraftStore
         await RequireActiveAsync(connection, transaction, draftId, cancellationToken);
         var header = await ReadHeaderAsync(connection, transaction, draftId, cancellationToken)
             ?? throw new KeyNotFoundException("The draft does not exist.");
+        if (expectedUpdate.HasValue && header.UpdatedAt != expectedUpdate)
+            throw new InvalidOperationException("La venta cambió mientras se calculaban los precios.");
+        string? channelName = null;
+        if (changeChannel && channelId.HasValue)
+        {
+            await using var check = connection.CreateCommand();
+            check.Transaction = transaction;
+            check.CommandText = "SELECT Name FROM PosPriceChannels WHERE PriceChannelId=@Channel;";
+            check.Parameters.Add(P("@Channel",channelId));
+            channelName = await check.ExecuteScalarAsync(cancellationToken) as string
+                ?? throw new InvalidOperationException("El canal no está disponible en esta caja.");
+        }
         var current = header with
             { Lines = await ReadLinesAsync(connection, transaction, draftId, cancellationToken) };
         if (prices.Count != current.Lines.Count ||
             prices.Select(value => value.LineId).Distinct().Count() != prices.Count ||
-            current.Lines.Any(line => prices.All(value => value.LineId != line.LineId)))
+            current.Lines.Select(line => line.LineId).Except(prices.Select(price => price.LineId)).Any())
             throw new InvalidOperationException("Every active line must receive exactly one price.");
 
         var currentByLine = current.Lines.ToDictionary(line => line.LineId);
@@ -733,7 +772,7 @@ public sealed partial class PosDraftStore
             if (price.BaseUnitPrice < 0 || price.UnitPrice < 0)
                 throw new ArgumentOutOfRangeException(nameof(prices), "Prices cannot be negative.");
             var line = currentByLine[price.LineId];
-            if (line.Discount + price.PromotionDiscount > line.Quantity * price.UnitPrice)
+            if ((changeChannel ? 0m : line.Discount) + price.PromotionDiscount > line.Quantity * price.UnitPrice)
                 throw new InvalidOperationException(
                     "The existing discount exceeds the selected customer's price.");
         }
@@ -749,12 +788,14 @@ public sealed partial class PosDraftStore
             PublicLineTotal = CloseLineTotal(
                 currentByLine[price.LineId].Quantity,
                 price.UnitPrice,
-                currentByLine[price.LineId].Discount,
+                changeChannel ? 0m : currentByLine[price.LineId].Discount,
                 price.PromotionDiscount)
         }).ToArray();
         await ExecuteAsync(connection, transaction, """
             UPDATE PosDraftLines AS target
-            SET BaseUnitPrice=json_extract(input.value,'$.BaseUnitPrice'),
+            SET IsPriceOverridden=CASE WHEN @ChangeChannel=1 THEN 0 ELSE IsPriceOverridden END,
+                Discount=CASE WHEN @ChangeChannel=1 THEN '0' ELSE Discount END,
+                BaseUnitPrice=json_extract(input.value,'$.BaseUnitPrice'),
                 UnitPrice=json_extract(input.value,'$.UnitPrice'),
                 CurrencyCode=json_extract(input.value,'$.CurrencyCode'),
                 PriceSource=json_extract(input.value,'$.PriceSource'),
@@ -765,10 +806,14 @@ public sealed partial class PosDraftStore
             WHERE target.DraftId=@DraftId
               AND target.LineId=json_extract(input.value,'$.LineId');
             UPDATE PosDrafts
-            SET CustomerId=@CustomerId,CustomerPartySiteId=@CustomerPartySiteId,UpdatedAt=@Now
+            SET CustomerId=@CustomerId,CustomerPartySiteId=@CustomerPartySiteId,UpdatedAt=@Now,
+                SelectedPriceChannelId=@Channel,SelectedPriceChannelName=@ChannelName
             WHERE DraftId=@DraftId;
             """,
             [
+                P("@ChangeChannel", changeChannel ? 1 : 0),
+                P("@Channel", changeChannel ? channelId : header.SelectedPriceChannelId),
+                P("@ChannelName", changeChannel ? channelName : header.SelectedPriceChannelName),
                 P("@PricesJson", JsonSerializer.Serialize(normalizedPrices)),
                 P("@CustomerId", customerId),
                 P("@CustomerPartySiteId", customerPartySiteId),
@@ -959,7 +1004,9 @@ public sealed partial class PosDraftStore
         // Copy the complete temporary sale in a bounded batch. Charge selections
         // keep the tariff version captured before the pause.
         await ExecuteAsync(connection, transaction, """
-            UPDATE PosDrafts SET SellerName=(SELECT SellerName FROM PosDrafts WHERE DraftId=@SourceId) WHERE DraftId=@TargetId;
+            UPDATE PosDrafts SET (SellerName,Observation,SelectedPriceChannelId,SelectedPriceChannelName)=
+              (SELECT SellerName,Observation,SelectedPriceChannelId,SelectedPriceChannelName FROM PosDrafts WHERE DraftId=@SourceId)
+            WHERE DraftId=@TargetId;
             INSERT INTO PosDraftLines(
               LineId,DraftId,ProductId,ProductCode,Description,UnitCode,TaxCode,TaxRate,Quantity,
               BaseUnitPrice,UnitPrice,CurrencyCode,PriceSource,PriceChannelId,Discount,Note,
@@ -1281,7 +1328,8 @@ public sealed partial class PosDraftStore
 
     private const string DraftHeaderColumns = """
         BusinessId,WarehouseId,DeviceId,WorkSessionId,UserId,CustomerId,SellerId,Status,
-        Name,Reference,Observation,CreatedAt,UpdatedAt,SourceOrderId,CustomerPartySiteId,SellerName,OrderRecoveryClaimId
+        Name,Reference,Observation,CreatedAt,UpdatedAt,SourceOrderId,CustomerPartySiteId,SellerName,OrderRecoveryClaimId,
+        SelectedPriceChannelId,SelectedPriceChannelName
         """;
 
     private const string DraftLineColumns = """
@@ -1328,7 +1376,8 @@ public sealed partial class PosDraftStore
             DateTimeOffset.Parse(reader.GetString(12), CultureInfo.InvariantCulture),
             [],
             NullableGuid(reader, 13),
-            NullableGuid(reader, 14), SellerName: NullableString(reader, 15), OrderRecoveryClaimId: NullableGuid(reader, 16));
+            NullableGuid(reader, 14), SellerName: NullableString(reader, 15), OrderRecoveryClaimId: NullableGuid(reader, 16),
+            SelectedPriceChannelId: NullableGuid(reader, 17), SelectedPriceChannelName: NullableString(reader, 18));
 
     private static async Task<IReadOnlyList<PosDraftLine>> ReadLinesAsync(
         SqliteConnection connection,
@@ -1485,6 +1534,8 @@ public sealed partial class PosDraftStore
           CustomerPartySiteId TEXT NULL,
           SellerId TEXT NULL,
           SellerName TEXT NULL,
+          SelectedPriceChannelId TEXT NULL,
+          SelectedPriceChannelName TEXT NULL,
           Status TEXT NOT NULL CHECK(Status IN ('Active','Temporary','Consumed','Deleted')),
           Name TEXT NULL,
           Reference TEXT NULL,

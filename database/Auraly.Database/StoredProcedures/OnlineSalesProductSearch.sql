@@ -158,6 +158,11 @@ BEGIN
         WHERE account.AccountId=@RestaurantAccountId AND account.TenantId=@TenantId
           AND account.BusinessId=@BusinessId AND account.Status=N'Open';
     ELSE
+        SELECT @SelectedPriceChannelId=SelectedPriceChannelId
+        FROM dbo.SalesDrafts
+        WHERE WorkSessionId=@WorkSessionId AND BusinessId=@BusinessId AND UserId=@UserId
+          AND WarehouseId=@WarehouseId AND Status=N'Active';
+    IF @RestaurantAccountId IS NULL AND @SelectedPriceChannelId IS NULL
     SELECT @SelectedPriceChannelId=CASE
       WHEN(setting.ValidFrom IS NULL OR setting.ValidFrom<=SYSDATETIMEOFFSET())
        AND(setting.ValidUntil IS NULL OR setting.ValidUntil>SYSDATETIMEOFFSET())

@@ -81,9 +81,13 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
               N'purchase-tax-rate',N'purchase-tax-treatment',N'purchase-currency',
               N'exchange-rate-source',N'purchase-cost-association-mode') AND IsActive=1
             ORDER BY CatalogCode,SortOrder,Label;
+            SELECT Code,Name,Rate FROM dbo.TaxProfiles
+            WHERE TenantId=@TenantId AND IsActive=1 AND DianTaxCode IN(N'00',N'01')
+            ORDER BY Rate,Name,Code;
             """;
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+        command.Parameters.AddWithValue("@TenantId", user.TenantId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var warehouses = new List<GoodsReceiptWarehouseOption>();
         while (await reader.ReadAsync(cancellationToken))
@@ -121,12 +125,16 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         }
         List<PurchaseEvidenceTypeOption> Options(string catalog) =>
             references.TryGetValue(catalog, out var values) ? values : [];
+        await reader.NextResultAsync(cancellationToken);
+        var purchaseTaxProfiles = new List<GoodsReceiptTaxProfileOption>();
+        while (await reader.ReadAsync(cancellationToken))
+            purchaseTaxProfiles.Add(new(reader.GetString(0), reader.GetString(1), reader.GetDecimal(2)));
         return new(warehouses, suppliers, evidenceTypes, concepts, jurisdictions,
             Options("purchase-cost-evidence-type"), Options("purchase-cost-kind"),
             Options("purchase-cost-treatment"), Options("purchase-cost-allocation-method"),
             Options("purchase-tax-rate"), Options("purchase-tax-treatment"),
             Options("purchase-currency"),
-            Options("exchange-rate-source"), Options("purchase-cost-association-mode"));
+            Options("exchange-rate-source"), Options("purchase-cost-association-mode"), purchaseTaxProfiles);
     }
 
     public async Task<GoodsReceiptProductPage> FindProductsAsync(
@@ -194,7 +202,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             SELECT p.ProductId,COALESCE(p.ProductCode,N''),p.Reference,p.Name,
                    sp.SupplierProductCode,latest.LatestUnitCost,averageCost.AverageUnitCost,
                    COALESCE(tp.Code,N'00'),COALESCE(tp.Rate,0),
-                   COALESCE(p.PurchaseTaxTreatment,N'DeductibleInputVat'),
+                   p.PurchaseTaxTreatment,
                    COALESCE(b.Barcodes,N''),
                    COALESCE(p.BaseUnitCode,N'EA'),
                    CONVERT(BIT,CASE WHEN sp.SupplierProductId IS NULL THEN 0 ELSE 1 END),
@@ -297,7 +305,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                 SELECT p.ProductId,COALESCE(p.ProductCode,N''),p.Reference,p.Name,
                        sp.SupplierProductCode,latest.LatestUnitCost,averageCost.AverageUnitCost,
                        COALESCE(tp.Code,N'00'),COALESCE(tp.Rate,0),
-                       COALESCE(p.PurchaseTaxTreatment,N'DeductibleInputVat'),
+                       p.PurchaseTaxTreatment,
                        COALESCE(b.Barcodes,N''),COALESCE(p.BaseUnitCode,N'EA'),CONVERT(BIT,1),
                        sp.PurchasePresentationName,sp.UnitsPerPresentation,sp.IsPrimary,p.UnitGrossWeightKg
                 FROM dbo.Products p
@@ -364,12 +372,13 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
 
     private static GoodsReceiptProductOption ReadProduct(SqlDataReader reader)
     {
+        var purchaseTaxRate = reader.GetDecimal(8);
         var barcodes = reader.GetString(10).Split('|', StringSplitOptions.RemoveEmptyEntries);
         return new(
             reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
             reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
             reader.IsDBNull(5) ? null : reader.GetDecimal(5), reader.IsDBNull(6) ? null : reader.GetDecimal(6),
-            reader.GetString(7), reader.GetDecimal(8), reader.GetString(9), barcodes, reader.GetString(11), reader.GetBoolean(12),
+            reader.GetString(7), purchaseTaxRate, purchaseTaxRate == 0 ? PurchasingTaxTreatments.NotApplicable : reader.GetString(9), barcodes, reader.GetString(11), reader.GetBoolean(12),
             reader.GetString(13), reader.GetDecimal(14), reader.GetBoolean(15),
             reader.IsDBNull(16) ? null : reader.GetDecimal(16));
     }

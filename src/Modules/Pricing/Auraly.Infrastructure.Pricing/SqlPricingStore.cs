@@ -148,6 +148,7 @@ public sealed class SqlPricingStore(
                 AND (candidate.SharesProductPrices=1 AND receiptBusiness.SharesProductPrices=1
                      OR receipt.BusinessId=@BusinessId)
                 AND receiptLine.Quantity>0
+                AND (receiptLine.UnitCost<>0 OR receiptLine.TaxAmount=0)
               ORDER BY receipt.ReceivedAt DESC,receipt.GoodsReceiptId DESC,receiptLine.LineNumber DESC
             ) latestLandedCost
             ORDER BY candidate.CreatedAt DESC,candidate.CandidateId;

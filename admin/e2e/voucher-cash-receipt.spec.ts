@@ -191,6 +191,7 @@ for (const supplier of [false, true]) for (const pureCross of [false, true]) for
     await page.goto(`/dashboard/financial-traceability?document=${draft.documentId}`);
     await page.getByRole("button", { name: "Ver documentos", exact: true }).click();
     const row = page.getByRole("row", { name: "Documento ANT-001", exact: true });
+    await expect(row.getByText("Anticipo", { exact: true })).toBeVisible();
     await row.getByRole("button", { name: "Cruzar", exact: true }).click();
     await page.getByRole("combobox", { name: "Factura para cruzar ANT-001" }).click();
     await page.getByRole("option", { name: /F-001/ }).click();
@@ -291,8 +292,7 @@ test("el menú de recibos filtra en servidor y abre la captura compartida con ca
   expect(listQueries.at(-1)?.searchParams.has("documentType")).toBe(false);
   await page.getByRole("button", { name: "Nuevo recibo de caja", exact: true }).click();
   await expect(page.getByLabel("Fecha de pago", { exact: true })).toContainText("10 de noviembre de 2026");
-  await expect(page.getByRole("combobox", { name: "Tipo de comprobante", exact: true })).toHaveText("Recibo de caja");
-  await expect(page.getByRole("combobox", { name: "Tipo de comprobante", exact: true })).toBeDisabled();
+  await expect(page.getByRole("combobox", { name: "Tipo de comprobante", exact: true })).toHaveCount(0);
   const listReads = listQueries.length;
   await page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true }).click();
   await page.getByRole("option", { name: /Tercero que entrega el dinero/ }).click();
@@ -303,6 +303,8 @@ test("el menú de recibos filtra en servidor y abre la captura compartida con ca
   await expect(page.getByRole("row", { name: "Documento F-001", exact: true })).toBeVisible();
   await expect(page.getByRole("row", { name: "Documento RC-ADV-001", exact: true })).toBeVisible();
   await expect(page.getByText("Anticipo", { exact: true })).toBeVisible();
+  await expect(page.getByText("12 días", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Ver detalle", exact: true }).click();
   await expect(page.getByText("12 días", { exact: true })).toBeVisible();
   await expect(page.getByText(/Saldos y edad consultados al 10\/11\/2026/)).toBeVisible();
   await page.getByLabel("Fecha de pago", { exact: true }).click();
@@ -381,7 +383,7 @@ test("recibo de caja admite cualquier tercero y conserva el guardado canónico s
   });
   await page.goto("/dashboard/financial-traceability");
   await page.getByRole("button", { name: "Ver documento", exact: true }).click();
-  await expect(page.getByRole("combobox", { name: "Tipo de comprobante", exact: true })).toContainText("Recibo de caja");
+  await expect(page.getByRole("combobox", { name: "Tipo de comprobante", exact: true })).toHaveCount(0);
   await page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true }).click();
   await expect(page.getByRole("option", { name: /Tercero del recibo/ })).toBeVisible();
   await page.keyboard.press("Escape");

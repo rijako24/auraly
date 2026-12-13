@@ -98,7 +98,7 @@ test("un PUC grande no se descarga en Automatización ni al abrir el Plan de cue
       if (path.endsWith("/accounts")) body = size ? makePage(accounts, pageNumber, size) : accounts;
       else if (path.endsWith("/account-options")) {
         const search = url.searchParams.get("search") ?? "";
-        body = makePage(accounts.filter(account => account.name.includes(search)), pageNumber, size);
+        body = makePage(accounts.filter(account => account.code.startsWith(search) || account.name.toLowerCase().startsWith(search.toLowerCase())), pageNumber, size);
         if (failOptions) { status = 500; body = { detail: "Error de prueba" }; }
       } else if (path.endsWith("/account-mappings")) body = [{
         mappingId: "mapping", tenantId, businessId: null, category: categories[0].category,
@@ -237,10 +237,8 @@ test("el PUC crea desde el encabezado y conserva el formulario cuando hay confli
   await page.getByLabel("Nombre", { exact: true }).fill("Cuenta nueva");
   await page.getByLabel("Tipo de cuenta", { exact: true }).click();
   await page.getByRole("option", { name: "Gasto", exact: true }).click();
-  await page.getByRole("combobox", { name: "Cuenta padre", exact: true }).click();
-  await page.getByRole("option", { name: "519598 · Gastos diversos" }).click();
-  await page.getByLabel("Función financiera", { exact: true }).click();
-  await page.getByRole("option", { name: "General", exact: true }).click();
+  await expect(page.getByRole("dialog").getByText("519598 · Gastos diversos", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Función financiera", { exact: true })).toHaveText("General");
   await page.getByLabel("Naturaleza del saldo", { exact: true }).click();
   await page.getByRole("option", { name: "Débito", exact: true }).click();
   await expect(page.getByLabel("Cuenta bancaria vinculada", { exact: true })).toHaveCount(0);

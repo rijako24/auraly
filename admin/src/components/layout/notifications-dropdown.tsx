@@ -3,7 +3,8 @@
 import { AlertTriangle, Bell, Check, CreditCard, KeyRound, Loader2, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,17 +24,24 @@ import { ensurePosApprovalPushSubscription } from "@/lib/pos-approval-push";
 import { posApprovalClient, type PosApprovalRequest, type SupervisorCredentialStatus } from "@/services/pos/pos-approval-client";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
+import { useTenantContextStore } from "@/stores/tenant-context-store";
+import { refreshPendingGoodsReceipts } from "@/hooks/use-goods-receipts";
 import { tenantCommercialApi, tenantsApi, type FiscalCertificateExpiryAlert, type TenantBillingNotification } from "@/services/api/tenants";
 
 export function NotificationsDropdown({ className }: { className?: string }) {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
+  const tenantId = useTenantContextStore((state) => state.selectedTenantId);
+  const queryClient = useQueryClient();
+  const pathname = usePathname();
   const canApprove = Boolean(
     user?.permissions.includes("pos.approvals.read") &&
     user.permissions.includes("pos.approvals.authorize"),
   );
   const canReceivePush = canApprove;
+  const needsConnection = canApprove || (pathname === "/dashboard/purchasing/goods-receipts" &&
+    !!user?.permissions.includes("purchasing.goods-receipts.read"));
   const canManageSubscription = Boolean(user?.permissions.includes("subscription.manage"));
   const canReadFiscalCertificateExpiry = Boolean(user?.permissions.includes("platform.fiscal_certificates.expiry.read"));
   const [dropdownOpen,setDropdownOpen]=useState(false);
@@ -165,17 +173,17 @@ export function NotificationsDropdown({ className }: { className?: string }) {
   }, [billing, dropdownOpen, fiscalCertificates, user?.userId]);
 
   useEffect(() => {
-    if (!canApprove || !businessId) {
-      setRequests([]);
-      return;
-    }
+    if (!canApprove || !businessId) setRequests([]);
+    if (!needsConnection || !businessId || !tenantId) return;
     let active = true;
     let dispose: (() => void) | undefined;
     const receiveServiceWorkerMessage = (event: MessageEvent<{ type?: string }>) => {
       if (event.data?.type === "auraly:pos-approvals-changed") void refresh();
     };
     navigator.serviceWorker?.addEventListener("message", receiveServiceWorkerMessage);
-    void posApprovalClient.subscribe(() => active && void refresh())
+    void posApprovalClient.subscribe(() => active && void refresh(), {
+      tenantId, businessId, onChanged: () => active && void refreshPendingGoodsReceipts(queryClient, businessId),
+    })
       .then((stop) => {
         if (!active) { stop(); return; }
         dispose = stop;
@@ -189,7 +197,7 @@ export function NotificationsDropdown({ className }: { className?: string }) {
       navigator.serviceWorker?.removeEventListener("message", receiveServiceWorkerMessage);
       dispose?.();
     };
-  }, [businessId, canApprove, refresh]);
+  }, [businessId, tenantId, canApprove, needsConnection, queryClient, refresh]);
 
   async function decide(request: PosApprovalRequest, approve: boolean) {
     setBusyId(request.approvalRequestId);

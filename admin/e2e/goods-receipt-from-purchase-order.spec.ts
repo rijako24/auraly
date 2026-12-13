@@ -28,7 +28,7 @@ for (const multipleSites of [false, true]) {
       warehouseId, status: "Open", fulfillmentPercent: 0, currencyCode: "COP", notes: null };
     const site = { partySiteId: siteId, partyId: supplierId, roleId: supplierId, displayName: supplierName,
       identification: "900100000", siteName: "Principal", isPrimary: multipleSites,
-      supplierPurchaseEvidencePolicy: "InternalReceiptVoucher", supplierDefaultPaymentDueDays: 15 };
+      supplierPurchaseEvidencePolicy: multipleSites ? "SupplierElectronicInvoice" : "InternalReceiptVoucher", supplierDefaultPaymentDueDays: 15 };
     let receivedOrder = 0;
     let scopedSiteQueries = 0;
     await page.route("**/api/**", async route => {
@@ -44,7 +44,7 @@ for (const multipleSites of [false, true]) {
         receivedOrder++;
         json = { ...order, lines: [{ lineId, productId, productCode: "P01", description: "Aceite de coco",
           remainingQuantity: 2.75, orderedQuantity: 2.75, unitsPerPresentation: 1, presentationName: "Kilogramo",
-          unitCost: 4000, taxCode: "01", taxRate: 0, taxTreatment: "NotApplicable" }] };
+          unitCost: 4000, taxCode: "IVA19", taxRate: 19, taxTreatment: multipleSites ? "DeductibleInputVat" : "CapitalizedCost" }] };
       } else if (path.endsWith("/portfolio/parties/site-options")) {
         const sites = multipleSites ? [site, { ...site, siteName: "Norte", isPrimary: false, partySiteId: businessId }] : [site];
         if (url.searchParams.has("roleId")) {
@@ -62,14 +62,18 @@ for (const multipleSites of [false, true]) {
       } else if (path.includes("/goods-receipts/drafts/") && route.request().method() === "PUT") {
         const draft = route.request().postDataJSON();
         expect(draft).toMatchObject({ supplierId, warehouseId, partySiteId: siteId, purchaseOrderId: orderId,
-          purchaseEvidenceType: "InternalReceiptVoucher", lines: [{ productId, quantity: 2.75, purchaseOrderLineId: lineId }] });
+          purchaseEvidenceType: site.supplierPurchaseEvidencePolicy, lines: [{ productId, quantity: 2.75, purchaseOrderLineId: lineId,
+            ...(multipleSites ? { unitCost: 0, taxCode: "IVA19", taxRate: 19, supplierTaxAmount: 1900 }
+              : { unitCost: 4000, taxCode: "IVA5", taxRate: 5, supplierTaxAmount: 540 }),
+            taxTreatment: multipleSites ? "DeductibleInputVat" : "CapitalizedCost" }] });
         expect(draft.lines).toHaveLength(1);
         json = { draftId: draft.draftId, concurrencyToken: "AQIDBA==" };
       } else if (path.endsWith("/goods-receipts/options")) json = {
         warehouses: [{ warehouseId, name: "Bodega principal", code: "PPL" }], suppliers: [],
-        purchaseEvidenceTypes: [{ code: "InternalReceiptVoucher", label: "Comprobante interno" }], withholdingConcepts: [], withholdingJurisdictions: [],
+        purchaseEvidenceTypes: [{ code: "SupplierElectronicInvoice", label: "Factura electrónica del proveedor" }, { code: "InternalReceiptVoucher", label: "Comprobante interno" }], withholdingConcepts: [], withholdingJurisdictions: [],
         purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [], purchaseCostAllocationMethods: [],
         purchaseTaxRates: [], purchaseTaxTreatments: [], purchaseCurrencies: [], exchangeRateSources: [], purchaseCostAssociationModes: [],
+        purchaseTaxProfiles: [{ code: "IVA19", name: "IVA general", rate: 19 }, { code: "IVA5", name: "IVA reducido", rate: 5 }],
       };
       else if (path.endsWith("/goods-receipts")) json = pageOf([]);
       await route.fulfill({ json });
@@ -105,7 +109,36 @@ for (const multipleSites of [false, true]) {
     const line = dialog.getByRole("row", { name: /Aceite de coco/ });
     await expect(dialog.getByRole("button", { name: /Asociar/ })).toHaveCount(0);
     await expect(line.getByRole("textbox", { name: "Cantidad en Kilogramo" })).toHaveValue("2.75");
-    await expect(dialog.getByText("Comprobante interno", { exact: true }).first()).toBeVisible();
+    await expect(dialog.getByRole("combobox", { name: "Tipo de soporte" })).toContainText(multipleSites ? "Factura electrónica" : "Comprobante interno");
+    await expect(line.getByText(multipleSites ? "IVA descontable" : "Mayor valor del costo", { exact: true })).toBeVisible();
+    const tax = line.getByRole("combobox", { name: "IVA de compra de Aceite de coco" });
+    await expect(tax).toHaveText("19 %");
+    const taxAmount = line.getByRole("textbox", { name: "Valor de IVA de Aceite de coco" });
+    await expect(taxAmount).toHaveValue(/2[ .]?090/);
+    if (multipleSites) {
+      const unitCost = line.getByRole("textbox", { name: "Costo unitario de Aceite de coco" });
+      await unitCost.fill("");
+      await unitCost.blur();
+      await taxAmount.fill("1900");
+      await taxAmount.blur();
+      const evidence = dialog.getByRole("combobox", { name: "Tipo de soporte" });
+      await evidence.click();
+      await page.getByRole("option", { name: "Comprobante interno" }).click();
+      await expect(line.getByText("IVA descontable", { exact: true })).toBeVisible();
+      await expect(taxAmount).toHaveValue(/1[ .]?900/);
+      await evidence.click();
+      await page.getByRole("option", { name: /Factura electrónica/ }).click();
+      await expect(line.getByRole("cell", { name: /\$\s*1\.900\s*COP/ })).toBeVisible();
+    } else {
+      await tax.click();
+      await page.getByRole("option", { name: "IVA reducido · 5 %" }).click();
+      await expect(tax).toHaveText("5 %");
+      await expect(taxAmount).toHaveValue(/550/);
+      await expect(line.getByText(/\$\s*11\.550/, { exact: false })).toBeVisible();
+      await taxAmount.fill("540");
+      await taxAmount.blur();
+      await expect(line.getByText(/\$\s*11\.540/)).toBeVisible();
+    }
     await expect(validation).toHaveCount(0);
     await dialog.getByRole("button", { name: "Guardar borrador" }).click();
     await expect(dialog).toBeHidden();

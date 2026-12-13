@@ -55,10 +55,20 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
   await order.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
   await order.getByTestId("supplier-product-picker-search").fill(productName);
   await page.getByRole("option").filter({ hasText: productName }).click();
-  await order.getByRole("button", { name: "Asociar y agregar" }).click();
+  let releaseSuggestion!: () => void;
+  const pendingSuggestion = new Promise<void>(resolve => { releaseSuggestion = resolve; });
+  await page.route("**/purchase-orders/suggestions", async route => {
+    await pendingSuggestion;
+    await route.continue();
+  }, { times: 1 });
   const quantity = order.getByRole("textbox", { name: `Cantidad de ${productName}` });
-  await expect(quantity).toBeVisible();
-  await quantity.fill("2,75");
+  try {
+    await order.getByRole("button", { name: "Asociar y agregar" }).click();
+    await quantity.fill("2,75");
+  } finally {
+    releaseSuggestion();
+  }
+  await expect(order.getByRole("button", { name: "Aplicar todos los sugeridos" })).toBeEnabled();
   await expect(quantity).toHaveValue("2.75");
   const orderResponse = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/purchase-orders/confirm"));
   await order.getByRole("button", { name: "Confirmar orden" }).click();
@@ -150,9 +160,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     await editor.getByLabel("Nombre", { exact: true }).fill(`Flete por distribuir ${parentId.slice(0, 8)}`);
     await editor.getByLabel("Tipo de cuenta", { exact: true }).click();
     await page.getByRole("option", { name: "Activo", exact: true }).click();
-    await editor.getByRole("combobox", { name: "Cuenta padre", exact: true }).click();
-    await page.getByPlaceholder("Buscar agrupación por código o nombre…", { exact: true }).fill(parentCode);
-    await page.getByRole("option", { name: `${parentCode} · ${parentName}`, exact: true }).click();
+    await expect(editor.getByText(`${parentCode} · ${parentName}`, { exact: true })).toBeVisible();
     await editor.getByLabel("Función financiera", { exact: true }).click();
     await page.getByRole("option", { name: "Costos de compra por distribuir", exact: true }).click();
     await editor.getByLabel("Naturaleza del saldo", { exact: true }).click();
@@ -164,7 +172,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     const createdResponse = await creating;
     expect(createdResponse.ok(), await createdResponse.text()).toBe(true);
     const asset = await createdResponse.json() as AccountingAccount;
-    expect(asset.semantics).toMatchObject({ financialFunction: "UnallocatedPurchaseCost", balanceSide: "Debit", bankAccountId: null, paymentMethodOptionId: null });
+    expect(asset.semantics).toMatchObject({ parentAccountId: parentId, financialFunction: "UnallocatedPurchaseCost", balanceSide: "Debit", bankAccountId: null, paymentMethodOptionId: null });
     sourceAccountCode = asset.code; sourceAccountName = asset.name;
     const control = await realAccountingAuxiliary(context, "2298", "Liability", "Payable", "Credit", null, true);
     sourceId = randomUUID();
@@ -315,7 +323,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await waitForRealPosting(context, accepted.documentId);
   // The cloud worker finishes after acceptance; inspect the authoritative
   // state through an explicit refresh rather than expecting runtime polling.
-  await page.reload();
+  await page.getByRole("button", { name: "Actualizar recepciones", exact: true }).click();
   await expect(row).toContainText("Procesada", { timeout: 20_000 });
   const detail = await scopedJson<GoodsReceiptDetail>("GET", `/api/commerce/v1/goods-receipts/${accepted.documentId}`);
   expect(detail.lines[0]).toMatchObject({ quantity: 10, unitCost: 10000, commercialDiscountPercent: 10, discountAmount: 10000, netAmount: 90000 });
@@ -344,7 +352,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await received.click();
   const returning = page.getByRole("dialog", { name: "Nueva devolución", exact: true });
   await expect(returning).toContainText(productName);
-  await returning.getByRole("spinbutton").fill("4");
+  await returning.getByRole("textbox", { name: `Cantidad a devolver de ${productName}`, exact: true }).fill("4");
   await returning.getByRole("combobox").click();
   await page.getByRole("option").first().click();
   const submissions: unknown[] = [];
@@ -431,7 +439,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await page.getByRole("button", { name: `Pagar compra ${documentNumber}`, exact: true }).click();
   await page.getByRole("menuitem", { name: "Comprobante de egreso", exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard\/financial-traceability\?new=1&payable=/);
-  await expect(page.getByRole("combobox", { name: "Tipo de comprobante", exact: true })).toContainText("Egreso");
+  await expect(page.getByRole("region", { name: "Formas de pago del comprobante" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(supplierName);
   const obligation = page.getByRole("row", { name: "Partida 1", exact: true });
   await expect(obligation.getByLabel("Débito de la partida", { exact: true })).toHaveValue(/53[.,\s]000/);
@@ -449,6 +457,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   const manualSaved = await savingManual; expect(manualSaved.ok(), await manualSaved.text()).toBe(true);
   const manual = await manualSaved.json() as VoucherDraft;
+  expect(manual.voucherTypeCode).toBe("Disbursement");
   const sendingManual = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(`/manual/drafts/${manual.documentId}/send`));
   await page.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
   const sentManual = await sendingManual; expect(sentManual.ok(), await sentManual.text()).toBe(true);

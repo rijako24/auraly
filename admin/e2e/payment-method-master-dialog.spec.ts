@@ -14,6 +14,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1440, height: 100
     }, { tenantId, businessId, user });
     const types = ["Efectivo", "Tarjeta débito", "Tarjeta crédito", "Transferencia", "Crédito cliente"].map((label, index) => ({ id: `10000000-0000-0000-0000-${String(index + 1).padStart(12, "0")}`, code: ["Cash", "DebitCard", "CreditCard", "Transfer", "Credit"][index], label }));
     const account = { accountId: "44444444-4444-4444-4444-444444444444", code: "130505", name: "Clientes nacionales", allowsPosting: true, isActive: true };
+    const bankAux = { ...account, accountId: "66666666-6666-6666-6666-666666666666", code: "11100501", name: "Banco de recaudos" };
     let items: PaymentMethod[] = [], listReads = 0, typeReads = 0, writes = 0,bankReads=0;
     const bank={bankAccountId:"55555555-5555-5555-5555-555555555555",displayName:"Cuenta de recaudos",bankName:"Banco de prueba",accountNumber:"123456789",isActive:true};
     await page.route("**/api/**", async route => {
@@ -24,14 +25,20 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1440, height: 100
       else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede", timeZone: "America/Bogota" }];
       else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions: user.permissions };
       else if (path.endsWith("/reference-options/payment-method")) { typeReads++; body = types; }
-      else if (path.endsWith("/account-options")) body = { items: [account], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 };
+      else if (path.endsWith("/account-options")) {
+        const transfer = url.searchParams.get("paymentType") === "Transfer";
+        if (transfer) expect(url.searchParams.get("paymentBankId")).toBe(bank.bankAccountId);
+        body = { items: [transfer ? bankAux : account], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 };
+      }
       else if(path.endsWith("/bank-account-options")){bankReads++;body={items:[bank],page:1,pageSize:10,totalCount:1,totalPages:1};}
       else if (path.includes("/payment-methods")) {
         if (route.request().method() === "PUT") {
           writes++;
           const value = route.request().postDataJSON() as SavePaymentMethod;
           const type=types.find(type=>type.id===value.paymentTypeId)!;
-          const method: PaymentMethod = { ...value, methodCode: type.code, typeLabel: type.label, accountCode: account.code, accountName: account.name, bankAccountId: value.bankAccountId??null,bankAccountName:value.bankAccountId?bank.displayName:null, version: writes, rowVersion: `VERSION-${writes}` };
+          const auxiliary = type.code === "Transfer" ? bankAux : account;
+          expect(value.accountId).toBe(auxiliary.accountId);
+          const method: PaymentMethod = { ...value, methodCode: type.code, typeLabel: type.label, accountCode: auxiliary.code, accountName: auxiliary.name, bankAccountId: value.bankAccountId??null,bankAccountName:value.bankAccountId?bank.displayName:null, version: writes, rowVersion: `VERSION-${writes}` };
           items = [method]; body = { method, page: { items, page: 1, pageSize: 50, totalCount: 1 } };
         } else { listReads++; body = { items, page: 1, pageSize: 50, totalCount: items.length }; }
       }
@@ -96,7 +103,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1440, height: 100
     await page.getByRole("option",{name:/Cuenta de recaudos/}).click();
     await expect(bankCombo).toContainText("Cuenta de recaudos");expect(bankReads).toBe(1);
     await dialog.getByRole("combobox",{name:"Seleccionar cuenta contable"}).click();
-    await page.getByRole("option",{name:"130505 · Clientes nacionales",exact:true}).click();
+    await page.getByRole("option",{name:"11100501 · Banco de recaudos",exact:true}).click();
     const typeBounds=await dialog.getByRole("combobox",{name:"Tipo",exact:true}).boundingBox();
     const accountBounds=await dialog.getByRole("combobox",{name:"Seleccionar cuenta contable"}).boundingBox();
     const bankBounds=await bankCombo.boundingBox();

@@ -1269,6 +1269,10 @@ export function OrdersWorkspace({
             </header>
             <div className="grid gap-4 p-5 md:grid-cols-[minmax(0,1fr)_280px]">
               <div className="space-y-2">
+                {detail.notes?.trim() && <div className="rounded-lg bg-muted px-3 py-2 text-sm">
+                  <strong>Observación del pedido</strong>
+                  <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{detail.notes}</p>
+                </div>}
                 {quantityEdits && <p className="text-sm text-slate-600">Al quitar un producto también se retiran sus adicionales. El total se actualiza al guardar.</p>}
                 {detail.lines.map((line) => {
                   const issue = stockReviewByLine.get(line.orderItemId);
