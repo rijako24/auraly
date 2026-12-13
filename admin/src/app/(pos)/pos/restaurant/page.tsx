@@ -5,11 +5,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
-import { apiClient } from "@/services/api/client";
 import { loadSalesWorkspaceBootstrap, salesWorkspaceBootstrapHandoffKey, type SalesWorkspaceBootstrap } from "@/services/pos/online-pos-bootstrap";
 import { rememberedSalesWorkspaceKey, rememberSalesWorkspace, salesWorkspaceKey,
-  selectSalesWorkspace,
-  type SalesWorkspaceOption, type SalesWorkspaceContext } from "@/services/pos/online-pos-client";
+  selectSalesLocation, selectSalesWorkspace,
+  type SalesWorkspaceOption } from "@/services/pos/online-pos-client";
 import { RestaurantPosWorkspace } from "@/components/restaurant/restaurant-pos-workspace";
 
 export default function RestaurantPosPage() {
@@ -26,15 +25,9 @@ export default function RestaurantPosPage() {
   const select = useCallback(async (option: SalesWorkspaceOption) => {
     setLoading(true);
     try {
-      const context: SalesWorkspaceContext | {
-        businessId: string; warehouseId: string; pointOfSaleMode: string;
-      } = useAuthStore.getState().user?.permissions.includes("sales.create")
+      const context = useAuthStore.getState().user?.permissions.includes("sales.create")
         ? await selectSalesWorkspace(option)
-        : await apiClient.post<{
-            businessId: string; warehouseId: string; pointOfSaleMode: string;
-          }>("/commerce/v1/pos/workspace/select", {
-            businessId: option.businessId, warehouseId: option.warehouseId,
-          }, { headers: { "X-Business-Id": option.businessId } });
+        : await selectSalesLocation(option);
       if (context.pointOfSaleMode !== "RestaurantBar")
         throw new Error("La sede ya no está configurada como restaurante.");
       const activeBusinessId = useBusinessContextStore.getState().selectedBusinessId ??
@@ -45,7 +38,8 @@ export default function RestaurantPosPage() {
       }
       window.localStorage.setItem("selected_business_id", option.businessId);
       rememberSalesWorkspace(option);
-      setSelected({ ...option, costCenterId:"costCenterId" in context ? context.costCenterId : null, costCenterName:"costCenterName" in context ? context.costCenterName : null, workSessionId: "workSessionId" in context
+      setSelected({ ...option, costCenterId: context.costCenterId, costCenterName: context.costCenterName,
+        workSessionId: "workSessionId" in context && typeof context.workSessionId === "string"
         ? context.workSessionId : undefined });
     } catch {
       router.replace("/pos?workspace=change");

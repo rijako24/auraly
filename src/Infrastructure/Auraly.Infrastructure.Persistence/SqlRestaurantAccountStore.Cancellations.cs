@@ -216,10 +216,16 @@ public sealed partial class SqlRestaurantAccountStore
         }
         else if (request.Approve)
         {
+            Guid? costCenterId;
             await using (var printClaim = new SqlCommand("""
                 SELECT job.State,job.ClaimedAt,product.ManageStock,
-                       addition.ManageStockAtSend
+                       addition.ManageStockAtSend,rounds.CostCenterId
                 FROM sales.RestaurantAccountAdditions addition
+                JOIN sales.RestaurantCommandCards card
+                  ON card.CardId=@CardId AND card.AccountId=addition.AccountId
+                 AND card.TenantId=addition.TenantId AND card.BusinessId=addition.BusinessId
+                JOIN sales.RestaurantCommandRounds rounds
+                  ON rounds.RoundId=card.RoundId AND rounds.BusinessId=card.BusinessId
                 JOIN dbo.Products product
                   ON product.TenantId=addition.TenantId
                  AND product.ProductId=addition.ProductId
@@ -238,6 +244,7 @@ public sealed partial class SqlRestaurantAccountStore
                 if (!await reader.ReadAsync(ct))
                     throw new RestaurantAccountConflictException(
                         "El producto de la comanda ya no está disponible.");
+                costCenterId = reader.IsDBNull(4) ? null : reader.GetGuid(4);
                 if (current.ConsumedComponents is { Count: > 0 } &&
                     (reader.IsDBNull(3) || reader.GetBoolean(2) != reader.GetBoolean(3)))
                     throw new RestaurantAccountConflictException(
@@ -249,7 +256,7 @@ public sealed partial class SqlRestaurantAccountStore
                         "La tirilla está saliendo. Reintenta cuando termine la impresión.");
             }
             inventoryDocumentId = await RegisterCancellationLossAsync(connection, transaction, actor, current,
-                account!.WarehouseId, null, now, ct);
+                account!.WarehouseId, costCenterId, now, ct);
             await using var correction = new SqlCommand("""
                 UPDATE sales.RestaurantAccountAdditions
                 SET Quantity=CASE WHEN Quantity=@Quantity THEN Quantity

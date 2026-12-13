@@ -106,7 +106,7 @@ export function RestaurantPosWorkspace({ option }: {
   const [waiterSecret, setWaiterSecret] = useState("");
   const [attention, setAttention] = useState<RestaurantAttention | null>(null);
   const [pendingSend, setPendingSend] = useState<{
-    operationId: string; expectedVersion: number; additionId?: string;
+    operationId: string; costCenterId: string; expectedVersion: number; additionId?: string;
   } | null>(null);
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState("");
@@ -591,8 +591,13 @@ export function RestaurantPosWorkspace({ option }: {
   async function sendPending(additionId?: string) {
     if (!draft || busy || !canAdd || pendingSend &&
         pendingSend.additionId !== additionId) return;
+    const costCenterId = pendingSend?.costCenterId ?? option.costCenterId;
+    if (!costCenterId) {
+      toast.error("Selecciona el centro de costo en la configuración del punto de venta.");
+      return;
+    }
     const request = pendingSend ?? {
-      operationId: crypto.randomUUID(),
+      operationId: crypto.randomUUID(), costCenterId,
       expectedVersion: draft.account.version, additionId,
     };
     setPendingSend(request);

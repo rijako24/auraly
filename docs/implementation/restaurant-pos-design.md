@@ -588,6 +588,11 @@ Windows directo para automático; BrowserPreview manual y File diagnóstico. Ada
 
 ## 9. Cancelación, pérdida y contabilidad
 
+Al enviar una comanda de mesa, la ronda conserva el centro de costo activo
+del punto de venta de origen. La aprobación de una pérdida usa ese centro
+aunque se haga desde otra caja. Para comandas de pedidos se usa el centro
+del pedido. La pantalla de cocina no solicita ni reemplaza el centro.
+
 ### Investigación y decisión
 
 Fuentes oficiales consultadas el 2026-09-10, con contexto colombiano. [IAS 2, IFRS Foundation](https://www.ifrs.org/issued-standards/list-of-standards/ias-2-inventories/) establece reconocimiento como gasto de pérdidas de inventario cuando ocurren. Aplicación de diseño: plato preparado cancelado y descartado genera pérdida al costo registrado, no por precio de menú. Cuenta específica según perfil contable del negocio; no código universal impuesto por esta norma.

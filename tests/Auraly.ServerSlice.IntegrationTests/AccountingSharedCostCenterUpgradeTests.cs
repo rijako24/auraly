@@ -17,6 +17,8 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
     // Reconstruct the deployed center keys and filtered index, while keeping
     // the real IDs, foreign references and posted journal untouched.
     private const string PreviousShapeSql = """
+        ALTER TABLE sales.RestaurantCommandRounds DROP CONSTRAINT FK_RestaurantCommandRounds_CostCenter;
+        ALTER TABLE sales.RestaurantCommandRounds DROP COLUMN CostCenterId;
         ALTER TABLE dbo.Businesses DROP CONSTRAINT FK_Businesses_OrderCostCenter;
         ALTER TABLE dbo.AccountingCostCenters ADD IsDefault bit NOT NULL DEFAULT(0), ParentCostCenterId uniqueidentifier NULL;
         EXEC sp_executesql N'UPDATE dbo.AccountingCostCenters SET IsDefault=1 WHERE CostCenterId=@Business',N'@Business uniqueidentifier',@Business;

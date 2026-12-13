@@ -40,7 +40,7 @@ public sealed partial class SqlRestaurantAccountStore
 
         var roundId = Guid.NewGuid();
         await PersistRoundAsync(connection, transaction, actor, accountId, null,
-            roundId, request.OperationId, request.ExpectedVersion, request.AdditionId, now, ct);
+            roundId, request.OperationId, request.ExpectedVersion, request.AdditionId, request.CostCenterId, now, ct);
         var result = await ReadResultAsync(connection, transaction, actor,
             accountId, roundId, ct);
         await SaveReceiptAsync(connection, transaction, actor, roundId,
@@ -57,7 +57,7 @@ public sealed partial class SqlRestaurantAccountStore
         SqlTransaction transaction, RestaurantAccountActor actor, Guid orderId,
         DateTimeOffset now, CancellationToken ct) =>
         PersistRoundAsync(connection, transaction, actor, null, orderId,
-            Guid.NewGuid(), Guid.NewGuid(), null, null, now, ct);
+            Guid.NewGuid(), Guid.NewGuid(), null, null, null, now, ct);
 
     internal static async Task<bool> RequestOrderCommandCancellationsAsync(SqlConnection connection, SqlTransaction transaction,
         RestaurantAccountActor actor, Guid orderId, string reason, DateTimeOffset now, CancellationToken ct)
@@ -89,7 +89,7 @@ public sealed partial class SqlRestaurantAccountStore
     private static async Task PersistRoundAsync(
         SqlConnection connection, SqlTransaction transaction,
         RestaurantAccountActor actor, Guid? accountId, Guid? orderId,
-        Guid roundId, Guid operationId, long? expectedVersion, Guid? additionId,
+        Guid roundId, Guid operationId, long? expectedVersion, Guid? additionId, Guid? costCenterId,
         DateTimeOffset now, CancellationToken ct)
     {
         const string sql = """
@@ -140,12 +140,17 @@ public sealed partial class SqlRestaurantAccountStore
             DELETE FROM #PendingCommandLines WHERE RoutedProductId IS NULL;
             IF NOT EXISTS(SELECT 1 FROM #PendingCommandLines) RETURN;
 
+            IF @AccountId IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM dbo.AccountingCostCenters
+                WHERE TenantId=@TenantId AND CostCenterId=@Center AND IsActive=1)
+                THROW 51086,N'Configura un centro de costo activo en el punto de venta antes de enviar la comanda.',1;
+
             INSERT sales.RestaurantCommandRounds
               (RoundId,TenantId,BusinessId,AccountId,OrderId,OperationId,
                ExpectedAccountVersion,SelectedAdditionId,SentByUserId,
-               ConnectedUserId,SentAt)
+               ConnectedUserId,SentAt,CostCenterId)
             VALUES(@RoundId,@TenantId,@BusinessId,@AccountId,@OrderId,@OperationId,
-                   @ExpectedVersion,@AdditionId,@UserId,@ConnectedUserId,@Now);
+                   @ExpectedVersion,@AdditionId,@UserId,@ConnectedUserId,@Now,@Center);
 
             INSERT sales.RestaurantCommandCards
               (CardId,TenantId,BusinessId,RoundId,AccountId,OrderId,StationId,
@@ -248,6 +253,7 @@ public sealed partial class SqlRestaurantAccountStore
         command.Parameters.Add("@OrderId", SqlDbType.UniqueIdentifier).Value = (object?)orderId ?? DBNull.Value;
         command.Parameters.AddWithValue("@RoundId", roundId);
         command.Parameters.AddWithValue("@OperationId", operationId);
+        command.Parameters.Add("@Center", SqlDbType.UniqueIdentifier).Value = (object?)costCenterId ?? DBNull.Value;
         command.Parameters.Add("@ExpectedVersion", SqlDbType.BigInt).Value = (object?)expectedVersion ?? DBNull.Value;
         command.Parameters.AddWithValue("@UserId", actor.UserId);
         command.Parameters.Add("@ConnectedUserId", SqlDbType.UniqueIdentifier)
@@ -265,6 +271,8 @@ public sealed partial class SqlRestaurantAccountStore
         catch (SqlException error) when (error.Number == 51082)
         { throw new RestaurantAccountConflictException(
             "La cuenta cambió durante el envío. Revisa los pendientes."); }
+        catch (SqlException error) when (error.Number == 51086)
+        { throw new RestaurantAccountValidationException(error.Message); }
         catch (SqlException error) when (error.Number is 51084 or 51085)
         { throw new RestaurantAccountConflictException(error.Message); }
     }
@@ -275,7 +283,7 @@ public sealed partial class SqlRestaurantAccountStore
     {
         const string sql = """
             SELECT RoundId,AccountId,ExpectedAccountVersion,SelectedAdditionId,
-                   SentByUserId,ConnectedUserId,ResultJson
+                   SentByUserId,ConnectedUserId,ResultJson,CostCenterId
             FROM sales.RestaurantCommandRounds WITH(UPDLOCK,HOLDLOCK)
             WHERE BusinessId=@BusinessId AND TenantId=@TenantId
               AND OperationId=@OperationId AND AccountId IS NOT NULL;
@@ -288,7 +296,8 @@ public sealed partial class SqlRestaurantAccountStore
             reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2),
             reader.IsDBNull(3) ? null : reader.GetGuid(3), reader.GetGuid(4),
             reader.IsDBNull(5) ? null : reader.GetGuid(5),
-            reader.IsDBNull(6) ? null : reader.GetString(6)) : null;
+            reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7) ? null : reader.GetGuid(7)) : null;
     }
 
     private static void ValidateReplay(RoundIdentity round,
@@ -298,6 +307,7 @@ public sealed partial class SqlRestaurantAccountStore
         if (round.AccountId != accountId ||
             round.ExpectedVersion != request.ExpectedVersion ||
             round.SelectedAdditionId != request.AdditionId ||
+            round.CostCenterId != request.CostCenterId ||
             round.SentByUserId != actor.UserId ||
             round.ConnectedUserId != actor.ConnectedUserId)
             throw new RestaurantAccountConflictException(
@@ -357,5 +367,5 @@ public sealed partial class SqlRestaurantAccountStore
 
     private sealed record RoundIdentity(Guid RoundId, Guid AccountId,
         long ExpectedVersion, Guid? SelectedAdditionId,
-        Guid SentByUserId, Guid? ConnectedUserId, string? ResultJson);
+        Guid SentByUserId, Guid? ConnectedUserId, string? ResultJson, Guid? CostCenterId);
 }

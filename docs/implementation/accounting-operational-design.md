@@ -1650,7 +1650,7 @@ El publicador ejecuta `Scripts/Releases/0.1.1-rc89/pre.sql` en su transacción
 antes de generar el plan del DACPAC. Guarda las reglas anteriores en auditoría.
 Para el corte se conserva la asignación explícita vigente de la sede o el único
 centro activo de la empresa. Solo se inicializan la configuración de pedidos,
-las sesiones abiertas y los pedidos aún sin facturar que estén abiertos
+las sesiones abiertas, las rondas de mesas abiertas y los pedidos aún sin facturar que estén abiertos
 o tengan una comanda cancelada pendiente de resolución. La presencia
 de reglas específicas o de sedes sin una decisión inequívoca bloquea el corte.
 En caja se conservan identificadores, alcance por sede e historial. Se comprueba

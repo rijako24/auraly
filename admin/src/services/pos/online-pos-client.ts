@@ -383,11 +383,8 @@ function openOnlineWorkSession(businessId: string, warehouseId: string, costCent
   });
 }
 
-export async function selectSalesWorkspace(
-  option: SalesWorkspaceOption,
-  change = false,
-): Promise<SalesWorkspaceContext> {
-  const selected = await request<Omit<
+export function selectSalesLocation(option: SalesWorkspaceOption, change = false) {
+  return request<Omit<
     SalesWorkspaceContext,
     "workSessionId" | "fiscalReadyForOnlineSales" | "fiscalReadyForEnrollment" |
     "hasDianDocumentQuota" | "fiscalWarningMessages"
@@ -403,6 +400,13 @@ export async function selectSalesWorkspace(
       }),
     },
   );
+}
+
+export async function selectSalesWorkspace(
+  option: SalesWorkspaceOption,
+  change = false,
+): Promise<SalesWorkspaceContext> {
+  const selected = await selectSalesLocation(option, change);
   const session = await openOnlineWorkSession(selected.businessId, selected.warehouseId, selected.costCenterId);
   rememberSalesCostCenter(selected);
   const scope = currentPosStorageScope();

@@ -36,6 +36,8 @@ BEGIN
 
     IF COL_LENGTH(N'dbo.Businesses',N'OrderCostCenterId') IS NULL ALTER TABLE dbo.Businesses ADD OrderCostCenterId uniqueidentifier NULL;
     IF COL_LENGTH(N'dbo.WorkSessions',N'CostCenterId') IS NULL ALTER TABLE dbo.WorkSessions ADD CostCenterId uniqueidentifier NULL;
+    IF COL_LENGTH(N'sales.RestaurantCommandRounds',N'CostCenterId') IS NULL
+        ALTER TABLE sales.RestaurantCommandRounds ADD CostCenterId uniqueidentifier NULL;
     IF COL_LENGTH(N'dbo.Orders',N'CostCenterId') IS NULL ALTER TABLE dbo.Orders ADD CostCenterId uniqueidentifier NULL;
     EXEC sys.sp_executesql N'
         UPDATE b SET OrderCostCenterId=m.CostCenterId
@@ -43,6 +45,11 @@ BEGIN
         UPDATE s SET CostCenterId=m.CostCenterId
           FROM dbo.WorkSessions s JOIN #CenterCutover m ON m.BusinessId=s.BusinessId AND s.TenantId=m.TenantId
           WHERE s.Status=N''Open'' AND s.CostCenterId IS NULL;
+        UPDATE r SET CostCenterId=m.CostCenterId
+          FROM sales.RestaurantCommandRounds r
+          JOIN #CenterCutover m ON m.BusinessId=r.BusinessId AND m.TenantId=r.TenantId
+          JOIN sales.RestaurantAccounts a ON a.AccountId=r.AccountId AND a.BusinessId=r.BusinessId
+          WHERE a.Status=N''Open'' AND r.CostCenterId IS NULL AND m.CostCenterId IS NOT NULL;
         UPDATE o SET CostCenterId=m.CostCenterId FROM dbo.Orders o
           JOIN #CenterCutover m ON m.BusinessId=o.BusinessId
           WHERE o.CostCenterId IS NULL AND m.CostCenterId IS NOT NULL

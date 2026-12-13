@@ -271,7 +271,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             SendRestaurantPendingResult sent;
             using (var response = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
             {
                 response.EnsureSuccessStatusCode();
                 sent = (await response.Content.ReadFromJsonAsync<
@@ -524,7 +524,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             SendRestaurantPendingResult sent;
             using (var send = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
             {
                 send.EnsureSuccessStatusCode();
                 sent = (await send.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!;
@@ -707,7 +707,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             SendRestaurantPendingResult sent;
             using (var send = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
             {
                 send.EnsureSuccessStatusCode();
                 sent = (await send.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!;

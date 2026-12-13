@@ -370,6 +370,7 @@ export const restaurantAccountApi = {
     request, { headers: attentionHeaders(token) }),
   sendPending: (accountId: string, request: {
     operationId: string;
+    costCenterId: string;
     expectedVersion: number;
     additionId?: string;
   }, token?: string) => apiClient.post<RestaurantCommandSendResult>(

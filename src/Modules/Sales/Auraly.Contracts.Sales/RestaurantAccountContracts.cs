@@ -128,7 +128,7 @@ public sealed record ChangeRestaurantAccountNoteRequest(
     string? PreparationNote, long ExpectedVersion);
 
 public sealed record SendRestaurantPendingRequest(
-    Guid OperationId, long ExpectedVersion, Guid? AdditionId = null);
+    Guid OperationId, long ExpectedVersion, Guid? AdditionId = null, Guid? CostCenterId = null);
 
 public sealed record RestaurantCommandCardSummary(
     Guid CardId, Guid StationId, string StationName, string State,
