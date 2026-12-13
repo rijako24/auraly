@@ -30,7 +30,19 @@ public sealed class AccountingSharedPucUpgradeTests(ServerSliceFixture fixture)
         command.Parameters.AddWithValue("@Child",Guid.NewGuid());
         await command.ExecuteNonQueryAsync();
         command.CommandText = """
-            UPDATE dbo.AccountingAccounts SET ParentAccountId=@Root WHERE AccountId=@Child;
+            -- This shared fixture can contain posted branches created by other tests on
+            -- the new schema. Reconstruct their old links too, otherwise the gate is
+            -- correctly detecting missing historical membership in unrelated branches.
+            UPDATE a SET ParentAccountId=prefix.AccountId
+            FROM dbo.AccountingAccounts a
+            CROSS APPLY (
+              SELECT TOP(1) candidate.AccountId FROM dbo.AccountingAccounts candidate
+              WHERE candidate.TenantId=a.TenantId AND LEN(candidate.Code)>6
+                AND LEN(candidate.Code)<LEN(a.Code) AND LEFT(a.Code,LEN(candidate.Code))=candidate.Code
+              ORDER BY LEN(candidate.Code) DESC
+            ) prefix;
+            IF NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts WHERE AccountId=@Child AND ParentAccountId=@Root)
+              THROW 51411,'Missing test prefix',1;
             CREATE INDEX IX_AccountingAccounts_Parent ON dbo.AccountingAccounts(TenantId,ParentAccountId) WHERE ParentAccountId IS NOT NULL;
             ALTER TABLE dbo.AccountingAccounts ADD CONSTRAINT FK_AccountingAccounts_Parent
               FOREIGN KEY(TenantId,ParentAccountId) REFERENCES dbo.AccountingAccounts(TenantId,AccountId);
@@ -49,7 +61,7 @@ public sealed class AccountingSharedPucUpgradeTests(ServerSliceFixture fixture)
         await command.ExecuteNonQueryAsync();
         command.CommandText = """
             UPDATE a SET ParentAccountId=s.ParentAccountId
-            FROM dbo.AuditLogs log CROSS APPLY OPENJSON(log.OldValues) WITH
+            FROM dbo.AuditLogs log CROSS APPLY OPENJSON(CASE WHEN ISJSON(log.OldValues)=1 THEN log.OldValues END) WITH
               (AccountId uniqueidentifier,ParentAccountId uniqueidentifier,Code nvarchar(32),AllowsPosting bit) s
             JOIN dbo.AccountingAccounts a ON a.TenantId=log.TenantId AND a.AccountId=s.AccountId
               AND a.Code=s.Code AND a.AllowsPosting=s.AllowsPosting
