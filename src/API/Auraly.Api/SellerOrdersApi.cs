@@ -94,10 +94,12 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
     public async Task<SellerOrdersApi.SellerOrderResult> UpdateReviewAsync(SellerOrderActor actor, Guid orderId,
         SellerOrdersApi.UpdateSellerOrderRequest request,CancellationToken token)
     {
-        var canFullyEdit=actor.Permissions.Contains("orders.update");
-        var canResolveReview=actor.Permissions.Contains("orders.review");
-        if(!canFullyEdit&&!canResolveReview)
-            throw new SellerOrderForbiddenException("Se requiere permiso para editar pedidos o resolver su revisión.");
+        const string editRequired = "Para guardar un pedido recuperado necesitas el permiso Editar pedidos en esta sede.";
+        var canFullyEdit = actor.Permissions.Contains(OrderPermissionCodes.Update);
+        if (!canFullyEdit && !actor.Permissions.Contains(OrderPermissionCodes.Review))
+            throw new SellerOrderForbiddenException(request.WorkSessionId.HasValue
+                ? editRequired
+                : "Se requiere permiso para editar pedidos o resolver su revisión.");
         if(orderId==Guid.Empty||request.CustomerId==Guid.Empty||(string.IsNullOrWhiteSpace(request.IdempotencyKey)||request.IdempotencyKey.Trim().Length>160)||request.Lines.Count is <1 or >500||request.Lines.Any(line=>line.ProductId==Guid.Empty||line.Quantity<=0||line.UnitPrice is null or <0||line.DiscountAmount<0||line.DocumentUnitCost<0||line.Description?.Length>250)||request.Notes?.Length>1000)
             throw new SellerOrderValidationException("El pedido requiere productos, cantidades y una clave de actualización válidos.");
         var timing=System.Diagnostics.Stopwatch.StartNew();
@@ -132,6 +134,9 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
         var editable=await SellerOrderReviewPersistence.FindEditableAsync(connection,transaction,orderId,actor.BusinessId,actor.UserId,request.WorkSessionId,token)
             ?? throw new SellerOrderConflictException("El pedido no existe, no te pertenece, ya fue facturado o no conserva su configuración de bodega.");
         var editableAt=timing.ElapsedMilliseconds;
+        // A POS save must not become a review-only acknowledgement that discards edits.
+        if (request.WorkSessionId.HasValue && !canFullyEdit && editable.Status != 5)
+            throw new SellerOrderForbiddenException(editRequired);
         var isPublicRestaurantOrder = editable.IsPublicRestaurantOrder;
         if (isPublicRestaurantOrder && editable.Lines.Any(line => line.ReservedRecipeVersionId.HasValue))
             throw new SellerOrderConflictException("Este pedido tiene ingredientes reservados. Edita sus cantidades desde el detalle en Pedidos.");

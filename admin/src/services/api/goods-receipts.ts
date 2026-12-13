@@ -86,6 +86,7 @@ export interface GoodsReceiptLine {
   unitCost: number;
   discountAmount: number;
   commercialDiscountPercent?: number | null;
+  supplierTaxAmount?: number | null;
   taxCode: string;
   taxRate: number;
   taxTreatment: PurchaseTaxTreatment;
@@ -276,6 +277,7 @@ export interface GoodsReceiptOptions {
   purchaseCostTreatments: Array<{ code: PurchaseCostTreatment; label: string; description: string | null }>;
   purchaseCostAllocationMethods: Array<{ code: PurchaseCostAllocationMethod; label: string; description: string | null }>;
   purchaseTaxRates: Array<{ code: string; label: string; description: string | null }>;
+  purchaseTaxProfiles?: Array<{ code: string; name: string; rate: number }>;
   purchaseTaxTreatments: Array<{ code: PurchaseTaxTreatment; label: string; description: string | null }>;
   purchaseCurrencies: Array<{ code: string; label: string; description: string | null }>;
   exchangeRateSources: Array<{ code: string; label: string; description: string | null }>;

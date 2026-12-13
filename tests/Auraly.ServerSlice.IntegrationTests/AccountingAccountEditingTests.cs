@@ -520,6 +520,31 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
     }
 
     [Fact]
+    public async Task Account_search_pages_by_literal_code_or_name_prefix()
+    {
+        using var scope = fixture.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
+        var user = new AccountingUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
+            new HashSet<string> { AccountingPermissionCodes.Configure, AccountingPermissionCodes.Read });
+        var codes = new[] { "11978301", "11978302", "11197830" };
+        var names = new[] { "AuxQA_%[~ Norte", "AuxQA_%[~ Sur", "Fondo AuxQA_%[~" };
+        for (var i = 0; i < codes.Length; i++)
+            await service.CreateAccountAsync(user, new(Guid.NewGuid(), fixture.TenantId, codes[i], names[i], "Asset", true, false));
+
+        foreach (var term in new[] { "119783", "  auxqa_%[~  " })
+        {
+            var first = await service.AccountOptionsAsync(user, new(1, 1, term));
+            var second = await service.AccountOptionsAsync(user, new(2, 1, term));
+            Assert.Equal(2, first.TotalCount);
+            Assert.Equal(2, second.TotalCount);
+            Assert.Equal(codes[0], Assert.Single(first.Items).Code);
+            Assert.Equal(codes[1], Assert.Single(second.Items).Code);
+        }
+        foreach (var fragment in new[] { "97830", "QA_%[~", "%", "_", "[" })
+            Assert.Empty((await service.AccountOptionsAsync(user, new(1, 10, fragment))).Items);
+    }
+
+    [Fact]
     public async Task Auxiliary_uses_free_codes_without_master_segments_and_preserves_explicit_configuration()
     {
         using var scope = fixture.CreateScope();
@@ -543,6 +568,19 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
             Assert.True(timer.Elapsed < TimeSpan.FromSeconds(2));
             output.WriteLine($"Crear auxiliar libre: {counter.Count} SQL, {timer.Elapsed.TotalMilliseconds:F1} ms.");
         }
+        var unused = await service.CreateAccountAsync(identity, request with {
+            AccountId = Guid.NewGuid(), Code = "11059881", Semantics = properties with { FinancialFunction = "General" } });
+        var byCode = new AccountingAccountOptionQuery(1, 1, null, IncludeStructural: true, GroupingOnly: true,
+            ParentOfCode: unused.Code + "1", ParentOfType: "Asset", ClosestPrefix: true);
+        Assert.Equal(unused.AccountId, Assert.Single((await service.AccountOptionsAsync(identity, byCode)).Items).AccountId);
+        var nested = request with { AccountId = Guid.NewGuid(), Code = unused.Code + "1",
+            Semantics = properties with { ParentAccountId = unused.AccountId }, ResolveParentByCode = true };
+        var createdChild = await service.CreateAccountAsync(identity, nested);
+        Assert.Equal(unused.AccountId, createdChild.Semantics!.ParentAccountId);
+        Assert.Equal(createdChild, await service.CreateAccountAsync(identity, nested));
+        Assert.False(Assert.Single((await service.AccountOptionsAsync(identity, byCode)).Items).AllowsPosting);
+        await Assert.ThrowsAsync<AccountingValidationException>(() => service.CreateAccountAsync(identity,
+            nested with { AccountId = Guid.NewGuid(), Code = auxiliary.Code + "1", Semantics = properties with { ParentAccountId = auxiliary.AccountId } }));
         Assert.Equal(request.Code, auxiliary.Code);
         Assert.Equal(properties, auxiliary.Semantics);
         Assert.Equal(auxiliary, await service.CreateAccountAsync(identity, request));
@@ -581,6 +619,30 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         var grouping = await service.AccountOptionsAsync(identity, new(1, 1, "514598", IncludeStructural: true, GroupingOnly: true));
         Assert.Equal(1, grouping.TotalCount);
         Assert.Equal(maintenanceBase.AccountId, Assert.Single(grouping.Items).AccountId);
+        var parentQuery = new AccountingAccountOptionQuery(1, 1, null,
+            IncludeStructural: true, GroupingOnly: true, ParentOfCode: maintenance.Code, ParentOfType: "Expense");
+        using (var counter = new InventoryBalanceProcessingTests.CommandCounter(database, activity.TraceId))
+        {
+            var timer = Stopwatch.StartNew();
+            var parents = await service.AccountOptionsAsync(identity, parentQuery);
+            Assert.Equal(1, parents.TotalCount);
+            Assert.Equal(maintenanceBase.AccountId, Assert.Single(parents.Items).AccountId);
+            Assert.Equal(1, counter.Count);
+            Assert.True(timer.Elapsed < TimeSpan.FromSeconds(2));
+            output.WriteLine($"Opciones de cuenta padre: {counter.Count} SQL, {timer.Elapsed.TotalMilliseconds:F1} ms.");
+        }
+        Assert.Empty((await service.AccountOptionsAsync(identity, parentQuery with { ParentOfCode = "514599001", Search = maintenanceBase.Code })).Items);
+        Assert.Empty((await service.AccountOptionsAsync(identity, parentQuery with { ParentOfType = "Asset" })).Items);
+        await Assert.ThrowsAsync<AccountingForbiddenException>(() => service.AccountOptionsAsync(
+            identity with { Permissions = new HashSet<string> { AccountingPermissionCodes.ManualCreate } }, parentQuery));
+        var legacy = await service.CreateAccountAsync(identity,
+            new(Guid.NewGuid(), fixture.TenantId, "51459805", "Auxiliar antiguo", "Expense", true, false));
+        var voucherQuery = new AccountingAccountOptionQuery(1, 1, "514598", VoucherDate: new(2026, 10, 23));
+        var voucherAccounts = await service.AccountOptionsAsync(identity, voucherQuery);
+        Assert.Equal(1, voucherAccounts.TotalCount);
+        Assert.Equal(maintenance.AccountId, Assert.Single(voucherAccounts.Items).AccountId);
+        Assert.Contains((await service.AccountOptionsAsync(identity, voucherQuery with { VoucherDate = null, PageSize = 10 })).Items,
+            item => item.AccountId == legacy.AccountId);
         var payableBase = await service.CreateAccountAsync(identity,
             new(Guid.NewGuid(), fixture.TenantId, "220598", "Base de proveedores libre", "Liability", false, false));
         var payable = await service.CreateAccountAsync(identity,

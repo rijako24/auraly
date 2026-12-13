@@ -51,7 +51,8 @@ public sealed record PaymentTenderBreakdown(
         decimal expectedAmount,
         int allocationCount,
         IReadOnlySet<string> supportedMethods,
-        bool requireEffectiveCash = false)
+        bool requireEffectiveCash = false,
+        bool requireTransferReference = true)
     {
         ArgumentNullException.ThrowIfNull(tenders);
         ArgumentNullException.ThrowIfNull(supportedMethods);
@@ -92,7 +93,7 @@ public sealed record PaymentTenderBreakdown(
         if ((configured || requireEffectiveCash) && values.Any(value => value.MethodCode == "Cash" &&
                 value.TenderedAmount is { } tendered && tendered != value.Amount))
             throw new ArgumentException("El movimiento administrativo registra el dinero efectivo, sin vueltos. Clasifica la diferencia mediante una partida explícita.", nameof(tenders));
-        if (values.Any(value => value.MethodCode == "Transfer" && value.Reference is null))
+        if (requireTransferReference && values.Any(value => value.MethodCode == "Transfer" && value.Reference is null))
             throw new ArgumentException("La transferencia requiere la referencia del soporte bancario.");
         if (values.Any(value => value.MethodCode is "DebitCard" or "CreditCard" &&
                                 (value.CardFranchiseCode is null || value.ApprovalNumber is null)))

@@ -1,7 +1,4 @@
-type WebPubSubEnvelope = {
-  type?: string;
-  data?: { stream?: string; Stream?: string } | string;
-};
+import { readWorkspaceInvalidation } from "./pos-workspace-synchronization";
 
 export function shouldMaintainApprovalRealtimeConnection(
   visibilityState: DocumentVisibilityState,
@@ -9,16 +6,12 @@ export function shouldMaintainApprovalRealtimeConnection(
   return visibilityState === "visible";
 }
 
-export function isApprovalSynchronizationMessage(raw: string) {
-  try {
-    const envelope = JSON.parse(raw) as WebPubSubEnvelope;
-    const data = typeof envelope.data === "string"
-      ? JSON.parse(envelope.data) as { stream?: string; Stream?: string }
-      : envelope.data;
-    return envelope.type === "message" && (data?.stream ?? data?.Stream) === "Approvals";
-  } catch {
-    return false;
-  }
+export function dashboardSynchronizationStream(raw: string, scope?: { tenantId: string; businessId: string }) {
+  const notice = readWorkspaceInvalidation(raw);
+  if (notice?.stream === "Approvals") return notice.stream;
+  if (notice?.stream === "GoodsReceipts" && scope &&
+      notice.tenantId === scope.tenantId && notice.businessId === scope.businessId) return notice.stream;
+  return null;
 }
 
 // A push received during the status request may be newer than that response.

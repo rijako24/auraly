@@ -435,6 +435,7 @@ public sealed partial class OrderRecoveryTests(
         var activeDraft = await OpenDraftAsync(client, workSession.WorkSessionId);
         await RecoverAsync(client, userId, workSession.WorkSessionId, orderId, activeDraft);
         var recovered = await OpenDraftAsync(client, workSession.WorkSessionId);
+        Assert.Equal("Prueba de paridad documental",recovered.Observation);
         Assert.Equal(
             ["Nombre capturado A", "Nombre capturado B"],
             recovered.Lines.OrderBy(line => line.Description).Select(line => line.Description));
@@ -765,7 +766,7 @@ public sealed partial class OrderRecoveryTests(
                     idempotencyKey = Guid.NewGuid().ToString("N"),
                     lines = new[]
                     {
-                        new { productId = secondProductId, quantity = 10m, unitPrice = 2222m, discountAmount = 0m, priceSource = "Captured" },
+                        new { productId = secondProductId, quantity = 9m, unitPrice = 2222m, discountAmount = 0m, priceSource = "Captured" },
                     },
                 });
             negativeCreate.EnsureSuccessStatusCode();
@@ -775,8 +776,55 @@ public sealed partial class OrderRecoveryTests(
             Assert.Equal("Confirmed", negativeOrder.GetProperty("status").GetString());
             var balances = await ReadBalancesAsync(
                 firstProductId, secondProductId, ordersWarehouseId);
-            Assert.Equal(-9m, balances.SecondSource);
-            Assert.Equal(11m, balances.SecondReserved);
+            Assert.Equal(-8m, balances.SecondSource);
+            Assert.Equal(10m, balances.SecondReserved);
+
+            var negativeId = negativeOrder.GetProperty("orderId").GetGuid();
+            var emptyDraft = await OpenDraftAsync(client, workSession.WorkSessionId);
+            await RecoverAsync(client, userId, workSession.WorkSessionId, negativeId, emptyDraft);
+            var occupied = await OpenDraftAsync(client, workSession.WorkSessionId);
+            Assert.Equal(negativeId, occupied.SourceOrderId);
+            var change = new
+            {
+                customerId,
+                partySiteId,
+                workSessionId = workSession.WorkSessionId,
+                orderRecoveryClaimId = Assert.IsType<Guid>(occupied.OrderRecoveryClaimId),
+                idempotencyKey = Guid.NewGuid().ToString("N"),
+                lines = new[]
+                {
+                    new { productId = secondProductId, quantity = 10m, unitPrice = 2222m, discountAmount = 0m, priceSource = "Captured" }
+                }
+            };
+            var path = $"/api/commerce/v1/seller-orders/{negativeId:D}";
+            using (var denied = await reviewer.PutAsJsonAsync(path, change))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.Forbidden, denied.StatusCode);
+                Assert.Contains("Editar pedidos", await denied.Content.ReadAsStringAsync());
+            }
+            Assert.Equal(balances, await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId));
+            Assert.Contains(negativeId, await ActiveClaimOrderIdsAsync(userId, workSession.WorkSessionId));
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var saved = await client.PutAsJsonAsync(path, change);
+                Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+                var result = await saved.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+                Assert.Equal(negativeId, result.GetProperty("orderId").GetGuid());
+                Assert.Equal("Confirmed", result.GetProperty("status").GetString());
+                Assert.False(result.GetProperty("requiresReview").GetBoolean());
+                var afterSave = await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId);
+                Assert.Equal(-9m, afterSave.SecondSource);
+                Assert.Equal(11m, afterSave.SecondReserved);
+            }
+            Assert.Empty(await ActiveClaimOrderIdsAsync(userId, workSession.WorkSessionId));
+            using var finish = new HttpRequestMessage(HttpMethod.Post,
+                $"/api/commerce/v1/pos/drafts/{occupied.DraftId:D}/complete-order")
+            {
+                Content = JsonContent.Create(new CompleteOnlineSalesOrderDraftRequest(negativeId, occupied.Version))
+            };
+            finish.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
+            using var completed = await client.SendAsync(finish);
+            Assert.True(completed.IsSuccessStatusCode, await completed.Content.ReadAsStringAsync());
         }
         finally
         {
@@ -826,6 +874,20 @@ public sealed partial class OrderRecoveryTests(
         await RecoverAsync(
             client, userId, workSession.WorkSessionId, removalOrderId, activeForRemoval);
         var recoveredForRemoval = await OpenDraftAsync(client, workSession.WorkSessionId);
+        // Positive balance and a fully reserved line: the same permission check applies.
+        using (var deniedPositive = await reviewer.PutAsJsonAsync($"/api/commerce/v1/seller-orders/{removalOrderId:D}", new
+        {
+            customerId,
+            partySiteId,
+            workSessionId = workSession.WorkSessionId,
+            orderRecoveryClaimId = recoveredForRemoval.OrderRecoveryClaimId,
+            idempotencyKey = Guid.NewGuid().ToString("N"),
+            lines = new[] { new { productId = firstProductId, quantity = 2m, unitPrice = 1111m } }
+        }))
+        {
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden, deniedPositive.StatusCode);
+            Assert.Contains("Editar pedidos", await deniedPositive.Content.ReadAsStringAsync());
+        }
         Assert.Equal((6m, -8m, 1m, 10m),
             await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId));
         using var resetRequester = fixture.CreateUserClient(
@@ -1616,6 +1678,7 @@ public sealed partial class OrderRecoveryTests(
             using var client = fixture.CreateUserClient(
                 userId,
                 CommercePermissionCodes.SalesCreate,
+                CommercePermissionCodes.SalesSelectPriceChannel,
                 OrderPermissionCodes.Read,
                 OrderPermissionCodes.Recover);
             var workSession = await fixture.OpenWorkSessionAsync(client);
@@ -1651,11 +1714,35 @@ public sealed partial class OrderRecoveryTests(
                 line.PublicLineTotal);
             Assert.Equal(4_358.62m, recovered.PayableAmount);
 
+            var channelId = Guid.NewGuid();
+            await ExecuteAsync("""
+                INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,Value,IsActive,CreatedAt,ScopeKind)
+                VALUES(@Channel,@Tenant,LEFT(CONVERT(nvarchar(36),@Channel),20),N'Costo recuperado',
+                    N'SellAtAverageCost',NULL,1,SYSDATETIMEOFFSET(),N'All');
+                """, new("@Channel",channelId),new("@Tenant",fixture.TenantId));
+            async Task<OnlineSalesDraft> ChangeChannel(Guid? id, long version)
+            {
+                using var change = new HttpRequestMessage(HttpMethod.Put,
+                    $"/api/commerce/v1/pos/drafts/{draft.DraftId:D}/price-channel")
+                { Content = JsonContent.Create(new SelectSalesPriceChannelRequest(id,version)) };
+                change.Headers.Add("Idempotency-Key",Guid.NewGuid().ToString("N"));
+                using var updated = await client.SendAsync(change);
+                updated.EnsureSuccessStatusCode();
+                return Assert.IsType<OnlineSalesDraft>(await updated.Content.ReadFromJsonAsync<OnlineSalesDraft>());
+            }
+            var overrideDraft = await ChangeChannel(channelId,recovered.Version);
+            Assert.Equal(orderId,overrideDraft.SourceOrderId);
+            Assert.Equal(6000m,Assert.Single(overrideDraft.Lines).PublicUnitPrice);
+            var restored = await ChangeChannel(null,overrideDraft.Version);
+            Assert.Equal("Base",Assert.Single(restored.Lines).PriceSource);
+            Assert.Equal(10000m,restored.Lines[0].PublicUnitPrice);
+            Assert.Equal(recovered.OrderRecoveryClaimId,restored.OrderRecoveryClaimId);
+
             using var quantityRequest = new HttpRequestMessage(
                 HttpMethod.Put,
                 $"/api/commerce/v1/pos/drafts/{draft.DraftId:D}/lines/{line.LineId:D}/quantity")
             {
-                Content = JsonContent.Create(new ChangeOnlineSalesDraftQuantityRequest(3m, recovered.Version))
+                Content = JsonContent.Create(new ChangeOnlineSalesDraftQuantityRequest(3m, restored.Version))
             };
             quantityRequest.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
             using (var quantityResponse = await client.SendAsync(quantityRequest))

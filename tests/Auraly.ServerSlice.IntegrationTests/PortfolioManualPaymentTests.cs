@@ -438,7 +438,10 @@ public sealed partial class PayablesVerticalSliceTests
             var incomplete = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
             using var rejected = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}/send", new SendVoucherDraftRequest(incomplete.RowVersion));
             Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
-            Assert.Contains("No se infiere por su código o nombre", await rejected.Content.ReadAsStringAsync());
+            var problem = await rejected.Content.ReadAsStringAsync();
+            Assert.Contains("Configura la función financiera del auxiliar", problem);
+            Assert.Contains("en Plan de cuentas", problem);
+            Assert.Contains(incomplete.Lines, line => !string.IsNullOrEmpty(line.AccountCode) && problem.Contains(line.AccountCode));
         }
         Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id", unclassifiedId));
         VoucherDraftView saved;

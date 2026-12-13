@@ -1,6 +1,6 @@
 import { PosEdgeError } from "./pos-edge-client";
 import {
-  isApprovalSynchronizationMessage,
+  dashboardSynchronizationStream,
   shouldMaintainApprovalRealtimeConnection,
 } from "./pos-approval-synchronization";
 import { fetchWithSessionRetry } from "@/services/api/client";
@@ -138,7 +138,10 @@ export class PosApprovalClient {
     return this.request<void>("/api/commerce/v1/pos/approvals/push/subscription", { method: "DELETE", body: JSON.stringify(subscription) });
   }
 
-  async subscribe(onApprovalsChanged: () => void): Promise<() => void> {
+  async subscribe(
+    onApprovalsChanged: () => void,
+    receipts?: { tenantId: string; businessId: string; onChanged: () => void },
+  ): Promise<() => void> {
     let stopped = false;
     let connecting = false;
     let socket: WebSocket | null = null;
@@ -180,7 +183,10 @@ export class PosApprovalClient {
         );
         socket = current;
         current.addEventListener("message", (event: MessageEvent<string>) => {
-          if (isApprovalSynchronizationMessage(event.data)) onApprovalsChanged();
+          if (stopped || socket !== current) return;
+          const stream = dashboardSynchronizationStream(event.data, receipts);
+          if (stream === "Approvals") onApprovalsChanged();
+          if (stream === "GoodsReceipts") receipts?.onChanged();
         });
         await new Promise<void>((resolve, reject) => {
           const timeout = window.setTimeout(
@@ -204,7 +210,10 @@ export class PosApprovalClient {
           openedAt = null;
           scheduleReconnect();
         });
+        if (stopped || socket !== current) return;
         if (initialConnectionAttemptFinished) onApprovalsChanged();
+        // A receipt may have finished between the initial list read and the handshake.
+        receipts?.onChanged();
       } catch {
         disconnect();
         scheduleReconnect();

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   createApprovalRefresh,
-  isApprovalSynchronizationMessage,
+  dashboardSynchronizationStream,
   shouldMaintainApprovalRealtimeConnection,
 } from "./pos-approval-synchronization";
 
@@ -40,22 +40,33 @@ test("closing the approval dialog cancels its pending follow-up read", async () 
 });
 
 test("recognizes the PascalCase invalidation emitted by the API", () => {
-  assert.equal(isApprovalSynchronizationMessage(JSON.stringify({
+  assert.equal(dashboardSynchronizationStream(JSON.stringify({
     type: "message",
     data: { Stream: "Approvals", NotificationId: "approval-1" },
-  })), true);
+  })), "Approvals");
 });
 
 test("recognizes string and camelCase payloads without treating protocol frames as approvals", () => {
-  assert.equal(isApprovalSynchronizationMessage(JSON.stringify({
+  assert.equal(dashboardSynchronizationStream(JSON.stringify({
     type: "message",
     data: JSON.stringify({ stream: "Approvals" }),
-  })), true);
-  assert.equal(isApprovalSynchronizationMessage(JSON.stringify({ type: "system", event: "connected" })), false);
-  assert.equal(isApprovalSynchronizationMessage("not-json"), false);
+  })), "Approvals");
+  assert.equal(dashboardSynchronizationStream(JSON.stringify({ type: "system", event: "connected" })), null);
+  assert.equal(dashboardSynchronizationStream("not-json"), null);
 });
 
 test("keeps realtime presence only while the approval app is visible", () => {
   assert.equal(shouldMaintainApprovalRealtimeConnection("visible"), true);
   assert.equal(shouldMaintainApprovalRealtimeConnection("hidden"), false);
+});
+
+test("solo entrega avisos de compras de la empresa y sede activas", () => {
+  const scope = { tenantId: "empresa", businessId: "sede" };
+  const message = (data: unknown) => JSON.stringify({ type: "message", data });
+  const receipt = { stream: "GoodsReceipts", ...scope };
+  assert.equal(dashboardSynchronizationStream(message(JSON.stringify(receipt)), scope), "GoodsReceipts");
+  assert.equal(dashboardSynchronizationStream(message(receipt)), null);
+  assert.equal(dashboardSynchronizationStream(message({ ...receipt, tenantId: "otra" }), scope), null);
+  assert.equal(dashboardSynchronizationStream(message({ ...receipt, businessId: "otra" }), scope), null);
+  assert.equal(dashboardSynchronizationStream(message({ stream: "GoodsReceipts" }), scope), null);
 });

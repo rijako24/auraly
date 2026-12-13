@@ -175,6 +175,8 @@ Pantalla amplia dentro de la misma ruta, con URL del comprobante para reabrirlo.
 | Soportes | Referencia a soporte existente; asociación de archivos por almacenamiento autorizado del sistema, nunca URL externa arbitraria o base64 dentro del asiento |
 | Pie | Total débito, total crédito, diferencia, número de errores, **Guardar borrador** y **Guardar comprobante** |
 
+El buscador compartido de cuentas PUC compara el inicio literal del código o del nombre antes del conteo y de la paginación.
+
 Entrada por Tab/Shift+Tab, búsqueda por código/nombre/NIT, Enter para seleccionar, añadir/duplicar/eliminar partidas. No sobrescribir líneas ya personalizadas al cambiar el predeterminado. Para cantidades, componentes numéricos compartidos; para fechas, `DatePicker`. A partir de 100 partidas, virtualización de la captura, sin paginar un mismo documento.
 
 El selector de cuentas reutiliza `PagedEntitySelect`: escribir una letra o dígito
@@ -578,7 +580,21 @@ La regla temporal de acceso a SQL se retiró después de la inspección.
 Presupuesto del camino: crear cuenta configurada, máximo tres comandos SQL;
 editar propiedades, máximo tres; edición simple conserva un comando. El selector
 de padre filtra agrupaciones activas antes de contar/paginar (una consulta por
-página). Cada operación de configuración individual debe terminar en menos de
+página). Aplica el mismo predicado de tipo y prefijo que el guardado, después
+de ingresar el código y tipo del auxiliar. En captura v4, el selector de
+partidas libres muestra auxiliares activos con función explícita o una
+asignación de control vigente para la fecha y sede del comprobante. La consulta
+usa las mismas asignaciones que la validación final y conserva las cuentas
+históricas que el borrador ya contiene. Un borrador con un auxiliar sin función
+recibe el código afectado en el error de contabilización.
+Al crear desde el editor, el prefijo existente más largo propone el padre.
+El guardado comprueba el mismo prefijo dentro de su transacción. Solo un
+auxiliar general sin uso, vínculos ni configuración especial puede pasar
+a agrupación al crear su primer hijo. Una cuenta agrupadora no recibe partidas.
+La forma de pago se puede inactivar conservando su auxiliar histórico.
+Al activarla se comprueban el tipo, el auxiliar, los usos elegidos y, para
+transferencias, la cuenta bancaria.
+Cada operación de configuración individual debe terminar en menos de
 dos segundos en la integración local aislada. No hay I/O por partida ni polling.
 
 Una tarjeta no define por sí sola activo o pasivo: cobro pendiente del adquirente,
@@ -3612,9 +3628,9 @@ ni se activa contabilidad por la ausencia de asientos previos.
 ### Captura del recibo de caja: decisión del 2026-11-16
 
 El recibo v4 presenta las formas de pago en un panel, sin abrir Detalles de
-partida. Se elige una forma del catálogo paginado del tenant, se captura su
-importe y se pulsa **Agregar forma de pago**. Abrir/cerrar el selector o elegir
-una opción no crea una partida ni modifica el borrador. Efectivo no exige
+partida. **Agregar forma de pago** abre la fila de captura. Elegir una forma del
+catálogo paginado del tenant incorpora su partida al borrador. Cancelar la fila
+sin elegir una forma deja el borrador intacto. Efectivo no exige
 referencia ni aprobación; tarjetas débito/crédito muestran aprobación y
 franquicia; transferencia/consignación muestra referencia, sin franquicia.
 Cambiar de tipo limpia la evidencia que deja de corresponder, conservando el
@@ -4743,6 +4759,37 @@ nuevos ni mezclar sus importes con las contrapartidas generales adicionales.
 El despliegue coordina API y Worker antes de aceptar esta captura; un rollback
 de binarios requiere terminar esos trabajos o deshabilitar su captura, no
 reinterpretar una fuente aceptada con el processor anterior.
+En la captura, los datos generales preceden a las formas de pago cuando aplican.
+En recibos, «Agregar forma de pago» queda en la cabecera. Seleccionar el medio
+incorpora su partida. El valor se edita en la misma fila y la papelera elimina
+esa forma. La evidencia específica depende del medio. En el comprobante manual,
+el detalle solo ofrece cambiar la forma al agregar un pago o editar una partida
+de pago vinculada. Un gasto conserva su auxiliar y los datos del documento.
+Autorización y franquicia corresponden a tarjeta. El detalle conserva
+los datos de tarjeta ya registrados en comprobantes anteriores.
+En Egreso se elige el auxiliar de salida desde el catálogo de la empresa.
+El uso `DisbursementAccounts` ofrece solo formas vigentes y listas para pagos
+a proveedores de tipo efectivo o transferencia, una por auxiliar según el orden
+configurado, código e identidad. El filtro busca el inicio del código o nombre
+del auxiliar. La cuenta se muestra directamente. La partida conserva la forma
+y su versión para la validación del motor. Se respeta la evidencia anterior al
+reabrir. Solo en egresos se admite transferencia sin referencia. Los recibos
+mantienen su requisito de soporte. El cambio no modifica el cobro de ventas.
+
+En compras con saldo, la fila muestra el número de factura del proveedor si
+existe. El detalle conserva el consecutivo interno. Se busca por ambos antes
+de paginar, sin cambiar la identidad de la obligación ni los asientos.
+El bloque de documentos del tercero va antes de las partidas, tanto en recibo de caja
+como en comprobante manual. Cada fila muestra documento, saldo, abono y acción.
+«Ver detalle» despliega en la misma grilla el auxiliar, los movimientos, el vencimiento
+y la edad con los datos ya consultados. Escribir el abono prepara su importe en la fila.
+«Agregar a partidas» lo incorpora y «Actualizar abono» corrige la partida vinculada.
+El importe ya vinculado se muestra aparte solo si difiere del valor en edición.
+En una partida manual sin importe, el icono junto a Débito o Crédito copia el importe
+de la partida inmediatamente anterior al campo elegido cuando aquella tiene un único
+lado con valor. La edición usa el mismo borrador que la digitación y conserva los vínculos
+y demás campos. Las partidas de documentos, formas de pago y conceptos vinculados
+se capturan con sus controles habituales.
 Los bloques de formas de pago mantienen una columna de ancho acotado en móvil,
 incluidos nombres y auxiliares largos, tanto en borradores como contabilizados.
 El desplazamiento horizontal de las partidas permanece dentro de su grilla.

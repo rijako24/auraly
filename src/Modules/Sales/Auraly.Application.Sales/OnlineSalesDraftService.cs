@@ -8,7 +8,8 @@ public sealed record OnlineSalesUserIdentity(
     Guid TenantId,
     IReadOnlySet<string> Permissions,
     string UserName = "Usuario",
-    Guid? DeviceId = null);
+    Guid? DeviceId = null,
+    Guid? SelectedBusinessId = null);
 
 public interface IOnlineSalesDraftStore
 {
@@ -55,6 +56,13 @@ public interface IOnlineSalesDraftStore
         long expectedVersion,
         string idempotencyKey,
         CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<RestaurantPriceChannelOption>> PriceChannelsAsync(OnlineSalesUserIdentity user,
+        Guid draftId, string? search, int skip, int take, CancellationToken ct);
+    Task<OnlineSalesDraft> SelectPriceChannelAsync(OnlineSalesUserIdentity user, Guid draftId,
+        SelectSalesPriceChannelRequest request, string idempotencyKey, CancellationToken ct);
+    Task<OnlineSalesDraft> SetObservationAsync(OnlineSalesUserIdentity user, Guid draftId,
+        SetOrderObservationRequest request, string idempotencyKey, CancellationToken ct);
 
     Task<OnlineSalesDraft> SelectSellerAsync(OnlineSalesUserIdentity user, Guid draftId,
         Guid? sellerId, long expectedVersion, string idempotencyKey, CancellationToken cancellationToken);
@@ -276,6 +284,37 @@ public sealed class OnlineSalesDraftService(
             idempotencyKey, cancellationToken);
     }
 
+    public Task<IReadOnlyList<RestaurantPriceChannelOption>> PriceChannelsAsync(OnlineSalesUserIdentity user,
+        Guid draftId, string? search, int skip, int take, CancellationToken ct)
+    {
+        DemandPermission(user);
+        DemandPermission(user, CommercePermissionCodes.SalesSelectPriceChannel);
+        if (draftId == Guid.Empty || skip < 0 || take is < 1 or > 51 || search?.Length > 120)
+            throw new OnlineSalesDraftValidationException("La consulta de canales no es válida.");
+        return drafts.PriceChannelsAsync(user, draftId, search?.Trim(), skip, take, ct);
+    }
+
+    public Task<OnlineSalesDraft> SelectPriceChannelAsync(OnlineSalesUserIdentity user, Guid draftId,
+        SelectSalesPriceChannelRequest request, string idempotencyKey, CancellationToken ct)
+    {
+        DemandPermission(user);
+        DemandPermission(user, CommercePermissionCodes.SalesSelectPriceChannel);
+        ValidateMutation(draftId, request.ExpectedVersion, idempotencyKey);
+        if (request.PriceChannelId == Guid.Empty)
+            throw new OnlineSalesDraftValidationException("El canal de precios no es válido.");
+        return drafts.SelectPriceChannelAsync(user, draftId, request, idempotencyKey.Trim(), ct);
+    }
+
+    public Task<OnlineSalesDraft> SetObservationAsync(OnlineSalesUserIdentity user, Guid draftId,
+        SetOrderObservationRequest request, string idempotencyKey, CancellationToken ct)
+    {
+        DemandPermission(user);
+        ValidateMutation(draftId, request.ExpectedVersion, idempotencyKey);
+        if (request.Observation?.Length > 1000)
+            throw new OnlineSalesDraftValidationException("La observación admite hasta 1000 caracteres.");
+        return drafts.SetObservationAsync(user, draftId, request, idempotencyKey.Trim(), ct);
+    }
+
     public Task<OnlineSalesDraft> SelectSellerAsync(OnlineSalesUserIdentity user, Guid draftId,
         SelectOnlineSalesDraftSellerRequest request, string idempotencyKey,
         CancellationToken cancellationToken = default)
@@ -342,7 +381,7 @@ public sealed class OnlineSalesDraftService(
         DemandPermission(user);
         ValidateMutation(draftId, request.ExpectedVersion, idempotencyKey);
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120 ||
-            request.Reference?.Length > 120 || request.Observation?.Length > 500)
+            request.Reference?.Length > 120 || request.Observation?.Length > 1000)
             throw new OnlineSalesDraftValidationException(
                 "El nombre es obligatorio y los textos superan la longitud permitida.");
         return await drafts.PauseAsync(

@@ -9,9 +9,11 @@ for (const catalogFailure of [false, true]) {
     const paymentId = "33333333-3333-3333-3333-333333333333";
     const documentId = parentVoucher ? "99999999-9999-9999-9999-999999999999" : paymentId;
     const sourceDocumentType = parentVoucher ? "ManualAccountingVoucher" : direction === "receivables" ? "ReceivablePayment" : "PayablePayment";
+    const initiallyPending = direction === "payables" && parentVoucher && !catalogFailure;
+    let postingStatus = initiallyPending ? "Pending" : "Posted";
     const user = { userId: "44444444-4444-4444-4444-444444444444", tenantId,
       tenantKey: "@auraly", username: "voucher-e2e", firstName: "Prueba", lastName: "Cartera",
-      roles: [], permissions: ["receivables.read", "payables.read", "accounting.read"] };
+      roles: [], permissions: ["receivables.read", "payables.read", "accounting.read", "accounting.postings.retry"] };
     await page.context().addCookies([{ name: "auth_token", value: "voucher-e2e", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
     await page.addInitScript(({ user, businessId }) => {
       localStorage.setItem("selected_tenant_id", user.tenantId);
@@ -29,6 +31,9 @@ for (const catalogFailure of [false, true]) {
       else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Auraly" }];
       else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede de prueba", timeZone: "America/Bogota" }];
       else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: [], permissions: user.permissions };
+      else if (path.endsWith("/tenants/branding/print")) body = {
+        tenantId, displayName: "Auraly", legalName: "Empresa de prueba", nit: "900123456", verificationDigit: "0", logoUrl: null,
+      };
       else if (path.endsWith("/reference-options/payment-method")) {
         methodCatalogReads++;
         if (!catalogAvailable) {
@@ -53,8 +58,8 @@ for (const catalogFailure of [false, true]) {
       };
       else if (path.endsWith(`/accounting/postings/by-document/${documentId}`)) {
         accountingRequests.push(path);
-        body = { sourceDocumentId: documentId, sourceDocumentType, status: "Posted",
-          errorCode: null, errorMessage: null, entryId: "55555555-5555-5555-5555-555555555555" };
+        body = { sourceDocumentId: documentId, sourceDocumentType, status: postingStatus,
+          errorCode: null, errorMessage: null, entryId: postingStatus === "Posted" ? "55555555-5555-5555-5555-555555555555" : null };
       } else if (path.endsWith(`/accounting/entries/by-document/${documentId}`)) {
         accountingRequests.push(path);
         body = { entryId: "55555555-5555-5555-5555-555555555555", entryNumber: "CC-100",
@@ -86,6 +91,13 @@ for (const catalogFailure of [false, true]) {
     await expect(page.getByRole("row", { name: /RC-101/ })).toContainText("Pendiente de aplicar · abono no aplicado");
     await page.getByRole("row", { name: /RC-100/ }).getByRole("button", { name: "Ver e imprimir" }).click();
     const dialog = page.getByRole("dialog");
+    if (initiallyPending) {
+      await expect(dialog.getByText("Pendiente de contabilización", { exact: true })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Reintentar contabilización" })).toHaveCount(0);
+      expect(accountingRequests).toHaveLength(1);
+      postingStatus = "Posted";
+      await dialog.getByRole("button", { name: "Actualizar estado" }).click();
+    }
     await expect(dialog.getByText("Comprobante contable CC-100")).toBeVisible();
     await dialog.getByRole("button", { name: "Abrir reporte" }).click();
     await expect(dialog.getByRole("button", { name: "Imprimir" })).toBeVisible();
@@ -99,6 +111,7 @@ for (const catalogFailure of [false, true]) {
     await dialog.getByRole("button", { name: "Imprimir" }).click();
     expect(await page.evaluate(() => (window as Window & { printCalls?: number }).printCalls)).toBe(1);
     expect(accountingRequests).toEqual([
+      ...(initiallyPending ? [`/api/commerce/v1/accounting/postings/by-document/${documentId}`] : []),
       `/api/commerce/v1/accounting/postings/by-document/${documentId}`,
       `/api/commerce/v1/accounting/entries/by-document/${documentId}`,
     ]);

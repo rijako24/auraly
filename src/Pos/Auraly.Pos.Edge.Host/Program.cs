@@ -750,6 +750,7 @@ public static class PosEdgeHostApplication
                 permissions = user?.Permissions ?? Array.Empty<string>(),
                 identityReady,
                 sellerSelectionAvailable = true,
+                orderHeaderAvailable = true,
                 initialEnrollmentSessionAvailable =
                     enrollments.Load()?.InitialOfflineAccess is not null,
                 catalogStatus = catalogStatus.Status,
@@ -863,6 +864,7 @@ public static class PosEdgeHostApplication
             int? take,
             Guid? customerId,
             bool? publicPriceOnly,
+            PosDraftStore drafts, PosEdgeRuntimeContext context, PosLocalSessionAccessor sessions,
             PosCatalogStore catalog,
             CancellationToken ct) =>
         {
@@ -897,7 +899,7 @@ public static class PosEdgeHostApplication
                     value.ProductId.ToString("D"), value.ProductId, 1m)).ToArray(),
                 customerId,
                 ct,
-                independentLines: true);
+                independentLines: true, selectedChannelId: await drafts.ActivePriceChannelAsync(context.ScopeFor(sessions.Required()), ct));
             var priced = new List<object>(visible.Length);
             foreach (var value in visible)
             {
@@ -964,6 +966,35 @@ public static class PosEdgeHostApplication
             try { return Results.Ok(await catalog.SearchSellersAsync(search, skip ?? 0, take ?? 20, ct)); }
             catch(ArgumentException) { return Results.Problem("La página solicitada de vendedores no es válida.",statusCode:400); }
             catch(InvalidOperationException error) { return Results.Problem(error.Message,statusCode:409); }
+        });
+        edge.MapGet("/price-channels", async (string? search, int skip, int take,
+            PosCatalogStore catalog, PosLocalSessionAccessor sessions, CancellationToken ct) =>
+        {
+            var user = sessions.Required();
+            if (!user.Permissions.Contains(CommercePermissionCodes.SalesCreate) ||
+                !user.Permissions.Contains(CommercePermissionCodes.SalesSelectPriceChannel)) return Results.Forbid();
+            try { return Results.Ok(await catalog.SearchPriceChannelsAsync(search, skip, take, ct)); }
+            catch (ArgumentException error) { return Results.Problem(error.Message,statusCode:400); }
+        });
+        edge.MapPut("/drafts/{draftId:guid}/price-channel", async (Guid draftId, SelectSalesPriceChannelRequest request,
+            PosDraftPricingService pricing, PosEdgeRuntimeContext context, PosLocalSessionAccessor sessions, CancellationToken ct) =>
+        {
+            var user = sessions.Required();
+            if (!user.Permissions.Contains(CommercePermissionCodes.SalesCreate) ||
+                !user.Permissions.Contains(CommercePermissionCodes.SalesSelectPriceChannel)) return Results.Forbid();
+            try { return Results.Ok(await pricing.SelectPriceChannelAsync(context.ScopeFor(user), new(draftId), request.PriceChannelId, ct)); }
+            catch (UnauthorizedAccessException error) { return Results.Problem(error.Message,statusCode:403); }
+            catch (InvalidOperationException error) { return Results.Problem(error.Message,statusCode:409); }
+        });
+        edge.MapPut("/drafts/{draftId:guid}/observation", async (Guid draftId, SetOrderObservationRequest request,
+            PosDraftStore drafts, PosEdgeRuntimeContext context, PosLocalSessionAccessor sessions, CancellationToken ct) =>
+        {
+            var user = sessions.Required();
+            if (!user.Permissions.Contains(CommercePermissionCodes.SalesCreate)) return Results.Forbid();
+            try { return Results.Ok(await drafts.SetObservationAsync(context.ScopeFor(user),new(draftId),request.Observation,ct)); }
+            catch (ArgumentException error) { return Results.Problem(error.Message,statusCode:400); }
+            catch (UnauthorizedAccessException error) { return Results.Problem(error.Message,statusCode:403); }
+            catch (InvalidOperationException error) { return Results.Problem(error.Message,statusCode:409); }
         });
         edge.MapPut("/drafts/{draftId:guid}/seller", async (Guid draftId, SelectSellerRequest request,
             PosCatalogStore catalog, PosDraftStore drafts, PosEdgeRuntimeContext context,

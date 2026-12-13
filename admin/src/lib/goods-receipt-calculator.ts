@@ -44,6 +44,7 @@ export type GoodsReceiptCalculationLine = {
   unitCost: number;
   discountAmount: number;
   commercialDiscountPercent?: number | null;
+  supplierTaxAmount?: number | null;
   taxRate: number;
 };
 
@@ -51,8 +52,13 @@ export function calculateGoodsReceiptLine(line: GoodsReceiptCalculationLine) {
   const hasPercent = line.commercialDiscountPercent != null;
   const gross = hasPercent ? previewMoney(line.quantity * line.unitCost) : line.quantity * line.unitCost;
   const net = Math.max(0, gross - calculateGoodsReceiptDiscount(line));
-  const tax = hasPercent ? previewMoney(net * line.taxRate / 100) : net * line.taxRate / 100;
+  const tax = line.supplierTaxAmount ?? (hasPercent ? previewMoney(net * line.taxRate / 100) : net * line.taxRate / 100);
   return { net, tax, total: net + tax };
+}
+
+// Drafts and confirmed receipts already store the final VAT and taxable base.
+export function restoredSupplierTax(line: { taxAmount: number; netAmount: number; taxRate: number }) {
+  return line.taxAmount === previewMoney(line.netAmount * line.taxRate / 100) ? null : line.taxAmount;
 }
 
 // Editing preview only. Confirmation freezes the server's decimal calculation.

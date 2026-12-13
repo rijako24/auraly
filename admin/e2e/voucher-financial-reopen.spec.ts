@@ -28,7 +28,13 @@ test("reabrir y guardar una captura financiera conserva su versión, vínculos y
   await page.goto(`/dashboard/financial-traceability?document=${documentId}`);
   await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toBeEnabled();
   await expect(page.getByLabel("Descripción", { exact: true })).toHaveValue(draft.description);
+  const clone = page.getByRole("button", { name: "Clonar comprobante", exact: true });
+  await expect(clone).toBeEnabled();
+  const foreground = await page.locator("body").evaluate(body => getComputedStyle(body).color);
+  await expect(clone).toHaveCSS("color", foreground);
   await page.getByLabel("Descripción", { exact: true }).fill("Abono con descripción corregida");
+  await expect(clone).toBeDisabled();
+  await expect(clone).toHaveCSS("color", foreground);
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toBeEnabled();
   await expect(page.getByLabel("Descripción", { exact: true })).toHaveValue("Abono con descripción corregida");
@@ -165,7 +171,8 @@ for (const sample of [
     const position: AccountingOpenPosition = {
       subledgerKind: sample.kind, subledgerId: "88888888-8888-8888-8888-888888888888", partyId: draft.mainPartyId!,
       partyName: "Proveedor de prueba", partyIdentification: "900123456", sourceDocumentId: "cccccccc-cccc-cccc-cccc-cccccccccccc",
-      sourceDocumentType: "Expense", documentNumber: "DOC-PENDIENTE-250", occurredAt: draft.occurredAt,
+      sourceDocumentType: sample.kind === "Payable" ? "GoodsReceipt" : "Expense",
+      supplierInvoiceNumber: sample.kind === "Payable" ? "FC-9201" : null, documentNumber: "DOC-PENDIENTE-250", occurredAt: draft.occurredAt,
       dueDate: null, currencyCode: "COP", originalAmount: 500, outstandingAmount: 500, pendingPaymentAmount: 0,
       pendingAdjustmentAmount: 0, availableAmount: 500, openingEntryId: "dddddddd-dddd-dddd-dddd-dddddddddddd",
       openingEntryLineNumber: 1, accountId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", accountCode: "22050599",
@@ -217,16 +224,20 @@ for (const sample of [
       await grid.getByRole("button", { name: "Reintentar tipos de saldo", exact: true }).click();
       await expect(grid.getByRole("combobox", { name: "Tipo de saldo pendiente" })).toContainText("Todos los saldos");
     }
-    const row = grid.getByRole("row", { name: "Documento DOC-PENDIENTE-250" });
+    const number = position.supplierInvoiceNumber ?? position.documentNumber;
+    const row = grid.getByRole("row", { name: `Documento ${number}` });
+    await expect(row.getByRole("button", { name: number, exact: true })).toBeVisible();
+    if (position.supplierInvoiceNumber) await expect(row).not.toContainText(position.documentNumber);
+    await grid.getByRole("button", { name: "Ver detalle", exact: true }).click();
     await expect(row).toContainText("22050599 · Auxiliar original");
-    await row.getByLabel("Abono a DOC-PENDIENTE-250").fill("600");
+    await row.getByLabel(`Abono a ${number}`).fill("600");
     await expect(row.getByRole("button", { name: "Agregar" })).toBeDisabled();
-    await row.getByLabel("Abono a DOC-PENDIENTE-250").fill("250");
+    await row.getByLabel(`Abono a ${number}`).fill("250");
     await row.getByRole("button", { name: "Agregar" }).click();
     await expect(page.getByRole("row", { name: "Partida 3", exact: true })).toContainText("22050599");
     await expect(page.getByRole("row", { name: "Partida 3", exact: true }).getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true })).toBeDisabled();
-    await expect(row.getByLabel("Abono a DOC-PENDIENTE-250")).toHaveValue(/250/);
-    await row.getByLabel("Abono a DOC-PENDIENTE-250").fill("300");
+    await expect(row.getByLabel(`Abono a ${number}`)).toHaveValue(/250/);
+    await row.getByLabel(`Abono a ${number}`).fill("300");
     await row.getByRole("button", { name: "Actualizar" }).click();
     await expect(page.getByRole("row", { name: "Partida 4", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
@@ -235,10 +246,18 @@ for (const sample of [
   });
 }
 
-for (const legacy of [false, true]) {
-  test(`vínculos existentes y evidencia se guardan sin selector de grupos ni sesión desde ${legacy ? "la captura legacy activada explícitamente" : "el comprobante financiero"}`, async ({ page, baseURL }) => {
+for (const scenarioType of ["caja", "tarjeta", "legacy"]) {
+  const legacy = scenarioType === "legacy";
+  const card = scenarioType === "tarjeta";
+  test(`vínculos existentes y evidencia se guardan sin selector de grupos ni sesión desde ${scenarioType}`, async ({ page, baseURL }) => {
     const scenario = financialVoucherScenario();
     scenario.draft.voucherTypeCode="Accounting";
+    if (card) {
+      const payment = scenario.draft.lines[1];
+      payment.accountName = "Tarjeta";
+      payment.value.paymentEvidence = { paymentMethodId: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+        paymentMethodTypeCode: "DebitCard", paymentMethodCode: "TD", paymentMethodVersion: 1, paymentMethodName: "Débito" };
+    }
     scenario.draft.lines=scenario.draft.lines.map(line=>({...line,value:{...line.value,financialGroupId:legacy?null:scenario.documentId}}));
     let draft = legacy ? { ...scenario.draft, payloadVersion: 2, voucherTypeCode: null,
       lines: scenario.draft.lines.map(line => ({ ...line, value: { ...line.value, existingPosition: null, paymentEvidence: null } })) } : scenario.draft;
@@ -263,8 +282,13 @@ for (const legacy of [false, true]) {
         expect(command.workSessionId).toBeNull();
         expect(command.lines[0].financialGroupId??null).toBe(legacy?null:scenario.documentId);
         expect(command.lines[0].financialGroupId).toBe(command.lines[1].financialGroupId);
-        expect(command.lines[1].paymentEvidence).toEqual({ cardFranchiseCode: "Visa", approvalNumber: "AP-123",
-          notes: "Evidencia conservada", ...(legacy ? {} : { tenderedAmount: 100 }) });
+        if (legacy) {
+          expect(command.lines[1].paymentEvidence ?? null).toBeNull();
+          expect(command.lines[1].reference).toBe("FLETE-012");
+        } else if (card) {
+          expect(command.lines[1].paymentEvidence).toEqual({ ...scenario.draft.lines[1].value.paymentEvidence,
+            approvalNumber: "AP-123", cardFranchiseCode: "Visa" });
+        } else expect(command.lines[1].paymentEvidence).toEqual({ notes: "Evidencia conservada", tenderedAmount: 100 });
         draft = { ...draft, ...command, rowVersion: "AAAAAAAAAAM=", lines: command.lines.map((value, index) => ({ ...draft.lines[index], value })) };
       }
       await route.fulfill({ json: draft });
@@ -274,10 +298,21 @@ for (const legacy of [false, true]) {
     await page.getByRole("button", { name: "Detalles de la partida 2", exact: true }).click();
     let dialog = page.getByRole("dialog", { name: "Detalles de la partida 2", exact: true });
     await expect(dialog.getByRole("combobox", { name: "Grupo de la partida" })).toHaveCount(0);
-    await dialog.getByLabel("Autorización del pago", { exact: true }).fill("AP-123");
-    await dialog.getByLabel("Observación del pago", { exact: true }).fill("Evidencia conservada");
-    await dialog.getByRole("combobox", { name: "Franquicia del pago" }).click();
-    await page.getByRole("option", { name: "Visa", exact: true }).click();
+    if (legacy) {
+      await expect(dialog.getByRole("combobox", {name:"Forma de pago de la partida"})).toHaveCount(0);
+      await expect(dialog.getByLabel("Autorización del pago")).toHaveCount(0);
+      await dialog.getByLabel("Referencia del documento").fill("FLETE-012");
+    } else if (card) {
+      await expect(dialog.getByLabel("Efectivo entregado en la partida")).toHaveCount(0);
+      await dialog.getByLabel("Autorización del pago", { exact: true }).fill("AP-123");
+      await dialog.getByRole("combobox", { name: "Franquicia del pago" }).click();
+      await page.getByRole("option", { name: "Visa", exact: true }).click();
+    } else {
+      await expect(dialog.getByLabel("Autorización del pago")).toHaveCount(0);
+      await expect(dialog.getByRole("combobox", { name: "Franquicia del pago" })).toHaveCount(0);
+      await expect(dialog.getByLabel("Efectivo entregado en la partida")).toHaveValue("100");
+      await dialog.getByLabel("Observación del pago", { exact: true }).fill("Evidencia conservada");
+    }
     await dialog.getByRole("button", { name: "Cerrar detalles" }).click();
     await page.getByRole("button", { name: "Detalles de la partida 1", exact: true }).click();
     dialog = page.getByRole("dialog", { name: "Detalles de la partida 1", exact: true });

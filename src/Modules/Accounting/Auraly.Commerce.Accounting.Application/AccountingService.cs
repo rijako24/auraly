@@ -472,6 +472,15 @@ public sealed partial class AccountingService(
             throw new AccountingForbiddenException("No tienes permiso para consultar estas cuentas.");
         if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.Search?.Length > 160)
             throw new AccountingValidationException("La página o la búsqueda de cuentas no es válida.");
+        if (query.ClosestPrefix && query.ParentOfCode is null ||
+            query.PaymentType is not (null or "Cash" or "DebitCard" or "CreditCard" or "Transfer" or "Credit") ||
+            query.PaymentBankId.HasValue && query.PaymentType != "Transfer")
+            throw new AccountingValidationException("El filtro de auxiliares contables no es válido.");
+        if ((query.ParentOfCode is not null || query.ParentOfType is not null) &&
+            (!query.GroupingOnly || !query.IncludeStructural || query.ParentOfCode is not { Length: >= 2 and <= 32 } ||
+             query.ParentOfCode.Any(character => character is < '0' or > '9') ||
+             query.ParentOfType is not { Length: > 0 and <= 32 }))
+            throw new AccountingValidationException("Indica el código y tipo de la cuenta para buscar su agrupación.");
         return store.AccountOptionsAsync(user, query with { Search = string.IsNullOrWhiteSpace(query.Search) ? null : query.Search.Trim() }, cancellationToken);
     }
 
@@ -585,6 +594,8 @@ public sealed partial class AccountingService(
             throw new AccountingForbiddenException("La cuenta pertenece a otra entidad legal o no tiene identificador.");
         ValidateText(request.Code, 32, "Código de cuenta");
         ValidateText(request.Name, 200, "Nombre de cuenta");
+        if (request.ResolveParentByCode && request.Semantics is null)
+            throw new AccountingValidationException("La creación por prefijo requiere las propiedades de la cuenta.");
         ValidateAccountSemantics(request.Semantics);
         var code = request.Code.Trim();
         if (code.Any(character => !char.IsAsciiDigit(character)) ||

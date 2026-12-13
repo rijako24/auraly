@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Auraly.Contracts.Catalog;
+using Auraly.Contracts.Sales;
 using Auraly.Domain.Pricing;
 using Auraly.Commerce.Taxation.Domain;
 using Auraly.Platform.Domain.Enums;
@@ -495,19 +496,39 @@ public sealed partial class PosCatalogStore
         return result[key];
     }
 
+    public async Task<IReadOnlyList<RestaurantPriceChannelOption>> SearchPriceChannelsAsync(
+        string? search, int skip, int take, CancellationToken ct)
+    {
+        if (skip < 0 || take is < 1 or > 51 || search?.Length > 120)
+            throw new ArgumentException("La consulta de canales no es válida.");
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT PriceChannelId, Name FROM PosPriceChannels
+            WHERE instr(lower(Name),lower(@Term))>0 OR instr(lower(Code),lower(@Term))>0
+            ORDER BY Name COLLATE NOCASE,PriceChannelId LIMIT @Take OFFSET @Skip;
+            """;
+        command.Parameters.AddRange([Q("@Term",search?.Trim() ?? ""),Q("@Take",take),Q("@Skip",skip)]);
+        var result = new List<RestaurantPriceChannelOption>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) result.Add(new(Guid.Parse(reader.GetString(0)),reader.GetString(1)));
+        return result;
+    }
+
     public async Task<IReadOnlyDictionary<string, PosResolvedPrice>> ResolvePricesAsync(
         IReadOnlyCollection<PosPriceLineRequest> requests,
         Guid? customerId,
         CancellationToken ct = default,
-        bool independentLines = false)
+        bool independentLines = false, Guid? selectedChannelId = null)
     {
         if (requests.Count == 0) return new Dictionary<string, PosResolvedPrice>();
         if (requests.Any(request => request.Quantity <= 0))
             throw new ArgumentOutOfRangeException(nameof(requests));
         await using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync(ct);
-        Guid? channelId = null;
-        if (customerId is not null)
+        Guid? channelId = selectedChannelId;
+        if (channelId is null && customerId is not null)
         {
             await using var customer = connection.CreateCommand();
             customer.CommandText = "SELECT PriceChannelId,PriceChannelValidFrom,PriceChannelValidUntil FROM PosPricingCustomers WHERE CustomerId=@CustomerId AND IsActive=1;";

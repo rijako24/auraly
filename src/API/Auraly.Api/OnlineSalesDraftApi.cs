@@ -318,6 +318,19 @@ group.MapPost("/{draftId:guid}/items", async (
                     draftId, lineId, request, IdempotencyKey(context), ct),
                 ct)));
 
+        group.MapGet("/{draftId:guid}/price-channels", (HttpContext context, Guid draftId,
+            string? search, int skip, int take, OnlineSalesDraftService service, CancellationToken ct) =>
+            Handle(() => service.PriceChannelsAsync(context.User.ToOnlineSalesUserIdentity(), draftId,
+                search, skip, take, ct)));
+        group.MapPut("/{draftId:guid}/price-channel", (HttpContext context, Guid draftId,
+            SelectSalesPriceChannelRequest request, OnlineSalesDraftService service, CancellationToken ct) =>
+            Handle(() => service.SelectPriceChannelAsync(context.User.ToOnlineSalesUserIdentity(), draftId,
+                request, IdempotencyKey(context), ct)));
+        group.MapPut("/{draftId:guid}/observation", (HttpContext context, Guid draftId,
+            SetOrderObservationRequest request, OnlineSalesDraftService service, CancellationToken ct) =>
+            Handle(() => service.SetObservationAsync(context.User.ToOnlineSalesUserIdentity(), draftId,
+                request, IdempotencyKey(context), ct)));
+
         group.MapPut("/{draftId:guid}/seller", (HttpContext context, Guid draftId,
             SelectOnlineSalesDraftSellerRequest request, OnlineSalesDraftService service, CancellationToken ct) =>
             Handle(() => service.SelectSellerAsync(context.User.ToOnlineSalesUserIdentity(), draftId,
@@ -791,7 +804,8 @@ public static class OnlineSalesDraftClaimsPrincipalExtensions
                 .ToHashSet(StringComparer.Ordinal),
             principal.FindFirstValue(ClaimTypes.Name)
                 ?? principal.Identity?.Name
-                ?? "Usuario");
+                ?? "Usuario",
+            SelectedBusinessId: Guid.TryParse(principal.FindFirstValue("business_id"),out var businessId) ? businessId : null);
 
     private static Guid RequiredGuid(
         ClaimsPrincipal principal,

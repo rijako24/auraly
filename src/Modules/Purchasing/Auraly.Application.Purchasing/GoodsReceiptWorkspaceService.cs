@@ -153,15 +153,7 @@ public sealed class GoodsReceiptWorkspaceService(IGoodsReceiptWorkspaceStore sto
             throw new PurchasingValidationException("Selecciona la orden de compra referida por las líneas.");
         if (request.PurchaseOrderId is not null && normalizedLines.Any(line => line.PurchaseOrderLineId is null))
             throw new PurchasingValidationException("Cada línea recuperada de una orden debe conservar su referencia.");
-        if (request.PurchaseEvidenceType == PurchaseEvidenceTypes.InternalReceiptVoucher &&
-            normalizedLines.Any(line => line.TaxRate > 0 &&
-                line.TaxTreatment == PurchasingTaxTreatments.DeductibleInputVat))
-            throw new PurchasingValidationException(
-                "Un comprobante interno no puede registrar IVA descontable; inclúyelo en el costo.");
-        if (request.PurchaseEvidenceType == PurchaseEvidenceTypes.ForeignCommercialInvoice &&
-            normalizedLines.Any(line => line.TaxRate > 0))
-            throw new PurchasingValidationException(
-                "Una factura del exterior no puede registrar IVA colombiano descontable; regístralo en la declaración de importación.");
+        GoodsReceiptLineNormalizer.ValidateEvidenceTaxTreatment(request.PurchaseEvidenceType, normalizedLines);
         if (normalizedLines.Length > 0)
         {
             if (request.SupplierId is null)
@@ -171,7 +163,7 @@ public sealed class GoodsReceiptWorkspaceService(IGoodsReceiptWorkspaceStore sto
                 calculation = GoodsReceiptCalculator.Calculate(normalizedLines.Select(line => new GoodsReceiptLineInput(
                     line.LineNumber, line.ProductId, line.Description, line.Quantity,
                     line.UnitCost, line.DiscountAmount, line.TaxCode, line.TaxRate,
-                    ParseTaxTreatment(line.TaxTreatment), line.CommercialDiscountPercent)));
+                    ParseTaxTreatment(line.TaxTreatment), line.CommercialDiscountPercent, line.SupplierTaxAmount)));
             }
             catch (ArgumentException exception)
             {

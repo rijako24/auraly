@@ -8,6 +8,7 @@ public static class CommercePermissionCodes
     public const string OrdersRead = "orders.read";
     public const string OrdersReleaseRecovery = "orders.recovery.release";
     public const string SalesCreate = "sales.create";
+    public const string SalesSelectPriceChannel = "sales.price_channels.select";
     public const string SalesChangePrice = "sales.change-price";
     public const string SalesReadCostAndMargin = "sales.lines.cost-margin.read";
     public const string SalesChangeDescription = "sales.lines.change-description";

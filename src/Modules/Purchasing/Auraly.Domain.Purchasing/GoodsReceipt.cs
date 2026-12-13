@@ -10,7 +10,7 @@ public enum PurchaseTaxTreatment
 public sealed record GoodsReceiptLineInput(
     int LineNumber, Guid ProductId, string Description, decimal Quantity,
     decimal UnitCost, decimal DiscountAmount, string TaxCode, decimal TaxRate,
-    PurchaseTaxTreatment TaxTreatment, decimal? CommercialDiscountPercent = null);
+    PurchaseTaxTreatment TaxTreatment, decimal? CommercialDiscountPercent = null, decimal? SupplierTaxAmount = null);
 
 public sealed record CalculatedGoodsReceiptLine(
     int LineNumber,
@@ -92,7 +92,9 @@ public static class GoodsReceiptCalculator
             if (percent.HasValue && line.DiscountAmount != 0 && Money(line.DiscountAmount) != discount)
                 throw new ArgumentException("El importe y el porcentaje del descuento comercial no coinciden.", nameof(source));
             var net = Money(gross - discount);
-            var tax = Money(net * line.TaxRate / 100m);
+            if (line.SupplierTaxAmount is < 0 || line.SupplierTaxAmount is > 0 && line.TaxRate == 0)
+                throw new ArgumentException("El IVA de la factura debe ser mayor o igual a cero y corresponde a una línea con tarifa gravada.", nameof(source));
+            var tax = Money(line.SupplierTaxAmount ?? net * line.TaxRate / 100m);
             lines.Add(new CalculatedGoodsReceiptLine(
                 line.LineNumber,
                 line.ProductId,

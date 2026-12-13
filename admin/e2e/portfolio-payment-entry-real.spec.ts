@@ -83,11 +83,11 @@ for (const supplier of [false, true]) {
       await row.getByLabel("Descripción de la partida", { exact: true }).fill("Salida de efectivo para pagar las facturas seleccionadas");
       await row.getByLabel("Crédito de la partida", { exact: true }).fill("200");
     } else {
+      await capture.getByRole("button", { name: "Agregar forma de pago", exact: true }).click();
       await capture.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true }).click();
       await page.getByPlaceholder("Buscar código o nombre…").fill(initial?.fixture.Opening?.cashFormName ?? process.env.AURALY_E2E_CASH_FORM_NAME ?? "Efectivo");
       await page.getByRole("option").first().click();
-      await capture.getByLabel("Valor de la nueva forma de pago", { exact: true }).fill("200");
-      await capture.getByRole("button", { name: "Agregar forma de pago", exact: true }).click();
+      await capture.getByLabel("Valor recibido por la forma 1", { exact: true }).fill("200");
     }
     const saving = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/manual/drafts/"));
     await capture.getByRole("button", { name: "Guardar borrador", exact: true }).click();

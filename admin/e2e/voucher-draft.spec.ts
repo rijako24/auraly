@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import readExcelFile from "read-excel-file/node";
 import type { SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 
-test("guardar borrador conserva la captura y guardar comprobante contabiliza", async ({ page, baseURL }) => {
+test("guardar borrador conserva la captura y guardar comprobante contabiliza", async ({ page, baseURL }, info) => {
   const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-2222-2222-2222-222222222222";
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, tenantKey: "@voucher", username: "accountant",
     firstName: "Prueba", lastName: "Comprobante", roles: [], permissions: ["accounting.read", "accounting.manual.create", "accounting.manual.send"] };
@@ -50,6 +50,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
         totalPages: search === "Cuenta inexistente" ? 0 : 1, totalCount: search === "Cuenta inexistente" ? 0 : 1 };
     }
     else if (path.endsWith("/parties/role-options")) body = { items: parties, page: 1, pageSize: 10, totalPages: 1, totalCount: 2 };
+    else if (path.endsWith("/tenants/branding/print")) body = { tenantId, displayName: "Empresa de prueba", legalName: "Empresa de prueba", nit: "900000001", logoUrl: null };
     else if (path.endsWith("/accounting/documents")) { listReads++; body = { items: saved ? [saved.row] : [], page: 1, pageSize: 25, totalCount: saved ? 1 : 0, totalPages: 1 }; }
     else if (path.endsWith("/clone") && saved) {
       const command = request.postDataJSON() as { documentId: string; occurredAt: string };
@@ -107,6 +108,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await page.getByRole("button", { name: "Nuevo comprobante" }).click();
   await expect(page).toHaveURL(/\/dashboard\/financial-traceability\?new=1/);
   await expect(page.getByRole("heading", { name: "Comprobante manual", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Centro de costo" })).toBeVisible();
   const principal = page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true });
   await principal.click();
   await page.getByRole("option", { name: /Proveedor de energía/ }).click();
@@ -121,6 +123,11 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await page.getByRole("button", { name: "Replicar descripción en todas las partidas" }).click();
   await expect(page.getByLabel("Descripción de la partida").first()).toHaveValue("Reclasificación de prueba");
   await expect(page.getByLabel("Descripción de la partida").nth(1)).toHaveValue("Reclasificación de prueba");
+  for (const width of [390, 768, 1366]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`comprobante-${width}.png`), fullPage: true });
+  }
   expect(positionReads).toBe(0);
   await expect(page.getByRole("region", { name: "Documentos pendientes del tercero" })).toHaveCount(0);
   await page.getByRole("button", { name: "Ver documentos", exact: true }).click();
@@ -178,11 +185,16 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await first.getByLabel("Descripción de la partida", { exact: true }).fill("Débito");
   await first.getByLabel("Débito de la partida", { exact: true }).fill("1200");
   await expect(first.getByText("D", { exact: true })).toBeVisible();
+  await expect(first.getByRole("button", { name: /de la partida anterior/ })).toHaveCount(0);
   await first.getByRole("button", { name: "Intercambiar débito y crédito de la partida 1", exact: true }).click();
   await expect(first.getByText("C", { exact: true })).toBeVisible();
+  const second = page.getByRole("row", { name: "Partida 2", exact: true });
+  await second.getByRole("button", { name: /de la partida anterior a débito$/ }).click();
+  await expect(second.getByLabel("Débito de la partida", { exact: true })).toHaveValue("1 200");
+  await expect(second.getByRole("button", { name: /de la partida anterior/ })).toHaveCount(0);
+  await second.getByLabel("Débito de la partida", { exact: true }).fill("");
   await first.getByRole("button", { name: "Intercambiar débito y crédito de la partida 1", exact: true }).click();
   await expect(first.getByText("D", { exact: true })).toBeVisible();
-  const second = page.getByRole("row", { name: "Partida 2" });
   await expect(second.getByLabel("Base de la partida", { exact: true })).toHaveValue("");
   await second.getByLabel("Base de la partida", { exact: true }).fill("0");
   await expect(second.getByLabel("Base de la partida", { exact: true })).toHaveValue("0");
@@ -197,7 +209,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await expect(second.getByRole("combobox", { name: "Seleccionar tercero", exact: true })).toContainText("Otro tercero");
   await second.getByRole("combobox", { name: "Seleccionar cuenta contable" }).click();
   await page.getByRole("option", { name: /519595.*Servicios/ }).click();
-  await second.getByLabel("Crédito de la partida", { exact: true }).fill("1200");
+  await second.getByRole("button", { name: /de la partida anterior a crédito$/ }).click();
   await expect(second.getByText("C", { exact: true })).toBeVisible();
   await second.getByLabel("Descripción de la partida", { exact: true }).fill("");
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();

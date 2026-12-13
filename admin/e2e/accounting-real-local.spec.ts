@@ -275,6 +275,7 @@ test("asiento libre real conserva terceros y bases al guardar, contabilizar y cl
   await page.getByRole("button", { name: "Nuevo comprobante", exact: true }).click();
   await page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true }).click();
   await page.getByRole("option").filter({ hasText: parties[0].displayName }).click();
+  await expect(page.getByRole("columnheader", { name: "Centro de costo" })).toBeVisible();
   const reference = `REAL-${randomUUID()}`;
   await page.getByLabel("Descripción", { exact: true }).fill("Reclasificación verificada desde la vista");
   const first = page.getByRole("row", { name: "Partida 1", exact: true });
@@ -570,6 +571,7 @@ test("un gasto pendiente aparece debajo del tercero en el comprobante manual", a
   await page.getByRole("button", { name: "Ver documentos", exact: true }).click();
   const grid = page.getByRole("region", { name: "Documentos pendientes del tercero" });
   const row = grid.getByRole("row", { name: `Documento ${expense.documentNumber}` });
+  await grid.getByRole("button", { name: "Ver detalle", exact: true }).click();
   await expect(row).toContainText(expense.documentNumber);
   await expect(row).toContainText(name);
   await expect(row).toContainText("1.000,5");

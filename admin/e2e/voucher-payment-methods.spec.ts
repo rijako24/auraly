@@ -99,7 +99,7 @@ for (const supplier of [false, true]) test(`${supplier ? "egreso" : "recibo"} co
     }
     if (url.pathname.endsWith("/payment-methods/")) {
       formReads++;
-      expect(url.searchParams.get("usage")).toBe(supplier ? "SupplierPayments" : "Receipts");
+      expect(url.searchParams.get("usage")).toBe(supplier ? "DisbursementAccounts" : "Receipts");
       await route.fulfill({ json: { items: forms, page: 1, pageSize: 10, totalCount: 8 } }); return;
     }
     if (url.pathname.endsWith(`/manual/drafts/${draft.documentId}`)) {
@@ -135,31 +135,42 @@ for (const supplier of [false, true]) test(`${supplier ? "egreso" : "recibo"} co
     await expect(panel).toBeVisible();
     await expect(page.getByText("Grupo de partidas vinculadas",{exact:true})).toHaveCount(0);
     const rowCount = await page.getByRole("row", { name: /^Partida \d+$/ }).count();
-    await panel.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true }).click();
+    {
+      const open = panel.getByRole("button", { name: supplier ? "Agregar cuenta" : "Agregar forma de pago", exact: true });
+      await expect(panel.getByLabel("Valor de la nueva forma de pago")).toHaveCount(0);
+      expect(formReads).toBe(0);
+      await open.click();
+      await panel.getByLabel("Valor de la nueva forma de pago").fill("123");
+      await panel.getByRole("button", { name: supplier ? "Cancelar nueva cuenta" : "Cancelar nueva forma" }).click();
+      await expect(panel.getByLabel("Valor de la nueva forma de pago")).toHaveCount(0);
+      await open.click();
+      await expect(panel.getByLabel("Valor de la nueva forma de pago")).not.toHaveValue("123");
+    }
+    await panel.getByRole("combobox", { name: supplier ? "Seleccionar cuenta de salida" : "Seleccionar forma de pago", exact: true }).click();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(rowCount);
     await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();
-    await panel.getByRole("combobox", { name: "Forma de pago 1", exact: true }).click();
-    await page.getByRole("option", { name: /Caja configurada 1/ }).click();
+    await panel.getByRole("combobox", { name: supplier ? "Cuenta de salida 1" : "Forma de pago 1", exact: true }).click();
+    await page.getByRole("option", { name: supplier ? /Auxiliar de caja 1/ : /Caja configurada 1/ }).click();
     await panel.getByLabel(`${supplier ? "Valor pagado" : "Valor recibido"} por la forma 1`, { exact: true }).fill("60");
-    await expect(panel.getByText(/Cuenta: 1105051/)).toBeVisible();
+    if (!supplier) {
+      await expect(panel.getByText(/Observación del pago|Otra forma de pago/)).toHaveCount(0);
+      await expect(panel.getByRole("button",{name:"Quitar forma de pago 1"})).toHaveText("");
+    }
     await expect(panel.getByLabel("Número de aprobación")).toHaveCount(0);
     await expect(panel.getByLabel("Referencia de transferencia")).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: /Detalles de la partida/ })).toHaveCount(0);
     await expect(page.getByRole("row", { name: "Partida 2", exact: true }).getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true })).toBeDisabled();
-    const add = panel.getByRole("group", { name: "Agregar forma de pago", exact: true });
-    await add.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true }).click();
-    await page.getByRole("option", { name: /Caja configurada 1/ }).click();
-    await expect(add.getByRole("alert")).toContainText("La forma ya está en las partidas");
-    await expect(add.getByRole("button", { name: "Agregar forma de pago", exact: true })).toBeDisabled();
+    const add = panel.getByRole("group", { name: supplier ? "Agregar cuenta" : "Agregar forma de pago", exact: true });
+    await add.getByRole("combobox", { name: supplier ? "Seleccionar cuenta de salida" : "Seleccionar forma de pago", exact: true }).click();
+    await page.getByRole("option", { name: supplier ? /Auxiliar de caja 1/ : /Caja configurada 1/ }).click();
+    await expect(add.getByRole("alert")).toContainText("ya está en las partidas");
     await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(rowCount);
-    await add.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true }).click();
-    await page.getByRole("option", { name: /Caja configurada 8/ }).click();
-    await add.getByLabel("Valor de la nueva forma de pago", { exact: true }).fill("40");
-    await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(rowCount);
-    await add.getByRole("button", { name: "Agregar forma de pago", exact: true }).click();
+    await add.getByRole("combobox", { name: supplier ? "Seleccionar cuenta de salida" : "Seleccionar forma de pago", exact: true }).click();
+    await page.getByRole("option", { name: supplier ? /Auxiliar de caja 8/ : /Caja configurada 8/ }).click();
+    await panel.getByLabel(supplier ? "Valor pagado por la forma 2" : "Valor recibido por la forma 2", {exact:true}).fill("40");
     await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(rowCount + 1);
-    await expect(add.getByRole("button", { name: "Agregar forma de pago", exact: true })).toBeDisabled();
+    await expect(add).toHaveCount(0);
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();
   expect(writes).toHaveLength(1);
@@ -180,6 +191,7 @@ for (const supplier of [false, true]) test(`${supplier ? "egreso" : "recibo"} co
 });
 
 for (const supplier of [false,true]) for (const methodCode of ["Cash", "DebitCard", "CreditCard", "Transfer"] as const) {
+  if (supplier && methodCode.endsWith("Card")) continue;
   test(`${supplier ? "egreso" : "recibo"} captura ${methodCode} en el panel y agrega una sola partida con su evidencia`, async ({ page, baseURL }) => {
     const scenario = financialVoucherScenario();
     scenario.draft.voucherTypeCode = supplier ? "Disbursement" : "CashReceipt";
@@ -198,7 +210,9 @@ for (const supplier of [false,true]) for (const methodCode of ["Cash", "DebitCar
     await page.route("**/api/**", async route => {
       const request = route.request(), path = new URL(request.url()).pathname;
       if (path.endsWith("/payment-methods/")) {
-        formReads++; await route.fulfill({ json: { items: forms, page: 1, pageSize: 10, totalCount: 4 } }); return;
+        expect(new URL(request.url()).searchParams.get("usage")).toBe(supplier ? "DisbursementAccounts" : "Receipts");
+        const items = forms.filter(form => !supplier || !form.methodCode.endsWith("Card"));
+        formReads++; await route.fulfill({ json: { items, page: 1, pageSize: 10, totalCount: items.length } }); return;
       }
       if (path.endsWith("/reference-options/card-franchise")) {
         franchiseReads++; await route.fulfill({ json: [{ id: "visa", code: "Visa", label: "Visa" }] }); return;
@@ -214,42 +228,52 @@ for (const supplier of [false,true]) for (const methodCode of ["Cash", "DebitCar
       }
       await route.fallback();
     });
-    await page.goto(`/dashboard/cash-receipts?document=${draft.documentId}`);
+    await page.goto(`/dashboard/${supplier ? "financial-traceability" : "cash-receipts"}?document=${draft.documentId}`);
     const panel = page.getByRole("region", { name: "Formas de pago del comprobante", exact: true });
-    const add = panel.getByRole("group", { name: "Agregar forma de pago", exact: true });
-    await add.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true }).click();
-    await page.getByRole("option", { name: `Medio ${methodCode}`, exact: false }).click();
+    const add = panel.getByRole("group", { name: supplier ? "Agregar cuenta" : "Agregar forma de pago", exact: true });
+    await panel.getByRole("button",{name: supplier ? "Agregar cuenta" : "Agregar forma de pago",exact:true}).click();
+    await add.getByRole("combobox", { name: supplier ? "Seleccionar cuenta de salida" : "Seleccionar forma de pago", exact: true }).click();
+    await page.getByRole("option", { name: `${supplier ? "Cuenta" : "Medio"} ${methodCode}`, exact: false }).click();
     await expect(page.getByRole("dialog", { name: /Detalles/ })).toHaveCount(0);
-    await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();
-    await add.getByLabel("Valor de la nueva forma de pago", { exact: true }).fill("100");
+    await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(2);
+    const activeForm = panel.getByRole("group",{name:"Forma de pago 1",exact:true});
+    await activeForm.getByLabel(supplier?"Valor pagado por la forma 1":"Valor recibido por la forma 1", { exact: true }).fill("100");
     const card = methodCode === "DebitCard" || methodCode === "CreditCard";
-    await expect(add.getByLabel("Número de aprobación", { exact: true })).toHaveCount(card ? 1 : 0);
-    await expect(add.getByLabel("Referencia de transferencia", { exact: true })).toHaveCount(methodCode === "Transfer" ? 1 : 0);
+    await expect(activeForm.getByLabel("Número de aprobación", { exact: true })).toHaveCount(card ? 1 : 0);
+    await expect(activeForm.getByLabel("Referencia de transferencia", { exact: true })).toHaveCount(!supplier && methodCode === "Transfer" ? 1 : 0);
     if (card) {
-      await expect(add.getByRole("button", { name: "Agregar forma de pago", exact: true })).toBeDisabled();
-      await add.getByLabel("Número de aprobación", { exact: true }).fill("AP-123");
-      await add.getByRole("combobox", { name: "Franquicia de la nueva forma", exact: true }).click();
+      await activeForm.getByLabel("Número de aprobación", { exact: true }).fill("AP-123");
+      await activeForm.getByRole("combobox", { name: "Franquicia de la forma 1", exact: true }).click();
       await page.getByRole("option", { name: "Visa", exact: true }).click();
     }
-    if (methodCode === "Transfer") {
-      await expect(add.getByRole("button", { name: "Agregar forma de pago", exact: true })).toBeDisabled();
-      await add.getByLabel("Referencia de transferencia", { exact: true }).fill("TR-123");
+    if (!supplier && methodCode === "Transfer") {
+      await activeForm.getByLabel("Referencia de transferencia", { exact: true }).fill("TR-123");
     }
-    await add.getByRole("button", { name: "Agregar forma de pago", exact: true }).click();
     await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(2);
-    await expect(add.getByRole("button", { name: "Agregar forma de pago", exact: true })).toBeDisabled();
+    await expect(add).toHaveCount(0);
+    if (supplier) {
+      await expect(activeForm.getByRole("combobox", { name: "Cuenta de salida 1" })).toContainText(`Cuenta ${methodCode}`);
+      await expect(activeForm.getByText(/Medio |Autorización|Franquicia|Referencia de transferencia/)).toHaveCount(0);
+      for (const width of [390, 768, 1366]) {
+        await page.setViewportSize({width,height:844});
+        await activeForm.scrollIntoViewIfNeeded();
+        const account = activeForm.getByRole("combobox", { name: "Cuenta de salida 1" });
+        expect(await account.locator("span").first().evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+        expect(await activeForm.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+        await page.screenshot({path:test.info().outputPath(`egreso-${width}.png`)});
+      }
+    }
     await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
     await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();
     expect(writes).toHaveLength(1);
     const payment = writes[0].lines.find(line => line.paymentEvidence?.paymentMethodId)!;
     expect(payment.debit).toBe(supplier ? 0 : 100); expect(payment.credit).toBe(supplier ? 100 : 0);
     expect(payment.financialGroupId).toBe(draft.documentId);
-    expect(payment.reference ?? null).toBe(methodCode === "Transfer" ? "TR-123" : null);
+    expect(payment.reference ?? null).toBe(!supplier && methodCode === "Transfer" ? "TR-123" : null);
     expect(payment.paymentEvidence?.approvalNumber ?? null).toBe(card ? "AP-123" : null);
     expect(payment.paymentEvidence?.cardFranchiseCode ?? null).toBe(card ? "Visa" : null);
     if (card) {
-      await panel.getByRole("combobox", { name: "Forma de pago 1", exact: true }).click();
+      await panel.getByRole("combobox", { name: supplier ? "Cuenta de salida 1" : "Forma de pago 1", exact: true }).click();
       await page.getByRole("option", { name: /Medio Cash/ }).click();
       await expect(panel.getByLabel("Número de aprobación", { exact: true })).toHaveCount(0);
       await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
@@ -262,7 +286,7 @@ for (const supplier of [false,true]) for (const methodCode of ["Cash", "DebitCar
   });
 }
 
-for (const multipleForms of [false, true]) test(`recibo evita la combinación ambigua empezando por ${multipleForms ? "varias formas" : "varias facturas"} sin borrar valores`, async ({ page, baseURL }) => {
+for (const multipleForms of [false, true]) test(`recibo evita la combinación ambigua empezando por ${multipleForms ? "varias formas" : "varias facturas"} sin borrar valores`, async ({ page, baseURL }, info) => {
   const scenario = financialVoucherScenario();
   const first = paymentCatalogFixture().forms[0];
   const second = { ...first, paymentMethodId: "10000000-0000-0000-0000-000000000099", name: "Segunda caja", code: "CAJA-2" };
@@ -300,34 +324,47 @@ for (const multipleForms of [false, true]) test(`recibo evita la combinación am
   });
   await page.goto(`/dashboard/cash-receipts?document=${scenario.documentId}`);
   const panel = page.getByRole("region", { name: "Formas de pago del comprobante", exact: true });
+  const openAdditional = panel.getByRole("button", { name: "Agregar forma de pago", exact: true });
   const add = panel.getByRole("group", { name: "Agregar forma de pago", exact: true });
   await expect(page.getByRole("row", { name: /^Partida \d+$/ })).toHaveCount(3);
   if (!multipleForms) {
-    await expect(add.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true })).toBeDisabled();
+    await expect(openAdditional).toBeDisabled();
     await expect(panel.getByText("Este recibo aplica a varias facturas y admite una sola forma de pago. Puedes cambiar o quitar la existente.")).toBeVisible();
     await expect(panel.getByLabel("Valor recibido por la forma 1", { exact: true })).toHaveValue("100");
     await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();
     await page.getByRole("button", { name: "Eliminar partida 2", exact: true }).click();
-    await expect(add.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true })).toBeEnabled();
+    await expect(openAdditional).toBeEnabled();
   }
   await page.getByRole("button", { name: "Ver documentos", exact: true }).click();
+  await expect(page.getByRole("row", { name: "Documento FACT-2", exact: true })).toBeVisible();
+  if (!multipleForms) {
+    for (const width of [390, 768, 1366]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`recibo-${width}.png`), fullPage: true });
+    }
+  }
   const nextInvoice = page.getByRole("row", { name: "Documento FACT-2", exact: true });
   if (multipleForms) {
-    await expect(nextInvoice.getByRole("button", { name: "Agregar", exact: true })).toBeDisabled();
+    await expect(nextInvoice.getByRole("button", { name: "Agregar a partidas", exact: true })).toBeDisabled();
     await expect(nextInvoice).toContainText("Retira las formas adicionales");
     await expect(panel.getByLabel("Valor recibido por la forma 1", { exact: true })).toHaveValue("60");
     await expect(panel.getByLabel("Valor recibido por la forma 2", { exact: true })).toHaveValue("40");
     await panel.getByRole("button", { name: "Quitar forma de pago 2", exact: true }).click();
-    await expect(nextInvoice.getByRole("button", { name: "Agregar", exact: true })).toBeEnabled();
-    await nextInvoice.getByRole("button", { name: "Agregar", exact: true }).click();
-    await expect(add.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true })).toBeDisabled();
+    await expect(nextInvoice.getByRole("button", { name: "Agregar a partidas", exact: true })).toBeEnabled();
+    await nextInvoice.getByRole("button", { name: "Agregar a partidas", exact: true }).click();
+    await expect(nextInvoice.getByRole("button", {name:"Actualizar abono"})).toBeVisible();
+    await expect(nextInvoice.getByText(/En este comprobante/)).toHaveCount(0);
+    await nextInvoice.getByLabel("Abono a FACT-2").fill("1");
+    await expect(nextInvoice.getByText(/En este comprobante/)).toBeVisible();
+    await expect(openAdditional).toBeDisabled();
     await expect(panel.getByLabel("Valor recibido por la forma 1", { exact: true })).toHaveValue("60");
   } else {
+    await openAdditional.click();
     await add.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true }).click();
     await page.getByRole("option", { name: /Segunda caja/ }).click();
-    await add.getByLabel("Valor de la nueva forma de pago").fill("25");
-    await add.getByRole("button", { name: "Agregar forma de pago", exact: true }).click();
-    await expect(nextInvoice.getByRole("button", { name: "Agregar", exact: true })).toBeDisabled();
+    await panel.getByLabel("Valor recibido por la forma 2").fill("25");
+    await expect(nextInvoice.getByRole("button", { name: "Agregar a partidas", exact: true })).toBeDisabled();
     await expect(panel.getByLabel("Valor recibido por la forma 1", { exact: true })).toHaveValue("100");
   }
   expect(reads).toBe(1); expect(positions).toBe(1); expect(catalogs).toBe(multipleForms ? 0 : 1);

@@ -34,7 +34,7 @@ public sealed record AccountingOpenPosition(
     string? FinancialDiscountEarnedAccountName = null,
     Guid? FinancialDiscountLostAccountId = null, string? FinancialDiscountLostAccountCode = null,
     string? FinancialDiscountLostAccountName = null,
-    decimal? PaidAmount = null, decimal? OtherMovementsAmount = null, int? OverdueDays = null);
+    decimal? PaidAmount = null, decimal? OtherMovementsAmount = null, int? OverdueDays = null, string? SupplierInvoiceNumber = null);
 
 public sealed record AccountingOpenPositionPage(
     IReadOnlyList<AccountingOpenPosition> Items, int Page, int PageSize,

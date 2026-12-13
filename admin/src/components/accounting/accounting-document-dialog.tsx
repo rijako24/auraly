@@ -13,7 +13,7 @@ import { ReportViewer } from "@/components/reports/report-viewer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import {accountingDocumentTypeLabel,accountingStatusLabel,fiscalStatusLabel} from "@/lib/accounting-labels";
+import {accountingDocumentTypeLabel,accountingStatusLabel,canRetryAccountingPosting,fiscalStatusLabel} from "@/lib/accounting-labels";
 import { useBusinessDates } from "@/hooks/use-business-dates";
 
 const journalMoney = new Intl.NumberFormat("es-CO", {
@@ -34,6 +34,10 @@ export function AccountingDocumentDialog({documentId,sourceLabel,hasFiscalDocume
   if(!documentId)return null;
   const loading=posting.isLoading||(posting.data?.status==="Posted"&&entry.isLoading);
   const value=entry.data;
+  const status=posting.data?.status;
+  const canRefresh=!!status&&status!=="Posted"&&status!=="CommercialEffectsApplied";
+  const showRetry=!value&&canRetry&&!posting.data?.retryQueued&&
+    canRetryAccountingPosting(status,posting.data?.errorCode);
   const difference=value?value.debitTotal-value.creditTotal:0;
   if(reportOpen&&value)return <Dialog open onOpenChange={open=>!open&&setReportOpen(false)}><DialogContent showClose={false} className="h-[96dvh] max-h-[96dvh] w-[98vw] max-w-[1500px] overflow-hidden p-2 sm:p-4"><ReportViewer documentDownloads searchable={false}
     onClose={()=>setReportOpen(false)}
@@ -60,7 +64,14 @@ export function AccountingDocumentDialog({documentId,sourceLabel,hasFiscalDocume
         <div className="flex justify-end"><Badge variant={difference===0?"secondary":"destructive"}>{difference===0?"Comprobante balanceado":`Diferencia ${journalMoney.format(difference)}`}</Badge></div>
       </div>}
     </div>
-    <DialogFooter className="border-t px-6 py-4">{retry.isError&&<p role="alert" className="text-destructive">{retry.error.message}</p>}{posting.data?.retryQueued&&<Button variant="outline" disabled={posting.isFetching} onClick={()=>void posting.refetch()}><RotateCcw className="mr-2 h-4 w-4"/>Actualizar estado</Button>}{!value&&canRetry&&posting.data&&!posting.data.retryQueued&&posting.data.status!=="Posted"&&posting.data.status!=="CommercialEffectsApplied"&&<Button variant="outline" disabled={retry.isPending} onClick={()=>retry.mutate()}>{retry.isPending?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<RotateCcw className="mr-2 h-4 w-4"/>}Reintentar contabilización</Button>}{value&&canClone&&<CloneVoucherButton documentId={documentId} onCloned={onCloned}/>}<Button variant="outline" disabled={!value} onClick={()=>setReportOpen(true)}><FileText className="mr-2 h-4 w-4"/>Abrir reporte</Button><Button onClick={onClose}>Cerrar</Button></DialogFooter>
+    <DialogFooter className="border-t px-6 py-4">
+      {retry.isError&&<p role="alert" className="text-destructive">{retry.error.message}</p>}
+      {canRefresh&&<Button variant="outline" disabled={posting.isFetching||retry.isPending} onClick={()=>void posting.refetch()}><RotateCcw className="mr-2 h-4 w-4"/>Actualizar estado</Button>}
+      {showRetry&&<Button variant="outline" disabled={retry.isPending||posting.isFetching} onClick={()=>retry.mutate()}>{retry.isPending?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<RotateCcw className="mr-2 h-4 w-4"/>}Reintentar contabilización</Button>}
+      {value&&canClone&&<CloneVoucherButton documentId={documentId} onCloned={onCloned}/>}
+      <Button variant="outline" disabled={!value} onClick={()=>setReportOpen(true)}><FileText className="mr-2 h-4 w-4"/>Abrir reporte</Button>
+      <Button onClick={onClose}>Cerrar</Button>
+    </DialogFooter>
   </DialogContent></Dialog>;
 }
 

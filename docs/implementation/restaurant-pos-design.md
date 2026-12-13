@@ -135,20 +135,15 @@ En pantalla estrecha, la pestaña Cuenta usa el desplazamiento de la página.
 
 El encabezado ofrece un icono **Pedidos** con el mismo panel lateral de Tiendas,
 sin ventas pausadas ni lecturas mientras esté cerrado. Su lista reutiliza
-`OrdersWorkspace` y la consulta paginada canónica. Consultar exige `orders.read`;
-recuperar para facturar exige además `orders.recover` y `sales.create`.
+`OrdersWorkspace` y la consulta paginada canónica. Consultar requiere `orders.read`.
+Aceptar y editar cantidades usan los permisos `orders.review` y `orders.update`,
+respectivamente.
 El panel recibe la sede y su zona horaria desde la opción del bootstrap POS
 ya cargada. No depende de que se haya abierto el selector administrativo de
 sedes, ni vuelve a consultar ese recurso para calcular los rangos de fecha.
-La recuperación abre `/pos?workspace=orders&recoverOrder=…`, reutiliza el borrador,
-claim, edición, pagos y emisor existentes de Pedidos y conserva esa vista al
-refrescar. El acceso normal al POS restaurante sigue abriendo Mesas. Este contexto
-solo habilita captura/cobro mientras hay un pedido recuperado: tras facturarlo o
-liberarlo, permite recuperar otro o volver a Restaurante. No presenta Pausar venta.
-La factura lleva `SalesDocuments.TableId` nulo y conserva su origen por
-`SalesDrafts.SourceOrderId` y `OrderInvoiceLinks`, sin agregar campos o escritores.
-Esta facturación de pedidos existentes no amplía el flujo de preparación para
-llevar descrito más adelante.
+El acceso al POS de Restaurante abre **Mesas**. Los pedidos de la sede se
+facturan desde el listado de **Pedidos** con el emisor existente y el vínculo
+`OrderInvoiceLinks`.
 
 La búsqueda de clientes reutiliza `PosCustomerSearchDialog` de Venta directa y
 Tiendas. Restaurante obtiene opciones paginadas de `Parties.role-options` por rol

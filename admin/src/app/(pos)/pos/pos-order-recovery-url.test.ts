@@ -24,3 +24,8 @@ test("sales and store orders open in their regular POS and consume the URL once"
   assert.equal(isOrderRecoveryWorkspace("https://dev.auraly.test/pos"), false);
   assert.equal(isOrderRecoveryWorkspace("https://dev.auraly.test/pos?workspace=change"), false);
 });
+
+test("the removed restaurant workspace flag does not start POS order recovery", () => {
+  const url = "https://dev.auraly.test/pos?workspace=orders";
+  assert.equal(isOrderRecoveryWorkspace(url), false);
+});

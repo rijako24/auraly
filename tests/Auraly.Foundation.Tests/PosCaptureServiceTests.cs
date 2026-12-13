@@ -567,6 +567,41 @@ public sealed class PosCaptureServiceTests
         }, managesStock: false);
     }
 
+    [Fact]
+    public async Task Channel_replaces_manual_prices_and_removal_restores_customer_or_public_price()
+    {
+        PosCatalogStore? testCatalog = null;
+        await WithServiceAsync(async (_, drafts, scope, productId, _, _) =>
+        {
+            var catalog = testCatalog!;
+            var pricing = new PosDraftPricingService(catalog, drafts);
+            var channel = Assert.Single(await catalog.SearchPriceChannelsAsync("Tier",0,20,default));
+            var active = await drafts.GetOrCreateActiveAsync(scope);
+            var added = await drafts.AddOrIncrementLineAsync(scope, new PosDraftLineInput(
+                new ProductId(productId),"P-1","Product","EA","VAT19",19m,1m,100m,123m,"COP","Manual",
+                AllowsDocumentCostOverride:true));
+            var saved = await drafts.SetObservationAsync(scope, active.DraftId, "Entrega en la entrada");
+            Assert.Equal("Entrega en la entrada",saved.Observation);
+            Assert.True(Assert.Single(added.Lines).IsPriceOverridden);
+            var changed = await pricing.SelectPriceChannelAsync(scope,active.DraftId,channel.PriceChannelId);
+            Assert.Equal(80m,Assert.Single(changed.Lines).UnitPrice);
+            Assert.False(changed.Lines[0].IsPriceOverridden);
+            Assert.Equal(channel.PriceChannelId,await drafts.ActivePriceChannelAsync(scope,default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                pricing.SelectPriceChannelAsync(scope,active.DraftId,Guid.NewGuid()));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                pricing.SelectPriceChannelAsync(scope with { UserId=new UserId(Guid.NewGuid()) },active.DraftId,null));
+            var restored = await pricing.SelectPriceChannelAsync(scope,active.DraftId,null);
+            Assert.Equal(80m,Assert.Single(restored.Lines).UnitPrice);
+            Assert.Null(restored.SelectedPriceChannelId);
+            await pricing.RepriceAsync(active.DraftId,null,null);
+            await pricing.SelectPriceChannelAsync(scope,active.DraftId,channel.PriceChannelId);
+            var regular = await pricing.SelectPriceChannelAsync(scope,active.DraftId,null);
+            Assert.Equal(100m,Assert.Single(regular.Lines).UnitPrice);
+            Assert.Equal(saved.Observation,regular.Observation);
+        }, onCatalog:catalog=>testCatalog=catalog);
+    }
+
     private static async Task WithServiceAsync(
         Func<PosCaptureService, PosDraftStore, PosDraftScope, Guid, Guid, RecordingAvailabilityClient, Task> test,
         bool managesStock = true,
@@ -574,7 +609,7 @@ public sealed class PosCaptureServiceTests
         Func<Guid, IReadOnlyCollection<PosCatalogItem>>? additionalItemsFactory = null,
         Func<Guid, Guid, IReadOnlyCollection<PosPriceChannelTier>>? priceTiersFactory = null,
         bool isGenericProduct = false,
-        bool assignCustomer = true)
+        bool assignCustomer = true, Action<PosCatalogStore>? onCatalog = null)
     {
         var path = Path.Combine(Path.GetTempPath(), $"auraly-capture-{Guid.NewGuid():N}.db");
         var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
@@ -631,6 +666,7 @@ public sealed class PosCaptureServiceTests
             if (assignCustomer)
                 await drafts.AssignPartiesAsync(
                     active.DraftId, customerId, null, Guid.NewGuid());
+            onCatalog?.Invoke(catalog);
             await test(service, drafts, scope, productId, customerId, availability);
         }
         finally

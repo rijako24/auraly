@@ -400,31 +400,60 @@ public sealed partial class SqlAccountingStore(
               AND (@ExpenseOnly=0 OR AccountType IN(N'Expense',N'Cost'))
               AND (@LiabilityOnly=0 OR AccountType=N'Liability')
               AND (@AccountId IS NULL OR AccountId=@AccountId)
-              AND (@Search IS NULL OR Code LIKE N'%'+@Search+N'%' OR Name LIKE N'%'+@Search+N'%')
+              AND (@Search IS NULL OR Code LIKE @Search ESCAPE N'~' OR Name LIKE @Search ESCAPE N'~')
             """;
         var cashReasonFilter = query.CashReasonOnly
             ? "AND EXISTS (SELECT 1 FROM accounting.CashReasonPostingAccount(@TenantId,@BusinessId,@Today,NULL,AccountingAccounts.AccountId))"
             : "";
+        var parentFilter = query.ClosestPrefix ? $"AND AccountId=({NearestPrefixAccount})" :
+            query.ParentOfCode is null ? "" : $"AND ({EligibleAccountParent})";
+        var paymentFilter = query.PaymentType is null ? "" : """
+            AND EXISTS(SELECT 1 FROM accounting.PaymentMethodCandidateReadiness(@TenantId,@PaymentType,AccountingAccounts.AccountId,@PaymentBankId) ready)
+            """;
+        var voucherControls = query.VoucherDate is null ? "" : VoucherControlAccounts;
+        var voucherFilter = query.VoucherDate is null ? "" : """
+            AND (FinancialFunction IS NOT NULL OR AccountId IN (SELECT AccountId FROM @ControlAccounts))
+            """;
         await using var command = new SqlCommand($"""
+            {voucherControls}
             SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
               ParentAccountId,FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
-            FROM dbo.AccountingAccounts {filters} {cashReasonFilter} ORDER BY Code,AccountId
+            FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {parentFilter} {voucherFilter} {paymentFilter} ORDER BY Code,AccountId
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {cashReasonFilter};
+            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {parentFilter} {voucherFilter} {paymentFilter};
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@ExpenseOnly", query.ExpenseOnly);
         command.Parameters.AddWithValue("@LiabilityOnly", query.LiabilityOnly);
+        if (query.CashReasonOnly || query.VoucherDate is not null)
+            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         if (query.CashReasonOnly)
         {
-            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
             command.Parameters.AddWithValue("@Today", timeProvider.GetUtcNow().UtcDateTime.Date);
         }
-        command.Parameters.AddWithValue("@IncludeInactive", query.IncludeInactive);
+        if (query.PaymentType is not null)
+        {
+            command.Parameters.Add("@PaymentType", SqlDbType.NVarChar, 32).Value = query.PaymentType;
+            command.Parameters.Add("@PaymentBankId", SqlDbType.UniqueIdentifier).Value = (object?)query.PaymentBankId ?? DBNull.Value;
+        }
+        if (query.ClosestPrefix) AddPrefixParameter(command, query.ParentOfCode!);
+        command.Parameters.AddWithValue("@IncludeInactive", query.ClosestPrefix || query.IncludeInactive);
         command.Parameters.AddWithValue("@IncludeStructural", query.IncludeStructural);
-        command.Parameters.AddWithValue("@GroupingOnly", query.GroupingOnly);
+        command.Parameters.AddWithValue("@GroupingOnly", query.GroupingOnly && !query.ClosestPrefix);
+        if (query.VoucherDate is { } voucherDate)
+        {
+            command.Parameters.Add("@Final", SqlDbType.Bit).Value = true;
+            command.Parameters.Add("@Date", SqlDbType.Date).Value = voucherDate.ToDateTime(TimeOnly.MinValue);
+        }
+        if (query.ParentOfCode is not null)
+        {
+            command.Parameters.Add("@ChildCode", SqlDbType.NVarChar, 32).Value = query.ParentOfCode;
+            command.Parameters.Add("@ChildType", SqlDbType.NVarChar, 32).Value = query.ParentOfType!;
+        }
         command.Parameters.AddWithValue("@AccountId", (object?)query.AccountId ?? DBNull.Value);
-        command.Parameters.AddWithValue("@Search", (object?)query.Search ?? DBNull.Value);
+        command.Parameters.Add("@Search", SqlDbType.NVarChar, 321).Value = query.Search is { } term
+            ? term.Replace("~", "~~").Replace("%", "~%").Replace("_", "~_").Replace("[", "~[") + "%"
+            : DBNull.Value;
         command.Parameters.AddWithValue("@Offset", (query.Page - 1) * query.PageSize);
         command.Parameters.AddWithValue("@PageSize", query.PageSize);
         var items = new List<AccountingAccountView>();
@@ -657,7 +686,8 @@ public sealed partial class SqlAccountingStore(
                 return existing;
             }
             await ValidateAccountConfigurationAsync(connection, transaction, user.TenantId, request.AccountId,
-                request.Code, request.AccountType, request.AllowsPosting, request.RequiresParty, request.Semantics, cancellationToken);
+                request.Code, request.AccountType, request.AllowsPosting, request.RequiresParty, request.Semantics,
+                cancellationToken, resolveParentByCode: request.ResolveParentByCode);
             await using var command = new SqlCommand("""
                 INSERT dbo.AccountingAccounts
                   (AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,CreatedAt,

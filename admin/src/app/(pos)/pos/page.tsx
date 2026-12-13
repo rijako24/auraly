@@ -25,6 +25,8 @@ import {
   Settings2,
   Search,
   Trash2,
+  Tags,
+  NotebookPen,
   UserRound,
   Wifi,
   WifiOff,
@@ -118,7 +120,8 @@ import { DianQuotaNotice } from "@/components/fiscal/dian-quota-notice";
 import { PosCashMovementDialog } from "./pos-cash-movement-dialog";
 import { PosCashClosureDialog } from "./pos-cash-closure-dialog";
 import { PosCashDenominationDialog } from "./pos-cash-denomination-dialog";
-import { PosSellerSearchDialog } from "./pos-seller-search-dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { PosSelectionDialog } from "./pos-seller-search-dialog";
 import { PosCustomerSearchDialog } from "./pos-customer-search-dialog";
 import { PosDocumentTypeDialog } from "./pos-document-type-dialog";
 import { DesktopUpdateButton } from "@/components/desktop/desktop-updater";
@@ -436,6 +439,10 @@ export default function PosPage() {
   const [priceVerifierMode, setPriceVerifierMode] = useState(false);
   const [customerSearchOpen, setCustomerSearchOpen] = useState(false);
   const [sellerSearchOpen, setSellerSearchOpen] = useState(false);
+  const [orderHeaderAvailable, setOrderHeaderAvailable] = useState(false);
+  const [headerDialog, setHeaderDialog] = useState<{ draftId: string; field: "channel" | "observation" } | null>(null);
+  const [orderNote, setOrderNote] = useState("");
+  const [noteError, setNoteError] = useState<string|null>(null);
   const [discountOpen, setDiscountOpen] = useState(false);
   const [genericProductLine, setGenericProductLine] = useState<PosDraft["lines"][number] | null>(null);
   const [invoiceSearchOpen, setInvoiceSearchOpen] = useState(false);
@@ -810,6 +817,7 @@ export default function PosPage() {
               setPreparationHealth(health);
               setEdgePermissions(health.permissions ?? []);
               setSellerSelectionAvailable(health.sellerSelectionAvailable===true);
+              setOrderHeaderAvailable(health.orderHeaderAvailable===true);
               setSynchronization({
                 inProgress: health.synchronizationInProgress,
                 automaticRetryScheduled: health.automaticRetryScheduled ?? false,
@@ -946,6 +954,7 @@ export default function PosPage() {
       if (client.mode === "edge") setPreparationHealth(health);
       if (client.mode === "edge") setEdgePermissions(health.permissions ?? []);
       setSellerSelectionAvailable(client.mode!=="edge"||health.sellerSelectionAvailable===true);
+      setOrderHeaderAvailable(client.mode!=="edge" || health.orderHeaderAvailable===true);
       setSynchronization({
         inProgress: health.synchronizationInProgress,
         automaticRetryScheduled: health.automaticRetryScheduled ?? false,
@@ -1274,7 +1283,7 @@ export default function PosPage() {
     if (!client || !draft || !normalizedName || busy) return;
     setBusy(true);
     try {
-      await client.saveTemporary(draft.draftId.value, normalizedName, reference, "");
+      await client.saveTemporary(draft.draftId.value, normalizedName, reference, draft.observation ?? "");
       setDraft(await client.activeDraft());
       setSelectedCustomer(null);
       setSelectedLineId(null);
@@ -1356,6 +1365,9 @@ export default function PosPage() {
   const activePosPermissions = client?.mode === "edge" ? edgePermissions : permissions;
   const canReprintSales = activePosPermissions.includes("sales.reprint");
   const canSelectSeller = Boolean(draft) && activePosPermissions.includes("sales.create");
+  const canSelectChannel = orderHeaderAvailable && activePosPermissions.includes("sales.price_channels.select");
+  const channelLabel = draft?.selectedPriceChannelName || (selectedCustomer?.priceChannelId ? "Del cliente" : "Automático");
+  const headerOpen = !!headerDialog && headerDialog.draftId === draft?.draftId.value;
   const canAccessSalesReturns = activePosPermissions.includes("sales.returns.create") || activePosPermissions.includes("sales.returns.read");
   const canOpenCashDrawer = activePosPermissions
     .includes("work-sessions.cash.drawer.open") &&
@@ -1415,7 +1427,7 @@ export default function PosPage() {
         !temporaryOpen &&
         !paymentOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !printerOpen &&
         !denominationCalculatorOpen &&
@@ -1435,7 +1447,7 @@ export default function PosPage() {
         !busy &&
         !temporaryOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !paymentOpen &&
         !confirmation
@@ -1449,7 +1461,7 @@ export default function PosPage() {
         !busy &&
         !temporaryOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !paymentOpen &&
         !confirmation
@@ -1461,7 +1473,7 @@ export default function PosPage() {
         Boolean(draft?.lines.length) &&
         !temporaryOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !paymentOpen &&
         !confirmation
@@ -1473,7 +1485,7 @@ export default function PosPage() {
         !busy &&
         !temporaryOpen &&
         !paymentOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !confirmation
       ) {
@@ -1506,7 +1518,7 @@ export default function PosPage() {
         !temporaryOpen &&
         !paymentOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !confirmation
       ) {
@@ -1518,7 +1530,7 @@ export default function PosPage() {
         !temporaryOpen &&
         !paymentOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !confirmation
       ) {
         void protectedActionHandlers.current.discount();
@@ -1530,7 +1542,7 @@ export default function PosPage() {
         !temporaryOpen &&
         !paymentOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !confirmation
       ) {
@@ -1541,7 +1553,7 @@ export default function PosPage() {
         !temporaryOpen &&
         !paymentOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !confirmation
       ) {
@@ -1572,7 +1584,7 @@ export default function PosPage() {
         !temporaryOpen &&
         !paymentOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !printerOpen &&
         !denominationCalculatorOpen &&
@@ -1597,7 +1609,7 @@ export default function PosPage() {
     cashMovementDirection,
     closurePreview,
     confirmation,
-    customerSearchOpen, sellerSearchOpen,
+    customerSearchOpen, sellerSearchOpen, headerOpen,
     denominationCalculatorOpen,
     discountOpen,
     documentTypeOpen,
@@ -1631,7 +1643,7 @@ export default function PosPage() {
         !temporaryOpen &&
         !paymentOpen &&
         !productSearchOpen &&
-        !customerSearchOpen && !sellerSearchOpen &&
+        !customerSearchOpen && !sellerSearchOpen && !headerOpen &&
         !discountOpen &&
         !printerOpen &&
         !denominationCalculatorOpen &&
@@ -1656,7 +1668,7 @@ export default function PosPage() {
     chargesOpen,
     closurePreview,
     confirmation,
-    customerSearchOpen, sellerSearchOpen,
+    customerSearchOpen, sellerSearchOpen, headerOpen,
     denominationCalculatorOpen,
     discountOpen,
     documentTypeOpen,
@@ -2305,10 +2317,42 @@ export default function PosPage() {
     }
   }
 
-  const searchSellers = useCallback((term: string, skip: number) => {
+  const searchSellers = useCallback(async (term: string, skip: number) => {
     if (!client) throw new Error("La caja no está disponible.");
-    return client.searchSellers(term, skip, 20);
+    const page = await client.searchSellers(term, skip, 20);
+    return {items:page.items.map(row=>({id:row.sellerId,name:row.name,description:[row.identification,row.code].filter(Boolean).join(" · ")})),nextOffset:page.nextOffset};
   }, [client]);
+
+  const searchChannels = useCallback(async (term:string, skip:number) => {
+    if (!client || !headerDialog) throw new Error("La caja no está disponible.");
+    const rows = await client.searchPriceChannels(headerDialog.draftId, term, skip, 21);
+    return { items:rows.slice(0,20).map(row=>({id:row.priceChannelId,name:row.name})), nextOffset:rows.length>20 ? skip+20 : null };
+  }, [client,headerDialog]);
+
+  function closeHeaderDialog() {
+    setHeaderDialog(null);
+    setNoteError(null);
+    setOrderNote("");
+    focusScanner();
+  }
+
+  async function applyHeader(value:string|null) {
+    if (!client || !draft || !headerOpen || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const id = draft.draftId.value;
+      const next = headerDialog.field === "channel"
+        ? await client.selectPriceChannel(id, value)
+        : await client.setOrderObservation(id, value);
+      setDraft(current => current?.draftId.value === id ? next : current);
+      closeHeaderDialog();
+    } catch (caught) {
+      const message = posPublicError(caught instanceof Error ? caught.message : null, "No se pudo actualizar la venta.") ?? "No se pudo actualizar la venta.";
+      if (headerDialog.field === "channel") throw new Error(message);
+      setNoteError(message);
+    } finally { setBusy(false); }
+  }
 
   async function selectSeller(sellerId: string | null) {
     if (!client || !draft || busy) return;
@@ -4026,12 +4070,33 @@ export default function PosPage() {
             </div>
             {!usesProductCatalog && <div className="mb-3 flex items-center gap-2">{customerSelector}{chargesAction}</div>}
             {usesProductCatalog && draft?.sourceOrderId && <p className="mb-2 text-xs font-semibold text-amber-200">Pedido recuperado · ocupado por esta sesión</p>}
+            {draft?.observation && <button type="button" title={draft.observation}
+              disabled={!orderHeaderAvailable || busy} onClick={() => {
+                setOrderNote(draft.observation ?? "");
+                setHeaderDialog({draftId:draft.draftId.value,field:"observation"});
+              }} className="mb-1 block w-full truncate text-left text-xs text-amber-200 hover:underline">
+              Observación · {draft.observation}
+            </button>}
+            <div className="mb-2 flex min-w-0 items-stretch gap-1.5">
             <button type="button" disabled={!canSelectSeller || !salesReady || busy || client?.mode==="edge"&&!sellerSelectionAvailable} onClick={() => setSellerSearchOpen(true)}
               aria-label="Seleccionar vendedor" title={client?.mode==="edge"&&!sellerSelectionAvailable?"Actualiza la aplicación de caja para seleccionar vendedor":"Seleccionar vendedor · Ctrl+V"}
-              className="mb-2 flex w-full min-w-0 items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-left text-xs hover:bg-white/10 disabled:opacity-40">
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-white/15 px-2 py-2 text-left text-xs hover:bg-white/10 disabled:opacity-40">
               <UserRound className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="truncate">Vendedor: {draft?.sellerName ?? (draft?.sellerId ? "Asignado al pedido" : "Automático")}</span>
-              <span className="ml-auto shrink-0 text-auraly-secondary">Ctrl+V</span>
+              {!canSelectChannel && <span className="ml-auto shrink-0 text-auraly-secondary">Ctrl+V</span>}
             </button>
+            {draft && canSelectChannel && <button type="button" aria-label={`Seleccionar canal · ${channelLabel}`}
+              title={`Canal · ${channelLabel}`} disabled={!salesReady || busy}
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-white/15 px-2 py-2 text-xs hover:bg-white/10"
+              onClick={() => setHeaderDialog({draftId:draft.draftId.value,field:"channel"})}>
+              <Tags className="size-4 shrink-0"/><span className="truncate">{draft.selectedPriceChannelName || "Canal · "+channelLabel}</span>
+            </button>}
+            {draft && orderHeaderAvailable && <button type="button" aria-label="Observación del pedido" title="Observación del pedido"
+              disabled={busy || !salesReady} className="grid w-9 shrink-0 place-items-center rounded-lg border border-white/15 hover:bg-white/10"
+              onClick={() => {
+                setOrderNote(draft.observation ?? "");
+                setHeaderDialog({draftId:draft.draftId.value,field:"observation"});
+              }}><NotebookPen className="size-4"/></button>}
+            </div>
             {(draft?.charges?.length ?? 0) > 0 && <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">{draft?.charges?.map(charge => <div key={charge.appliedChargeId} className="flex items-start justify-between gap-2"><div><b>{charge.name}</b><p className="text-auraly-secondary">{charge.invoicedAmount > 0 ? "Incluido en factura" : "Gasto"}</p></div><span className="whitespace-nowrap">{money.format(charge.amount)}</span></div>)}</div>}
             <dl className={`space-y-2 text-sm ${usesProductCatalog ? "mb-2" : ""}`}>
               <TotalRow label="Subtotal" value={draft?.untaxedAmount ?? 0} />
@@ -4140,7 +4205,7 @@ export default function PosPage() {
           ) : pendingDocumentsPanel)}
         </aside>
         </div>
-        {usesProductCatalog && <PosStoreCatalog key={`${workstation.businessId}:${workstation.warehouseId}`} client={client} scopeKey={`${workstation.businessId}:${workstation.warehouseId}`} customerId={draft?.customerId ?? null} completedSaleId={lastSettlement?.documentId ?? null} ready={salesReady && !!workstation.workSessionId} disabled={busy || !salesReady} onSelect={captureSelectedProduct} />}
+        {usesProductCatalog && <PosStoreCatalog key={`${workstation.businessId}:${workstation.warehouseId}`} client={client} scopeKey={`${workstation.businessId}:${workstation.warehouseId}`} customerId={draft?.customerId ?? null} selectedChannelId={draft?.selectedPriceChannelId} completedSaleId={lastSettlement?.documentId ?? null} ready={salesReady && !!workstation.workSessionId} disabled={busy || !salesReady} onSelect={captureSelectedProduct} />}
       </section>
 
       {isStore && <Sheet open={storeDocumentsOpen} onOpenChange={setStoreDocumentsOpen}>
@@ -4247,7 +4312,22 @@ export default function PosPage() {
         />
       )}
 
-      {sellerSearchOpen && client && <PosSellerSearchDialog busy={busy} onSearch={searchSellers}
+      {headerOpen && headerDialog.field === "observation" && <Dialog open onOpenChange={open => { if (!open && !busy) closeHeaderDialog(); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Observación del pedido</DialogTitle>
+            <DialogDescription>Se incluye al guardar el pedido. No se imprime.</DialogDescription></DialogHeader>
+          <textarea aria-label="Observación del pedido" disabled={busy} maxLength={1000} rows={4}
+            className="w-full rounded-lg border bg-background p-3 text-base" value={orderNote} onChange={event=>setOrderNote(event.target.value)}/>
+          {noteError && <p role="alert" className="text-sm text-destructive">{noteError}</p>}
+          <DialogFooter><button type="button" className="rounded-lg border px-4 py-2" disabled={busy} onClick={closeHeaderDialog}>Cancelar</button>
+            <button type="button" disabled={busy} className="rounded-lg bg-primary px-4 py-2 text-primary-foreground"
+              onClick={()=>void applyHeader(orderNote.trim() || null)}>Aplicar</button></DialogFooter>
+        </DialogContent>
+      </Dialog>}
+      {headerOpen && headerDialog.field === "channel" && canSelectChannel &&
+        <PosSelectionDialog channel selectedId={draft?.selectedPriceChannelId} busy={busy}
+          onSearch={searchChannels} onSelect={applyHeader} onCancel={closeHeaderDialog}/>}
+      {sellerSearchOpen && client && <PosSelectionDialog busy={busy} onSearch={searchSellers}
         onSelect={selectSeller} onCancel={() => { setSellerSearchOpen(false); focusScanner(); }} />}
       {customerSearchOpen && client && (
         <PosCustomerSearchDialog

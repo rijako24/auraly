@@ -1,6 +1,6 @@
 export function isOrderRecoveryWorkspace(href: string): boolean {
   const params = new URL(href).searchParams;
-  return params.get("workspace") === "orders" || Boolean(params.get("recoverOrder")?.trim());
+  return Boolean(params.get("recoverOrder")?.trim());
 }
 
 export function consumeOrderRecoveryUrl(href: string): {

@@ -243,6 +243,8 @@ export type PosDraft = {
   customerPartySiteId?: string | null;
   sellerId: string | null;
   sellerName?: string | null;
+  selectedPriceChannelId?: string | null;
+  selectedPriceChannelName?: string | null;
   status: string;
   name: string | null;
   reference: string | null;
@@ -710,6 +712,7 @@ export interface PosClient {
     dianQuotaAvailable: boolean | null;
     identityReady: boolean;
     sellerSelectionAvailable?: boolean;
+    orderHeaderAvailable?: boolean;
     initialEnrollmentSessionAvailable?: boolean;
     recoverableLocalNumbering?: boolean;
     catalogStatus: string;
@@ -785,6 +788,9 @@ export interface PosClient {
   setDiscount(draftId: string, lineId: string, discount: number, authorization?: PosSensitiveAuthorization): Promise<PosDraft>;
   updateLines(draftId: string, lines: PosDraftLineUpdate[], includesProratedDiscount?: boolean): Promise<PosDraft>;
   searchSellers(search?: string, skip?: number, take?: number): Promise<PosSellerPage>;
+  searchPriceChannels(draftId: string, search: string, skip: number, take: number): Promise<{priceChannelId:string;name:string}[]>;
+  selectPriceChannel(draftId:string,priceChannelId:string|null):Promise<PosDraft>;
+  setOrderObservation(draftId:string,observation:string|null):Promise<PosDraft>;
   selectSeller(draftId: string, sellerId: string | null): Promise<PosDraft>;
   selectCustomer(draftId: string, customerId: string | null, partySiteId?: string | null): Promise<PosCustomerSelection>;
   removeLine(draftId: string, lineId: string, authorization?: PosSensitiveAuthorization): Promise<PosDraft>;
@@ -1041,6 +1047,7 @@ export class PosEdgeClient implements PosClient {
       dianQuotaAvailable: boolean | null;
       identityReady: boolean;
     sellerSelectionAvailable?: boolean;
+    orderHeaderAvailable?: boolean;
       initialEnrollmentSessionAvailable: boolean;
       recoverableLocalNumbering?: boolean;
       catalogStatus: string;
@@ -1511,6 +1518,19 @@ export class PosEdgeClient implements PosClient {
 
   searchSellers(search = "", skip = 0, take = 20) {
     return this.request<PosSellerPage>(`/edge/v1/sellers?${new URLSearchParams({ search, skip:String(skip), take:String(take) })}`);
+  }
+
+  searchPriceChannels(_draftId:string, search:string, skip:number, take:number) {
+    const query = new URLSearchParams({ search, skip:String(skip), take:String(take) });
+    return this.request<{priceChannelId:string;name:string}[]>(`/edge/v1/price-channels?${query}`);
+  }
+
+  selectPriceChannel(draftId:string,priceChannelId:string|null) {
+    return this.request<PosDraft>(`/edge/v1/drafts/${draftId}/price-channel`, {method:"PUT",body:JSON.stringify({priceChannelId})});
+  }
+
+  setOrderObservation(draftId:string,observation:string|null) {
+    return this.request<PosDraft>(`/edge/v1/drafts/${draftId}/observation`, {method:"PUT",body:JSON.stringify({observation})});
   }
 
   selectSeller(draftId: string, sellerId: string | null) {

@@ -10,6 +10,17 @@ namespace Auraly.Commerce.Accounting.Infrastructure;
 
 public sealed partial class SqlAccountingStore
 {
+    private const string VoucherControlAccounts = """
+        DECLARE @ControlAccounts TABLE(AccountId uniqueidentifier,Kind nvarchar(16));
+        IF @Final=1
+          INSERT @ControlAccounts SELECT effective.AccountId,control.FinancialFunction
+          FROM accounting.PostingCategoryControlFunction(NULL) control
+          CROSS APPLY(SELECT TOP(1) m.AccountId FROM dbo.AccountingAccountMappings m
+            WHERE m.TenantId=@TenantId AND m.Category=control.Category AND (m.BusinessId=@BusinessId OR m.BusinessId IS NULL)
+              AND m.EffectiveFrom<=CONVERT(date,@Date) AND (m.EffectiveTo IS NULL OR m.EffectiveTo>=CONVERT(date,@Date))
+            ORDER BY CASE WHEN m.BusinessId=@BusinessId THEN 0 ELSE 1 END,m.EffectiveFrom DESC) effective
+          WHERE control.Category IN(N'AccountsReceivable',N'AccountsPayable');
+        """;
     public async Task<VoucherDraftView?> GetVoucherDraftAsync(AccountingUserIdentity user,
         Guid documentId, CancellationToken cancellationToken)
     {
@@ -339,7 +350,7 @@ public sealed partial class SqlAccountingStore
         string conceptCode, bool final, CancellationToken token, bool validateDraftReadiness = true, Guid? mainPartyId = null,
         bool financialCapture = false, string? voucherTypeCode = null, Guid? workSessionId = null)
     {
-        await using var command = new SqlCommand("""
+        await using var command = new SqlCommand($"""
             DECLARE @RequestedLines TABLE(AccountId uniqueidentifier,PartyId uniqueidentifier,CostCenterId uniqueidentifier,
               PartySiteId uniqueidentifier,TargetKind nvarchar(16),TargetId uniqueidentifier,
               GroupId uniqueidentifier,ReversesTransactionId uniqueidentifier,PaymentMethodId uniqueidentifier,PaymentMethodTypeCode nvarchar(32),Credit decimal(19,4),FinancialConceptId uniqueidentifier,Debit decimal(19,4));
@@ -397,15 +408,7 @@ public sealed partial class SqlAccountingStore
                 OR @Final=1 AND (@FinancialCapture=0 OR concept.IsActive=0 OR concept.IsReady=0
                   OR concept.AccountId<>selected.AccountId OR concept.SideCode<>selected.SideCode
                   OR CASE @VoucherType WHEN N'CashReceipt' THEN concept.UseForReceipts WHEN N'Disbursement' THEN concept.UseForSupplierPayments ELSE concept.UseForVouchers END=0);
-            DECLARE @ControlAccounts TABLE(AccountId uniqueidentifier,Kind nvarchar(16));
-            IF @Final=1
-              INSERT @ControlAccounts SELECT effective.AccountId,control.FinancialFunction
-              FROM accounting.PostingCategoryControlFunction(NULL) control
-              CROSS APPLY(SELECT TOP(1) m.AccountId FROM dbo.AccountingAccountMappings m
-                WHERE m.TenantId=@TenantId AND m.Category=control.Category AND (m.BusinessId=@BusinessId OR m.BusinessId IS NULL)
-                  AND m.EffectiveFrom<=CONVERT(date,@Date) AND (m.EffectiveTo IS NULL OR m.EffectiveTo>=CONVERT(date,@Date))
-                ORDER BY CASE WHEN m.BusinessId=@BusinessId THEN 0 ELSE 1 END,m.EffectiveFrom DESC) effective
-              WHERE control.Category IN(N'AccountsReceivable',N'AccountsPayable');
+            {VoucherControlAccounts}
             SELECT CASE
               WHEN NOT EXISTS(SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
                 THEN N'La sede no pertenece a la empresa.'

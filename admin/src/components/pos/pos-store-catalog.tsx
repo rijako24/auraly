@@ -8,8 +8,8 @@ import { Input } from "@/components/ui/input";
 import { PosCategoryPill, PosProductTile } from "./pos-catalog-presentation";
 import type { PosClient, PosCatalogProduct } from "@/services/pos/pos-edge-client";
 
-export function PosStoreCatalog({ client, scopeKey, customerId, completedSaleId, disabled, ready, onSelect }: {
-  client: PosClient; scopeKey: string; customerId: string | null; disabled: boolean; ready: boolean;
+export function PosStoreCatalog({ client, scopeKey, customerId, selectedChannelId, completedSaleId, disabled, ready, onSelect }: {
+  client: PosClient; scopeKey: string; customerId: string | null; selectedChannelId?:string|null; disabled: boolean; ready: boolean;
   completedSaleId: string | null;
   onSelect: (product: PosCatalogProduct) => Promise<boolean>;
 }) {
@@ -28,7 +28,7 @@ export function PosStoreCatalog({ client, scopeKey, customerId, completedSaleId,
   }, [completedSaleId, handledSaleId]);
   useEffect(() => { const timer = setTimeout(() => { setTerm(search); setPage(0); }, 250); return () => clearTimeout(timer); }, [search]);
   const categories = useQuery({ queryKey: ["pos-store-categories", scopeKey], queryFn: () => client.catalogCategories(), enabled: ready, staleTime: 30_000, refetchOnWindowFocus: false });
-  const products = useQuery({ queryKey: ["pos-store-products", scopeKey, customerId, term, categoryId, family?.productId, page],
+  const products = useQuery({ queryKey: ["pos-store-products", scopeKey, customerId, selectedChannelId, term, categoryId, family?.productId, page],
     queryFn: ({ signal }) => client.browseProducts(term, page * 50, customerId, categoryId, family?.productId ?? null, signal), enabled: ready && !resettingSearch, staleTime: 30_000, refetchOnWindowFocus: false });
   async function add(product: PosCatalogProduct) {
     if (disabled || addingId) return;

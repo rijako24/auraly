@@ -578,6 +578,7 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
             userId,
             CommercePermissionCodes.SalesCreate,
             CommercePermissionCodes.SalesChangePrice,
+            CommercePermissionCodes.SalesSelectPriceChannel,
             CommercePermissionCodes.SalesReadCostAndMargin,
             CommercePermissionCodes.SalesRemoveLine,
             "orders.create");
@@ -831,11 +832,46 @@ public sealed class OnlineSalesDraftCommandTests(ServerSliceFixture fixture, ITe
         Assert.Equal(7_000m, withAnotherLine.Lines.Single(line => line.LineId != customerLine.LineId).UnitPrice);
         Assert.Equal(22_000m, withAnotherLine.PayableAmount);
 
+        var pathPrefix = $"/api/commerce/v1/pos/drafts/{draft.DraftId:D}";
+        using (var cashier = fixture.CreateUserClient(userId, CommercePermissionCodes.SalesCreate))
+        {
+            using var forbidden = Mutation(HttpMethod.Put, pathPrefix + "/price-channel",
+                new SelectSalesPriceChannelRequest(null,withAnotherLine.Version));
+            using var denied = await cashier.SendAsync(forbidden);
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+        var options = await client.GetFromJsonAsync<RestaurantPriceChannelOption[]>(
+            pathPrefix + "/price-channels?search=Otro%20canal&skip=0&take=20");
+        var other = Assert.Single(options!);
+        var note = new string('a', 800);
+        var annotated = await MutateAsync<OnlineSalesDraft>(client, HttpMethod.Put, pathPrefix + "/observation",
+            new SetOrderObservationRequest(note,withAnotherLine.Version));
+        Assert.Equal(withAnotherLine.PayableAmount,annotated.PayableAmount);
+        var channel = await MutateAsync<OnlineSalesDraft>(client, HttpMethod.Put, pathPrefix + "/price-channel",
+            new SelectSalesPriceChannelRequest(other.PriceChannelId,annotated.Version));
+        Assert.Equal(note,channel.Observation);
+        Assert.Equal(other.Name,channel.SelectedPriceChannelName);
+        // La tarifa de 3500 está por debajo del costo promedio de 6000.
+        Assert.Equal(18_000m,channel.PayableAmount);
+        Assert.All(channel.Lines,line=>Assert.Equal(6_000m,line.UnitPrice));
+        using (var results = await client.PostAsJsonAsync("/api/commerce/v1/pos/drafts/products/search",
+                   new SearchOnlineSalesRequest(context, "P-E2E", 0, 50, customerId)))
+        {
+            results.EnsureSuccessStatusCode();
+            var products = await results.Content.ReadFromJsonAsync<OnlineSalesProductPage>();
+            Assert.Equal(6_000m,products!.Items.Single(row=>row.ProductId==fixture.ProductId).UnitPrice);
+        }
+        var restored = await MutateAsync<OnlineSalesDraft>(client, HttpMethod.Put, pathPrefix + "/price-channel",
+            new SelectSalesPriceChannelRequest(null,channel.Version));
+        Assert.Null(restored.SelectedPriceChannelId);
+        Assert.All(restored.Lines,line=>Assert.Equal(7_000m,line.UnitPrice));
+        Assert.Equal(21_000m,restored.PayableAmount);
+
         var removed = await MutateAsync<OnlineSalesDraft>(
             client,
             HttpMethod.Post,
             $"/api/commerce/v1/pos/drafts/{draft.DraftId:D}/lines/{customerLine.LineId:D}/remove",
-            new RemoveOnlineSalesDraftLineRequest(withAnotherLine.Version));
+            new RemoveOnlineSalesDraftLineRequest(restored.Version));
         var remaining = Assert.Single(removed.Lines);
         Assert.Equal(8_000m, remaining.UnitPrice);
         Assert.Equal(8_000m, removed.PayableAmount);

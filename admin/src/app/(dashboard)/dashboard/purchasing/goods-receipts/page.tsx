@@ -8,7 +8,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveRestore, Barcode, ChevronDown, CircleAlert, CircleDollarSign, FileText, PackagePlus, Plus, Save,
-  Search, Trash2, Truck, Warehouse,
+  RefreshCw, Search, Trash2, Truck, Warehouse,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DataTable } from "@/components/tables/data-table";
@@ -71,7 +71,7 @@ import { fiscalDocumentsApi } from "@/services/api/fiscal-documents";
 import { purchaseOrdersApi } from "@/services/api/purchase-orders";
 import { useActiveProductOptionScroll } from "@/components/products/use-active-product-option-scroll";
 import {
-  calculateBaseQuantity, calculateGoodsReceiptDiscount, calculateGoodsReceiptLine, calculateGoodsReceiptTotals, goodsReceiptUnitLabel,
+  calculateBaseQuantity, restoredSupplierTax, calculateGoodsReceiptDiscount, calculateGoodsReceiptLine, calculateGoodsReceiptTotals, goodsReceiptUnitLabel,
   nextGoodsReceiptEditorTarget, previewGoodsReceiptPurchaseCosts, shouldShowLandedUnitCost, summarizeGoodsReceipt,
   type GoodsReceiptEditorField,
 } from "@/lib/goods-receipt-calculator";
@@ -130,10 +130,10 @@ const withDerivedWeight = (line: GoodsReceiptLine): GoodsReceiptLine =>
 export default function GoodsReceiptsPage() {
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const businessId = useBusinessContextStore(state => state.selectedBusinessId);
-  return <GoodsReceiptsWorkspace key={`${tenantId}:${businessId}`} businessId={businessId} />;
+  return <GoodsReceiptsWorkspace key={`${tenantId}:${businessId}`} tenantId={tenantId} businessId={businessId} />;
 }
 
-function GoodsReceiptsWorkspace({ businessId }: { businessId: string | null }) {
+function GoodsReceiptsWorkspace({ tenantId, businessId }: { tenantId: string | null; businessId: string | null }) {
   const { timeZone, formatDateTime } = useBusinessDates(businessId);
   const router = useRouter();
   const userId = useAuthStore((state) => state.user?.userId);
@@ -154,32 +154,38 @@ function GoodsReceiptsWorkspace({ businessId }: { businessId: string | null }) {
   const [paymentTarget, setPaymentTarget] = useState<GoodsReceiptDetail>();
   const [paymentLoadingId, setPaymentLoadingId] = useState<string>();
   const paymentLoading = useRef(false);
+  const loadDetail = useCallback((documentId: string) => queryClient.fetchQuery({
+    queryKey: ["goods-receipt-detail", tenantId, businessId, documentId],
+    queryFn: () => goodsReceiptsApi.getDetail(documentId),
+    staleTime: 0,
+    retry: false,
+  }), [queryClient, tenantId, businessId]);
   const openDirectPayment = useCallback(async (documentId: string) => {
     if (paymentLoading.current) return;
     paymentLoading.current = true; setPaymentLoadingId(documentId);
     try {
       // The list does not carry the supplier site. Read the selected source once,
       // only after choosing direct payment, through its existing detail adapter.
-      const receipt = await goodsReceiptsApi.getDetail(documentId);
+      const receipt = await loadDetail(documentId);
       if (receipt.status !== "Processed" || !receipt.payable || receipt.payable.status === "Cancelled" ||
         receipt.payable.outstandingAmount <= 0 || receipt.payable.currencyCode !== "COP")
         throw new Error("La compra ya no tiene una obligación disponible para pagar en COP.");
       setPaymentTarget(receipt);
     } catch (error) { toast.error(error instanceof Error ? error.message : "No fue posible preparar el pago."); }
     finally { paymentLoading.current = false; setPaymentLoadingId(undefined); }
-  }, []);
+  }, [loadDetail]);
   useEffect(() => {
     if (!businessId) return;
     const receiptId = new URLSearchParams(window.location.search).get("receiptId");
     if (!receiptId) return;
     let active = true;
-    void goodsReceiptsApi.getDetail(receiptId).then(value => {
+    void loadDetail(receiptId).then(value => {
       if (active) setDetail(value);
     }).catch(() => {
       if (active) toast.error("No fue posible consultar la recepción de compra.");
     });
     return () => { active = false; };
-  }, [businessId]);
+  }, [businessId, loadDetail]);
   const list = useGoodsReceipts({
     page, pageSize, search: search.trim() || undefined,
     status: status === "all" ? undefined : status,
@@ -308,7 +314,7 @@ function GoodsReceiptsWorkspace({ businessId }: { businessId: string | null }) {
       if (item.status === "Draft") {
         rememberLocalDraft(fromDraft(await goodsReceiptsApi.getDraft(item.documentId), timeZone));
       } else {
-        setDetail(await goodsReceiptsApi.getDetail(item.documentId));
+        setDetail(await loadDetail(item.documentId));
       }
     } catch {
       toast.error(item.status === "Draft"
@@ -341,7 +347,14 @@ function GoodsReceiptsWorkspace({ businessId }: { businessId: string | null }) {
           costo promedio, cuenta por pagar y propuesta de precio en el orden del negocio.
         </p>
       </div>
-      {canCreate && <Button onClick={() => void newEntry()}><Plus className="mr-2 h-4 w-4" /> Nueva compra</Button>}
+      <div className="flex shrink-0 flex-wrap gap-2">
+        <Button variant="outline" aria-label="Actualizar recepciones" disabled={!businessId || list.isFetching}
+          onClick={() => void list.refetch({ cancelRefetch: false })}>
+          <RefreshCw className={list.isFetching ? "size-4 motion-safe:animate-spin" : "size-4"} aria-hidden="true" />
+          Actualizar
+        </Button>
+        {canCreate && <Button onClick={() => void newEntry()}><Plus className="mr-2 h-4 w-4" /> Nueva compra</Button>}
+      </div>
     </header>
 
     <section className="grid gap-3 md:grid-cols-3">
@@ -365,6 +378,9 @@ function GoodsReceiptsWorkspace({ businessId }: { businessId: string | null }) {
       </Select>
     </section>
 
+    {list.isError && <p role="alert" className="text-sm text-destructive">
+      No se pudieron consultar las recepciones. Pulsa Actualizar para intentarlo de nuevo.
+    </p>}
     <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading}
       page={list.data?.page} pageSize={list.data?.pageSize}
       pageCount={list.data?.totalPages} totalItems={list.data?.totalCount}
@@ -557,9 +573,9 @@ function ReceiptDetailDialog({
                     </p>}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <p className="tabular-nums">{line.taxRate}%</p>
+                    <p className="font-medium tabular-nums">{formatCurrency(line.taxAmount, detail.currencyCode, 4)}</p>
                     <p className="text-xs text-muted-foreground">
-                      {purchaseTaxTreatmentLabels[line.taxTreatment] ?? line.taxTreatment}
+                      {line.taxRate} % · {purchaseTaxTreatmentLabels[line.taxTreatment] ?? line.taxTreatment}
                     </p>
                   </td>
                   <td className="px-4 py-3 text-right font-medium tabular-nums">{formatCurrency(line.lineTotal)}</td>
@@ -710,8 +726,9 @@ function ReceiptEditor({
     const defaultSiteId = linkedSupplier.data?.defaultSiteId;
     if (!draft?.purchaseOrderId || draft.costEditOfReceiptId || draft.partySiteId || !defaultSiteId || supplier?.roleId !== draft.supplierId) return;
     const issueDate = draft.supplierInvoiceDate || todayInput();
+    const evidence = draft.purchaseEvidenceType || supplier.supplierPurchaseEvidencePolicy || "";
     onChange({ ...draft, partySiteId: defaultSiteId, supplierInvoiceDate: issueDate,
-      purchaseEvidenceType: draft.purchaseEvidenceType || supplier.supplierPurchaseEvidencePolicy || "",
+      purchaseEvidenceType: evidence,
       dueDate: draft.dueDate || plusDaysFrom(issueDate, supplier.supplierDefaultPaymentDueDays ?? 30) });
   }, [draft, linkedSupplier.data, onChange, todayInput, plusDaysFrom]);
   const products = useGoodsReceiptProducts(
@@ -1040,8 +1057,7 @@ function ReceiptEditor({
         lineNumber: draft.lines.length + 1, productId: product.productId,
         description: product.name, quantity: product.unitsPerPresentation,
         unitCost: product.latestUnitCost ?? 0,
-        discountAmount: 0, taxCode: product.taxCode, taxRate: product.taxRate,
-        taxTreatment: product.taxTreatment,
+        discountAmount: 0, taxCode: product.taxCode, taxRate: product.taxRate, taxTreatment: product.taxTreatment,
         presentationName: product.purchasePresentationName,
         presentationQuantity: 1, unitsPerPresentation: product.unitsPerPresentation,
         baseUnitCode: product.baseUnitCode,
@@ -1127,7 +1143,7 @@ function ReceiptEditor({
   const updateLine = (productId: string, values: Partial<GoodsReceiptLine>) =>
     change({ lines: draft.lines.map((line) =>
       line.productId === productId ? withDerivedWeight({ ...line, ...values }) : line) });
-  const updateReceiptWeight = (lineNumber: number, values: Partial<GoodsReceiptLine>) =>
+  const updateReceiptLine = (lineNumber: number, values: Partial<GoodsReceiptLine>) =>
     change({ lines: draft.lines.map((line) =>
       line.lineNumber === lineNumber ? withDerivedWeight({ ...line, ...values }) : line) });
 
@@ -1304,8 +1320,7 @@ function ReceiptEditor({
                     quantity: line.remainingQuantity,
                     unitCost: line.unitCost,
                     discountAmount: 0,
-                    taxCode: line.taxCode,
-                    taxRate: line.taxRate,
+                    taxCode: line.taxCode, taxRate: line.taxRate,
                     taxTreatment: line.taxTreatment as GoodsReceiptLine["taxTreatment"],
                     presentationName: line.presentationName,
                     presentationQuantity: line.remainingQuantity / line.unitsPerPresentation,
@@ -1397,13 +1412,6 @@ function ReceiptEditor({
                 if (!allowEvidence(value)) return;
                 change({ purchaseEvidenceType: value,
                 supplierInvoiceNumber: value === "SupplierElectronicInvoice" ? draft.supplierInvoiceNumber : "",
-                lines: value === "ForeignCommercialInvoice"
-                  ? draft.lines.map((line) => ({ ...line, taxRate: 0, taxCode: "00",
-                    taxTreatment: "NotApplicable" as const }))
-                  : value === "InternalReceiptVoucher"
-                  ? draft.lines.map((line) => line.taxRate > 0 && line.taxTreatment === "DeductibleInputVat"
-                    ? { ...line, taxTreatment: "CapitalizedCost" as const } : line)
-                  : draft.lines,
                 });
               }}>
               <SelectTrigger aria-label="Tipo de soporte"><SelectValue placeholder="Seleccionar soporte" /></SelectTrigger>
@@ -1560,21 +1568,23 @@ function ReceiptEditor({
           {productMenuOpen && draft.supplierId && productSearch.trim().length === 0 && <div role="listbox" className="absolute inset-x-0 top-full z-20 rounded-b-xl border bg-background px-4 py-3 text-sm text-muted-foreground shadow-lg">Escribe al menos una letra, código o referencia para buscar.</div>}
           {productMenuOpen && draft.supplierId && productSearch.trim().length > 0 && !products.isLoading && productItems.length === 0 && <div role="listbox" className="absolute inset-x-0 top-full z-20 rounded-b-xl border bg-background px-4 py-3 text-sm text-muted-foreground shadow-lg">Sin resultados para esta búsqueda.</div>}
           </div>}
-          <div className="overflow-hidden">
-            <table className="w-full table-fixed text-sm">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[860px] table-fixed text-sm">
               <thead className="bg-muted/50 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                <tr><th className="w-[29%] px-4 py-3">Producto</th><th className="w-[16%] px-3 py-3">Cantidad recibida</th>
-                  <th className="w-[19%] px-3 py-3">Costo unitario</th><th className="w-[10%] px-3 py-3">Descuento</th>
-                  <th className="w-[7%] px-3 py-3 text-center">IVA</th>
+                <tr><th className="w-[25%] px-4 py-3">Producto</th><th className="w-[16%] px-3 py-3">Cantidad recibida</th>
+                  <th className="w-[17%] px-3 py-3">Costo unitario</th><th className="w-[10%] px-3 py-3">Descuento</th>
+                  <th className="w-[13%] px-3 py-3 text-right">IVA</th>
                   <th className="w-[14%] px-3 py-3 text-right">Total factura · {draft.currencyCode}</th>
                   <th className="w-[5%]" /></tr>
               </thead>
               <tbody>{draft.lines.map((line) => {
                 const calculatedLine = calculateGoodsReceiptLine(line);
                 const costPreview = purchaseCostByLine.get(line.lineNumber);
-                return <tr key={line.productId} className="border-t align-top">
+                const taxProfiles = options.data?.purchaseTaxProfiles;
+                const currentTaxProfile = taxProfiles?.find(profile => profile.code === line.taxCode && profile.rate === line.taxRate);
+                const canEditTax = !costEdit && line.taxTreatment !== "NotApplicable" && !!taxProfiles?.length;
+                return <tr key={line.lineNumber} className="border-t align-top">
                   <td className="break-words px-4 py-3"><p className="font-semibold">{line.description}</p>
-                    <p className="text-xs text-muted-foreground">IVA de compra {line.taxRate} % · {purchaseTaxTreatmentLabels[line.taxTreatment] ?? line.taxTreatment}</p>
                     <p className="text-xs text-muted-foreground">Costo promedio {line.averageUnitCost == null ? "—" : formatCurrency(line.averageUnitCost)} · Último costo {line.latestUnitCost == null ? "—" : formatCurrency(line.latestUnitCost)}</p>
                     <p className="text-xs text-muted-foreground">{line.presentationQuantity} {line.presentationName.toLowerCase()} × {line.unitsPerPresentation} = {line.quantity} {goodsReceiptUnitLabel(line.baseUnitCode, line.quantity)}</p></td>
                   <td className="px-3 py-2"><FormattedNumberInput maximumFractionDigits={6} readOnly={costEdit}
@@ -1645,7 +1655,24 @@ function ReceiptEditor({
                     value={calculateGoodsReceiptDiscount(line)} onValueChange={(value) =>
                       updateLine(line.productId, { discountAmount: value ?? 0, commercialDiscountPercent: null })}
                     onKeyDown={(event) => moveEditorFocus(event, line.productId, "discount")} /></td>
-                  <td className="px-3 py-4 text-center">{line.taxRate} %</td>
+                  <td className="space-y-1 px-3 py-2 text-right">
+                    {canEditTax ? <Select value={currentTaxProfile?.code ?? ""} onValueChange={(code) => {
+                      const profile = taxProfiles.find(item => item.code === code);
+                      if (profile) updateReceiptLine(line.lineNumber, { supplierTaxAmount: null, taxCode: profile.code,
+                        taxRate: profile.rate, taxTreatment: profile.rate === 0 ? "NotApplicable" : line.taxTreatment });
+                    }}>
+                      <SelectTrigger aria-label={"IVA de compra de " + line.description} className="h-8 w-full px-2 text-xs">
+                        <SelectValue placeholder={line.taxRate + " %"}>{line.taxRate} %</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>{taxProfiles.filter(profile => draft.purchaseEvidenceType === "ForeignCommercialInvoice" ? profile.rate === 0 : profile.rate > 0).map(profile =>
+                        <SelectItem key={profile.code} value={profile.code}>{profile.name} · {profile.rate} %</SelectItem>)}</SelectContent>
+                    </Select> : <p className="text-sm tabular-nums">{line.taxRate} %</p>}
+                    {!costEdit && line.taxRate > 0 ? <FormattedNumberInput kind="currency" ariaLabel={`Valor de IVA de ${line.description}`}
+                      className="h-8 text-right tabular-nums" value={calculatedLine.tax} onValueChange={supplierTaxAmount => updateReceiptLine(line.lineNumber, { supplierTaxAmount })} />
+                      : <p className="font-medium tabular-nums">{formatCurrency(calculatedLine.tax, draft.currencyCode, 4)}</p>}
+                    {!costEdit && line.supplierTaxAmount != null && <Button type="button" size="sm" variant="link" onClick={() => updateReceiptLine(line.lineNumber, { supplierTaxAmount: null })}>Usar IVA calculado</Button>}
+                    <p className="text-xs text-muted-foreground">{purchaseTaxTreatmentLabels[line.taxTreatment]}</p>
+                  </td>
                   <td className="px-3 py-4 text-right font-semibold tabular-nums">
                     {formatCurrency(calculatedLine.total)} {draft.currencyCode}
                   </td>
@@ -1908,7 +1935,7 @@ function ReceiptEditor({
         initialPartyId={receiptSupplier?.partyId}
         existing={voucherEditor === "new" ? undefined : voucherEditor} receiptLines={draft.lines} options={options.data}
         associations={draft.referencedCostDocuments}
-        onUpdateReceiptLine={costEdit ? undefined : updateReceiptWeight}
+        onUpdateReceiptLine={costEdit ? undefined : updateReceiptLine}
         onClose={() => setVoucherEditor(undefined)} onAdd={value => {
           const previous = draft.referencedCostDocuments.find(item => item.entryId === value.entryId);
           const changed = costEdit && previous && JSON.stringify({ mode: previous.mode, lines: previous.lines }) !==
@@ -1994,7 +2021,7 @@ function fromDetailForCostEdit(detail: GoodsReceiptDetail, baseCostRevisionNumbe
         accountId: adjustment.accountId ?? manual?.accountId,
       };
     }),
-    lines: detail.lines.map(line => ({ ...line,
+    lines: detail.lines.map(line => ({ ...line, supplierTaxAmount: restoredSupplierTax(line),
       discountAmount: line.commercialDiscountPercent == null ? line.discountAmount : 0,
     })),
     purchaseOrderId: detail.purchaseOrderId ?? "",
@@ -2043,7 +2070,7 @@ function fromDraft(draft: GoodsReceiptDraft, timeZone: string | undefined): Edit
       lineNumber: line.lineNumber, productId: line.productId, description: line.description,
       quantity: line.quantity, unitCost: line.unitCost,
       discountAmount: line.commercialDiscountPercent == null ? line.discountAmount : 0,
-      commercialDiscountPercent: line.commercialDiscountPercent,
+      commercialDiscountPercent: line.commercialDiscountPercent, supplierTaxAmount: restoredSupplierTax(line),
       taxCode: line.taxCode, taxRate: line.taxRate, taxTreatment: line.taxTreatment,
       presentationName: line.presentationName, baseUnitCode: line.baseUnitCode,
       preferredPresentationName: line.preferredPresentationName,

@@ -181,6 +181,8 @@ type OnlineDraft = {
   customerPartySiteId: string | null;
   sellerId: string | null;
   sellerName?: string | null;
+  selectedPriceChannelId?: string | null;
+  selectedPriceChannelName?: string | null;
   status: string;
   name: string | null;
   reference: string | null;
@@ -671,6 +673,7 @@ export class OnlinePosClient implements PosClient {
     return {
       status: "ok",
       sellerSelectionAvailable: true,
+      orderHeaderAvailable: true,
       serverConnected: true,
       pushConnected: true,
       deviceSeriesCode: "00",
@@ -987,6 +990,21 @@ export class OnlinePosClient implements PosClient {
     return { items:page.items.map(row=>({ sellerId:row.roleId, partyId:row.partyId, code:"", name:row.displayName,
       identification:row.identification, isActive:true })), hasMore:page.page<page.totalPages,
       nextOffset:page.page<page.totalPages ? skip+take : null };
+  }
+
+  searchPriceChannels(draftId:string, search:string, skip:number, take:number) {
+    const query = new URLSearchParams({ search, skip:String(skip), take:String(take) });
+    return request<{priceChannelId:string;name:string}[]>(`/api/commerce/v1/pos/drafts/${draftId}/price-channels?${query}`);
+  }
+
+  async selectPriceChannel(draftId:string,priceChannelId:string|null) {
+    return this.mapDraft(await request<OnlineDraft>(`/api/commerce/v1/pos/drafts/${draftId}/price-channel`,
+      this.mutation({priceChannelId,expectedVersion:this.version(draftId)},"PUT")));
+  }
+
+  async setOrderObservation(draftId:string,observation:string|null) {
+    return this.mapDraft(await request<OnlineDraft>(`/api/commerce/v1/pos/drafts/${draftId}/observation`,
+      this.mutation({observation,expectedVersion:this.version(draftId)},"PUT")));
   }
 
   async selectSeller(draftId: string, sellerId: string | null) {
@@ -1703,6 +1721,8 @@ export class OnlinePosClient implements PosClient {
       customerPartySiteId: draft.customerPartySiteId,
       sellerId: draft.sellerId,
       sellerName: draft.sellerName,
+      selectedPriceChannelId: draft.selectedPriceChannelId,
+      selectedPriceChannelName: draft.selectedPriceChannelName,
       status: draft.status,
       name: draft.name,
       reference: draft.reference,

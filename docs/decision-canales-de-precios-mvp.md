@@ -468,3 +468,23 @@ Todos los importes y porcentajes usan `DECIMAL`.
   transacción las nuevas versiones, los retiros y la selección de sincronización.
   El detalle usa los precios confirmados por esa respuesta.
 - Las tablas pertenecen a `Auraly.Database.sqlproj`.
+
+## Selección en Venta directa y Tienda
+
+El permiso `sales.price_channels.select` habilita la selección explícita en la
+cabecera del borrador. El catálogo paginado solo ofrece canales activos de la
+sede. La creación de una empresa lo incluye para Administrador y Administrativo.
+El despliegue registra el permiso sin alterar asignaciones existentes. En empresas
+ya creadas se concede desde Roles. El cajero no lo recibe por defecto. La autorización se comprueba al listar y
+al cambiar el canal, también en la caja instalada.
+
+Al elegir, sustituir o quitar un canal se recalculan todas las partidas con
+el resolvedor habitual, descartando precios y descuentos manuales anteriores.
+Se conservan las reglas de costo mínimo y promociones. Sin selección explícita
+se resuelve el canal aplicable del cliente y, en su ausencia, el precio normal.
+Recuperar un pedido conserva los importes capturados hasta que se ordene un
+cambio. La selección pertenece al borrador, no modifica la ficha del cliente.
+
+Publicar primero el esquema y los servicios compatibles. La caja anterior no
+ofrece estos controles. En una reversión se deben terminar antes los borradores
+con canal explícito y conservar las columnas de la actualización.

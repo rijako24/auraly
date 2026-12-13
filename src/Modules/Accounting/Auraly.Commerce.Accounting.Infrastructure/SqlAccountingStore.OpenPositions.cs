@@ -100,10 +100,18 @@ public sealed partial class SqlAccountingStore
         var selectionPartyJoin = scopedParty ? "" :
             "JOIN dbo.Parties party ON party.PartyId=p.PartyId AND party.TenantId=@TenantId";
         var selectionPartyFilter = scopedParty ? "@PartyExists=1 AND p.PartyId=@PartyId" : "1=1";
+        // Match the supplier reference before counting and paging. Keep the
+        // canonical payable number for applications and existing clients.
+        var supplierMatch = payables && !string.IsNullOrWhiteSpace(query.Search) ? """
+            OR (p.SubledgerKind=N'Payable' AND p.SourceDocumentType=N'GoodsReceipt' AND EXISTS (
+                SELECT 1 FROM dbo.GoodsReceipts receipt
+                WHERE receipt.GoodsReceiptId=p.SourceDocumentId AND receipt.BusinessId=@BusinessId
+                  AND receipt.SupplierInvoiceNumber LIKE @Search))
+            """ : "";
         var selectionSearchFilter = scopedParty
-            ? "(@Search IS NULL OR p.DocumentNumber LIKE @Search OR @PartyMatchesSearch=1)"
-            : """
-                (@Search IS NULL OR p.DocumentNumber LIKE @Search
+            ? $"(@Search IS NULL OR p.DocumentNumber LIKE @Search OR @PartyMatchesSearch=1 {supplierMatch})"
+            : $"""
+                (@Search IS NULL OR p.DocumentNumber LIKE @Search {supplierMatch}
                     OR COALESCE(party.DisplayName,party.LegalName,party.Identification) COLLATE Latin1_General_100_CI_AI LIKE @Search
                     OR party.Identification LIKE @Search)
                 """;
@@ -249,8 +257,10 @@ public sealed partial class SqlAccountingStore
                     AND purchaseReturn.Status=N'Accepted') THEN 1 ELSE 0 END),
                 @EarnedAccountId,@EarnedCode,@EarnedName,@LostAccountId,@LostCode,@LostName,
                 CASE WHEN p.SubledgerKind IN(N'Payable',N'Receivable') THEN p.PaidAmount END,
-                p.OriginalAmount-p.OutstandingAmount-p.PaidAmount
+                p.OriginalAmount-p.OutstandingAmount-p.PaidAmount,receipt.SupplierInvoiceNumber
             FROM #OpenPositionPage p
+            LEFT JOIN dbo.GoodsReceipts receipt ON p.SubledgerKind=N'Payable' AND p.SourceDocumentType=N'GoodsReceipt'
+                AND receipt.GoodsReceiptId=p.SourceDocumentId AND receipt.BusinessId=@BusinessId
             JOIN dbo.Parties party ON party.PartyId=p.PartyId AND party.TenantId=@TenantId
             CROSS APPLY accounting.ObligationOpeningAccount(@TenantId,@BusinessId,{kindScope},
                 p.OpeningEntryId,p.OpeningEntryLineNumber,p.PartyId) opening
@@ -307,7 +317,7 @@ public sealed partial class SqlAccountingStore
                 reader.IsDBNull(30)?null:reader.GetDecimal(30),reader.IsDBNull(31)?null:reader.GetBoolean(31),
                 reader.GetBoolean(32),reader.GetBoolean(33),NullableId(reader,34),NullableText(reader,35),NullableText(reader,36),
                 NullableId(reader,37),NullableText(reader,38),NullableText(reader,39),
-                reader.IsDBNull(40)?null:reader.GetDecimal(40),reader.GetDecimal(41),overdueDays));
+                reader.IsDBNull(40)?null:reader.GetDecimal(40),reader.GetDecimal(41),overdueDays,NullableText(reader,42)));
         }
         return new(items, query.Page, query.PageSize, count, outstanding, referenceDate);
     }

@@ -16,6 +16,7 @@ public static class PosSynchronizationStreams
     public const string RestaurantCommands = "RestaurantCommands";
     public const string RestaurantCommandPrint = "RestaurantCommandPrint";
     public const string OrderClaims = "OrderClaims";
+    public const string GoodsReceipts = "GoodsReceipts";
 }
 
 public static class PosSynchronizationGroups

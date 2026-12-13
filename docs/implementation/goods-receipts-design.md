@@ -299,6 +299,24 @@ El writer canónico de reporting recalcula sólo los productos afectados al proy
 
 ## Experiencia web
 
+Al confirmar una recepción se cierra el editor y la lista consulta la página
+actual. El handler registra el aviso `GoodsReceipts` en la misma transacción
+que cambia la entrada a procesada, en el outbox de sincronización de la sede.
+El worker publica tras el commit. El aviso se agrupa por sede y solo invalida
+estado, sin exponer datos del proveedor ni importes.
+
+El panel reutiliza la conexión del usuario. Al recibir el aviso o establecer
+la conexión, espera la lectura en curso y vuelve a consultar una vez la página
+activa si aún contiene entradas en proceso. Conserva filtros y paginación.
+«Actualizar» permite consultar el estado también si el canal está desconectado.
+Ninguno de estos caminos reenvía la compra ni usa sondeo periódico.
+
+En el borrador, cada partida propone el IVA de compra recibido del catálogo
+o de la orden vinculada. La edición selecciona un perfil activo de la empresa
+y recalcula el importe de IVA y total con el cálculo de recepción existente.
+El detalle confirmado muestra porcentaje e importe registrados. La revisión
+de costos conserva los impuestos de la recepción original.
+
 Las bandejas usan la grilla compartida, paginación de servidor y filtros por estado. Órdenes y recepciones usan el mismo selector paginado de productos del proveedor:
 
 1. buscar o escanear por nombre, códigos, referencia o código del proveedor;
@@ -2014,3 +2032,9 @@ diagnósticos históricos, presupuesto, evidencia y rollback están en
 [la auditoría contable](accounting-open-vouchers-design.md#devolución-del-iva-y-corrección-de-la-obligación-original).
 Esto no habilita correcciones fiscales/cambiarias desde la edición comercial
 ni repara automáticamente recepciones anteriores.
+
+### Unidades bonificadas con IVA facturado
+
+La captura toma el tratamiento de IVA de compra del producto, o el registrado en la línea de la orden recuperada. Cambiar el soporte conserva ese tratamiento y el importe capturado. La validación del soporte incompatible identifica la línea antes de contabilizar.
+
+En una línea gravada, la recepción propone el IVA calculado y permite capturar el importe de la factura. El importe escrito alimenta el mismo cálculo de totales, cuenta por pagar y contabilización. Una línea con costo unitario cero e IVA facturado registra todas las unidades. Con IVA descontable y sin costos adicionales su valor de adquisición es cero. El kárdex incorpora las unidades al promedio ponderado habitual. La línea bonificada conserva el último costo comercial del proveedor y no origina preparación de precios. El IVA configurado como mayor valor del costo conserva su tratamiento contable.

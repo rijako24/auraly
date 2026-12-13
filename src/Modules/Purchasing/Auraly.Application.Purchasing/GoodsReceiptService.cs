@@ -72,7 +72,7 @@ public sealed class GoodsReceiptService(
         {
             UnitGrossWeightKg = productWeights.GetValueOrDefault(line.ProductId)
         }).ToArray());
-        ValidateEvidenceTaxTreatment(request.PurchaseEvidenceType, normalizedLines);
+        GoodsReceiptLineNormalizer.ValidateEvidenceTaxTreatment(request.PurchaseEvidenceType, normalizedLines);
         var calculation = Calculate(normalizedLines);
         if (request.ExchangeRate <= 0)
             throw new PurchasingValidationException("La tasa de cambio debe ser positiva.");
@@ -241,7 +241,7 @@ public sealed class GoodsReceiptService(
             throw new PurchasingValidationException("Cada línea recuperada de una orden debe conservar su referencia.");
         if (normalizedLines.Any(line => line.OverReceiptReason?.Trim().Length > 500))
             throw new PurchasingValidationException("El motivo del exceso recibido no puede superar 500 caracteres.");
-        ValidateEvidenceTaxTreatment(request.PurchaseEvidenceType, normalizedLines);
+        GoodsReceiptLineNormalizer.ValidateEvidenceTaxTreatment(request.PurchaseEvidenceType, normalizedLines);
         var calculation = Calculate(normalizedLines);
         var normalizedRequest = request with { Lines = normalizedLines };
         if ((normalizedRequest.AdditionalCostDocuments ?? []).Select(value => value.CostDocumentId)
@@ -405,7 +405,7 @@ public sealed class GoodsReceiptService(
             return GoodsReceiptCalculator.Calculate(normalizedLines.Select(line => new GoodsReceiptLineInput(
                 line.LineNumber, line.ProductId, line.Description, line.Quantity,
                 line.UnitCost, line.DiscountAmount, line.TaxCode, line.TaxRate,
-                ParseTaxTreatment(line.TaxTreatment), line.CommercialDiscountPercent)));
+                ParseTaxTreatment(line.TaxTreatment), line.CommercialDiscountPercent, line.SupplierTaxAmount)));
         }
         catch (ArgumentException exception)
         {
@@ -431,21 +431,6 @@ public sealed class GoodsReceiptService(
                 TaxCode = Normalize(line.TaxCode, 32)!.ToUpperInvariant()
             }).ToArray()
         }).ToArray();
-
-    private static void ValidateEvidenceTaxTreatment(
-        string purchaseEvidenceType,
-        IReadOnlyCollection<GoodsReceiptLineRequest> normalizedLines)
-    {
-        if (purchaseEvidenceType == PurchaseEvidenceTypes.InternalReceiptVoucher &&
-            normalizedLines.Any(line => line.TaxRate > 0 &&
-                line.TaxTreatment == PurchasingTaxTreatments.DeductibleInputVat))
-            throw new PurchasingValidationException(
-                "Un comprobante interno no puede registrar IVA descontable; inclúyelo en el costo.");
-        if (purchaseEvidenceType == PurchaseEvidenceTypes.ForeignCommercialInvoice &&
-            normalizedLines.Any(line => line.TaxRate > 0))
-            throw new PurchasingValidationException(
-                "Una factura del exterior no puede registrar IVA colombiano descontable; regístralo en la declaración de importación.");
-    }
 
     private static string? Normalize(string? value, int maximumLength)
     {
