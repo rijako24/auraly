@@ -29,14 +29,14 @@ public static class AccountingApi
                     partyId, accountId, search, dueFrom, dueTo, subledgerId, counterpartyRoleId, manualSupportOnly == true, effectiveOn, voucherTypeCode, AdvancesOnly: advancesOnly == true), token), Results.Ok))
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/account-options", async (HttpContext context,
-            int? page, int? pageSize, string? search, bool? expenseOnly, Guid? accountId, bool? liabilityOnly, bool? groupingOnly,
-            bool? cashReasonOnly, string? parentOfCode, string? parentOfType, bool? closestPrefix, string? paymentType, Guid? paymentBankId,
+            int? page, int? pageSize, string? search, bool? expenseOnly, Guid? accountId, bool? liabilityOnly,
+            bool? cashReasonOnly, string? paymentType, Guid? paymentBankId,
             AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.AccountOptionsAsync(context.User.ToAccountingIdentity(),
                 new(page ?? 1, pageSize ?? 10, search, expenseOnly == true, accountId,
-                    IncludeStructural: groupingOnly == true, LiabilityOnly: liabilityOnly == true, GroupingOnly: groupingOnly == true,
+                    LiabilityOnly: liabilityOnly == true,
                     CashReasonOnly: cashReasonOnly == true,
-                    ParentOfCode: parentOfCode, ParentOfType: parentOfType, ClosestPrefix: closestPrefix == true, PaymentType: paymentType, PaymentBankId: paymentBankId), token), Results.Ok))
+                    PaymentType: paymentType, PaymentBankId: paymentBankId), token), Results.Ok))
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/readiness", async (HttpContext context, DateOnly? effectiveFrom, string? openingBalanceMode, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.GetReadinessAsync(context.User.ToAccountingIdentity(), effectiveFrom, openingBalanceMode, token), Results.Ok)).RequireAuthorization("accounting.user");

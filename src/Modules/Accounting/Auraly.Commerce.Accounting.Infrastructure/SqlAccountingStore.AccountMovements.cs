@@ -7,22 +7,18 @@ namespace Auraly.Commerce.Accounting.Infrastructure;
 
 public sealed partial class SqlAccountingStore
 {
-    // The trial balance and its drill-down must expand the same account graph.
-    // Callers seed #ReportAccounts with the scoped account keys they need.
+    // One distinct length per source account. Virtual standard levels need no catalog row.
+    // Inactive codes still belong to historical reports.
     private const string ReportAccountHierarchySql = """
-        WITH Ancestors AS (
-          SELECT AccountId LeafAccountId,Code,ParentAccountId FROM #ReportAccounts
-          UNION ALL
-          SELECT child.LeafAccountId,parent.Code,parent.ParentAccountId
-          FROM Ancestors child
-          JOIN dbo.AccountingAccounts parent
-            ON parent.AccountId=child.ParentAccountId AND parent.TenantId=@TenantId
-        ), Hierarchy AS (
-          SELECT LeafAccountId,Code FROM Ancestors
-          UNION
-          SELECT leaf.AccountId,LEFT(leaf.Code,levelValue.Length)
-          FROM #ReportAccounts leaf CROSS JOIN (VALUES(1),(2),(4),(6)) levelValue(Length)
+        WITH Hierarchy AS (
+          SELECT leaf.AccountId LeafAccountId,LEFT(leaf.Code,levelValue.Length) Code
+          FROM #ReportAccounts leaf
+          CROSS JOIN (VALUES(1),(2),(4),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),
+            (17),(18),(19),(20),(21),(22),(23),(24),(25),(26),(27),(28),(29),(30),(31),(32)) levelValue(Length)
           WHERE levelValue.Length<=LEN(leaf.Code)
+            AND (levelValue.Length<=6 OR levelValue.Length=LEN(leaf.Code) OR EXISTS(
+              SELECT 1 FROM dbo.AccountingAccounts prefix
+              WHERE prefix.TenantId=@TenantId AND prefix.Code=LEFT(leaf.Code,levelValue.Length)))
         )
         """;
 
@@ -52,12 +48,11 @@ public sealed partial class SqlAccountingStore
             CREATE TABLE #AccountMovementRoot(AccountId uniqueidentifier PRIMARY KEY);
             IF @AccountRootCode IS NOT NULL
             BEGIN
-              SELECT AccountId,Code,ParentAccountId INTO #ReportAccounts
-              FROM dbo.AccountingAccounts WHERE TenantId=@TenantId;
+              SELECT AccountId,Code INTO #ReportAccounts
+              FROM dbo.AccountingAccounts WHERE TenantId=@TenantId AND Code LIKE @AccountRootCode+N'%';
             """ + "\n" + ReportAccountHierarchySql + "\n" + """
               INSERT #AccountMovementRoot(AccountId)
-              SELECT DISTINCT LeafAccountId FROM Hierarchy WHERE Code=@AccountRootCode
-              OPTION(MAXRECURSION 32);
+              SELECT LeafAccountId FROM Hierarchy WHERE Code=@AccountRootCode OPTION(RECOMPILE);
               DROP TABLE #ReportAccounts;
             END;
             -- Entries are immutable. Capture the scoped set once so aggregates

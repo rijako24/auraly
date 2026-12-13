@@ -1,4 +1,4 @@
--- Shared first-use protection for a change of purpose or promotion to a parent.
+-- Shared first-use protection for a change of purpose or a change of account code.
 -- A form being reactivated may refer to its own previously unused auxiliary.
 CREATE FUNCTION accounting.UnusedPostingAccount(@TenantId uniqueidentifier,@AccountId uniqueidentifier,@Form uniqueidentifier)
 RETURNS TABLE
@@ -9,7 +9,6 @@ AS RETURN
     WHERE a.TenantId=@TenantId AND a.AccountId=@AccountId AND a.IsActive=1 AND a.AllowsPosting=1
       AND a.ConfigurationLockedAt IS NULL AND a.BankAccountId IS NULL AND a.PaymentMethodOptionId IS NULL
       AND (a.FinancialFunction IS NULL OR a.FinancialFunction=N'General')
-      AND NOT EXISTS(SELECT 1 FROM [dbo].[AccountingAccounts] WHERE [ParentAccountId]=@AccountId)
       AND NOT EXISTS(SELECT 1 FROM [dbo].[BusinessReasons] WHERE [CounterpartAccountId]=@AccountId)
       AND NOT EXISTS(SELECT 1 FROM [dbo].[AccountingOpeningBalanceLines] WHERE [AccountId]=@AccountId)
       AND NOT EXISTS(SELECT 1 FROM [dbo].[AccountingAccountMappings] WHERE [AccountId]=@AccountId)

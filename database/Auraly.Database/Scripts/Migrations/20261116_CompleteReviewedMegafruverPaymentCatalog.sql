@@ -27,7 +27,7 @@ IF EXISTS(SELECT 1 FROM @ReviewedPaymentAccounts reviewed
   WHERE account.AccountId IS NULL OR account.Code<>reviewed.Code
     OR account.Name COLLATE Latin1_General_100_BIN2<>reviewed.Name
     OR account.AccountType<>N'Asset' OR account.IsActive<>1 OR account.AllowsPosting<>1 OR account.RequiresParty<>0
-    OR account.ParentAccountId IS NOT NULL OR account.LegacyBusinessId IS NOT NULL
+    OR account.LegacyBusinessId IS NOT NULL
     OR account.BankAccountId IS NOT NULL OR account.PaymentMethodOptionId IS NOT NULL
     OR (account.FinancialFunction IS NOT NULL AND account.FinancialFunction<>reviewed.FinancialFunction)
     OR (account.BalanceSide IS NOT NULL AND account.BalanceSide<>N'Debit'))

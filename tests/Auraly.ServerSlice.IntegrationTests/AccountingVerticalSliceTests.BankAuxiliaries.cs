@@ -66,7 +66,7 @@ public sealed partial class AccountingVerticalSliceTests
             using var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                 new CreateAccountingAccountRequest(Guid.NewGuid(), fixture.TenantId, $"1119930{index}",
                     $"Auxiliar bancario {index}", "Asset", true, false,
-                    new(groupId, "Bank", "Debit", null, bankId, null)));
+                    new("Bank", "Debit", null, bankId, null)));
             account.EnsureSuccessStatusCode();
             auxiliaries.Add((await account.Content.ReadFromJsonAsync<AccountingAccountView>())!);
         }
@@ -109,7 +109,7 @@ public sealed partial class AccountingVerticalSliceTests
         var firstAccountId = Guid.NewGuid();
         using (var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
             new CreateAccountingAccountRequest(firstAccountId, fixture.TenantId, "11199401", "Banco sede principal",
-                "Asset", true, false, new(groupId, "General", "Debit", null, null, null))))
+                "Asset", true, false, new("General", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         var typeId = await ScalarAsync<Guid>("""
             SELECT OptionId FROM reference.Options WHERE CatalogCode=N'bank-account-type' AND Code=N'Checking';
@@ -129,7 +129,7 @@ public sealed partial class AccountingVerticalSliceTests
             using var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                 new CreateAccountingAccountRequest(auxiliaries[index], fixture.TenantId, $"1119940{index + 1}",
                     $"Banco sede {index + 1}", "Asset", true, false,
-                    new(groupId, "Bank", "Debit", null, bankId, null)));
+                    new("Bank", "Debit", null, bankId, null)));
             account.EnsureSuccessStatusCode();
         }
         var configurationNoticesBefore = await ScalarAsync<int>("""

@@ -115,7 +115,7 @@ export async function realAccountingAuxiliary(
     code: parentCode, name: "Agrupación contable E2E", accountType, allowsPosting: false, requiresParty: false });
   return scopedJson<AccountingAccount>("POST", path, { accountId: randomUUID(), tenantId: process.env.AURALY_E2E_TENANT_ID,
     code: `${parentCode}01`, name: "Auxiliar contable E2E", accountType, allowsPosting: true, requiresParty,
-    semantics: { parentAccountId: parentId, financialFunction, balanceSide, businessId: null, bankAccountId, paymentMethodOptionId: null } });
+    semantics: { financialFunction, balanceSide, businessId: null, bankAccountId, paymentMethodOptionId: null } });
 }
 
 export async function realPartyRequest(

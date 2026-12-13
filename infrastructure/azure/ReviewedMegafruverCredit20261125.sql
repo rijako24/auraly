@@ -12,7 +12,7 @@ IF NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts a WITH(UPDLOCK,HOLDLOCK)
  JOIN dbo.AccountingAccountMappings m ON m.TenantId=a.TenantId AND m.AccountId=a.AccountId
  WHERE a.TenantId=@Tenant AND a.AccountId=@Account AND a.Code=N'130505'
  AND a.Name=N'Clientes nacionales' AND a.AccountType=N'Asset' AND a.IsActive=1 AND a.AllowsPosting=1
- AND a.RequiresParty=1 AND a.BankAccountId IS NULL AND a.ParentAccountId IS NULL AND a.LegacyBusinessId IS NULL
+ AND a.RequiresParty=1 AND a.BankAccountId IS NULL AND a.LegacyBusinessId IS NULL
  AND (a.FinancialFunction IS NULL OR a.FinancialFunction=N'Receivable')
  AND (a.BalanceSide IS NULL OR a.BalanceSide=N'Debit')
  AND m.Category=N'AccountsReceivable' AND m.EffectiveFrom<='20261125' AND (m.EffectiveTo IS NULL OR m.EffectiveTo>='20261125'))

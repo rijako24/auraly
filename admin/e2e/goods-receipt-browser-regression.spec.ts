@@ -160,7 +160,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     await editor.getByLabel("Nombre", { exact: true }).fill(`Flete por distribuir ${parentId.slice(0, 8)}`);
     await editor.getByLabel("Tipo de cuenta", { exact: true }).click();
     await page.getByRole("option", { name: "Activo", exact: true }).click();
-    await expect(editor.getByText(`${parentCode} · ${parentName}`, { exact: true })).toBeVisible();
+    await expect(editor.getByText(/Niveles básicos/)).toContainText(parentCode + "01");
     await editor.getByLabel("Naturaleza del saldo", { exact: true }).click();
     await page.getByRole("option", { name: "Débito", exact: true }).click();
     await editor.getByRole("checkbox", { name: "Costos de compra por distribuir" }).check();
@@ -171,7 +171,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     const createdResponse = await creating;
     expect(createdResponse.ok(), await createdResponse.text()).toBe(true);
     const asset = await createdResponse.json() as AccountingAccount;
-    expect(asset.semantics).toMatchObject({ parentAccountId: parentId, financialFunction: "UnallocatedPurchaseCost", balanceSide: "Debit", bankAccountId: null, paymentMethodOptionId: null });
+    expect(asset.semantics).toMatchObject({ financialFunction: "UnallocatedPurchaseCost", balanceSide: "Debit", bankAccountId: null, paymentMethodOptionId: null });
     sourceAccountCode = asset.code; sourceAccountName = asset.name;
     const control = await realAccountingAuxiliary(context, "2298", "Liability", "Payable", "Credit", null, true);
     sourceId = randomUUID();

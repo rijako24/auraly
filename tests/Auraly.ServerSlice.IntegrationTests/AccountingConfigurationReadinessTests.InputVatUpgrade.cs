@@ -178,7 +178,7 @@ public sealed partial class AccountingConfigurationReadinessTests
             var own=(await store.ListAccountsAsync(User,default)).SingleOrDefault(account=>account.Code=="240812")
                 ?? await service.CreateAccountAsync(User,new(Guid.NewGuid(),fixture.TenantId,"240812",
                     "IVA descontable alterno del cliente","Liability",true,false,
-                    new(null,"General","Debit",null,null,null)));
+                    new("General","Debit",null,null,null)));
             await service.SetMappingAsync(User,new(fixture.TenantId,null,"InputVat",own.AccountId,
                 original.EffectiveFrom,original.EffectiveTo));
             var custom=await ReadPostingMappingAsync();

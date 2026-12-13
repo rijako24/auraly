@@ -146,7 +146,6 @@ CREATE TABLE [dbo].[AccountingAccounts]
     [IsActive] BIT NOT NULL CONSTRAINT [DF_AccountingAccounts_IsActive] DEFAULT (1),
     [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
     [RowVersion] ROWVERSION NOT NULL,
-    [ParentAccountId] UNIQUEIDENTIFIER NULL,
     [FinancialFunction] NVARCHAR(64) NULL,
     [FunctionCatalog] NVARCHAR(64) NOT NULL CONSTRAINT [DF_AccountingAccounts_FunctionCatalog] DEFAULT N'accounting-financial-function',
     [BalanceSide] NVARCHAR(6) NULL,
@@ -156,14 +155,13 @@ CREATE TABLE [dbo].[AccountingAccounts]
     [BankAccountId] UNIQUEIDENTIFIER NULL,
     [PaymentMethodOptionId] UNIQUEIDENTIFIER NULL REFERENCES [reference].[Options]([OptionId]),
     [ConfigurationLockedAt] DATETIMEOFFSET(7) NULL,
-    CONSTRAINT [FK_AccountingAccounts_Parent] FOREIGN KEY ([TenantId],[ParentAccountId]) REFERENCES [dbo].[AccountingAccounts]([TenantId],[AccountId]),
     CONSTRAINT [FK_AccountingAccounts_LegacyBusiness] FOREIGN KEY ([LegacyBusinessId],[TenantId]) REFERENCES [dbo].[Businesses]([BusinessId],[TenantId]),
     CONSTRAINT [FK_AccountingAccounts_Bank] FOREIGN KEY ([TenantId],[BankAccountId]) REFERENCES [accounting].[BankAccounts]([TenantId],[BankAccountId]),
     CONSTRAINT [CK_AccountingAccounts_BalanceSide] CHECK ([BalanceSide] IN(N'Debit',N'Credit')),
     CONSTRAINT [FK_AccountingAccounts_Function] FOREIGN KEY ([FunctionCatalog],[FinancialFunction]) REFERENCES [reference].[Options]([CatalogCode],[Code]),
     CONSTRAINT [CK_AccountingAccounts_FunctionCatalog] CHECK ([FunctionCatalog]=N'accounting-financial-function'),
     CONSTRAINT [CK_AccountingAccounts_Configuration] CHECK (
-      ([FinancialFunction] IS NULL AND [BalanceSide] IS NULL AND [ParentAccountId] IS NULL
+      ([FinancialFunction] IS NULL AND [BalanceSide] IS NULL
         AND [BankAccountId] IS NULL AND [PaymentMethodOptionId] IS NULL)
       OR ([FinancialFunction] IS NOT NULL AND [BalanceSide] IS NOT NULL)),
     CONSTRAINT [CK_AccountingAccounts_ControlParty] CHECK (
@@ -172,7 +170,6 @@ CREATE TABLE [dbo].[AccountingAccounts]
       [FinancialFunction]<>N'UnallocatedPurchaseCost' OR
       ([AccountType]=N'Asset' AND [BalanceSide]=N'Debit' AND [AllowsPosting]=1
         AND [BankAccountId] IS NULL AND [PaymentMethodOptionId] IS NULL)),
-    CONSTRAINT [CK_AccountingAccounts_Parent] CHECK ([ParentAccountId]<>[AccountId]),
     CONSTRAINT [PK_AccountingAccounts] PRIMARY KEY CLUSTERED ([AccountId]),
     CONSTRAINT [UQ_AccountingAccounts_Tenant_Account] UNIQUE ([TenantId],[AccountId]),
     CONSTRAINT [UQ_AccountingAccounts_Tenant_Code] UNIQUE ([TenantId],[Code]),
@@ -181,8 +178,6 @@ CREATE TABLE [dbo].[AccountingAccounts]
 );
 GO
 
-CREATE INDEX [IX_AccountingAccounts_Parent] ON [dbo].[AccountingAccounts]([TenantId],[ParentAccountId]) WHERE [ParentAccountId] IS NOT NULL;
-GO
 -- Preserve the historical FK access path and its deployed identity through
 -- the column rename. New shared accounts have no historical association.
 CREATE INDEX [IX_AccountingAccounts_Business] ON [dbo].[AccountingAccounts]([TenantId],[LegacyBusinessId]) WHERE [LegacyBusinessId] IS NOT NULL;
