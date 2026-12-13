@@ -64,17 +64,18 @@ for (const scenario of [
   const openingReason = reasons.find(reason => reason.code === "INITIAL_BALANCE" && reason.isActive);
   expect(openingReason, "La fixture local necesita su motivo activo de entrada inicial.").toBeTruthy();
   const stockDocumentId = randomUUID();
+  const openingStock = scenario.method === "Cash" && scenario.count === 2 && workspace!.warehouseAllowsNegativeStockSales ? 1 : 20;
   await scopedJson("POST", `${api}/inventory-adjustments/confirm`, {
     documentId: stockDocumentId, businessId, warehouseId: workspace!.warehouseId,
     occurredAt: new Date().toISOString(), reasonCode: openingReason!.code,
     costCenterId: null, notes: "Existencias de la regresión local de pedidos",
-    lines: [{ lineNumber: 1, productId: createdProduct.productId, quantityChange: 20, explicitUnitCost: 10000 }],
+    lines: [{ lineNumber: 1, productId: createdProduct.productId, quantityChange: openingStock, explicitUnitCost: 10000 }],
   }, { "Idempotency-Key": `inventory-adjustment-${stockDocumentId}` });
   const balancesPath = `${api}/inventory/balances?warehouseId=${workspace!.warehouseId}&productId=${createdProduct.productId}&page=1&pageSize=50`;
   await expect.poll(async () => {
     const balances = await scopedJson<InventoryPage<InventoryBalanceItem>>("GET", balancesPath);
     return balances.items[0]?.quantityOnHand;
-  }, { timeout: 30_000, intervals: [500, 1000, 2000], message: "El ajuste inicial debe estar aplicado antes de vender" }).toBe(20);
+  }, { timeout: 30_000, intervals: [500, 1000, 2000], message: "El ajuste inicial debe estar aplicado antes de vender" }).toBe(openingStock);
   const catalog = await scopedJson<SellerCatalogPage>("POST", `${api}/seller-orders/catalog`, {
     businessId, warehouseId: workspace!.warehouseId, customerId: customer.customerId, search: productName, skip: 0, take: 10,
   });
@@ -145,7 +146,7 @@ for (const scenario of [
   await quantity.getByRole("textbox").fill("2");
   await quantity.getByRole("button", { name: "Aplicar", exact: true }).click();
   const changedNote = `${tag}-EDITADO`;
-  await editing.getByPlaceholder("Nota para este pedido (opcional)").fill(changedNote);
+  await editing.getByRole("textbox", { name: "Observación del pedido", exact: true }).fill(changedNote);
   const updating = page.waitForResponse(response => response.request().method() === "PUT" && response.url().endsWith(`/seller-orders/${orders[0].orderId}`));
   await editing.getByRole("button", { name: /^Actualizar pedido/ }).click();
   const updated = await updating;
@@ -162,6 +163,13 @@ for (const scenario of [
   await expect(page).toHaveURL(/\/pos(?:\?|$)/);
   const posQuantity = page.getByRole("spinbutton", { name: `Cantidad de ${productName}`, exact: true });
   await expect(posQuantity).toHaveValue("2", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Observación del pedido", exact: true }).click();
+  const note = page.getByRole("dialog", { name: "Observación del pedido", exact: true });
+  await expect(note.getByRole("textbox")).toHaveValue(changedNote);
+  const recoveredNote = `${tag}-CAJA`;
+  await note.getByRole("textbox").fill(recoveredNote);
+  await note.getByRole("button", { name: "Aplicar", exact: true }).click();
+  await expect(note).toBeHidden();
   await expect(page.locator("#pos-scanner")).toBeEnabled();
   if (seller) await expect(page.getByRole("button", { name: "Seleccionar vendedor", exact: true })).toContainText(seller.displayName);
   await posQuantity.fill("3");
@@ -177,6 +185,7 @@ for (const scenario of [
   expect(afterRecovery.orderId).toBe(orders[0].orderId);
   expect(afterRecovery).toMatchObject({ customerId: customer.customerId, partySiteId: site!.partySiteId });
   expect(afterRecovery.claim).toBeNull();
+  expect(afterRecovery.notes).toBe(recoveredNote);
   expect(afterRecovery.lines[0]).toMatchObject({ productId: product!.productId, quantity: 3, unitPrice: product!.unitPrice });
   expect(afterRecovery.total).toBe(product!.unitPrice * 3);
   await page.goto("/dashboard/orders");
@@ -236,6 +245,7 @@ for (const scenario of [
   }
   const balances = await scopedJson<InventoryPage<InventoryBalanceItem>>("GET", balancesPath);
   expect(balances.items).toHaveLength(1);
-  expect(balances.items[0].quantityOnHand).toBe(20 - scenario.count - 2);
+  expect(balances.items[0].quantityOnHand).toBe(openingStock - scenario.count - 2);
+  console.info(`Pedidos QA · saldo de venta de ${openingStock} a ${balances.items[0].quantityOnHand}`);
   await page.screenshot({ path: `test-results/pedidos-reales-${scenario.count}-${scenario.method}.png`, fullPage: true });
 });
