@@ -766,7 +766,7 @@ public sealed partial class OrderRecoveryTests(
                     idempotencyKey = Guid.NewGuid().ToString("N"),
                     lines = new[]
                     {
-                        new { productId = secondProductId, quantity = 10m, unitPrice = 2222m, discountAmount = 0m, priceSource = "Captured" },
+                        new { productId = secondProductId, quantity = 9m, unitPrice = 2222m, discountAmount = 0m, priceSource = "Captured" },
                     },
                 });
             negativeCreate.EnsureSuccessStatusCode();
@@ -776,8 +776,55 @@ public sealed partial class OrderRecoveryTests(
             Assert.Equal("Confirmed", negativeOrder.GetProperty("status").GetString());
             var balances = await ReadBalancesAsync(
                 firstProductId, secondProductId, ordersWarehouseId);
-            Assert.Equal(-9m, balances.SecondSource);
-            Assert.Equal(11m, balances.SecondReserved);
+            Assert.Equal(-8m, balances.SecondSource);
+            Assert.Equal(10m, balances.SecondReserved);
+
+            var negativeId = negativeOrder.GetProperty("orderId").GetGuid();
+            var emptyDraft = await OpenDraftAsync(client, workSession.WorkSessionId);
+            await RecoverAsync(client, userId, workSession.WorkSessionId, negativeId, emptyDraft);
+            var occupied = await OpenDraftAsync(client, workSession.WorkSessionId);
+            Assert.Equal(negativeId, occupied.SourceOrderId);
+            var change = new
+            {
+                customerId,
+                partySiteId,
+                workSessionId = workSession.WorkSessionId,
+                orderRecoveryClaimId = Assert.IsType<Guid>(occupied.OrderRecoveryClaimId),
+                idempotencyKey = Guid.NewGuid().ToString("N"),
+                lines = new[]
+                {
+                    new { productId = secondProductId, quantity = 10m, unitPrice = 2222m, discountAmount = 0m, priceSource = "Captured" }
+                }
+            };
+            var path = $"/api/commerce/v1/seller-orders/{negativeId:D}";
+            using (var denied = await reviewer.PutAsJsonAsync(path, change))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.Forbidden, denied.StatusCode);
+                Assert.Contains("Editar pedidos", await denied.Content.ReadAsStringAsync());
+            }
+            Assert.Equal(balances, await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId));
+            Assert.Contains(negativeId, await ActiveClaimOrderIdsAsync(userId, workSession.WorkSessionId));
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var saved = await client.PutAsJsonAsync(path, change);
+                Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+                var result = await saved.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+                Assert.Equal(negativeId, result.GetProperty("orderId").GetGuid());
+                Assert.Equal("Confirmed", result.GetProperty("status").GetString());
+                Assert.False(result.GetProperty("requiresReview").GetBoolean());
+                var afterSave = await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId);
+                Assert.Equal(-9m, afterSave.SecondSource);
+                Assert.Equal(11m, afterSave.SecondReserved);
+            }
+            Assert.Empty(await ActiveClaimOrderIdsAsync(userId, workSession.WorkSessionId));
+            using var finish = new HttpRequestMessage(HttpMethod.Post,
+                $"/api/commerce/v1/pos/drafts/{occupied.DraftId:D}/complete-order")
+            {
+                Content = JsonContent.Create(new CompleteOnlineSalesOrderDraftRequest(negativeId, occupied.Version))
+            };
+            finish.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
+            using var completed = await client.SendAsync(finish);
+            Assert.True(completed.IsSuccessStatusCode, await completed.Content.ReadAsStringAsync());
         }
         finally
         {

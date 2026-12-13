@@ -157,6 +157,12 @@ web, el mismo documento se presenta en el modal de impresión.
 Permisos:
 
 - `orders.read`;
+- `orders.create` para crear desde caja o Mis rutas.
+- `orders.update` para guardar cambios en un pedido disponible recuperado.
+  La sesión debe conservar la recuperación vigente. Sin permiso de edición se
+  rechaza el guardado sin liberar la captura ni mover inventario.
+- `orders.review` para resolver faltantes en revisión. Permitir negativos en
+  la bodega de venta afecta la reserva, sin modificar los permisos efectivos.
 - `orders.recover`;
 - `orders.invoice`;
 - `orders.cancel`;
