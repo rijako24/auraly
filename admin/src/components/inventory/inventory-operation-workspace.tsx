@@ -1,5 +1,8 @@
 "use client";
 
+import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
+import { useTenantContextStore } from "@/stores/tenant-context-store";
+
 import {
   useEffect,
   useLayoutEffect,
@@ -208,6 +211,12 @@ export function InventoryOperationWorkspace({
   const [warehouseId, setWarehouseId] = useState("");
   const [destinationId, setDestinationId] = useState("");
   const [reason, setReason] = useState("");
+  const tenantId = useTenantContextStore(state => state.selectedTenantId);
+  const [selectedCenter, setSelectedCenter] = useState<string | null>(null);
+  const needsCenter = kind === "production" || kind === "adjustment" || kind === "damage" || kind === "conversion";
+  const centers = useSingleActiveCostCenter(tenantId, needsCenter && !selectedCenter);
+  const costCenterId = selectedCenter ?? centers.sole?.costCenterId ?? null;
+  const labels = useCostCenterLabels([selectedCenter]);
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<Line[]>([]);
   const [valuationBasis, setValuationBasis] = useState<"Cost" | "SalePrice">("Cost");
@@ -275,6 +284,7 @@ export function InventoryOperationWorkspace({
       warehouseId,
       destinationId,
       reason,
+      costCenterId: needsCenter ? costCenterId : null,
       notes,
       countDocumentId: null,
       conversionType,
@@ -284,7 +294,7 @@ export function InventoryOperationWorkspace({
       updatedAt: new Date().toISOString(),
     };
   }, [businessId, conversionType, destinationId, documentId, draftKey, productionOccurredAt,
-    hasLocalCapture, hydratedKey, kind, lines, notes, reason, valuationBasis, warehouseId]);
+    hasLocalCapture, hydratedKey, kind, lines, notes, reason, costCenterId, needsCenter, valuationBasis, warehouseId]);
 
   useEffect(() => {
     let active = true;
@@ -327,6 +337,7 @@ export function InventoryOperationWorkspace({
           setWarehouseId(draft.warehouseId);
           setDestinationId(draft.destinationId);
           setReason(draft.reason);
+          setSelectedCenter(draft.costCenterId ?? null);
           setNotes(draft.notes);
           setConversionType(draft.conversionType);
           setValuationBasis(draft.valuationBasis ?? "Cost");
@@ -337,6 +348,7 @@ export function InventoryOperationWorkspace({
           setWarehouseId(initialWarehouseId);
           setDestinationId("");
           setReason("");
+          setSelectedCenter(null);
           setNotes("");
           setValuationBasis("Cost");
           setConversionType("SPLIT");
@@ -482,6 +494,7 @@ export function InventoryOperationWorkspace({
       const now = new Date().toISOString();
       if (kind === "count")
         throw new Error("El conteo físico se crea desde su flujo unificado de listas.");
+      if (needsCenter && !costCenterId) throw new Error("Selecciona el centro de costo del movimiento.");
       let result: InventoryAcceptance;
       if (kind === "adjustment") {
         result = await inventoryApi.confirmAdjustment({
@@ -490,7 +503,7 @@ export function InventoryOperationWorkspace({
           warehouseId,
           occurredAt: now,
           reasonCode: reason.trim(),
-          costCenterId: null,
+          costCenterId,
           notes: notes.trim() || null,
           lines: lines.map((line, index) => ({
             lineNumber: index + 1,
@@ -522,7 +535,7 @@ export function InventoryOperationWorkspace({
           occurredAt: now,
           conversionType,
           reasonCode: reason.trim(),
-          costCenterId: null,
+          costCenterId,
           notes: notes.trim() || null,
           lines: lines.map((line, index) => ({
             lineNumber: index + 1,
@@ -536,6 +549,7 @@ export function InventoryOperationWorkspace({
         if (!productionReview || !productionPreview.data || !productionLine)
           throw new Error("Revisa los ingredientes antes de confirmar.");
         result = await inventoryApi.confirmProduction({
+          costCenterId,
           documentId,
           businessId,
           warehouseId: productionReview.warehouseId,
@@ -552,7 +566,7 @@ export function InventoryOperationWorkspace({
           warehouseId,
           occurredAt: now,
           reasonCode: reason.trim(),
-          costCenterId: null,
+          costCenterId,
           notes: notes.trim() || null,
           lines: lines.map((line, index) => ({
             lineNumber: index + 1,
@@ -631,7 +645,7 @@ export function InventoryOperationWorkspace({
     productionReview?.quantity === Number(productionLine?.quantity) :
     allowed &&
     Boolean(warehouseId) &&
-    Boolean(reason.trim()) &&
+    Boolean(reason.trim()) && (!needsCenter || !!costCenterId) &&
     lines.length > 0 &&
     quantitiesValid && conversionValid && conversionInventoryValid && adjustmentValuationValid &&
     (kind !== "transfer" ||
@@ -741,6 +755,12 @@ export function InventoryOperationWorkspace({
                 <p className="text-xs text-muted-foreground">El valor unitario se calcula desde el producto. Las salidas conservan el costo promedio.</p>
               </Field>
             )}
+            {needsCenter && <Field label="Centro de costo">
+              <CostCenterSelect ariaLabel="Centro de costo del movimiento" value={costCenterId}
+                selected={selectedCenter ? labels.data?.get(selectedCenter) : centers.sole}
+                disabled={mutation.isPending} onChange={setSelectedCenter} />
+              {centers.data?.totalCount === 0 && !selectedCenter && <p role="alert">Activa un centro de costo para continuar.</p>}
+            </Field>}
             {kind !== "production" && <Field label="Motivo">
               <Select value={reason} disabled={mutation.isPending || reasonsQuery.isLoading || reasons.length === 0} onValueChange={setReason}>
                 <SelectTrigger data-testid="inventory-reason-select"><SelectValue placeholder={reasonsQuery.isLoading ? "Cargando motivos..." : "Selecciona un motivo"} /></SelectTrigger>

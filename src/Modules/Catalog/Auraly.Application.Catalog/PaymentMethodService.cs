@@ -19,10 +19,10 @@ public sealed class PaymentMethodService(IPaymentMethodStore store)
         var permission = query.Usage switch
         {
             "Sales" => "sales.create", "OrderReceipts" => "orders.invoice", "ServiceInvoices" => "service-invoices.create", "TipPayments" => "cash.close", "Receipts" => "receivables.read",
-            "SupplierPayments" or "DisbursementAccounts" => "payables.read", "Payroll" => "payroll.read",
+            "SupplierPayments" => "payables.read", "Payroll" => "payroll.read",
             "VoucherReceipts" or "VoucherPayments" => "accounting.read", _ => CatalogPermissionCodes.Read
         };
-        var accountingCollection = (query.Usage is "Receipts" or "SupplierPayments" or "DisbursementAccounts") && user.Permissions.Contains("accounting.read");
+        var accountingCollection = (query.Usage is "Receipts" or "SupplierPayments") && user.Permissions.Contains("accounting.read");
         var dispatchCollection = query.Usage == "Receipts" && (user.Permissions.Contains("dispatches.delivery.execute") || user.Permissions.Contains("dispatches.settle"));
         var dispatchExpenseCash = query.Usage == "SupplierPayments" && query.MethodCode == "Cash"
             && user.Permissions.Contains("dispatches.settle") && user.Permissions.Contains("expenses.create");
@@ -34,7 +34,7 @@ public sealed class PaymentMethodService(IPaymentMethodStore store)
         if (query.Page < 1 || query.PageSize is < 1 or > 100 ||
             ((long)query.Page - 1) * query.PageSize > int.MaxValue || query.Search?.Length > 160 ||
             query.MethodCode?.Length > 32 || query.ExcludeMethodCode?.Length > 32 ||
-            query.Usage is not (null or "Sales" or "OrderReceipts" or "ServiceInvoices" or "TipPayments" or "Receipts" or "SupplierPayments" or "DisbursementAccounts" or "Payroll" or "VoucherReceipts" or "VoucherPayments"))
+            query.Usage is not (null or "Sales" or "OrderReceipts" or "ServiceInvoices" or "TipPayments" or "Receipts" or "SupplierPayments" or "Payroll" or "VoucherReceipts" or "VoucherPayments"))
             throw new CatalogValidationException("Los filtros de formas de pago no son válidos.");
         return query with { Search = query.Search?.Trim() };
     }

@@ -126,7 +126,9 @@ public sealed partial class SqlRestaurantCollectionStore
 
             decimal total;
             await using (var selected = new SqlCommand("""
-                SELECT COUNT(*),COALESCE(SUM(collection.TipAmount),0)
+                SELECT COUNT(*),COALESCE(SUM(collection.TipAmount),0),
+                  CASE WHEN EXISTS (SELECT 1 FROM dbo.AccountingCostCenters
+                    WHERE TenantId=@TenantId AND CostCenterId=@Center AND IsActive=1) THEN 1 ELSE 0 END
                 FROM OPENJSON(@CollectionIds) WITH(CollectionId uniqueidentifier '$') input
                 JOIN sales.RestaurantAccountCollections collection WITH(UPDLOCK,HOLDLOCK)
                   ON collection.CollectionId=input.CollectionId
@@ -137,11 +139,14 @@ public sealed partial class SqlRestaurantCollectionStore
                 WHERE settled.CollectionId IS NULL;
                 """, connection, transaction))
             {
+                selected.Parameters.AddWithValue("@Center", (object?)request.CostCenterId ?? DBNull.Value);
                 selected.Parameters.Add("@CollectionIds", SqlDbType.NVarChar, -1).Value = collectionIds;
                 selected.Parameters.AddWithValue("@TenantId", actor.TenantId);
                 selected.Parameters.AddWithValue("@BusinessId", actor.BusinessId);
                 await using var reader = await selected.ExecuteReaderAsync(ct);
                 await reader.ReadAsync(ct);
+                if (reader.GetInt32(2) == 0)
+                    throw new RestaurantAccountValidationException("Selecciona un centro de costo activo para la entrega de propinas.");
                 if (reader.GetInt32(0) != request.CollectionIds.Count)
                     throw new RestaurantAccountConflictException(
                         "Alguna propina ya fue anulada o liquidada. Actualiza la lista.");
@@ -238,7 +243,7 @@ public sealed partial class SqlRestaurantCollectionStore
             }
             var payload = JsonSerializer.Serialize(new RestaurantTipSettlementAccountingPayload(
                 request.SettlementId, actor.TenantId, actor.BusinessId,
-                request.PaymentMethodCode, request.BankAccountId, total, request.PaymentMethodId, request.PaymentMethodVersion));
+                request.PaymentMethodCode, request.BankAccountId, total, request.PaymentMethodId, request.PaymentMethodVersion, request.CostCenterId));
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
             await using (var accounting = new SqlCommand("""
                 DECLARE @Sources nvarchar(max)=(SELECT @SettlementId DocumentId,N'RestaurantTipSettlement' DocumentType,

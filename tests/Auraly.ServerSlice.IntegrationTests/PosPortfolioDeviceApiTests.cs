@@ -87,7 +87,7 @@ public sealed class PosPortfolioDeviceApiTests(ServerSliceFixture fixture)
             Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
         }
         var receivable=new ConfirmCustomerPaymentRequest(Guid.NewGuid(),fixture.BusinessId,Guid.NewGuid(),
-            null,DateTimeOffset.UtcNow,"COP",null,[],[]);
+            null,DateTimeOffset.UtcNow,"COP",null,[],[], CostCenterId: fixture.BusinessId);
         using(var response=await client.PostAsJsonAsync(
             "/api/commerce/v1/receivable-payments/confirm",receivable))
             Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
@@ -95,7 +95,7 @@ public sealed class PosPortfolioDeviceApiTests(ServerSliceFixture fixture)
             "/api/commerce/v1/pos/receivable-payments/confirm",receivable))
             Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
         var payable=new ConfirmSupplierPaymentRequest(Guid.NewGuid(),fixture.BusinessId,Guid.NewGuid(),
-            DateTimeOffset.UtcNow,"COP",null,[],[],null);
+            DateTimeOffset.UtcNow,"COP",null,[],[],null, CostCenterId: fixture.BusinessId);
         using(var response=await client.PostAsJsonAsync(
             "/api/commerce/v1/payable-payments/confirm",payable))
             Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
@@ -147,7 +147,7 @@ public sealed class PosPortfolioDeviceApiTests(ServerSliceFixture fixture)
         using(var opened=DeviceRequest(HttpMethod.Post,"/api/pos/v1/work-sessions/opened",userId,workSessionId))
         {
             opened.Content=JsonContent.Create(new RegisterDeviceWorkSessionRequest(
-                userId,workSessionId,fixture.BusinessId,DateTimeOffset.UtcNow));
+                userId,workSessionId,fixture.BusinessId,DateTimeOffset.UtcNow, CostCenterId: fixture.BusinessId));
             using var response=await client.SendAsync(opened);
             response.EnsureSuccessStatusCode();
         }
@@ -171,7 +171,7 @@ public sealed class PosPortfolioDeviceApiTests(ServerSliceFixture fixture)
             Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
 
         var receivable=new ConfirmCustomerPaymentRequest(Guid.NewGuid(),fixture.BusinessId,Guid.NewGuid(),
-            workSessionId,DateTimeOffset.UtcNow,"COP",null,[],[]);
+            workSessionId,DateTimeOffset.UtcNow,"COP",null,[],[], CostCenterId: fixture.BusinessId);
         using(var request=DeviceRequest(HttpMethod.Post,"/api/pos/v1/receivable-payments/confirm",userId,workSessionId))
         {
             request.Content=JsonContent.Create(receivable);
@@ -180,7 +180,7 @@ public sealed class PosPortfolioDeviceApiTests(ServerSliceFixture fixture)
             Assert.Equal(HttpStatusCode.BadRequest,response.StatusCode);
         }
         var payable=new ConfirmSupplierPaymentRequest(Guid.NewGuid(),fixture.BusinessId,Guid.NewGuid(),
-            DateTimeOffset.UtcNow,"COP",null,[],[],workSessionId);
+            DateTimeOffset.UtcNow,"COP",null,[],[],workSessionId, CostCenterId: fixture.BusinessId);
         using(var request=DeviceRequest(HttpMethod.Post,"/api/pos/v1/payable-payments/confirm",userId,workSessionId))
         {
             request.Content=JsonContent.Create(payable);

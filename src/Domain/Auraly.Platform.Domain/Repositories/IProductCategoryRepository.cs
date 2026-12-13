@@ -4,6 +4,9 @@ namespace Auraly.Platform.Domain.Repositories;
 
 public interface IProductCategoryRepository
 {
+    Task<IReadOnlyList<ProductCategory>> GetEditContextAsync(
+        Guid tenantId, Guid? parentId, string name, Guid? currentId, CancellationToken ct);
+
     Task<ProductCategory?> GetByIdAsync(Guid businessId, Guid productCategoryId, CancellationToken ct = default);
 
     Task<IReadOnlyList<ProductCategory>> ListAsync(Guid businessId, bool includeInactive, CancellationToken ct = default);

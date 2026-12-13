@@ -68,7 +68,7 @@ public sealed class PayablesRabbitMqIntegrationTests(ServerSliceFixture fixture)
                 [new GoodsReceiptLineRequest(
                     1, fixture.ProductId, "Producto de cartera RabbitMQ", 1m,
                     5_000m, 0m, "00", 0m,
-                    PurchasingTaxTreatments.NotApplicable)]);
+                    PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
             await ConfirmReceiptAsync(client, receipt);
             var receiptSignal = Assert.Single(fixture.DrainDocumentSignals());
             await transport.PublishAsync(receiptSignal);
@@ -86,7 +86,7 @@ public sealed class PayablesRabbitMqIntegrationTests(ServerSliceFixture fixture)
                 Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId,
                 receivedAt.AddHours(1), "COP", "Pago procesado por el broker real",
                 [new SupplierPaymentAllocationRequest(payableId, 2_000m)],
-                [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash,2_000m,2_000m,Reference:"RABBIT-CASH")]);
+                [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash,2_000m,2_000m,Reference:"RABBIT-CASH")], CostCenterId: fixture.BusinessId);
             await ConfirmPaymentAsync(client, payment);
             Assert.Empty(fixture.DrainDocumentSignals());
             await WaitUntilAsync(async () =>

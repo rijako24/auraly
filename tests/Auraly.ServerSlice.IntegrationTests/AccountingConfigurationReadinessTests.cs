@@ -24,7 +24,7 @@ public sealed partial class AccountingConfigurationReadinessTests(ServerSliceFix
         using (var counter=new InventoryBalanceProcessingTests.CommandCounter(database))
         {
             var defaults=await store.EnsureDefaultsAsync(User,default);
-            Assert.True(defaults.IsReady); Assert.True(defaults.HasDefaultCostCenter); Assert.True(defaults.HasOpenPeriod);
+            Assert.True(defaults.IsReady); Assert.True(defaults.HasActiveCostCenter); Assert.True(defaults.HasOpenPeriod);
             Assert.Equal(1,counter.Count);
         }
         var accounts=await store.ListAccountsAsync(User,default);
@@ -54,8 +54,8 @@ public sealed partial class AccountingConfigurationReadinessTests(ServerSliceFix
             using (var posted=await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
                 new ConfirmManualAccountingVoucherRequest(source,fixture.BusinessId,new(2026,8,2,12,0,0,TimeSpan.Zero),
                     "MANUAL_VOUCHER","Historia de la configuración anterior",[
-                        new(input.AccountId,null,null,"IVA histórico",19m,0m),
-                        new(counterpart.AccountId,null,null,"Contrapartida de prueba",0m,19m)])))
+                        new(input.AccountId,null,fixture.BusinessId,"IVA histórico",19m,0m),
+                        new(counterpart.AccountId,null,fixture.BusinessId,"Contrapartida de prueba",0m,19m)])))
                 Assert.True(posted.StatusCode==HttpStatusCode.Accepted,await posted.Content.ReadAsStringAsync());
             var before=await store.GetBalanceSheetAsync(User,new(2026,8,2),default);
             Assert.Contains(before,row=>row.AccountCode==input.Code && row.Section=="Asset");

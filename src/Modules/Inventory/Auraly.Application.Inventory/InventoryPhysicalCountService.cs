@@ -169,7 +169,7 @@ public sealed class InventoryPhysicalCountService(
             await operations.StartCountAsync(user, new(
                 prepared.FinalInventoryOperationId, prepared.BusinessId, prepared.WarehouseId, now,
                 prepared.ReasonCode, prepared.Notes,
-                prepared.Lines.Select(line => new StartStockCountLineRequest(line.ProductId, line.InitialQuantity)).ToArray()), token);
+                prepared.Lines.Select(line => new StartStockCountLineRequest(line.ProductId, line.InitialQuantity)).ToArray(), request.CostCenterId), token);
         }
         catch (InventoryConflictException)
         {

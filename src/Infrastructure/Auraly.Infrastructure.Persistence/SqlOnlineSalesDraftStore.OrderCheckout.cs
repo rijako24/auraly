@@ -131,7 +131,7 @@ public sealed partial class SqlOnlineSalesDraftStore
     {
         var requestHash = CapturedCheckoutHash(
             source.OperationId, source.OrderId, source.SnapshotVersion,
-            source.Charges, request);
+            source.Charges, request with { CostCenterId = null });
         await using var connection = connections.Create();
         await connection.OpenAsync(ct);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
@@ -144,7 +144,8 @@ public sealed partial class SqlOnlineSalesDraftStore
             return replay;
         }
 
-        var confirmedPayment=await DemandCurrentOrderSourceAsync(connection, transaction, user, source, ct);
+        var (confirmedPayment, orderCenter) = await DemandCurrentOrderSourceAsync(connection, transaction, user, source, ct);
+        request = request with { CostCenterId = orderCenter };
         var upload = await BuildCapturedSaleUploadAsync(
             connection, transaction, user, CapturedCheckoutSource.FromOrder(source),
             request, fiscalMaterial,
@@ -498,7 +499,12 @@ public sealed partial class SqlOnlineSalesDraftStore
                 user.UserName, source.CustomerPartySiteId,request.Credit.PaymentMethodId,request.Credit.PaymentMethodVersion,
                 request.Credit.PaymentMethodCode,request.Credit.PaymentMethodName,request.Credit.AccountId);
 
-    private static async Task<(long AmountInCents,string Currency)?> DemandCurrentOrderSourceAsync(
+    private static Guid ReadOrderCostCenter(SqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal)
+            ? throw new OnlineSalesDraftValidationException("El pedido no tiene centro de costo. Revisa su asignación antes de facturar.")
+            : reader.GetGuid(ordinal);
+
+    private static async Task<((long AmountInCents,string Currency)? Payment, Guid CostCenterId)> DemandCurrentOrderSourceAsync(
         SqlConnection connection,
         SqlTransaction transaction,
         OnlineSalesUserIdentity user,
@@ -514,7 +520,7 @@ public sealed partial class SqlOnlineSalesDraftStore
                    orderRow.CustomerId,orderRow.PartySiteId,orderRow.RowVersion,
                    CASE WHEN link.OrderId IS NULL THEN 0 ELSE 1 END,
                    CONVERT(bit,CASE WHEN payment.Status=@ConfirmedPaymentStatus THEN 1 ELSE 0 END),payment.AmountInCents,payment.Currency,
-                   CONVERT(bit,CASE WHEN orderRow.PaymentTransactionId IS NOT NULL AND payment.PaymentTransactionId IS NULL THEN 1 ELSE 0 END)
+                   CONVERT(bit,CASE WHEN orderRow.PaymentTransactionId IS NOT NULL AND payment.PaymentTransactionId IS NULL THEN 1 ELSE 0 END),orderRow.CostCenterId
             FROM dbo.Orders orderRow WITH(UPDLOCK,HOLDLOCK)
             JOIN dbo.Businesses business
               ON business.BusinessId=orderRow.BusinessId
@@ -555,7 +561,7 @@ public sealed partial class SqlOnlineSalesDraftStore
         if (!version.AsSpan().SequenceEqual(source.SnapshotVersion))
             throw new OnlineSalesDraftConcurrencyException(
                 "El pedido fue editado antes de facturarse. Actualiza la lista e inténtalo nuevamente.");
-        return source.PaymentAlreadyConfirmed?(reader.GetInt64(8),reader.GetString(9)):null;
+        return (source.PaymentAlreadyConfirmed ? (reader.GetInt64(8),reader.GetString(9)) : null, ReadOrderCostCenter(reader, 11));
     }
 
     private static async Task<PreparedOnlineOrderCheckout?> ReadOrderCheckoutReceiptAsync(

@@ -239,7 +239,7 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
             new HashSet<string> { PayablesPermissionCodes.RegisterPayment });
         var payment = new ConfirmSupplierPaymentRequest(paymentId, fixture.BusinessId, fixture.SupplierId,
             new(2026, 8, 2, 10, 0, 0, TimeSpan.FromHours(-5)), "COP", "Abono aceptado antes de la devolución",
-            [new(payableId, 40_000m)], [new("Cash", 40_000m, 40_000m)]);
+            [new(payableId, 40_000m)], [new("Cash", 40_000m, 40_000m)], CostCenterId: fixture.BusinessId);
         // Exercise the real native acceptance owner without dispatching posting yet.
         var accepted = await scope.ServiceProvider.GetRequiredService<IPayablesStore>().AcceptPaymentAsync(user,
             paymentId.ToString("N"), payment, PayableSettlement.Create([new(payableId, 40_000m)]),
@@ -395,7 +395,7 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
             now,true,now.AddDays(30),"COP","Entrada para devolución",
             Enumerable.Range(1, lineCount).Select(number => new GoodsReceiptLineRequest(number,productId,"Producto devolución",quantity,
                 6_000m,quantity*1_000m,"01",19m,
-                PurchasingTaxTreatments.DeductibleInputVat)).ToArray()) with
+                PurchasingTaxTreatments.DeductibleInputVat)).ToArray(), CostCenterId: fixture.BusinessId) with
         { FinancialDiscount = financialDiscount };
         using var client=fixture.CreateAdminClient(
             PurchasingPermissionCodes.CreateGoodsReceipts,

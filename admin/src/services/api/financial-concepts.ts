@@ -4,6 +4,7 @@ export interface FinancialConcept {
   financialConceptId: string; code: string; name: string; accountId: string; accountCode: string; accountName: string;
   financialFunction: string | null; sideOptionId: string; sideCode: string; sideLabel: string;
   useForReceipts: boolean; useForSupplierPayments: boolean; useForVouchers: boolean; isActive: boolean;
+  useForCashMovements: boolean; cashRequiresReference: boolean; cashBusinessName?: string | null;
   sortOrder: number; rowVersion: string;
 }
 export type SaveFinancialConcept = Omit<FinancialConcept, "accountCode" | "accountName" | "financialFunction" | "sideCode" | "sideLabel" | "rowVersion"> & { rowVersion?: string | null };

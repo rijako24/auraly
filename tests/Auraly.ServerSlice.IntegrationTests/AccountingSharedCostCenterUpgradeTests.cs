@@ -17,6 +17,14 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
     // Reconstruct the deployed center keys and filtered index, while keeping
     // the real IDs, foreign references and posted journal untouched.
     private const string PreviousShapeSql = """
+        ALTER TABLE dbo.Businesses DROP CONSTRAINT FK_Businesses_OrderCostCenter;
+        ALTER TABLE dbo.AccountingCostCenters ADD IsDefault bit NOT NULL DEFAULT(0), ParentCostCenterId uniqueidentifier NULL;
+        EXEC sp_executesql N'UPDATE dbo.AccountingCostCenters SET IsDefault=1 WHERE CostCenterId=@Business',N'@Business uniqueidentifier',@Business;
+        ALTER TABLE dbo.ExpenseConcepts ADD DefaultCostCenterId uniqueidentifier NULL;
+        CREATE TABLE dbo.AccountingCostCenterAssignments(
+          AssignmentId uniqueidentifier PRIMARY KEY,TenantId uniqueidentifier NOT NULL,BusinessId uniqueidentifier NOT NULL,
+          CostCenterId uniqueidentifier NOT NULL,OperationKind nvarchar(32) NOT NULL,LegacyWarehouseId uniqueidentifier NULL,
+          IsActive bit NOT NULL,CreatedAt datetimeoffset NOT NULL,UpdatedAt datetimeoffset NOT NULL,RowVersion rowversion NOT NULL);
         UPDATE dbo.AccountingCostCenters SET LegacyBusinessId=@Business
           WHERE TenantId=@Tenant AND LegacyBusinessId IS NULL;
         -- Synthetic bootstrap tenants have global centers with no old origin.
@@ -31,20 +39,14 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
           CROSS APPLY(SELECT TOP(1) BusinessId FROM dbo.Businesses business
             WHERE business.TenantId=center.TenantId ORDER BY BusinessId) business WHERE center.LegacyBusinessId IS NULL;
         ALTER TABLE dbo.AccountingPostingJobs DROP CONSTRAINT FK_AccountingPostingJobs_ResolvedCostCenter;
-        ALTER TABLE dbo.AccountingCostCenterAssignments DROP CONSTRAINT FK_AccountingCostCenterAssignments_Center;
         ALTER TABLE payroll.Employments DROP CONSTRAINT FK_PayrollEmployments_Center;
         ALTER TABLE payroll.Novelties DROP CONSTRAINT FK_PayrollNovelties_CostCenter;
-        ALTER TABLE dbo.AccountingCostCenters DROP CONSTRAINT FK_AccountingCostCenters_Parent;
         ALTER TABLE dbo.AccountingCostCenters DROP CONSTRAINT FK_AccountingCostCenters_Tenant;
         ALTER TABLE dbo.AccountingCostCenters DROP CONSTRAINT FK_AccountingCostCenters_LegacyBusiness;
         ALTER TABLE dbo.AccountingCostCenters DROP CONSTRAINT UQ_AccountingCostCenters_Tenant_Center;
         ALTER TABLE dbo.AccountingCostCenters DROP CONSTRAINT UQ_AccountingCostCenters_Tenant_Code;
-        DROP INDEX UX_AccountingCostCenters_Tenant_Default ON dbo.AccountingCostCenters;
         ALTER TABLE dbo.AccountingCostCenters DROP COLUMN TenantId;
         EXEC sys.sp_rename N'dbo.AccountingCostCenters.LegacyBusinessId',N'BusinessId',N'COLUMN';
-        ALTER TABLE dbo.AccountingCostCenterAssignments DROP CONSTRAINT CK_AccountingCostCenterAssignments_NoWarehouse;
-        ALTER TABLE dbo.AccountingCostCenterAssignments DROP CONSTRAINT FK_AccountingCostCenterAssignments_LegacyWarehouse;
-        ALTER TABLE dbo.AccountingCostCenterAssignments DROP CONSTRAINT UQ_AccountingCostCenterAssignments_Rule;
         EXEC sys.sp_rename N'dbo.AccountingCostCenterAssignments.LegacyWarehouseId',N'WarehouseId',N'COLUMN';
         EXEC sys.sp_executesql N'
           ALTER TABLE dbo.AccountingCostCenters ALTER COLUMN BusinessId uniqueidentifier NOT NULL;
@@ -118,7 +120,7 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
         using (var activation = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
             new ActivateAccountingRequest(new(2026, 1, 1), "COP", "ZeroDeclared"))) activation.EnsureSuccessStatusCode();
         var center = Assert.Single((await client.GetFromJsonAsync<AccountingCostCenterPage>(
-            "/api/commerce/v1/accounting/cost-centers?isDefault=true"))!.Items);
+            "/api/commerce/v1/accounting/cost-centers?ids=" + fixture.BusinessId))!.Items);
         var account = (await client.GetFromJsonAsync<AccountingAccountView[]>("/api/commerce/v1/accounting/accounts"))!
             .First(row => row.IsActive && row.AllowsPosting && !row.RequiresParty && row.Semantics?.FinancialFunction is null or "General");
         var voucher = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
@@ -127,7 +129,7 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
              new(account.AccountId, null, center.CostCenterId, "Crédito histórico", 0, 123.4567m)]);
         using (var accepted = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers", voucher)) accepted.EnsureSuccessStatusCode();
         using (var rename = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{center.CostCenterId}",
-            new UpdateCostCenterRequest("BEFORE-CUT", "Maestro posterior al asiento", null, true, true, center.RowVersion))) rename.EnsureSuccessStatusCode();
+            new UpdateCostCenterRequest("BEFORE-CUT", "Maestro posterior al asiento", true, center.RowVersion))) rename.EnsureSuccessStatusCode();
         await using var connection = new SqlConnection(fixture.ConnectionString); await connection.OpenAsync();
         Assert.StartsWith("AuralyServerSlice_", connection.Database);
         // Legacy journals may lack a party display snapshot even though their
@@ -218,10 +220,6 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
         }
         var firstCut = await ReadCutAsync();
         await CutAsync(); Assert.Equal(firstCut, await ReadCutAsync());
-        await fixture.ReapplySchemaAsync();
-        await AssertHistoryUnchangedAsync();
-        await CutAsync(); // New schema: the versioned pre-cut safely does nothing.
-        await AssertHistoryUnchangedAsync();
         await using var verify = new SqlCommand("""
             SELECT COUNT(*),COUNT(DISTINCT Code),SUM(CONVERT(int,IsDefault)) FROM dbo.AccountingCostCenters
               WHERE TenantId='a0a10000-0000-0000-0000-000000000000' AND Code IN
@@ -236,6 +234,24 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
             await result.NextResultAsync(); Assert.True(await result.ReadAsync()); Assert.Equal(5, result.GetInt32(0));
             await result.NextResultAsync(); Assert.True(await result.ReadAsync()); Assert.Equal(5, result.GetInt32(0));
         }
+        await using (var legacy = new SqlCommand("""
+            ALTER TABLE dbo.BusinessReasons ADD DefaultCostCenterId uniqueidentifier NULL;
+            """, connection)) await legacy.ExecuteNonQueryAsync();
+        async Task RemoveRulesAsync()
+        {
+            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+            await fixture.ApplyReleaseScriptAsync("0.1.1-rc89", "pre.sql", connection, transaction);
+            await transaction.CommitAsync();
+        }
+        await RemoveRulesAsync();
+        await RemoveRulesAsync();
+        await using (var check = new SqlCommand("""
+            SELECT COUNT(*) FROM dbo.Businesses b
+            JOIN dbo.AccountingCostCenters c ON c.CostCenterId=b.OrderCostCenterId AND c.TenantId=b.TenantId
+            WHERE b.TenantId='a0a10000-0000-0000-0000-000000000000' AND c.BusinessId=b.BusinessId;
+            """, connection)) Assert.Equal(5, (int)(await check.ExecuteScalarAsync())!);
+        await fixture.ReapplySchemaAsync();
+        await AssertHistoryUnchangedAsync();
         using var replay = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers", voucher);
         replay.EnsureSuccessStatusCode();
         await AssertHistoryUnchangedAsync();

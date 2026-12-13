@@ -315,9 +315,9 @@ public sealed partial class AccountingVerticalSliceTests
                 await arrange.ExecuteNonQueryAsync();
             }
             var lines = positions.Select(position => new AccountingOpeningBalanceLineRequest(accountId,
-                fixture.SupplierPartyId, null, "Obligación anterior", 0, 1,
+                fixture.SupplierPartyId, fixture.BusinessId, "Obligación anterior", 0, 1,
                 ExistingPosition: new("Payable", position.Id))).ToList();
-            lines.Add(new(equity.AccountId, null, null, "Contrapartida", positions.Length, 0));
+            lines.Add(new(equity.AccountId, null, fixture.BusinessId, "Contrapartida", positions.Length, 0));
             using var scope = fixture.CreateScope();
             var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
             AccountingOpeningBalanceView saved;

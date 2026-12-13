@@ -4,6 +4,8 @@ CREATE TABLE [dbo].[CashMovementDocuments]
     [BusinessId] UNIQUEIDENTIFIER NOT NULL,
     [WorkSessionId] UNIQUEIDENTIFIER NOT NULL,
     [ReasonId] UNIQUEIDENTIFIER NOT NULL,
+    [CounterpartAccountId] UNIQUEIDENTIFIER NOT NULL REFERENCES dbo.AccountingAccounts(AccountId),
+    [ConceptName] NVARCHAR(160) NOT NULL,
     [DocumentSeriesId] UNIQUEIDENTIFIER NOT NULL,
     [DocumentType] NVARCHAR(64) NOT NULL,
     [DocumentNumber] NVARCHAR(80) NOT NULL,
@@ -34,8 +36,8 @@ CREATE TABLE [dbo].[CashMovementDocuments]
         REFERENCES [dbo].[WorkSessions] ([WorkSessionId]),
     CONSTRAINT [FK_CashMovementDocuments_SessionBusiness] FOREIGN KEY ([WorkSessionId],[BusinessId])
         REFERENCES [dbo].[WorkSessions] ([WorkSessionId],[BusinessId]),
-    CONSTRAINT [FK_CashMovementDocuments_Reasons] FOREIGN KEY ([BusinessId],[ReasonId])
-        REFERENCES [dbo].[CashMovementReasons] ([BusinessId],[ReasonId]),
+    CONSTRAINT [FK_CashMovementDocuments_Concept] FOREIGN KEY ([ReasonId])
+        REFERENCES [reference].[FinancialConcepts] ([FinancialConceptId]),
     CONSTRAINT [FK_CashMovementDocuments_Series] FOREIGN KEY ([DocumentSeriesId])
         REFERENCES [dbo].[DocumentSeries] ([DocumentSeriesId]),
     CONSTRAINT [FK_CashMovementDocuments_CostCenters] FOREIGN KEY ([CostCenterId])
@@ -51,6 +53,9 @@ CREATE TABLE [dbo].[CashMovementDocuments]
     CONSTRAINT [CK_CashMovementDocuments_Amount] CHECK ([Amount]>0),
     CONSTRAINT [CK_CashMovementDocuments_Status] CHECK ([Status] IN (N'Accepted',N'Processed'))
 );
+GO
+
+CREATE INDEX IX_CashMovementDocuments_Concept ON dbo.CashMovementDocuments(ReasonId);
 GO
 
 CREATE INDEX [IX_CashMovementDocuments_Session_Occurred]

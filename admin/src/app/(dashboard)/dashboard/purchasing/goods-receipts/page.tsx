@@ -59,6 +59,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { taxationApi, type WithholdingAdjustment } from "@/services/api/taxation";
 import { WithholdingAdjustmentEditor } from "@/components/taxation/withholding-adjustment-editor";
 import { useBusinessContextStore } from "@/stores/business-context-store";
+import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
 import { formatCurrency } from "@/lib/utils";
@@ -93,6 +94,7 @@ type EditorDraft = {
   costEditRevisionId?: string;
   costEditSupplierName?: string;
   existingCostDocumentIds?: string[];
+  costCenterId?: string | null;
   draftId: string; warehouseId: string; supplierId: string; partySiteId: string;
   supplierInvoiceNumber: string; supplierInvoiceDate: string; receivedAt: string;
   purchaseEvidenceType: PurchaseEvidenceType | "";
@@ -679,6 +681,10 @@ function ReceiptEditor({
     },
     enabled: open && !!businessId && !draft?.costEditOfReceiptId,
   });
+  const centerTenant = useTenantContextStore(state => state.selectedTenantId);
+  const { sole } = useSingleActiveCostCenter(centerTenant, !draft?.costCenterId && open && !!draft && !draft.costEditOfReceiptId);
+  const centerId = draft?.costCenterId ?? sole?.costCenterId ?? null;
+  const centerLabels = useCostCenterLabels([draft?.costCenterId]);
   const subscription = useTenantCommercialSubscription(open && !draft?.costEditOfReceiptId);
   const [quotaNoticeOpen, setQuotaNoticeOpen] = useState(false);
   const quotaUnavailable = !!subscription.data && (subscription.data.hasDianDocumentQuota === false
@@ -997,6 +1003,7 @@ function ReceiptEditor({
     draftId: draft.draftId, businessId,
     costEditOfReceiptId: draft.costEditOfReceiptId ?? null,
     baseCostRevisionNumber: draft.baseCostRevisionNumber ?? null,
+    costCenterId: centerId,
     warehouseId: draft.warehouseId || null, supplierId: draft.supplierId || null,
     partySiteId: draft.partySiteId || null,
     supplierInvoiceNumber: ["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(draft.purchaseEvidenceType)
@@ -1018,6 +1025,7 @@ function ReceiptEditor({
   });
 
   const persistOnce = async (notify: boolean) => {
+    if (!centerId) { toast.error("Selecciona el centro de costo."); return null; }
     try {
       const saved = await save.mutateAsync(request());
       change({ concurrencyToken: saved.concurrencyToken });
@@ -1163,6 +1171,7 @@ function ReceiptEditor({
   else if (!costEdit && !draft.partySiteId) confirmIssues.push(draft.purchaseOrderId
     ? "La recepción necesita una sede comercial activa del proveedor de la orden."
     : "Selecciona la sede del proveedor.");
+  if (!centerId) confirmIssues.push("Selecciona el centro de costo.");
   if (!draft.warehouseId) confirmIssues.push("Selecciona la bodega.");
   if (!draft.purchaseEvidenceType) confirmIssues.push("Selecciona el tipo de soporte.");
   if (!draft.lines.length) confirmIssues.push("Agrega al menos un producto.");
@@ -1196,6 +1205,7 @@ function ReceiptEditor({
       }
       const accepted = await confirm.mutateAsync({
         documentId: costEdit ? draft.costEditRevisionId! : draft.draftId,
+        costCenterId: centerId,
         businessId, warehouseId: draft.warehouseId,
         costEditOfReceiptId: draft.costEditOfReceiptId ?? null,
         costEditDraftId: costEdit ? draft.draftId : null,
@@ -1306,6 +1316,7 @@ function ReceiptEditor({
                 onChange({
                   ...current,
                   purchaseOrderId: order.purchaseOrderId,
+                  costCenterId: order.costCenterId,
                   warehouseId: order.warehouseId,
                   supplierId: order.supplierId,
                   partySiteId: "",
@@ -1391,6 +1402,11 @@ function ReceiptEditor({
                 </SelectItem>)}</SelectContent>
             </Select>
           </Field>
+            <Field label="Centro de costo *">
+              <CostCenterSelect value={centerId} disabled={costEdit} ariaLabel="Centro de costo de compra"
+                selected={centerId ? centerLabels.data?.get(centerId) ?? sole : undefined}
+                onChange={costCenterId => change({ costCenterId })} />
+            </Field>
           <Field label={<span className="flex items-center gap-2">Tipo de soporte
             {draft.purchaseEvidenceType === "InternalReceiptVoucher" &&
               <TooltipProvider delayDuration={100}>
@@ -1994,6 +2010,7 @@ function fromDetailForCostEdit(detail: GoodsReceiptDetail, baseCostRevisionNumbe
     existingCostDocumentIds: (detail.additionalCostDocuments ?? []).map(document => document.costDocumentId),
     baseCostRevisionNumber,
     originalReceivedAt: detail.receivedAt,
+    costCenterId: detail.costCenterId,
     warehouseId: detail.warehouseId,
     supplierId: detail.supplierId,
     partySiteId: detail.partySiteId ?? "",
@@ -2060,6 +2077,7 @@ function fromDraft(draft: GoodsReceiptDraft, timeZone: string | undefined): Edit
     costEditRevisionId: draft.costEditOfReceiptId ? crypto.randomUUID() : undefined,
     baseCostRevisionNumber: draft.baseCostRevisionNumber ?? undefined,
     originalReceivedAt: draft.costEditOfReceiptId ? draft.receivedAt : undefined,
+    costCenterId: draft.costCenterId,
     draftId: draft.draftId, warehouseId: draft.warehouseId ?? "",
     supplierId: draft.supplierId ?? "", partySiteId: draft.partySiteId ?? "", supplierInvoiceNumber: draft.supplierInvoiceNumber ?? "",
     supplierInvoiceDate: draft.supplierInvoiceDate ?? "",

@@ -143,7 +143,7 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         using var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
             new ConfirmManualAccountingVoucherRequest(id, fixture.BusinessId,
                 new(2026, 10, 21, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Costo clasificado", [
-                    new(cost.AccountId, null, null, "Costo", 100, 0), new(counterpart.AccountId, null, null, "Contrapartida patrimonial", 0, 100)]));
+                    new(cost.AccountId, null, fixture.BusinessId, "Costo", 100, 0), new(counterpart.AccountId, null, fixture.BusinessId, "Contrapartida patrimonial", 0, 100)]));
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Contains(await service.GetIncomeStatementAsync(user, date, date), row =>
             row.Section == "Cost" && row.AccountCode == cost.Code && row.Amount == 100);
@@ -412,8 +412,8 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         async Task PostAsync(DateOnly date, (AccountingAccountView Account, decimal Amount)[] debits)
         {
             var lines = debits.Select(item => new ManualVoucherLineRequest(item.Account.AccountId,
-                null, null, "Movimiento del auxiliar", item.Amount, 0m)).Append(
-                    new(counterpart.AccountId, null, null, "Contrapartida", 0m, debits.Sum(item => item.Amount))).ToArray();
+                null, fixture.BusinessId, "Movimiento del auxiliar", item.Amount, 0m)).Append(
+                    new(counterpart.AccountId, null, fixture.BusinessId, "Contrapartida", 0m, debits.Sum(item => item.Amount))).ToArray();
             using var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
                 new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
                     new DateTimeOffset(date.ToDateTime(new(12, 0)), TimeSpan.Zero), "MANUAL_VOUCHER", "Jerarquía libre", lines));
@@ -514,8 +514,8 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         using var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
             new ConfirmManualAccountingVoucherRequest(id, fixture.BusinessId,
                 new(2026, 10, 21, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Control sin cambio patrimonial", [
-                    new(debit.AccountId, null, null, "Control", 100, 0),
-                    new(credit.AccountId, null, null, "Contrapartida", 0, 100)]));
+                    new(debit.AccountId, null, fixture.BusinessId, "Control", 100, 0),
+                    new(credit.AccountId, null, fixture.BusinessId, "Contrapartida", 0, 100)]));
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var entry = await service.GetEntryAsync(user, id);
         Assert.NotNull(entry);
@@ -738,7 +738,7 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         var counterpart = (await service.ListAccountsAsync(user)).Single(a => a.Code == "311505");
         var command = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
             new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Congelar al aceptar", [
-                new(account.AccountId, null, null, "Gasto", 100, 0), new(counterpart.AccountId, null, null, "Contrapartida patrimonial", 0, 100)]);
+                new(account.AccountId, null, fixture.BusinessId, "Gasto", 100, 0), new(counterpart.AccountId, null, fixture.BusinessId, "Contrapartida patrimonial", 0, 100)]);
         await store.ConfirmManualVoucherAsync(user, command, default);
         var used = Assert.Single((await service.AccountOptionsAsync(user, new(1, 1, AccountId: account.AccountId, Search: null))).Items);
         Assert.True(used.ConfigurationLocked);

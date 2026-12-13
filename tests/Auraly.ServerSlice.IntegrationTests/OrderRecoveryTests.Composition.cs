@@ -160,7 +160,7 @@ public sealed partial class OrderRecoveryTests
                 { Content=JsonContent.Create(new CompleteOnlineSalesDraftRequest(recovered.Version,
                     [new OnlineSalesPayment("Cash",recovered.PayableAmount,null,
                         RoundingAdjustment:PosPaymentRoundingPolicy.Adjustment(recovered.PayableAmount))],
-                    DocumentType: kind=="Ingredients"&&!ownStock?PosSaleDocumentTypes.Invoice:PosSaleDocumentTypes.Receipt)) };
+                    DocumentType: kind=="Ingredients"&&!ownStock?PosSaleDocumentTypes.Invoice:PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId)) };
                 checkout.Headers.Add("Idempotency-Key",Guid.NewGuid().ToString("N"));
                 using var response=await client.SendAsync(checkout);
                 Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());

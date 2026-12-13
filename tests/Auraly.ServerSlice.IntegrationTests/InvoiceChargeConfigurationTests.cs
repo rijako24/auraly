@@ -39,7 +39,7 @@ public sealed class InvoiceChargeConfigurationTests(ServerSliceFixture fixture)
         var conceptId = Guid.NewGuid();
         using var conceptResponse = await client.PutAsJsonAsync($"/api/commerce/v1/expenses/concepts/{conceptId}",
             new SaveExpenseConceptRequest(conceptId, fixture.BusinessId, "Costo de domicilio de prueba",
-                expenseOptions.ExpenseAccounts.First().AccountId, expenseOptions.CostCenters.First().CostCenterId, null, true));
+                expenseOptions.ExpenseAccounts.First().AccountId, null, true));
         conceptResponse.EnsureSuccessStatusCode();
         var id = Guid.NewGuid();
         var code = $"TEST-{id:N}"[..32];
@@ -84,7 +84,6 @@ public sealed class InvoiceChargeConfigurationTests(ServerSliceFixture fixture)
             await masters.OpenAsync();
             await using var edit = new SqlCommand("""
                 UPDATE dbo.TaxProfiles SET Rate=19 WHERE TaxProfileId=@TaxId;
-                UPDATE dbo.ExpenseConcepts SET DefaultCostCenterId=NULL WHERE ExpenseConceptId=@ConceptId;
                 """, masters);
             edit.Parameters.AddWithValue("@TaxId", tax.TaxProfileId);
             edit.Parameters.AddWithValue("@ConceptId", conceptId);

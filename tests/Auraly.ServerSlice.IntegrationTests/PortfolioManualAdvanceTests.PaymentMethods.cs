@@ -40,8 +40,8 @@ public sealed partial class PortfolioManualAdvanceTests
         Assert.Empty(ineligible.Items);
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,
             new(2026,8,10,12,0,0,TimeSpan.Zero),"MANUAL_VOUCHER","Entrada en comprobante contable","GEN-FORMA",
-            [new(cash.AccountId,party,null,"Dinero",100,0,LineId:Guid.NewGuid(),PaymentEvidence:VoucherFormEvidence(form)),
-             new(revenue.AccountId,party,null,"Ingreso",0,100,LineId:Guid.NewGuid())],null,null,
+            [new(cash.AccountId,party,fixture.BusinessId,"Dinero",100,0,LineId:Guid.NewGuid(),PaymentEvidence:VoucherFormEvidence(form)),
+             new(revenue.AccountId,party,fixture.BusinessId,"Ingreso",0,100,LineId:Guid.NewGuid())],null,null,
             MainPartyId:party,PayloadVersion:4,VoucherTypeCode:"CashReceipt");
         var path=$"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
         using var saved=await client.PutAsJsonAsync(path,capture);
@@ -80,8 +80,8 @@ public sealed partial class PortfolioManualAdvanceTests
         var moneyLine = Guid.NewGuid(); var advanceLine = Guid.NewGuid();
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,
             new(2026,8,10,12,0,0,TimeSpan.Zero),"MANUAL_VOUCHER","Anticipo explícito con forma configurada","RC-FORMA",
-            [new(before.AccountId,party,null,"Entrada de dinero",500,0,LineId:moneyLine,PaymentEvidence:VoucherFormEvidence(form) with { TenderedAmount=500m,Notes="Sólo la transacción original" }),
-             new(advance.AccountId,party,null,"Anticipo elegido",0,500,LineId:advanceLine)],null,null,
+            [new(before.AccountId,party,fixture.BusinessId,"Entrada de dinero",500,0,LineId:moneyLine,PaymentEvidence:VoucherFormEvidence(form) with { TenderedAmount=500m,Notes="Sólo la transacción original" }),
+             new(advance.AccountId,party,fixture.BusinessId,"Anticipo elegido",0,500,LineId:advanceLine)],null,null,
             MainPartyId:party,PayloadVersion:4,VoucherTypeCode:"CashReceipt");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
         using var saved = await client.PutAsJsonAsync(path,capture);

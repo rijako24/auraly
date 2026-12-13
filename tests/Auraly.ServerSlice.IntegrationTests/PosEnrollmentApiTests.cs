@@ -56,7 +56,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
             costCenterId=Guid.NewGuid();
             using var configuration=fixture.CreateAdminClient(AccountingPermissionCodes.Configure);
             using var center=await configuration.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-                new CreateCostCenterRequest(costCenterId.Value,fixture.TenantId,"ENROLL-"+costCenterId.Value.ToString("N")[..12],"Caja enrolada",null,false));
+                new CreateCostCenterRequest(costCenterId.Value,fixture.TenantId,"ENROLL-"+costCenterId.Value.ToString("N")[..12],"Caja enrolada"));
             Assert.True(center.IsSuccessStatusCode,await center.Content.ReadAsStringAsync());
         }
         using var authorizationResponse = await client.PostAsJsonAsync(

@@ -30,7 +30,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         using (var imported = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
             new ImportPreexistingReceivablesRequest(fixture.BusinessId,
                 [new(id, customerId, null, null, $"PARTY-{id:N}", date, date.AddDays(30), 1000m,
-                    await AccountIdByCodeAsync("413595"), null)])))
+                    await AccountIdByCodeAsync("413595"), null)], CostCenterId: fixture.BusinessId)))
             Assert.True(imported.IsSuccessStatusCode, await imported.Content.ReadAsStringAsync());
         var originalPartySiteId = await ScalarAsync<Guid>(
             "SELECT PartySiteId FROM dbo.Receivables WHERE ReceivableId=@Id", id);
@@ -47,7 +47,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         try
         {
             var payment = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId, customerId,
-                null, date.AddDays(1), "COP", null, [new(id, 100m)], [new("Cash", 100m, 100m)]);
+                null, date.AddDays(1), "COP", null, [new(id, 100m)], [new("Cash", 100m, 100m)], CostCenterId: fixture.BusinessId);
             using var rejected = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm", payment,
                 payment.PaymentId.ToString("N"));
             Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
@@ -82,7 +82,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         var date = new DateTimeOffset(2026, 8, 1, 9, 0, 0, TimeSpan.FromHours(-5));
         using (var imported = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
             new ImportPreexistingReceivablesRequest(fixture.BusinessId,
-                [new(id, customerId, null, null, $"RES-{id:N}", date, date.AddDays(30), 1000m, accountId, null)])))
+                [new(id, customerId, null, null, $"RES-{id:N}", date, date.AddDays(30), 1000m, accountId, null)], CostCenterId: fixture.BusinessId)))
             Assert.True(imported.IsSuccessStatusCode, await imported.Content.ReadAsStringAsync());
 
         using var scope = fixture.CreateScope();
@@ -90,13 +90,13 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         var user = new AccountingUserIdentity(userId, fixture.TenantId, fixture.BusinessId,
             new HashSet<string> { AccountingPermissionCodes.Read, AccountingPermissionCodes.ManualSend });
         var adjustment = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
-            "Receivable", id, "Decrease", 700m, accountId, null, date.AddDays(1), "ACCOUNT_ADJUSTMENT", "Reserva del ajuste");
+            "Receivable", id, "Decrease", 700m, accountId, fixture.BusinessId, date.AddDays(1), "ACCOUNT_ADJUSTMENT", "Reserva del ajuste");
         await store.ConfirmAccountAdjustmentAsync(user, adjustment, CancellationToken.None);
         await Assert.ThrowsAsync<AccountingConflictException>(() => store.ConfirmAccountAdjustmentAsync(user,
             adjustment with { AdjustmentId = Guid.NewGuid() }, CancellationToken.None));
 
         var payment = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId, customerId,
-            null, date.AddDays(1), "COP", "Abono asistido", [new(id, 700m)], [new("Cash", 700m, 700m)]);
+            null, date.AddDays(1), "COP", "Abono asistido", [new(id, 700m)], [new("Cash", 700m, 700m)], CostCenterId: fixture.BusinessId);
         using (var rejected = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm", payment, payment.PaymentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
         Assert.Equal(0, await CountAsync("CustomerPayments", "PaymentId", payment.PaymentId));
@@ -126,7 +126,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         var date = new DateTimeOffset(2026, 8, 1, 9, 0, 0, TimeSpan.FromHours(-5));
         using (var imported = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
             new ImportPreexistingReceivablesRequest(fixture.BusinessId,
-                [new(id, customerId, null, null, $"STATUS-{id:N}", date, date.AddDays(30), 1000m, accountId, null)])))
+                [new(id, customerId, null, null, $"STATUS-{id:N}", date, date.AddDays(30), 1000m, accountId, null)], CostCenterId: fixture.BusinessId)))
             Assert.True(imported.IsSuccessStatusCode, await imported.Content.ReadAsStringAsync());
 
         async Task AssertBalanceAsync(decimal amount, string status)
@@ -138,7 +138,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         async Task AdjustAsync(string direction, decimal amount, decimal expected, string status)
         {
             var adjustment = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
-                "Receivable", id, direction, amount, accountId, null, date.AddDays(1), "ACCOUNT_ADJUSTMENT", "Ajuste de saldo trazable");
+                "Receivable", id, direction, amount, accountId, fixture.BusinessId, date.AddDays(1), "ACCOUNT_ADJUSTMENT", "Ajuste de saldo trazable");
             using var writes = new InventoryBalanceProcessingTests.CommandCounter(
                 new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog,
                 commandFilter: command => command.CommandText.Contains("JOIN @PortfolioChanges change", StringComparison.Ordinal));
@@ -155,7 +155,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
 
         await AdjustAsync("Increase", 500m, 1500m, "Open");
         var payment = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId, customerId,
-            null, date.AddDays(1), "COP", "Abono a saldo ajustado", [new(id, 100m)], [new("Cash", 100m, 100m)]);
+            null, date.AddDays(1), "COP", "Abono a saldo ajustado", [new(id, 100m)], [new("Cash", 100m, 100m)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm", payment, payment.PaymentId.ToString("N")))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         await AssertBalanceAsync(1400m, "PartiallyPaid");
@@ -164,7 +164,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         await AdjustAsync("Increase", 900m, 1000m, "Open");
 
         var invalid = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, "Receivable", id,
-            "Decrease", 1001m, accountId, null, date.AddDays(1), "ACCOUNT_ADJUSTMENT", "No puede exceder el saldo");
+            "Decrease", 1001m, accountId, fixture.BusinessId, date.AddDays(1), "ACCOUNT_ADJUSTMENT", "No puede exceder el saldo");
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/account-adjustments", invalid))
             Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal(0, await CountAsync("ReceivableTransactions", "SourceDocumentId", invalid.AdjustmentId));
@@ -193,7 +193,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         using (var commands = new InventoryBalanceProcessingTests.CommandCounter(
                    new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog))
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
-                   new ImportPreexistingReceivablesRequest(fixture.BusinessId, entries)))
+                   new ImportPreexistingReceivablesRequest(fixture.BusinessId, entries, CostCenterId: fixture.BusinessId)))
             Assert.True(response.StatusCode == HttpStatusCode.Accepted,
                 $"{await response.Content.ReadAsStringAsync()}\nÚltimo comando SQL: {commands.LastCommandText}");
 
@@ -202,7 +202,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
             $"AGE-future-{secondCustomer:N}",new DateTimeOffset(cutoff.AddDays(-5).ToDateTime(new TimeOnly(23,30)),TimeSpan.FromHours(-5)),
             new DateTimeOffset(cutoff.AddDays(3).ToDateTime(TimeOnly.MinValue),TimeSpan.FromHours(-5)),1_000m,counterpart,null);
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
-                   new ImportPreexistingReceivablesRequest(fixture.BusinessId,[future])))
+                   new ImportPreexistingReceivablesRequest(fixture.BusinessId,[future], CostCenterId: fixture.BusinessId)))
             Assert.True(response.StatusCode == HttpStatusCode.Accepted,await response.Content.ReadAsStringAsync());
 
         var report = await client.GetFromJsonAsync<ReceivablesReportPage>(
@@ -276,7 +276,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
             [new PreexistingReceivableItemRequest(receivableId,null,ServerSliceFixture.UniqueNit(customerId),null,
                 $"OPEN-{receivableId:N}",new DateTimeOffset(2026,8,1,9,0,0,TimeSpan.FromHours(-5)),
                 new DateTimeOffset(2026,9,1,9,0,0,TimeSpan.FromHours(-5)),125_000m,counterpart,
-                "Saldo inicial del cliente")]);
+                "Saldo inicial del cliente")], CostCenterId: fixture.BusinessId);
 
         using var response=await client.PostAsJsonAsync(
             "/api/commerce/v1/receivables/preexisting/import",request);
@@ -339,7 +339,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 new DateTimeOffset(2026,9,1,9,0,0,TimeSpan.FromHours(-5)),25_000m,counterpart,null),
              new PreexistingReceivableItemRequest(invalidId,null,"CLIENTE-INEXISTENTE",null,
                 $"OPEN-{invalidId:N}",new DateTimeOffset(2026,8,1,9,0,0,TimeSpan.FromHours(-5)),
-                new DateTimeOffset(2026,9,1,9,0,0,TimeSpan.FromHours(-5)),30_000m,counterpart,null)]);
+                new DateTimeOffset(2026,9,1,9,0,0,TimeSpan.FromHours(-5)),30_000m,counterpart,null)], CostCenterId: fixture.BusinessId);
         using var rejected=await client.PostAsJsonAsync(
             "/api/commerce/v1/receivables/preexisting/import",batch);
         Assert.Equal(HttpStatusCode.BadRequest,rejected.StatusCode);
@@ -353,7 +353,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 new DateTimeOffset(2026,9,1,9,0,0,TimeSpan.FromHours(-5)),10_000m,counterpart,null),
              new PreexistingReceivableItemRequest(Guid.NewGuid(),null,ServerSliceFixture.UniqueNit(customerId),null,
                 duplicateNumber,new DateTimeOffset(2026,8,1,9,0,0,TimeSpan.FromHours(-5)),
-                new DateTimeOffset(2026,9,1,9,0,0,TimeSpan.FromHours(-5)),20_000m,counterpart,null)]);
+                new DateTimeOffset(2026,9,1,9,0,0,TimeSpan.FromHours(-5)),20_000m,counterpart,null)], CostCenterId: fixture.BusinessId);
         using var duplicate=await client.PostAsJsonAsync(
             "/api/commerce/v1/receivables/preexisting/import",duplicateBatch);
         Assert.Equal(HttpStatusCode.BadRequest,duplicate.StatusCode);
@@ -397,7 +397,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 new CompleteOnlineSalesDraftRequest(
                     selection.Draft.Version, [],
                     new OnlineSalesCreditTerms(selection.Draft.PayableAmount),
-                    DocumentType: PosSaleDocumentTypes.Receipt),
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
                 $"site-credit-{siteId:N}-{Guid.NewGuid():N}");
             expectedOutstanding += selection.Draft.PayableAmount;
             Assert.Equal(siteId, await NullableGuidAsync(
@@ -529,7 +529,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 new CompleteOnlineSalesDraftRequest(
                     cashDraft.Version,
                     [new OnlineSalesPayment("Cash", cashDraft.PayableAmount, null)],
-                    DocumentType: PosSaleDocumentTypes.Receipt),
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
                 $"commercial-cash-control-{Guid.NewGuid():N}");
             await AssertCommercialOnlyProcessingAsync(cashSale.Receipt.DocumentId);
             Assert.Equal(1, await ScalarAsync<int>(
@@ -546,7 +546,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 new CompleteOnlineSalesDraftRequest(
                     selection.Draft.Version, [],
                     new OnlineSalesCreditTerms(selection.Draft.PayableAmount),
-                    DocumentType: PosSaleDocumentTypes.Receipt),
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
                 $"commercial-credit-{Guid.NewGuid():N}");
 
             Assert.Equal(PosSaleDocumentTypes.Receipt, sale.Receipt.DocumentType);
@@ -570,7 +570,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 [new CustomerPaymentAllocationRequest(
                     receivable.ReceivableId, partialAmount)],
                 [new CustomerPaymentTenderRequest(cash.MethodCode,partialAmount,partialAmount,
-                    PaymentMethodId:cash.PaymentMethodId,PaymentMethodVersion:cash.Version)]);
+                    PaymentMethodId:cash.PaymentMethodId,PaymentMethodVersion:cash.Version)], CostCenterId: fixture.BusinessId);
             var paymentKey = $"commercial-payment-{payment.PaymentId:N}";
             using (var response = await SendAsync(client,
                        "/api/commerce/v1/receivable-payments/confirm", payment, paymentKey))
@@ -654,7 +654,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 new CompleteOnlineSalesDraftRequest(
                     accountedSelection.Draft.Version, [],
                     new OnlineSalesCreditTerms(accountedSelection.Draft.PayableAmount),
-                    DocumentType: PosSaleDocumentTypes.Receipt),
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
                 $"accounted-commercial-credit-{Guid.NewGuid():N}");
             Assert.Equal("Posted", await ScalarAsync<string>(
                 "SELECT Status FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id",
@@ -688,7 +688,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         {
             Content = JsonContent.Create(new CompleteOnlineSalesDraftRequest(
                 selection.Draft.Version, [],
-                new OnlineSalesCreditTerms(selection.Draft.PayableAmount)))
+                new OnlineSalesCreditTerms(selection.Draft.PayableAmount), CostCenterId: fixture.BusinessId))
         };
         request.Headers.Add("Idempotency-Key", $"disabled-credit-{Guid.NewGuid():N}");
         using var response = await client.SendAsync(request);
@@ -722,7 +722,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
                 selection.Draft.Version,
                 [],
                 new OnlineSalesCreditTerms(selection.Draft.PayableAmount),
-                DocumentType: PosSaleDocumentTypes.Receipt),
+                DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
             $"credit-due-date-{Guid.NewGuid():N}");
 
         var receivable = await ReadReceivableAsync(sale.Receipt.DocumentId);
@@ -828,7 +828,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
             new CompleteOnlineSalesDraftRequest(
                 selection.Draft.Version,
                 [],
-                new OnlineSalesCreditTerms(selection.Draft.PayableAmount)),
+                new OnlineSalesCreditTerms(selection.Draft.PayableAmount), CostCenterId: fixture.BusinessId),
             checkoutKey);
 
         var receivable = await ReadReceivableAsync(checkout.Receipt.DocumentId);
@@ -860,7 +860,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
             Guid.NewGuid(), fixture.BusinessId, customerId,
             workSession.WorkSessionId, DateTimeOffset.UtcNow, "COP", "Abono E2E",
             [new CustomerPaymentAllocationRequest(receivable.ReceivableId, partialAmount)],
-            [new CustomerPaymentTenderRequest(CustomerPaymentMethods.Cash,partialAmount,partialAmount)]);
+            [new CustomerPaymentTenderRequest(CustomerPaymentMethods.Cash,partialAmount,partialAmount)], CostCenterId: fixture.BusinessId);
         var paymentKey = $"receivable-payment-{payment.PaymentId:N}";
         await fixture.AssertPaymentAcceptanceRollbackAsync("Receivable", payment.PaymentId,
             () => SendAsync(client, "/api/commerce/v1/receivable-payments/confirm", payment, paymentKey));
@@ -1141,7 +1141,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
             new CompleteOnlineSalesDraftRequest(
                 selection.Draft.Version, [],
                 new OnlineSalesCreditTerms(selection.Draft.PayableAmount),
-                DocumentType: PosSaleDocumentTypes.Receipt),
+                DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
             $"return-credit-sale-{Guid.NewGuid():N}");
         var receivable = await ReadReceivableAsync(checkout.Receipt.DocumentId);
         using (var response = await client.GetAsync(
@@ -1158,7 +1158,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
             Guid.NewGuid(), fixture.BusinessId, customerId, workSession.WorkSessionId,
             DateTimeOffset.UtcNow, "COP", "Abono anterior a devolucion",
             [new CustomerPaymentAllocationRequest(receivable.ReceivableId, paidBeforeReturn)],
-            [new CustomerPaymentTenderRequest(CustomerPaymentMethods.Cash,paidBeforeReturn,paidBeforeReturn)]);
+            [new CustomerPaymentTenderRequest(CustomerPaymentMethods.Cash,paidBeforeReturn,paidBeforeReturn)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client,
                    "/api/commerce/v1/receivable-payments/confirm", payment,
                    $"pre-return-payment-{payment.PaymentId:N}"))
@@ -1262,7 +1262,7 @@ public sealed partial class ReceivablesVerticalSliceTests(ServerSliceFixture fix
         var payment = new ConfirmCustomerPaymentRequest(
             Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), null,
             DateTimeOffset.UtcNow, "COP", null, [new(Guid.NewGuid(), 1m)],
-            [new CustomerPaymentTenderRequest(CustomerPaymentMethods.Cash,1m,1m)]);
+            [new CustomerPaymentTenderRequest(CustomerPaymentMethods.Cash,1m,1m)], CostCenterId: fixture.BusinessId);
         using var response = await SendAsync(scoped,
             "/api/commerce/v1/receivable-payments/confirm", payment,
             $"wrong-business-{payment.PaymentId:N}");

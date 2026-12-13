@@ -445,10 +445,11 @@ public sealed partial class SqlAccountingStore
                 THEN N'La forma de pago no corresponde al tenant, tipo, auxiliar o dirección autorizados del comprobante. Revisa su configuración.'
               WHEN @InvalidConcept=1
                 THEN N'El concepto financiero no corresponde al auxiliar, naturaleza o uso del comprobante. Revisa su configuración y vuelve a seleccionarlo.'
-              WHEN EXISTS(SELECT 1 FROM @RequestedLines l
+              WHEN EXISTS(SELECT 1 FROM @RequestedLines WHERE CostCenterId IS NULL) THEN N'Selecciona un centro de costo en cada partida.'
+                WHEN EXISTS(SELECT 1 FROM @RequestedLines l
                 LEFT JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=@TenantId AND (@Final=0 OR a.IsActive=1) AND a.AllowsPosting=1
                 LEFT JOIN dbo.Parties p ON p.PartyId=l.PartyId AND p.TenantId=@TenantId AND (@Final=0 OR p.IsActive=1)
-                LEFT JOIN dbo.AccountingCostCenters c ON c.CostCenterId=l.CostCenterId AND c.TenantId=@TenantId AND (@Final=0 OR c.IsActive=1)
+                LEFT JOIN dbo.AccountingCostCenters c ON c.CostCenterId=l.CostCenterId AND c.TenantId=@TenantId AND c.IsActive=1
                 LEFT JOIN dbo.PartySites site ON site.PartySiteId=l.PartySiteId AND site.PartyId=l.PartyId AND (@Final=0 OR site.IsActive=1)
                 WHERE (l.AccountId IS NOT NULL AND a.AccountId IS NULL) OR (l.PartyId IS NOT NULL AND p.PartyId IS NULL)
                   OR (l.CostCenterId IS NOT NULL AND c.CostCenterId IS NULL) OR (l.PartySiteId IS NOT NULL AND site.PartySiteId IS NULL)

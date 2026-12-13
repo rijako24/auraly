@@ -972,7 +972,7 @@ public sealed partial class OrderRecoveryTests(
                     recoveredForInvoice.PayableAmount,
                     null,
                     RoundingAdjustment: PosPaymentRoundingPolicy.Adjustment(
-                        recoveredForInvoice.PayableAmount))])),
+                        recoveredForInvoice.PayableAmount))], CostCenterId: fixture.BusinessId)),
         })
         {
             invoiceRequest.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
@@ -1573,7 +1573,7 @@ public sealed partial class OrderRecoveryTests(
                 Content = JsonContent.Create(new CompleteOnlineSalesDraftRequest(
                     staleDraft.Version,
                     [new OnlineSalesPayment("Cash", staleDraft.PayableAmount,
-                        null, RoundingAdjustment: 0m)]))
+                        null, RoundingAdjustment: 0m)], CostCenterId: fixture.BusinessId))
             };
             duplicateRequest.Headers.Add("Idempotency-Key",
                 $"stale-order-draft-{Guid.NewGuid():N}");
@@ -1637,12 +1637,12 @@ public sealed partial class OrderRecoveryTests(
               N'Pedidos',N'Prueba',1,SYSDATETIMEOFFSET());
 
             INSERT dbo.Orders(
-              OrderId,BusinessId,Source,FulfillmentMode,Status,WarehouseId,
+              OrderId,BusinessId,Source,FulfillmentMode,Status,WarehouseId,CostCenterId,
               CustomerNameSnapshot,CustomerDocumentSnapshot,Currency,
               Subtotal,DiscountTotal,Total,CustomerConfirmed,
               ExternalDocumentNumber,CreatedAt)
             VALUES(
-              @OrderId,@BusinessId,0,0,2,@WarehouseId,
+              @OrderId,@BusinessId,0,0,2,@WarehouseId,@BusinessId,
               N'Cliente pedido',N'123456789',N'COP',
               4358.62,0,4358.62,1,N'PED-PRUEBA-01',DATEADD(day,-4,SYSUTCDATETIME()));
 
@@ -1921,7 +1921,7 @@ public sealed partial class OrderRecoveryTests(
             $"/api/commerce/v1/pos/drafts/{switchedDraft.DraftId:D}/complete")
         {
             Content = JsonContent.Create(new CompleteOnlineSalesDraftRequest(
-                switchedDraft.Version, [new OnlineSalesPayment("Cash", switchedDraft.PayableAmount, null)]))
+                switchedDraft.Version, [new OnlineSalesPayment("Cash", switchedDraft.PayableAmount, null)], CostCenterId: fixture.BusinessId))
         };
         checkout.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
         using var outdated = await client.SendAsync(checkout);

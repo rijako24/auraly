@@ -60,7 +60,7 @@ public sealed partial class AccountingVerticalSliceTests
         var sessions = scope.ServiceProvider.GetRequiredService<WorkSessionService>();
         var sessionId = Guid.NewGuid();
         await sessions.RegisterDeviceOpenAsync(identity,
-            new(userId, sessionId, fixture.BusinessId, new(2026, 7, 27, 10, 0, 0, TimeSpan.Zero)), fixture.DeviceId);
+            new(userId, sessionId, fixture.BusinessId, new(2026, 7, 27, 10, 0, 0, TimeSpan.Zero), CostCenterId: fixture.BusinessId), fixture.DeviceId);
         var sale = fixture.CreateUniqueValidRequest() with {
             WorkSessionId = sessionId, SoldByUserId = userId,
             Payments = [new(1, "Cash", 11900, null, PaymentMethodId: original.PaymentMethodId,

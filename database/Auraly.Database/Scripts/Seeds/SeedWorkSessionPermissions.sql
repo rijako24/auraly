@@ -30,9 +30,7 @@ FROM (VALUES
     (N'ManageCash',N'work-sessions.cash.manage',
      N'Registrar entradas y salidas de efectivo en la caja propia'),
     (N'OpenCashDrawer',N'work-sessions.cash.drawer.open',
-     N'Abrir manualmente el cajón de dinero desde el punto de venta'),
-    (N'ConfigureCashReasons',N'work-sessions.cash-reasons.configure',
-     N'Configurar conceptos contables de entradas y salidas de caja')
+     N'Abrir manualmente el cajón de dinero desde el punto de venta')
 ) v(Action,Resource,Description)
 WHERE NOT EXISTS
 (

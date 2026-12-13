@@ -9,7 +9,7 @@ BEGIN
            payment.MethodCode,SUM(payment.Amount) Amount,payment.Reference,payment.BankAccountId,
            payment.PaymentMethodId,payment.PaymentMethodVersion,
            payment.CardFranchiseCode,payment.ApprovalNumber,
-           payment.OriginalMethod PaymentKeyMethod
+           payment.OriginalMethod PaymentKeyMethod,sale.CostCenterId
     FROM dispatch.EffectivePayments(@DispatchId) payment
     INNER JOIN dbo.DispatchSourceDocuments source
         ON source.DispatchSourceDocumentId = payment.DispatchSourceDocumentId
@@ -28,7 +28,7 @@ BEGIN
     -- Review can send several recorded tenders to the same configured form.
     -- Consolidate identical evidence for the native payment; the delivery keeps
     -- each original detail and its correction for audit and reporting.
-    GROUP BY source.SourceDocumentId,sale.CustomerId,receivable.ReceivableId,
+    GROUP BY source.SourceDocumentId,sale.CostCenterId,sale.CustomerId,receivable.ReceivableId,
       payment.MethodCode,payment.Reference,payment.BankAccountId,payment.PaymentMethodId,
       payment.PaymentMethodVersion,payment.CardFranchiseCode,payment.ApprovalNumber,payment.OriginalMethod
     ORDER BY source.SourceDocumentId,PaymentKeyMethod,payment.PaymentMethodId;

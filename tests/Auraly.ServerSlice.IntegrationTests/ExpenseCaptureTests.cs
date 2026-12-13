@@ -27,12 +27,12 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
         var user = new ExpenseUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
             new HashSet<string> { ExpensePermissionCodes.Configure, ExpensePermissionCodes.Read, ExpensePermissionCodes.Create });
         var concept = await service.SaveConceptAsync(user, new(Guid.NewGuid(), fixture.BusinessId,
-            "Costo de operación", cost.AccountId, null, null, true));
+            "Costo de operación", cost.AccountId, null, true));
         Assert.Contains((await service.GetOptionsAsync(user)).ExpenseAccounts, account => account.AccountId == cost.AccountId);
         var date = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.FromHours(-5));
-        var request = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null, null,
+        var request = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null, fixture.BusinessId,
             "COST-" + Guid.NewGuid().ToString("N"), date, date.AddDays(30), "COP", "Costo por concepto", 0, 0, null, null,
-            Lines: Enumerable.Range(0, 20).Select(_ => new ExpenseLineInput(null, concept.ConceptId, null,
+            Lines: Enumerable.Range(0, 20).Select(_ => new ExpenseLineInput(null, concept.ConceptId, fixture.BusinessId,
                 "Costo", 100, null, "CapitalizedCost", null)).ToArray());
         using var commands = new InventoryBalanceProcessingTests.CommandCounter(new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog);
         var resolved = await store.ResolveAsync(user, request, default);
@@ -84,12 +84,12 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
                 profile.EnsureSuccessStatusCode();
             var date = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.FromHours(-5));
             var lines = new[] {
-                new ExpenseLineInput(account.AccountId, null, options.CostCenters.First().CostCenterId,
+                new ExpenseLineInput(account.AccountId, null, fixture.BusinessId,
                     "Servicio distribuido A", 60_000m, tax.TaxProfileId, "DeductibleInputVat", classification),
-                new ExpenseLineInput(account.AccountId, null, null,
+                new ExpenseLineInput(account.AccountId, null, fixture.BusinessId,
                     "Servicio distribuido B", 60_000m, tax.TaxProfileId, "CapitalizedCost", classification) };
             var request = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null,
-                null, "EXP-" + Guid.NewGuid().ToString("N"), date, date.AddDays(30), "COP", "Gasto directo",
+                fixture.BusinessId, "EXP-" + Guid.NewGuid().ToString("N"), date, date.AddDays(30), "COP", "Gasto directo",
                 0, 0, null, null, Lines: lines);
             using var creator = fixture.CreateAdminClient(ExpensePermissionCodes.Create);
             using var previewResponse = await creator.PostAsJsonAsync("/api/commerce/v1/expenses/preview", request);
@@ -106,7 +106,7 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
             var identity = new ExpenseUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
                 new HashSet<string> { ExpensePermissionCodes.Create, ExpensePermissionCodes.Read });
             var configuredConcept = new SaveExpenseConceptRequest(Guid.NewGuid(), fixture.BusinessId,
-                "Concepto automático de prueba", account.AccountId, null, classification, true);
+                "Concepto automático de prueba", account.AccountId, classification, true);
             var configurator = identity with { Permissions = new HashSet<string> { ExpensePermissionCodes.Configure } };
             await service.SaveConceptAsync(configurator, configuredConcept);
             var automaticLine = lines[0] with { ExpenseAccountId = null, ConceptId = configuredConcept.ConceptId };

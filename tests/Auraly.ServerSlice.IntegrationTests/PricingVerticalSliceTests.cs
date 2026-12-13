@@ -238,7 +238,7 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
         var at = new DateTimeOffset(2026, 9, 23, 10, 0, 0, TimeSpan.FromHours(-5));
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, $"NEGATIVE-{Guid.NewGuid():N}", at, at, true, at.AddDays(30), "COP", null,
-            [new(1, productId, "Compra con margen actual negativo", 1, cost, 0, "00", 0, PurchasingTaxTreatments.NotApplicable)]);
+            [new(1, productId, "Compra con margen actual negativo", 1, cost, 0, "00", 0, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.CreateGoodsReceipts,
             PurchasingPermissionCodes.ConfirmGoodsReceipts, PurchasingPermissionCodes.ReadGoodsReceipts,
             PricingPermissionCodes.Read, PricingPermissionCodes.ReadCostBasis, PricingPermissionCodes.ReviewProposals,
@@ -308,7 +308,7 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
             "Costo para pricing",
             [new GoodsReceiptLineRequest(
                 1, productId, "Producto pricing", 2m, 8_500m, 0m,
-                "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var purchasing = fixture.CreateAdminClient(
                    PurchasingPermissionCodes.CreateGoodsReceipts,
                    PurchasingPermissionCodes.ConfirmGoodsReceipts))
@@ -1671,7 +1671,7 @@ public sealed class PricingVerticalSliceTests(ServerSliceFixture fixture)
             "Secuencia de preparación",
             [new GoodsReceiptLineRequest(
                 1, productId, "Producto pricing", 1m, unitCost, 0m,
-                "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using var purchasing = fixture.CreateAdminClient(
             PurchasingPermissionCodes.CreateGoodsReceipts,
             PurchasingPermissionCodes.ConfirmGoodsReceipts);

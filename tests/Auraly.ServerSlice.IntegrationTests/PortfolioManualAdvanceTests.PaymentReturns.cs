@@ -39,9 +39,9 @@ public sealed partial class PortfolioManualAdvanceTests
         var at = new DateTimeOffset(2026, 10, 25, 9, 0, 0, TimeSpan.FromHours(-5));
         var opening = await SaveAndSendAsync(new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             at, "MANUAL_VOUCHER", "Obligación antes del dinero devuelto", "DEVOLUCION-PAGO",
-            [new(control.AccountId, partyId, null, "Obligación", supplier ? 0m : 1000m, supplier ? 1000m : 0m,
+            [new(control.AccountId, partyId, fixture.BusinessId, "Obligación", supplier ? 0m : 1000m, supplier ? 1000m : 0m,
                 LineId: Guid.NewGuid(), DueDate: at.AddDays(30)),
-             new(counterpart.AccountId, partyId, null, "Contrapartida", supplier ? 1000m : 0m, supplier ? 0m : 1000m,
+             new(counterpart.AccountId, partyId, fixture.BusinessId, "Contrapartida", supplier ? 1000m : 0m, supplier ? 0m : 1000m,
                 LineId: Guid.NewGuid())], null, null, MainPartyId: partyId, PayloadVersion: 4, VoucherTypeCode: "Accounting"));
         var debt = Assert.Single(opening.FinancialEffects!.Positions);
         var session = await fixture.OpenWebWorkSessionAsync();
@@ -51,9 +51,9 @@ public sealed partial class PortfolioManualAdvanceTests
         {
             var payment = await SaveAndSendAsync(new(paymentId, AccountingManualDocumentTypes.ManualVoucher,
                 at.AddMinutes(1), "MANUAL_VOUCHER", "Abono original", "DEVOLUCION-PAGO",
-                [new(control.AccountId, partyId, null, "Aplicar abono", supplier ? 500m : 0m, supplier ? 0m : 500m,
+                [new(control.AccountId, partyId, fixture.BusinessId, "Aplicar abono", supplier ? 500m : 0m, supplier ? 0m : 500m,
                     LineId: Guid.NewGuid(), ExistingPosition: new(kind, debt.PositionId)),
-                 new(cash.AccountId, partyId, null, "Dinero original", supplier ? 0m : 500m, supplier ? 500m : 0m,
+                 new(cash.AccountId, partyId, fixture.BusinessId, "Dinero original", supplier ? 0m : 500m, supplier ? 500m : 0m,
                     LineId: Guid.NewGuid())], null, null, MainPartyId: partyId, PayloadVersion: 4,
                 VoucherTypeCode: supplier ? "Disbursement" : "Accounting", WorkSessionId: session));
             paymentId = Assert.Single(payment.FinancialEffects!.Payments).PaymentId;
@@ -79,10 +79,10 @@ public sealed partial class PortfolioManualAdvanceTests
             using var response = supplier
                 ? await client.PostAsJsonAsync("/api/commerce/v1/payable-payments/confirm",
                     new ConfirmSupplierPaymentRequest(paymentId, fixture.BusinessId, fixture.SupplierId, at.AddMinutes(1), "COP",
-                        "Abono original", [new(debt.PositionId, 500m)], [new("Cash", 500m)], session))
+                        "Abono original", [new(debt.PositionId, 500m)], [new("Cash", 500m)], session, CostCenterId: fixture.BusinessId))
                 : await client.PostAsJsonAsync("/api/commerce/v1/receivable-payments/confirm",
                     new ConfirmCustomerPaymentRequest(paymentId, fixture.BusinessId, debt.CounterpartyRoleId!.Value, session,
-                        at.AddMinutes(1), "COP", "Abono original", [new(debt.PositionId, 500m)], [new("Cash", 500m)]));
+                        at.AddMinutes(1), "COP", "Abono original", [new(debt.PositionId, 500m)], [new("Cash", 500m)], CostCenterId: fixture.BusinessId));
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             client.DefaultRequestHeaders.Remove("Idempotency-Key");
         }
@@ -181,10 +181,10 @@ public sealed partial class PortfolioManualAdvanceTests
             using var replacement = supplier
                 ? await client.PostAsJsonAsync("/api/commerce/v1/payable-payments/confirm",
                     new ConfirmSupplierPaymentRequest(replacementId, fixture.BusinessId, fixture.SupplierId, at.AddMinutes(5), "COP",
-                        "Nuevo pago tras anulación", [new(debt.PositionId, 500m)], [new("Cash", 500m)], session))
+                        "Nuevo pago tras anulación", [new(debt.PositionId, 500m)], [new("Cash", 500m)], session, CostCenterId: fixture.BusinessId))
                 : await client.PostAsJsonAsync("/api/commerce/v1/receivable-payments/confirm",
                     new ConfirmCustomerPaymentRequest(replacementId, fixture.BusinessId, debt.CounterpartyRoleId!.Value, session,
-                        at.AddMinutes(5), "COP", "Nuevo recaudo tras anulación", [new(debt.PositionId, 500m)], [new("Cash", 500m)]));
+                        at.AddMinutes(5), "COP", "Nuevo recaudo tras anulación", [new(debt.PositionId, 500m)], [new("Cash", 500m)], CostCenterId: fixture.BusinessId));
             Assert.True(replacement.IsSuccessStatusCode, await replacement.Content.ReadAsStringAsync());
             client.DefaultRequestHeaders.Remove("Idempotency-Key");
             await AssertBalanceAsync(500m);

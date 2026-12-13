@@ -48,7 +48,7 @@ public sealed partial class AccountingVerticalSliceTests
                     CommercePermissionCodes.SalesCorrectPaymentMethods }, fixture.BusinessId);
             var sessionId = Guid.NewGuid();
             await sessions.RegisterDeviceOpenAsync(identity, new(userId, sessionId, fixture.BusinessId,
-                new DateTimeOffset(2026, 7, 27, 10, 0, 0, TimeSpan.Zero)), fixture.DeviceId);
+                new DateTimeOffset(2026, 7, 27, 10, 0, 0, TimeSpan.Zero), CostCenterId: fixture.BusinessId), fixture.DeviceId);
             var sale = WithUblSnapshot(fixture.CreateUniqueValidRequest() with {
                 CustomerId = customer, CustomerPartySiteId = site, SoldByUserId = userId, WorkSessionId = sessionId,
                 Payments = [], Credit = new PosSaleCreditContract(customer, 11900,
@@ -66,7 +66,7 @@ public sealed partial class AccountingVerticalSliceTests
                 await fixture.EnsurePortfolioPaymentSeriesAsync(connection, "ReceivablePayment", "RCC");
                 var prior = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId, customer, null,
                     new DateTimeOffset(2026, 8, 1, 12, 0, 0, TimeSpan.Zero), "COP", "Abono anterior independiente",
-                    [new(debt, priorPayment)], [new("Cash", priorPayment)]);
+                    [new(debt, priorPayment)], [new("Cash", priorPayment)], CostCenterId: fixture.BusinessId);
                 await scope.ServiceProvider.GetRequiredService<ReceivablesService>().ConfirmPaymentAsync(
                     new(fixture.UserId, fixture.TenantId, fixture.BusinessId, new HashSet<string> { ReceivablesPermissionCodes.RegisterPayment }),
                     Guid.NewGuid().ToString("N"), prior);

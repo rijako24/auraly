@@ -43,9 +43,9 @@ public sealed partial class PayablesVerticalSliceTests
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Flete por distribuir y otro activo", "FLETE-PENDIENTE",
-            [new(pending.AccountId, null, null, "Costo por distribuir", 5_000m, 0, LineId: Guid.NewGuid()),
-             new(general.AccountId, fixture.SupplierPartyId, null, "Otro activo que no es costo disponible", 700m, 0, LineId: Guid.NewGuid()),
-             new(control.AccountId, fixture.SupplierPartyId, null, "Proveedor", 0, 5_700m, "FLETE-PENDIENTE",
+            [new(pending.AccountId, null, fixture.BusinessId, "Costo por distribuir", 5_000m, 0, LineId: Guid.NewGuid()),
+             new(general.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Otro activo que no es costo disponible", 700m, 0, LineId: Guid.NewGuid()),
+             new(control.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Proveedor", 0, 5_700m, "FLETE-PENDIENTE",
                 Guid.NewGuid(), DueDate: at.AddDays(30))], null, null,
             MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
@@ -70,7 +70,7 @@ public sealed partial class PayablesVerticalSliceTests
                 at, at, true, at.AddDays(30), "COP", "Recepción con costo existente",
                 [new(1, productId, "Mercancía", 1m, 10_000m, 0, "IVA-0", 0, PurchasingTaxTreatments.NotApplicable)],
                 ReferencedCostDocuments: [new(Guid.NewGuid(), sourceEntry, GoodsReceiptCostAssociationModes.Distribute,
-                    [new(sourceLine, amount, PurchaseCostAllocationMethods.Value)])]);
+                    [new(sourceLine, amount, PurchaseCostAllocationMethods.Value)])], CostCenterId: fixture.BusinessId);
         // RequiresParty is prospective configuration. An old line without that
         // dimension must be rejected before accepting physical stock/cost work.
         using var requiredResponse = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/accounts/{used.AccountId}",
@@ -198,12 +198,12 @@ public sealed partial class PayablesVerticalSliceTests
         var account = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             "5196", "Expense", "General", "Debit");
         var concept = new SaveExpenseConceptRequest(Guid.NewGuid(), fixture.BusinessId, "Flete para repartir",
-            account.AccountId, null, null, true);
+            account.AccountId, null, true);
         using (var configured = await client.PutAsJsonAsync($"/api/commerce/v1/expenses/concepts/{concept.ConceptId}", concept))
             Assert.True(configured.IsSuccessStatusCode, await configured.Content.ReadAsStringAsync());
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var expense = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId,
-            concept.ConceptId, null, $"FLETE-{Guid.NewGuid():N}", at, at.AddDays(30), "COP", "Flete compartido",
+            concept.ConceptId, fixture.BusinessId, $"FLETE-{Guid.NewGuid():N}", at, at.AddDays(30), "COP", "Flete compartido",
             5_000m, 0, null, null);
         using (var confirmed = await SendAsync(client, "/api/commerce/v1/expenses/confirm", expense, expense.ExpenseId.ToString("N")))
             Assert.True(confirmed.StatusCode == HttpStatusCode.Accepted, await confirmed.Content.ReadAsStringAsync());
@@ -235,7 +235,7 @@ public sealed partial class PayablesVerticalSliceTests
             var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
                 fixture.SupplierId, $"COMPRA-{Guid.NewGuid():N}", at, at, true, at.AddDays(30), "COP", "Cargo existente",
                 [new(1, productId, "Producto con costo aplicado", 1, 10_000m, 0, "00", 0, PurchasingTaxTreatments.NotApplicable)],
-                ReferencedCostDocuments: [association]);
+                ReferencedCostDocuments: [association], CostCenterId: fixture.BusinessId);
             if (amount == 3_000m && distribute)
             {
                 var earlier = receipt with { DocumentId = Guid.NewGuid(), SupplierInvoiceNumber = $"ANTERIOR-{Guid.NewGuid():N}",
@@ -252,7 +252,7 @@ public sealed partial class PayablesVerticalSliceTests
                 var draft = new SaveGoodsReceiptDraftRequest(receipt.DocumentId, receipt.BusinessId, receipt.WarehouseId,
                     receipt.SupplierId, receipt.SupplierInvoiceNumber, receipt.SupplierInvoiceDate, receipt.ReceivedAt,
                     true, receipt.DueDate, receipt.CurrencyCode, receipt.Notes, receipt.Lines, null,
-                    PurchaseEvidenceType: receipt.PurchaseEvidenceType, ReferencedCostDocuments: receipt.ReferencedCostDocuments);
+                    PurchaseEvidenceType: receipt.PurchaseEvidenceType, ReferencedCostDocuments: receipt.ReferencedCostDocuments, CostCenterId: fixture.BusinessId);
                 using var saved = await client.PutAsJsonAsync($"/api/commerce/v1/goods-receipts/drafts/{receipt.DocumentId}", draft);
                 Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
                 var recovered = (await client.GetFromJsonAsync<GoodsReceiptDraft>($"/api/commerce/v1/goods-receipts/drafts/{receipt.DocumentId}"))!;
@@ -318,7 +318,7 @@ public sealed partial class PayablesVerticalSliceTests
             var payableId = await ScalarAsync<Guid>("SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'Expense'", expense.ExpenseId);
             var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId,
                 at.AddDays(1), "COP", "El pago no libera el presupuesto de costo",
-                [new(payableId, 5_000m)], [new(SupplierPaymentMethods.Cash, 5_000m, 5_000m)]);
+                [new(payableId, 5_000m)], [new(SupplierPaymentMethods.Cash, 5_000m, 5_000m)], CostCenterId: fixture.BusinessId);
             using var paid = await SendAsync(paymentClient, "/api/commerce/v1/payable-payments/confirm", payment, payment.PaymentId.ToString("N"));
             Assert.True(paid.StatusCode == HttpStatusCode.Accepted, await paid.Content.ReadAsStringAsync());
             Assert.Equal(0m, await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'Expense'", expense.ExpenseId));

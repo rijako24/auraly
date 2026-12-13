@@ -80,13 +80,19 @@ public sealed partial class SqlWorkSessionStore
             SELECT COUNT_BIG(*)
             FROM dbo.WorkSessions ws WITH (UPDLOCK,HOLDLOCK)
             INNER JOIN dbo.Businesses b ON b.BusinessId=ws.BusinessId
-            INNER JOIN dbo.BusinessReasons r
-              ON r.BusinessId=ws.BusinessId AND r.ReasonId=@ReasonId
+            INNER JOIN accounting.CashMovementConcepts(@TenantId,@BusinessId,@Day) r
+              ON r.FinancialConceptId=@ReasonId AND r.AccountId=@AccountId AND r.Name=@Name
+            INNER JOIN dbo.AccountingCostCenters center
+              ON center.TenantId=b.TenantId AND center.CostCenterId=@Center AND center.IsActive=1
             WHERE ws.WorkSessionId=@WorkSessionId AND ws.BusinessId=@BusinessId
               AND ws.UserId=@UserId AND ws.Status=N'Open' AND ws.Kind=N'Normal'
-              AND b.TenantId=@TenantId AND r.IsActive=1
+              AND b.TenantId=@TenantId AND ws.CostCenterId=@Center
               AND r.Code=@ReasonCode AND r.Direction=@Direction;
             """, connection, transaction);
+        command.Parameters.AddWithValue("@Day", movement.OccurredAt.ToOffset(TimeSpan.FromHours(-5)).Date);
+        command.Parameters.AddWithValue("@AccountId", movement.Reason.CounterpartAccountId!.Value);
+        command.Parameters.AddWithValue("@Name", movement.Reason.Name);
+        command.Parameters.AddWithValue("@Center", movement.CostCenterId!.Value);
         command.Parameters.AddWithValue("@ReasonId", movement.Reason.ReasonId);
         command.Parameters.AddWithValue("@WorkSessionId", movement.WorkSessionId);
         command.Parameters.AddWithValue("@BusinessId", movement.BusinessId);
@@ -96,11 +102,7 @@ public sealed partial class SqlWorkSessionStore
         command.Parameters.AddWithValue("@Direction", movement.Reason.Direction.ToString());
         if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)) != 1)
             throw new WorkSessionConflictException(
-                "La sesión de caja o el motivo del movimiento ya no está disponible.");
-        if (movement.CostCenterId is { } costCenterId)
-            await ValidateCostCenterAsync(
-                connection, transaction, movement.BusinessId, costCenterId,
-                cancellationToken);
+                "Revisa la sesión, el concepto y el centro de costo de caja.");
     }
 
     private async Task<AuralyDocumentNumberAssignment> AllocateCashMovementNumberAsync(
@@ -221,16 +223,18 @@ public sealed partial class SqlWorkSessionStore
                DocumentType,DocumentNumber,DocumentPrefix,DocumentSeriesCode,
                DocumentConsecutive,Direction,Amount,OccurredAt,Reference,Notes,
                CostCenterId,IdempotencyKey,RequestHash,PayloadHash,Status,
-               ConfirmedByUserId,AcceptedAt)
+             ConfirmedByUserId,AcceptedAt,CounterpartAccountId,ConceptName)
             VALUES(@DocumentId,@BusinessId,@WorkSessionId,@ReasonId,@SeriesId,
                    @DocumentType,@DocumentNumber,@Prefix,@SeriesCode,@Consecutive,
                    @Direction,@Amount,@OccurredAt,@Reference,@Notes,@CostCenterId,
-                   @IdempotencyKey,@RequestHash,@PayloadHash,N'Accepted',@UserId,@Now);
+             @IdempotencyKey,@RequestHash,@PayloadHash,N'Accepted',@UserId,@Now,@AccountId,@ConceptName);
             """, connection, transaction);
         command.Parameters.AddWithValue("@DocumentId", movement.DocumentId);
         command.Parameters.AddWithValue("@BusinessId", movement.BusinessId);
         command.Parameters.AddWithValue("@WorkSessionId", movement.WorkSessionId);
         command.Parameters.AddWithValue("@ReasonId", movement.Reason.ReasonId);
+        command.Parameters.AddWithValue("@AccountId", movement.Reason.CounterpartAccountId!.Value);
+        command.Parameters.AddWithValue("@ConceptName", movement.Reason.Name);
         command.Parameters.AddWithValue("@SeriesId", number.SeriesId);
         command.Parameters.AddWithValue("@DocumentType", documentType);
         command.Parameters.AddWithValue("@DocumentNumber", number.FullNumber);

@@ -509,7 +509,7 @@ public sealed partial class SqlReceivablesStore(
         PaymentTenderBreakdown tenders,CancellationToken token)
     {
         var hash=SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { request.PaymentId,request.BusinessId,
-            request.CustomerId,request.WorkSessionId,request.PaidAt,request.CurrencyCode,request.Notes,
+            request.CustomerId,request.WorkSessionId,request.CostCenterId,request.PaidAt,request.CurrencyCode,request.Notes,
             settlement.Allocations,tenders.Tenders }));
         if(request.PaidOn is {} selectedDay)
             hash=SHA256.HashData(hash.Concat(Encoding.UTF8.GetBytes(selectedDay.ToString("O",System.Globalization.CultureInfo.InvariantCulture))).ToArray());
@@ -540,6 +540,9 @@ public sealed partial class SqlReceivablesStore(
         {
             var resolvedCustomers=new Dictionary<Guid,(Guid CustomerId,Guid PartySiteId)>();
             await using(var validate=new SqlCommand("""
+                IF NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters
+                    WHERE CostCenterId=@CenterId AND TenantId=@TenantId AND IsActive=1)
+                  THROW 51320,N'Selecciona un centro de costo activo de la empresa para importar la cartera.',1;
                 DECLARE @Input TABLE(ReceivableId uniqueidentifier PRIMARY KEY,CustomerId uniqueidentifier NULL,
                   CustomerIdentification nvarchar(64) NULL,
                   PartySiteId uniqueidentifier NULL,DocumentNumber nvarchar(80),CounterpartAccountId uniqueidentifier);
@@ -587,13 +590,14 @@ public sealed partial class SqlReceivablesStore(
                     ORDER BY site.IsPrimary DESC,site.PartySiteId) site;
                 """,connection,transaction))
             {
+                validate.Parameters.AddWithValue("@CenterId",(object?)request.CostCenterId ?? DBNull.Value);
                 validate.Parameters.AddWithValue("@Items",JsonSerializer.Serialize(request.Items));validate.Parameters.AddWithValue("@Count",request.Items.Count);
                 validate.Parameters.AddWithValue("@BusinessId",user.BusinessId);validate.Parameters.AddWithValue("@TenantId",user.TenantId);
                 try{await using var reader=await validate.ExecuteReaderAsync(token);while(await reader.ReadAsync(token))resolvedCustomers.Add(reader.GetGuid(0),(reader.GetGuid(1),reader.GetGuid(2)));}catch(SqlException error)when(error.Number is >=51320 and <=51326){throw new ReceivablesValidationException(error.Message);}
             }
             var payloads=request.Items.Select(item=>new PreexistingReceivablePayload(user.TenantId,user.BusinessId,
                 item.ReceivableId,resolvedCustomers[item.ReceivableId].CustomerId,resolvedCustomers[item.ReceivableId].PartySiteId,user.UserId,item.DocumentNumber,item.IssuedAt,
-                item.DueDate,item.Amount,item.CounterpartAccountId,item.Notes)).ToArray();
+                item.DueDate,item.Amount,item.CounterpartAccountId,item.Notes,request.CostCenterId)).ToArray();
             var now=timeProvider.GetUtcNow();
             var sources=payloads.Select(payload=>new SqlAccountingPostingJobWriter.Source(user.TenantId,user.BusinessId,
                 payload.ReceivableId,ReceivablesDocumentTypes.PreexistingReceivable,
@@ -653,7 +657,7 @@ public sealed partial class SqlReceivablesStore(
                 request.WorkSessionId,number.FullNumber,number.SeriesId,number.Prefix,number.SeriesCode,number.Consecutive,request.PaidAt,
                 request.CurrencyCode,request.Notes,settlement.TotalAmount,
                 settlement.Allocations.Select((x,i)=>new CustomerPaymentAllocationSnapshot(i+1,x.ReceivableId,x.Amount)).ToArray(),
-                paymentSnapshots);
+                paymentSnapshots,request.CostCenterId);
             var json=CustomerPaymentContractSerializer.Serialize(payload);
             await AcceptPaymentRecordAsync(connection,tx,user,json,key,hash,now,token);
             await SqlAccountingPostingJobWriter.InsertSourceAsync(connection,tx,user.TenantId,user.BusinessId,

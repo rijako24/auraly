@@ -238,7 +238,7 @@ public sealed partial class AccountingVerticalSliceTests
         target = Assert.Single((await admin.GetFromJsonAsync<PaymentMethodPage>(
             $"/api/commerce/v1/payment-methods/?usage=Receipts&paymentMethodId={target.PaymentMethodId}&page=1&pageSize=10"))!.Items);
         if (remap) target = await SaveTargetAsync(target.AccountId, false);
-        var acceptance = new SettleDispatchRequest((method == "Cash" ? collected : 0)+cashDifference, cashDifference!=0?"Diferencia de prueba":null, Guid.NewGuid().ToString("N"),CashDifferencePaymentMethodId:differenceCash?.PaymentMethodId);
+        var acceptance = new SettleDispatchRequest((method == "Cash" ? collected : 0)+cashDifference, cashDifference!=0?"Diferencia de prueba":null, Guid.NewGuid().ToString("N"),CashDifferencePaymentMethodId:differenceCash?.PaymentMethodId, CostCenterId: fixture.BusinessId);
         Guid? administrativeReturn=null;
         if(previouslyCollected&&hasReturn)
         {

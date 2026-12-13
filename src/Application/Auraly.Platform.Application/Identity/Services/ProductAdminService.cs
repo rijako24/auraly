@@ -278,7 +278,8 @@ public sealed class ProductAdminService : IProductAdminService
     {
         await EnsureBusinessBelongsToTenantAsync(tenantId, businessId, ct);
         var name = RequiredCategoryName(request.Name);
-        var categories = await _unitOfWork.ProductCategories.ListAsync(businessId, true, ct);
+        var categories = await _unitOfWork.ProductCategories.GetEditContextAsync(
+            tenantId, request.ParentProductCategoryId, name, null, ct);
         EnsureUniqueCategoryName(categories, name, null);
         EnsureValidCategoryParent(categories, request.ParentProductCategoryId, null);
         var now = DateTime.UtcNow;
@@ -289,15 +290,15 @@ public sealed class ProductAdminService : IProductAdminService
             ParentProductCategoryId = request.ParentProductCategoryId,
             Name = name,
             DisplayOrder = request.DisplayOrder,
-            IsActive = true,
+            IsActive = request.IsActive,
             IsBrowsable = request.IsBrowsable,
             CreatedAt = now,
             UpdatedAt = now
         };
         await _unitOfWork.ProductCategories.CreateAsync(category, ct);
         await _unitOfWork.SaveChangesAsync(ct);
-        var updated = await _unitOfWork.ProductCategories.ListAsync(businessId, true, ct);
-        return MapCategoryTree(updated).Single(item => item.ProductCategoryId == category.ProductCategoryId);
+        return MapCategoryTree([.. categories.Where(item => item.ProductCategoryId != category.ProductCategoryId), category])
+            .Single(item => item.ProductCategoryId == category.ProductCategoryId);
     }
 
     public async Task<ProductCategoryAdminDto> UpdateCategoryAsync(
@@ -308,10 +309,11 @@ public sealed class ProductAdminService : IProductAdminService
         CancellationToken ct = default)
     {
         await EnsureBusinessBelongsToTenantAsync(tenantId, businessId, ct);
-        var categories = await _unitOfWork.ProductCategories.ListAsync(businessId, true, ct);
         var category = await _unitOfWork.ProductCategories.GetByIdAsync(businessId, productCategoryId, ct)
             ?? throw new NotFoundException(nameof(ProductCategory), productCategoryId);
         var name = RequiredCategoryName(request.Name);
+        var categories = await _unitOfWork.ProductCategories.GetEditContextAsync(
+            tenantId, request.ParentProductCategoryId, name, productCategoryId, ct);
         EnsureUniqueCategoryName(categories, name, productCategoryId);
         EnsureValidCategoryParent(categories, request.ParentProductCategoryId, productCategoryId);
         var oldName = category.Name;
@@ -325,8 +327,8 @@ public sealed class ProductAdminService : IProductAdminService
         if (!string.Equals(oldName, name, StringComparison.Ordinal))
             await _unitOfWork.Products.UpdateCategoryNameAsync(businessId, productCategoryId, name, ct);
         await _unitOfWork.SaveChangesAsync(ct);
-        var updated = await _unitOfWork.ProductCategories.ListAsync(businessId, true, ct);
-        return MapCategoryTree(updated).Single(item => item.ProductCategoryId == productCategoryId);
+        return MapCategoryTree([.. categories.Where(item => item.ProductCategoryId != category.ProductCategoryId), category])
+            .Single(item => item.ProductCategoryId == category.ProductCategoryId);
     }
 
     private static string RequiredCategoryName(string? value)

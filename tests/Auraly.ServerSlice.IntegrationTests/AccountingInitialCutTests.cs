@@ -29,8 +29,8 @@ public sealed class AccountingInitialCutTests(ServerSliceFixture fixture)
             ?? throw new InvalidOperationException("The initial-cut fixture has no account response.");
         var journal = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId, date,
             "MANUAL_VOUCHER", "Saldo del libro antes del corte", [
-                new(accounts.Single(account => account.Code == "519595").AccountId, null, null, "Gasto", 100m, 0m),
-                new(accounts.Single(account => account.Code == "311505").AccountId, null, null, "Contrapartida patrimonial", 0m, 100m)]);
+                new(accounts.Single(account => account.Code == "519595").AccountId, null, fixture.BusinessId, "Gasto", 100m, 0m),
+                new(accounts.Single(account => account.Code == "311505").AccountId, null, fixture.BusinessId, "Contrapartida patrimonial", 0m, 100m)]);
         using (var posted = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers", journal))
             Assert.True(posted.StatusCode == HttpStatusCode.Accepted, await posted.Content.ReadAsStringAsync());
         using (var replay = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
@@ -56,7 +56,7 @@ public sealed class AccountingInitialCutTests(ServerSliceFixture fixture)
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, "CORTE-COMERCIAL", date, date, true, date.AddDays(30), "COP", null,
             [new(1, fixture.ProductId, "Compra antes de activar el libro", 1m, 10_000m, 0m, "00", 0m,
-                PurchasingTaxTreatments.NotApplicable)]);
+                PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         fixture.PauseDocumentProcessing();
         try
         {

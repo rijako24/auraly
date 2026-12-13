@@ -54,8 +54,8 @@ public sealed class GoodsReceiptReferencedCostPerformanceTests(ServerSliceFixtur
         {
             var sourceId = Guid.NewGuid();
             var lines = Enumerable.Range(1, count).Select(number => new VoucherDraftLine(sourceAccount.AccountId,
-                fixture.SupplierPartyId, null, $"Costo elegible {number}", 20_000m, 0, LineId: Guid.NewGuid()))
-                .Append(new(payable.AccountId, fixture.SupplierPartyId, null, "Obligación original", 0, count * 20_000m,
+                fixture.SupplierPartyId, fixture.BusinessId, $"Costo elegible {number}", 20_000m, 0, LineId: Guid.NewGuid()))
+                .Append(new(payable.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Obligación original", 0, count * 20_000m,
                     LineId: Guid.NewGuid(), DueDate: at.AddDays(30))).ToArray();
             var source = new SaveVoucherDraftRequest(sourceId, AccountingManualDocumentTypes.ManualVoucher, at,
                 "MANUAL_VOUCHER", "Origen de costos por lote", $"COST-{sourceId:N}", lines, null, null,
@@ -79,7 +79,7 @@ public sealed class GoodsReceiptReferencedCostPerformanceTests(ServerSliceFixtur
                         "Producto de reparto", 1, 1_000m, 0, "00", 0, PurchasingTaxTreatments.NotApplicable)).ToArray(),
                     ReferencedCostDocuments: [new(Guid.NewGuid(), entryId, GoodsReceiptCostAssociationModes.Distribute,
                         Enumerable.Range(1, count).Select(number => new GoodsReceiptVoucherCostLineRequest(number, 100m,
-                            PurchaseCostAllocationMethods.Value)).ToArray())]);
+                            PurchaseCostAllocationMethods.Value)).ToArray())], CostCenterId: fixture.BusinessId);
                 using var activity = new Activity("purchase-cost-acceptance").SetIdFormat(ActivityIdFormat.W3C).Start();
                 var ownerCommands = 0;
                 var commandTimes = new System.Collections.Concurrent.ConcurrentBag<(string Text, double Milliseconds)>();

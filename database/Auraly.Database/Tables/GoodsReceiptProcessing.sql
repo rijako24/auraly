@@ -3,6 +3,7 @@ CREATE TABLE [dbo].[GoodsReceipts]
     [GoodsReceiptId] UNIQUEIDENTIFIER NOT NULL,
     [BusinessId] UNIQUEIDENTIFIER NOT NULL,
     [WarehouseId] UNIQUEIDENTIFIER NOT NULL,
+    [CostCenterId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
     [SupplierId] UNIQUEIDENTIFIER NOT NULL,
     [PartySiteId] UNIQUEIDENTIFIER NULL,
     [PurchaseOrderId] UNIQUEIDENTIFIER NULL,

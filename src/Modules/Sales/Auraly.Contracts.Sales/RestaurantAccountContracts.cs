@@ -66,7 +66,8 @@ public sealed record SettleRestaurantTipsRequest(
     string PaymentMethodCode, Guid? BankAccountId,
     string? PaymentReference,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? PaymentMethodId = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? PaymentMethodVersion = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? PaymentMethodVersion = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? CostCenterId = null);
 public sealed record RestaurantTipSettlement(
     Guid SettlementId, Guid BusinessId, decimal TotalAmount,
     string DistributionBasis, string? AgreementReference,
@@ -77,7 +78,8 @@ public sealed record RestaurantTipSettlementAccountingPayload(
     Guid SettlementId, Guid TenantId, Guid BusinessId,
     string PaymentMethodCode, Guid? BankAccountId, decimal Amount,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? PaymentMethodId = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? PaymentMethodVersion = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? PaymentMethodVersion = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? CostCenterId = null);
 
 public sealed record PrintRestaurantPrebillRequest(long ExpectedVersion);
 

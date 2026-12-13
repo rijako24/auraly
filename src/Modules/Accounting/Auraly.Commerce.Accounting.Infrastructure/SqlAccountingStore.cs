@@ -401,9 +401,6 @@ public sealed partial class SqlAccountingStore(
               AND (@AccountId IS NULL OR AccountId=@AccountId)
               AND (@Search IS NULL OR Code LIKE @Search ESCAPE N'~' OR Name LIKE @Search ESCAPE N'~')
             """;
-        var cashReasonFilter = query.CashReasonOnly
-            ? "AND EXISTS (SELECT 1 FROM accounting.CashReasonPostingAccount(@TenantId,@BusinessId,@Today,NULL,AccountingAccounts.AccountId))"
-            : "";
         var paymentFilter = query.PaymentType is null ? "" : """
             AND (EXISTS(SELECT 1 FROM accounting.PaymentMethodCandidateReadiness(@TenantId,@PaymentType,AccountingAccounts.AccountId,@PaymentBankId))
               OR EXISTS(SELECT 1 FROM accounting.PaymentPostingCategory(N'PosPaymentMethod',@PaymentType) category
@@ -412,18 +409,13 @@ public sealed partial class SqlAccountingStore(
         await using var command = new SqlCommand($"""
             SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
               FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
-            FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {paymentFilter} ORDER BY Code,AccountId
+            FROM dbo.AccountingAccounts {filters} {paymentFilter} ORDER BY Code,AccountId
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {paymentFilter};
+            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {paymentFilter};
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@ExpenseOnly", query.ExpenseOnly);
         command.Parameters.AddWithValue("@LiabilityOnly", query.LiabilityOnly);
-        if (query.CashReasonOnly)
-        {
-            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
-            command.Parameters.AddWithValue("@Today", timeProvider.GetUtcNow().UtcDateTime.Date);
-        }
         if (query.PaymentType is not null)
         {
             command.Parameters.Add("@PaymentType", SqlDbType.NVarChar, 32).Value = query.PaymentType;
@@ -585,12 +577,7 @@ public sealed partial class SqlAccountingStore(
                 WHERE d.ProfileCode=@ProfileCode AND
                   NOT EXISTS(SELECT 1 FROM dbo.AccountingAccountMappings m WITH(UPDLOCK,HOLDLOCK)
                   WHERE m.TenantId=@TenantId AND m.BusinessId IS NULL AND m.Category=d.Category);
-
-                IF NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters WITH(UPDLOCK,HOLDLOCK)
-                  WHERE TenantId=@TenantId AND IsDefault=1 AND IsActive=1)
-                  INSERT dbo.AccountingCostCenters(
-                    CostCenterId,TenantId,Code,Name,ParentCostCenterId,IsDefault,IsActive,CreatedAt)
-                  VALUES(NEWID(),@TenantId,N'GENERAL',N'Operación general',NULL,1,1,@Now);
+                EXEC dbo.CashConceptDefaultsProvision @TenantId,@Now;
 
                 DECLARE @YearStart date=DATEFROMPARTS(YEAR(@Now),1,1);
                 DECLARE @YearEnd date=DATEFROMPARTS(YEAR(@Now),12,31);
@@ -612,7 +599,7 @@ public sealed partial class SqlAccountingStore(
                       AND EffectiveFrom<=CAST(@Now AS date)
                       AND (EffectiveTo IS NULL OR EffectiveTo>=CAST(@Now AS date))),
                   CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.AccountingCostCenters
-                    WHERE TenantId=@TenantId AND IsDefault=1 AND IsActive=1) THEN 1 ELSE 0 END),
+                    WHERE TenantId=@TenantId AND IsActive=1) THEN 1 ELSE 0 END),
                   CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.AccountingPeriods
                     WHERE TenantId=@TenantId AND Status=N'Open'
                       AND CAST(@Now AS date) BETWEEN StartsOn AND EndsOn) THEN 1 ELSE 0 END),
@@ -1543,7 +1530,7 @@ public sealed partial class SqlAccountingStore(
           LEFT JOIN dbo.AccountingCostCenters center ON center.CostCenterId=line.CostCenterId
             AND center.TenantId=@TenantId AND center.IsActive=1
           WHERE account.AccountId IS NULL OR (account.RequiresParty=1 AND line.PartyId IS NULL)
-            OR (line.CostCenterId IS NOT NULL AND center.CostCenterId IS NULL)
+            OR center.CostCenterId IS NULL
             OR (line.PartyId IS NOT NULL AND (party.PartyId IS NULL OR NOT (
               EXISTS(SELECT 1 FROM dbo.Customers customer WHERE customer.PartyId=line.PartyId AND customer.TenantId=@TenantId)
               OR EXISTS(SELECT 1 FROM dbo.Suppliers supplier WHERE supplier.PartyId=line.PartyId AND supplier.TenantId=@TenantId)
@@ -2023,7 +2010,7 @@ public sealed partial class SqlAccountingStore(
               (SELECT COUNT(*) FROM dbo.Businesses b
                WHERE b.TenantId=@TenantId AND b.IsActive=1 AND NOT EXISTS
                  (SELECT 1 FROM dbo.AccountingCostCenters c
-                  WHERE c.TenantId=b.TenantId AND c.IsDefault=1 AND c.IsActive=1)),
+                  WHERE c.TenantId=b.TenantId AND c.IsActive=1)),
               (SELECT COUNT(*) FROM dbo.Businesses b
                WHERE @OpeningMode=N'ImportedAndApproved'
                  AND b.TenantId=@TenantId AND b.IsActive=1 AND NOT EXISTS
@@ -2035,14 +2022,14 @@ public sealed partial class SqlAccountingStore(
               (SELECT STRING_AGG(CONVERT(nvarchar(max),Category),N', ') WITHIN GROUP(ORDER BY Category)
                 FROM @RequiredMappings WHERE ReadyAccountId IS NULL),
               (SELECT COUNT(*) FROM @RequiredMappings);
-            SELECT TOP (12) b.Name,r.Code,r.Name
+            SELECT TOP (12) b.Name,c.Code,c.Name
             FROM dbo.Businesses b
-            JOIN dbo.BusinessReasons r ON r.BusinessId=b.BusinessId
-            OUTER APPLY accounting.CashReasonPostingAccount(b.TenantId,b.BusinessId,@EffectiveFrom,
-                r.CounterpartAccountingCategory,r.CounterpartAccountId) account
-            WHERE b.TenantId=@TenantId AND b.IsActive=1 AND r.IsActive=1
-              AND r.ReasonType IN (N'CashIn',N'CashOut') AND account.AccountId IS NULL
-            ORDER BY b.Name,r.Name,r.Code,r.ReasonId;
+            JOIN reference.FinancialConcepts c ON c.TenantId=b.TenantId AND c.UseForCashMovements=1
+              AND c.IsActive=1 AND (c.CashBusinessId IS NULL OR c.CashBusinessId=b.BusinessId)
+            WHERE b.TenantId=@TenantId AND b.IsActive=1 AND NOT EXISTS(
+              SELECT 1 FROM accounting.CashMovementConcepts(@TenantId,b.BusinessId,@EffectiveFrom) ready
+              WHERE ready.FinancialConceptId=c.FinancialConceptId)
+            ORDER BY b.Name,c.Name,c.Code,c.FinancialConceptId;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
@@ -2054,18 +2041,18 @@ public sealed partial class SqlAccountingStore(
         if (reader.GetInt32(7) == 0) issues.Add("No existe un perfil contable obligatorio aplicable a este negocio.");
         if (reader.GetInt32(0) > 0) issues.Add($"Faltan cuentas automáticas obligatorias válidas para: {reader.GetString(6)}.");
         if (!reader.GetBoolean(1)) issues.Add("No existe un periodo abierto que incluya la fecha efectiva.");
-        if (reader.GetInt32(2) > 0) issues.Add("La empresa no tiene un centro de costo predeterminado activo.");
+        if (reader.GetInt32(2) > 0) issues.Add("La empresa no tiene un centro de costo activo.");
         if (reader.GetInt32(3) > 0) issues.Add("Hay un negocio activo sin saldos iniciales aprobados para la fecha efectiva.");
         if (reader.GetBoolean(4)) issues.Add("No se permite una apertura en cero: existen saldos contables, de cartera, créditos o inventario que requieren conciliación y saldos iniciales aprobados.");
         if (reader.GetBoolean(5)) issues.Add("No se permite una apertura en cero mientras existan operaciones aceptadas pendientes de procesar o corregir en el corte.");
-        var missingCashReasons = new List<string>();
+        var missingCashConcepts = new List<string>();
         if (await reader.NextResultAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
-                missingCashReasons.Add($"{reader.GetString(0)} · {reader.GetString(2)} ({reader.GetString(1)})");
+                missingCashConcepts.Add($"{reader.GetString(0)} · {reader.GetString(2)} ({reader.GetString(1)})");
         }
-        if (missingCashReasons.Count > 0)
-            issues.Add($"Configura la cuenta del PUC en Maestros → Motivos → Caja para: {string.Join(", ", missingCashReasons)}.");
+        if (missingCashConcepts.Count > 0)
+            issues.Add($"Configura la cuenta del PUC en Conceptos contables para: {string.Join(", ", missingCashConcepts)}.");
         return issues;
     }
 
@@ -2169,105 +2156,6 @@ public sealed partial class SqlAccountingStore(
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) values.Add(new(reader.GetGuid(0),reader.GetGuid(1)));
         return values;
-    }
-
-    public async Task<IReadOnlyList<AccountingCostCenterAssignmentView>> ListCostCenterAssignmentsAsync(
-        AccountingUserIdentity user, CancellationToken cancellationToken)
-    {
-        await using var connection = connections.Create();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("""
-            SELECT assignment.AssignmentId,assignment.BusinessId,assignment.CostCenterId,
-                   center.Code,center.Name,assignment.OperationKind,assignment.IsActive,assignment.RowVersion
-            FROM dbo.AccountingCostCenterAssignments assignment
-            INNER JOIN dbo.AccountingCostCenters center
-              ON center.TenantId=assignment.TenantId AND center.CostCenterId=assignment.CostCenterId
-            WHERE assignment.TenantId=@TenantId AND assignment.BusinessId=@BusinessId
-            ORDER BY assignment.OperationKind,center.Code;
-            """, connection);
-        command.Parameters.AddWithValue("@TenantId", user.TenantId);
-        command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
-        var values = new List<AccountingCostCenterAssignmentView>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-            values.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2),
-                reader.GetString(3), reader.GetString(4), reader.GetString(5),
-                reader.GetBoolean(6), Convert.ToBase64String((byte[])reader[7])));
-        return values;
-    }
-
-    public async Task<AccountingCostCenterAssignmentView> SaveCostCenterAssignmentAsync(
-        AccountingUserIdentity user, SaveAccountingCostCenterAssignmentRequest request,
-        CancellationToken cancellationToken)
-    {
-        await using var connection = connections.Create();
-        await connection.OpenAsync(cancellationToken);
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
-            IsolationLevel.Serializable, cancellationToken);
-        try
-        {
-            await using var command = new SqlCommand("""
-                IF @IsActive=1 AND NOT EXISTS(SELECT 1 FROM reference.Options
-                  WHERE CatalogCode=N'accounting-cost-center-operation' AND Code=@OperationKind AND IsActive=1)
-                  THROW 51000,'Select an active cost-center operation from the catalog.',1;
-                IF NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters WITH(UPDLOCK,HOLDLOCK)
-                  WHERE CostCenterId=@CostCenterId AND TenantId=@TenantId AND (@IsActive=0 OR IsActive=1))
-                  THROW 51000,'The cost center is not available in this legal entity.',1;
-                DECLARE @Existing uniqueidentifier=(SELECT AssignmentId
-                  FROM dbo.AccountingCostCenterAssignments WITH(UPDLOCK,HOLDLOCK)
-                  WHERE BusinessId=@BusinessId AND TenantId=@TenantId AND AssignmentId=@AssignmentId);
-                IF @Existing IS NOT NULL AND (@Version IS NULL OR NOT EXISTS(
-                  SELECT 1 FROM dbo.AccountingCostCenterAssignments
-                  WHERE AssignmentId=@Existing AND RowVersion=@Version))
-                  THROW 51000,'La regla cambió. Actualiza la lista antes de guardar.',1;
-                IF @Existing IS NULL AND @Version IS NOT NULL
-                  THROW 51000,'La regla no pertenece a esta sede o ya no existe.',1;
-                IF @Existing IS NULL
-                BEGIN
-                  INSERT dbo.AccountingCostCenterAssignments
-                    (AssignmentId,TenantId,BusinessId,CostCenterId,OperationKind,IsActive,CreatedAt,UpdatedAt)
-                  VALUES(@AssignmentId,@TenantId,@BusinessId,@CostCenterId,@OperationKind,@IsActive,@Now,@Now);
-                  SET @Existing=@AssignmentId;
-                END
-                ELSE UPDATE dbo.AccountingCostCenterAssignments SET CostCenterId=@CostCenterId,
-                  OperationKind=@OperationKind,
-                  IsActive=@IsActive,UpdatedAt=@Now WHERE AssignmentId=@Existing;
-                SELECT assignment.AssignmentId,assignment.BusinessId,assignment.CostCenterId,
-                       center.Code,center.Name,assignment.OperationKind,assignment.IsActive,assignment.RowVersion
-                FROM dbo.AccountingCostCenterAssignments assignment
-                INNER JOIN dbo.AccountingCostCenters center ON center.CostCenterId=assignment.CostCenterId
-                WHERE assignment.AssignmentId=@Existing;
-                """, connection, transaction);
-            command.Parameters.Add("@Version", SqlDbType.Timestamp).Value =
-                request.RowVersion is null ? DBNull.Value : RequiredRecordVersion(request.RowVersion);
-            command.Parameters.AddWithValue("@AssignmentId", request.AssignmentId);
-            command.Parameters.AddWithValue("@TenantId", user.TenantId);
-            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
-            command.Parameters.AddWithValue("@CostCenterId", request.CostCenterId);
-            command.Parameters.AddWithValue("@OperationKind", request.OperationKind);
-            command.Parameters.AddWithValue("@IsActive", request.IsActive);
-            command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            await reader.ReadAsync(cancellationToken);
-            var value = new AccountingCostCenterAssignmentView(
-                reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2),
-                reader.GetString(3), reader.GetString(4), reader.GetString(5),
-                reader.GetBoolean(6), Convert.ToBase64String((byte[])reader[7]));
-            await reader.DisposeAsync();
-            await transaction.CommitAsync(cancellationToken);
-            return value;
-        }
-        catch (SqlException error) when (error.Number is 51000 or 2601 or 2627)
-        {
-            await transaction.RollbackAsync(CancellationToken.None);
-            throw new AccountingConflictException(error.Number == 51000 ? error.Message :
-                "Ya existe una regla para esa operación en esta sede. Edita la regla existente.");
-        }
-        catch
-        {
-            await transaction.RollbackAsync(CancellationToken.None);
-            throw;
-        }
     }
 
     public async Task<IReadOnlyList<BankAccountView>> ListBankAccountsAsync(

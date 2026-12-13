@@ -26,7 +26,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
             new ImportPreexistingReceivablesRequest(fixture.BusinessId,
                 [new(Guid.NewGuid(), firstCustomer, null, null, search + "-A", at, at.AddDays(30), 1_000m, counterpart, null),
-                 new(Guid.NewGuid(), secondCustomer, null, null, search + "-B", at, at.AddDays(30), 1_000m, counterpart, null)])))
+                 new(Guid.NewGuid(), secondCustomer, null, null, search + "-B", at, at.AddDays(30), 1_000m, counterpart, null)], CostCenterId: fixture.BusinessId)))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var page = await client.GetFromJsonAsync<AccountingOpenPositionPage>(
             $"/api/commerce/v1/accounting/open-positions?subledgerKind=Receivable&search={search}&page=1&pageSize=10");
@@ -41,9 +41,9 @@ public sealed partial class ReceivablesVerticalSliceTests
             var position = positions[index];
             var amount = 100m * (index + 1);
             var group = Guid.NewGuid();
-            lines.Add(new(cash.AccountId, null, null, "Recaudo en caja", amount, 0, LineId: Guid.NewGuid(),
+            lines.Add(new(cash.AccountId, null, fixture.BusinessId, "Recaudo en caja", amount, 0, LineId: Guid.NewGuid(),
                 FinancialGroupId: group, PaymentEvidence: new(TenderedAmount: amount)));
-            lines.Add(new(position.AccountId, position.PartyId, null, "Abono a la cuenta por cobrar", 0, amount,
+            lines.Add(new(position.AccountId, position.PartyId, fixture.BusinessId, "Abono a la cuenta por cobrar", 0, amount,
                 LineId: Guid.NewGuid(), ExistingPosition: new("Receivable", position.SubledgerId), FinancialGroupId: group));
         }
         var documentId = Guid.NewGuid();
@@ -106,9 +106,9 @@ public sealed partial class ReceivablesVerticalSliceTests
         var unapplicationId = Guid.NewGuid();
         var unapplication = await PostNoncashAsync(new(unapplicationId, AccountingManualDocumentTypes.ManualVoucher,
             paymentAt.AddDays(1), "MANUAL_VOUCHER", "Desaplicar recaudo conservando el anticipo", search,
-            [new(positions[0].AccountId, positions[0].PartyId, null, "Reabrir cuenta por cobrar", 50m, 0m,
+            [new(positions[0].AccountId, positions[0].PartyId, fixture.BusinessId, "Reabrir cuenta por cobrar", 50m, 0m,
                 LineId: Guid.NewGuid(), ExistingPosition: new("Receivable", positions[0].SubledgerId, originalTransaction)),
-             new(advanceAccount.AccountId, positions[0].PartyId, null, "Anticipo del cliente", 0m, 50m, LineId: Guid.NewGuid())],
+             new(advanceAccount.AccountId, positions[0].PartyId, fixture.BusinessId, "Anticipo del cliente", 0m, 50m, LineId: Guid.NewGuid())],
             null, null, MainPartyId: positions[0].PartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting"));
         var credit = Assert.Single(unapplication.FinancialEffects!.Positions);
         Assert.Equal(originalTransaction, Assert.Single(unapplication.FinancialEffects.Unapplications!).ReversesTransactionId);
@@ -134,9 +134,9 @@ public sealed partial class ReceivablesVerticalSliceTests
         var reapplicationId = Guid.NewGuid();
         var reapplied = await PostNoncashAsync(new(reapplicationId, AccountingManualDocumentTypes.ManualVoucher,
             paymentAt.AddDays(1), "MANUAL_VOUCHER", "Aplicar el anticipo sin recaudar otra vez", search,
-            [new(positions[0].AccountId, positions[0].PartyId, null, "Aplicar a la cuenta por cobrar", 0m, 50m,
+            [new(positions[0].AccountId, positions[0].PartyId, fixture.BusinessId, "Aplicar a la cuenta por cobrar", 0m, 50m,
                 LineId: Guid.NewGuid(), ExistingPosition: new("Receivable", positions[0].SubledgerId)),
-             new(advanceAccount.AccountId, positions[0].PartyId, null, "Aplicar anticipo", 50m, 0m,
+             new(advanceAccount.AccountId, positions[0].PartyId, fixture.BusinessId, "Aplicar anticipo", 50m, 0m,
                 LineId: Guid.NewGuid(), ExistingPosition: new("CustomerCredit", credit.PositionId))],
             null, null, MainPartyId: positions[0].PartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting"));
         Assert.Single(reapplied.FinancialEffects!.CreditApplications);
@@ -187,9 +187,9 @@ public sealed partial class ReceivablesVerticalSliceTests
         var restoredId = Guid.NewGuid();
         var restored = await PostNoncashAsync(new(restoredId, AccountingManualDocumentTypes.ManualVoucher,
             paymentAt.AddDays(2), "MANUAL_VOUCHER", "Restituir parte del saldo a favor original", search,
-            [new(positions[0].AccountId, positions[0].PartyId, null, "Reabrir cuenta por cobrar", 25m, 0m,
+            [new(positions[0].AccountId, positions[0].PartyId, fixture.BusinessId, "Reabrir cuenta por cobrar", 25m, 0m,
                 LineId: Guid.NewGuid(), ExistingPosition: new("Receivable", positions[0].SubledgerId, originalApplication.EffectId)),
-             new(advanceAccount.AccountId, positions[0].PartyId, null, "Restituir saldo a favor original", 0m, 25m,
+             new(advanceAccount.AccountId, positions[0].PartyId, fixture.BusinessId, "Restituir saldo a favor original", 0m, 25m,
                 LineId: Guid.NewGuid(), ExistingPosition: new("CustomerCredit", credit.PositionId))],
             null, null, MainPartyId: positions[0].PartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting"));
         Assert.Empty(restored.FinancialEffects!.Positions);

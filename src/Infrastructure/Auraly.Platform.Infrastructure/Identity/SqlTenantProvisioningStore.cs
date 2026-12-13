@@ -94,10 +94,10 @@ public sealed class SqlTenantProvisioningStore(
 
                 INSERT dbo.BusinessReasons(
                     ReasonId,BusinessId,ReasonType,Code,Name,Direction,
-                    CounterpartAccountingCategory,DefaultCostCenterId,RequiresReference,
+                    CounterpartAccountingCategory,RequiresReference,
                     IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
                 SELECT NEWID(),@BusinessId,t.ReasonType,t.Code,t.Name,t.Direction,
-                       t.CounterpartAccountingCategory,NULL,t.RequiresReference,
+                       t.CounterpartAccountingCategory,t.RequiresReference,
                        1,1,t.DisplayOrder,@Now,@Now
                 FROM dbo.AccountingConfigurationProfiles p
                 INNER JOIN dbo.ReasonTemplates t ON t.ProfileCode=p.ProfileCode
@@ -180,7 +180,7 @@ public sealed class SqlTenantProvisioningStore(
                      N'businesses.read',N'dashboard.read',N'audit_logs.read',N'payments.read',N'payments.confirm_manual',
                      N'parties.read',N'customers.read',N'suppliers.read',N'catalog.read',N'catalog.costs.read',N'products.read',
                      N'inventory.read',N'inventory.costs.read',N'inventory.reasons.manage',
-                     N'work-sessions.read',N'work-sessions.differences.read',N'work-sessions.cash-reasons.configure',
+                     N'work-sessions.read',N'work-sessions.differences.read',
                      N'dispatches.read-all',N'dispatches.reports.view',N'dispatches.reports.export',
                      N'sales.reports.read',N'sales.reports.read-all',N'sales.returns.read',N'sales.debit-notes.read',
                      N'service-invoices.read',

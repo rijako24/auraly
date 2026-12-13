@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { ArrowDownToLine, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { accountingApi, type AccountingOpenPosition, type VoucherDraftLineView } from "@/services/api/accounting";
 import { createVoucherPositionLines, voucherDiscountAdjustment, type VoucherDiscountDecision as DiscountDecision } from "@/lib/voucher-payment-preparation";
@@ -22,9 +22,9 @@ export type VoucherCreditTarget = VoucherDraftLineView & { availableForCreditAmo
 const supportedKind = (value: string): value is Kind =>
   value === "Payable" || value === "Receivable" || value === "SupplierCredit" || value === "CustomerCredit";
 
-function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, details, linked, remainingLineCapacity, crossTargets, onCross, onAdd, onOpenOrigin, addBlockReason }: {
+function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, remainingLineCapacity, crossTargets, onCross, onAdd, onOpenOrigin, addBlockReason }: {
   position: AccountingOpenPosition; kind: Kind; voucherTypeCode?: string | null;
-  sourceTypeLabel: string; details: boolean;
+  details: boolean;
   linked: LinkedPosition[]; remainingLineCapacity: number;
   crossTargets: ReadonlyArray<VoucherCreditTarget>;
   onCross: (position: AccountingOpenPosition, targetLineId: string, amount: number) => void;
@@ -36,7 +36,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, 
       ? { style: "currency", currency: position.currencyCode } as const : {}),
     maximumFractionDigits: 4,
   }), [position.currencyCode]);
-  const documentLabel = position.supplierInvoiceNumber || position.documentNumber;
+  const documentLabel = position.supplierInvoiceNumber?.trim() || position.fiscalNumber?.trim() || position.documentNumber;
   const assistedCredit = (voucherTypeCode === "CashReceipt" || voucherTypeCode === "Disbursement") &&
     (kind === "CustomerCredit" || kind === "SupplierCredit");
   const linkedAmount = linked.length === 0 ? null : linked.reduce((total, item) => total + item.amount, 0);
@@ -44,7 +44,8 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, 
   const crossAmount = linked.filter(item => item.creditCrossing).reduce((total, item) => total + item.amount, 0);
   const availableForMoney = Math.max(0, Number((position.availableAmount - crossAmount).toFixed(4)));
   const remainingCredit = Math.max(0, Number((position.availableAmount - (linkedAmount ?? 0)).toFixed(4)));
-  const suggestedAmount = assistedCredit ? remainingCredit : editableLinked.length === 1 ? editableLinked[0].amount : availableForMoney;
+  const fullAmount = assistedCredit ? remainingCredit : availableForMoney;
+  const suggestedAmount = !assistedCredit && editableLinked.length === 1 ? editableLinked[0].amount : null;
   const [amount, setAmount] = useState<number | null>(suggestedAmount);
   const [crossOpen, setCrossOpen] = useState(false);
   const [targetId, setTargetId] = useState("");
@@ -81,7 +82,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, 
 
   return <><tr className={`border-t align-top text-sm ${details ? "" : "grid grid-cols-2 items-end sm:table-row"}`} aria-label={`Documento ${documentLabel}`}>
     <td className="p-2"><button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => onOpenOrigin(position.sourceDocumentId)}>{documentLabel}</button>
-      <p className="text-xs text-muted-foreground">{sourceTypeLabel} · {position.occurredAt.slice(0, 10)}{details && position.supplierInvoiceNumber && ` · ${position.documentNumber}`}</p>
+      <p className="text-xs text-muted-foreground">{documentLabel !== position.documentNumber && [position.documentNumber, " · "]}{position.occurredAt.slice(0, 10)}</p>
       {details && <p className="text-xs text-muted-foreground">{position.partyName}{position.partyIdentification ? ` · ${position.partyIdentification}` : ""}</p>}
       {position.creditNature === "Advance" && <p className="text-xs font-medium text-primary">Anticipo</p>}
       {position.currencyCode !== "COP" && <p className="text-xs text-muted-foreground">Moneda: {position.currencyCode ?? "Por conciliar"}</p>}
@@ -94,7 +95,13 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, 
     <td className="p-2 text-right">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Saldo</span>}{money.format(position.outstandingAmount)}{(details || position.availableAmount !== position.outstandingAmount) && <p className="text-xs text-muted-foreground">Disponible: {money.format(position.availableAmount)}</p>}
       {linkedAmount !== null && linkedAmount !== amount && <p className="text-xs text-primary">En este comprobante: {money.format(linkedAmount)}</p>}</td>
     {details && <td className="p-2 whitespace-nowrap">{position.overdueDays == null ? "—" : position.overdueDays === 0 ? "Al día" : `${position.overdueDays} días`}</td>}
-    <td className="min-w-0 p-2">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Abono</span>}<FormattedNumberInput kind="currency" ariaLabel={`Abono a ${documentLabel}`} value={amount ?? ""} onValueChange={setAmount} />
+    <td className="min-w-0 p-2">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Abono</span>}<div className="flex min-w-0 items-center gap-1">
+        <div className="min-w-0 flex-1"><FormattedNumberInput kind="currency" placeholder="0" ariaLabel={`Abono a ${documentLabel}`} value={amount ?? ""} onValueChange={setAmount} /></div>
+        <Button type="button" size="icon" variant="outline" className="shrink-0" title="Usar saldo disponible"
+          aria-label={"Usar saldo disponible de " + documentLabel}
+          disabled={fullAmount <= 0 || !!addBlockReason || !!position.openingLinkIssue || position.currencyCode !== "COP" || !position.accountId}
+          onClick={() => setAmount(fullAmount)}><ArrowDownToLine className="size-4" /></Button>
+      </div>
       {amount !== null && amount > (assistedCredit ? remainingCredit : availableForMoney) && <p role="alert" className="text-xs text-destructive">Supera el disponible.</p>}
       {assistedCredit && remainingCredit !== amount && remainingCredit !== position.availableAmount && <p className="text-xs text-muted-foreground">Por aplicar aquí: {money.format(remainingCredit)}</p>}</td>
     <td className={details ? "p-2" : "p-2 text-right sm:text-left"}>{assistedCredit
@@ -108,7 +115,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, sourceTypeLabel, 
     {targets.length === 0 ? <p>Agrega primero la factura que quieres cubrir desde esta lista.</p> : <div className="flex flex-wrap items-center gap-3">
       <Select value={target ? targetId : ""} onValueChange={setTargetId}><SelectTrigger className="w-full max-w-80" aria-label={`Factura para cruzar ${position.documentNumber}`}><SelectValue placeholder="Seleccionar factura agregada" /></SelectTrigger>
         <SelectContent>{targets.map(line => <SelectItem key={line.value.lineId} value={line.value.lineId!}>{line.value.reference ?? line.value.description} · {money.format(line.availableForCreditAmount)}</SelectItem>)}</SelectContent></Select>
-      <Button size="sm" disabled={!canCross} onClick={() => { if (canCross && amount !== null) { onCross(position, targetId, amount); setCrossOpen(false); setTargetId(""); } }}>Agregar cruce</Button>
+      <Button size="sm" disabled={!canCross} onClick={() => { if (canCross && amount !== null) { onCross(position, targetId, amount); setCrossOpen(false); setTargetId(""); setAmount(null); } }}>Agregar cruce</Button>
       {target && amount !== null && amount > targetAmount && <p role="alert" className="text-xs text-destructive">El cruce supera el abono seleccionado para esa factura.</p>}
     </div>}
   </td></tr>}
@@ -142,7 +149,6 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
   const [details, setDetails] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const kinds = useReferenceOptions("accounting-subledger-kind", filtersOpen);
-  const documentTypes = useReferenceOptions("accounting-document-type");
   const [kind, setKind] = useState<Kind | "All">("All");
   const cashReceipt = voucherTypeCode === "CashReceipt";
   const disbursement = voucherTypeCode === "Disbursement";
@@ -197,7 +203,6 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
         {details && <th className="p-2">Edad de cartera</th>}
         <th className="p-2">Valor a aplicar</th><th className="p-2">Acción</th></tr></thead><tbody className={details ? undefined : "block sm:table-row-group"}>
         {positions.data.items.map(position => <PendingDocumentRow key={`${position.subledgerKind}:${position.subledgerId}`} position={position} details={details} kind={position.subledgerKind}
-          sourceTypeLabel={documentTypes.data?.find(item => item.code === position.sourceDocumentType)?.label ?? position.sourceDocumentType}
           voucherTypeCode={voucherTypeCode} remainingLineCapacity={remainingLineCapacity}
           addBlockReason={position.subledgerKind === "Receivable" && receivableSelectionLimit !== undefined &&
             !selectedReceivables.has(position.subledgerId) && selectedReceivables.size >= receivableSelectionLimit

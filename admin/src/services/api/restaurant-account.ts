@@ -101,6 +101,7 @@ export type RestaurantTipPendingPage = {
   totalAmount: number;
 };
 export type RestaurantTipSettlementRequest = {
+  costCenterId: string;
   settlementId: string;
   collectionIds: string[];
   recipients: { partyId: string; amount: number }[];

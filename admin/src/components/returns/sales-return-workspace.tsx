@@ -1,5 +1,7 @@
 "use client";
 
+import { useTenantContextStore } from "@/stores/tenant-context-store";
+import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -111,6 +113,10 @@ export function SalesReturnWorkspace({ initialSearch = "", embedded = false, bus
 function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime, canConfirm, onCashRefundConfirmed, onClose }: { sale?: ReturnableSale; open: boolean; businessId?: string; runtime?: PosSalesReturnRuntime; canConfirm: boolean; onCashRefundConfirmed?: () => void | Promise<void>; onClose: () => void }) {
   const selectedBusinessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const businessId = businessIdOverride || selectedBusinessId;
+  const tenantId = useTenantContextStore(state=>state.selectedTenantId);
+  const {sole} = useSingleActiveCostCenter(tenantId, open && !runtime);
+  const [selectedCenter,setSelectedCenter] = useState<string|null>(null);
+  const center = selectedCenter ?? sole?.costCenterId;
   const confirm = useConfirmSalesReturn(businessId, runtime);
   const bootstrap = useQuery({queryKey:["pos-sales-return-bootstrap",runtime?.client.mode,runtime?.context.businessId,runtime?.context.workSessionId],queryFn:()=>runtime!.client.loadServerSalesReturnBootstrap(runtime!.context),enabled:open&&!!runtime,staleTime:5*60*1000});
   const reasonsQuery = useQuery({queryKey:["business-reasons","SalesReturn"],queryFn:()=>inventoryApi.businessReasons("SalesReturn"),enabled:open&&!runtime});
@@ -238,6 +244,7 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
           quantity: quantities[line.originalLineNumber],
           inventoryDisposition: preparedCancellation ? "NotReturned" as const : "Sellable" as const })),
       };
+      if (!runtime && !center) throw new Error("Selecciona el centro de costo de la sesión.");
       const fingerprint = JSON.stringify(draft);
       const request = retry.current?.fingerprint === fingerprint
         ? retry.current.request
@@ -247,7 +254,7 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
             returnedAt: new Date().toISOString(),
             workSessionId: runtime
               ? workSessionId
-              : (await workSessionsApi.currentOrOpen(businessId)).workSessionId,
+              : (await workSessionsApi.currentOrOpen(businessId,center!)).workSessionId,
           };
       retry.current = { fingerprint, request };
       const result = await confirm.mutateAsync(request);
@@ -292,9 +299,10 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
           </div>
         </section>}
         <Card className="ml-auto w-full border-primary/20 bg-primary/5 sm:max-w-sm"><CardContent className="flex items-center justify-between gap-6 p-4"><div><p className="text-xs uppercase tracking-wide text-muted-foreground">Valor estimado</p><p className="text-xs text-muted-foreground">{hasRoundingSnapshot ? "El servidor conserva el redondeo original." : "Actualiza la aplicación para consultar el valor exacto."}</p></div><p className="shrink-0 text-right text-2xl font-semibold tabular-nums">{hasRoundingSnapshot ? formatCurrency(estimated) : "—"}</p></CardContent></Card>
+        {!runtime && <Field label="Centro de costo de la sesión de caja"><CostCenterSelect value={center??null} onChange={setSelectedCenter} selected={selectedCenter?undefined:sole} ariaLabel="Centro de costo de la sesión de caja"/></Field>}
         <Field label="Notas internas (opcional)"><Textarea className="min-h-24" maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} /></Field>
       </div>
-      <DialogFooter className="shrink-0 border-t bg-background px-6 py-4"><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={!hasRoundingSnapshot || !canConfirm || !reasonCode || chosen.length === 0 || confirm.isPending} onClick={submit}><RotateCcw className="mr-2 h-4 w-4" /> {confirm.isPending ? "Confirmando..." : "Confirmar devolución"}</Button></DialogFooter>
+      <DialogFooter className="shrink-0 border-t bg-background px-6 py-4"><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={(!runtime && !center) || !hasRoundingSnapshot || !canConfirm || !reasonCode || chosen.length === 0 || confirm.isPending} onClick={submit}><RotateCcw className="mr-2 h-4 w-4" /> {confirm.isPending ? "Confirmando..." : "Confirmar devolución"}</Button></DialogFooter>
     </DialogContent>
     <Dialog open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
       <DialogContent className="max-w-md">

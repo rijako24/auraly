@@ -76,6 +76,7 @@ export interface PayableDetail {
 }
 
 export interface ConfirmSupplierPaymentRequest {
+  costCenterId?: string | null;
   paymentId: string;
   businessId: string;
   supplierId: string;

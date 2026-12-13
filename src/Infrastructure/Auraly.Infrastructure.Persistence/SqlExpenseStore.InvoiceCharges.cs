@@ -37,7 +37,7 @@ public sealed partial class SqlExpenseStore
                 supplier.TaxJurisdictionCode, charge.SupplierUntaxedAmount, charge.SupplierVatAmount, issuedAt));
             var number = numbers[index];
             var payload = new ExpenseDocumentPayload(sale.TenantId, sale.BusinessId, charge.AppliedChargeId,
-                supplier.SupplierId, charge.ExpenseConceptId, charge.ExpenseAccountId, charge.CostCenterId,
+                supplier.SupplierId, charge.ExpenseConceptId, charge.ExpenseAccountId, sale.CostCenterId,
                 sale.SoldByUserId, number.FullNumber, number.SeriesId, number.Prefix, number.SeriesCode,
                 number.Consecutive, null, issuedAt, issuedAt.AddDays(supplier.DefaultPaymentDueDays),
                 "COP", $"{charge.Name} · Factura {sale.DocumentNumber.FullNumber}", charge.SupplierUntaxedAmount, charge.SupplierVatAmount,

@@ -48,7 +48,7 @@ public sealed partial class PayrollVerticalSliceTests
         {
             var centerId=Guid.NewGuid();
             await PostAsync<AccountingCostCenterView>(configurationClient,"/api/commerce/v1/accounting/cost-centers",
-                new CreateCostCenterRequest(centerId,user.TenantId,"SF"+centerId.ToString("N")[..18],"Centro de selección",null,false));
+                new CreateCostCenterRequest(centerId,user.TenantId,"SF"+centerId.ToString("N")[..18],"Centro de selección"));
             await using(var seedConnection=new SqlConnection(fixture.ConnectionString))
             {
                 await seedConnection.OpenAsync();await using var seed=new SqlCommand("""
@@ -66,7 +66,7 @@ public sealed partial class PayrollVerticalSliceTests
                     $"/api/commerce/v1/accounting/cost-centers?costCenterId={centerId}&pageSize=1");
                 Assert.Equal(centerId,Assert.Single(centers!.Items).CostCenterId);
                 using var deniedMutation=await calculateClient.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-                    new CreateCostCenterRequest(Guid.NewGuid(),user.TenantId,"NO-CREATE","No permitido",null,false));
+                    new CreateCostCenterRequest(Guid.NewGuid(),user.TenantId,"NO-CREATE","No permitido"));
                 Assert.Equal(System.Net.HttpStatusCode.Forbidden,deniedMutation.StatusCode);
             }
             using(var deniedClient=fixture.CreateAdminClient(PayrollPermissionCodes.Read))

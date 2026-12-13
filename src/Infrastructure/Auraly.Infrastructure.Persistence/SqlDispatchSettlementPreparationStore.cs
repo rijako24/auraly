@@ -65,13 +65,13 @@ public sealed partial class SqlDispatchSettlementPreparationStore(
         await using var command = Procedure("dbo.DispatchSettlementPaymentsGet", connection);
         command.Parameters.AddWithValue("@BusinessId", operation.BusinessId);
         command.Parameters.AddWithValue("@DispatchId", operation.DispatchId);
-        var values = new List<(Guid Source,Guid Customer,Guid Receivable,string KeyMethod,CustomerPaymentTenderRequest Tender)>();
+        var values = new List<(Guid Source,Guid Customer,Guid Receivable,string KeyMethod,Guid? Center,CustomerPaymentTenderRequest Tender)>();
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
         {
             var source = reader.GetGuid(0);
             var method = reader.GetString(3);
-            values.Add((source,reader.GetGuid(1),reader.GetGuid(2),reader.GetString(11),
+            values.Add((source,reader.GetGuid(1),reader.GetGuid(2),reader.GetString(11),reader.IsDBNull(12)?null:reader.GetGuid(12),
                 new CustomerPaymentTenderRequest(method,reader.GetDecimal(4),
                     BankAccountId:reader.IsDBNull(6)?null:reader.GetGuid(6),
                     Reference:reader.IsDBNull(5)?null:reader.GetString(5),
@@ -80,11 +80,11 @@ public sealed partial class SqlDispatchSettlementPreparationStore(
                     CardFranchiseCode:reader.IsDBNull(9)?null:reader.GetString(9),
                     ApprovalNumber:reader.IsDBNull(10)?null:reader.GetString(10))));
         }
-        return values.GroupBy(value=>new{value.Source,value.Customer,value.Receivable,value.KeyMethod})
+        return values.GroupBy(value=>new{value.Source,value.Customer,value.Receivable,value.KeyMethod,value.Center})
             .Select(group=>new DispatchPaymentWork(
                 DeterministicGuid($"dispatch:{operation.DispatchId:N}:payment:{group.Key.Source:N}:{group.Key.KeyMethod}"),
                 group.Key.Source,group.Key.Customer,group.Key.Receivable,group.Key.KeyMethod,
-                group.Select(value=>value.Tender).ToArray())).ToArray();
+                group.Select(value=>value.Tender).ToArray(),group.Key.Center)).ToArray();
     }
 
     public async Task RescheduleLegacyAsync(DispatchSettlementWork operation, string? error, bool attention, CancellationToken token)

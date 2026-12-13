@@ -8,6 +8,7 @@ CREATE TABLE [dbo].[Orders] (
     [PaymentTransactionId] UNIQUEIDENTIFIER NULL,
     [CustomerId] UNIQUEIDENTIFIER NULL,
     [WarehouseId] UNIQUEIDENTIFIER NULL,
+    [CostCenterId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
     [OrdersWarehouseId] UNIQUEIDENTIFIER NULL,
     [ReservationTransferId] UNIQUEIDENTIFIER NULL,
     [ReleaseTransferId] UNIQUEIDENTIFIER NULL,

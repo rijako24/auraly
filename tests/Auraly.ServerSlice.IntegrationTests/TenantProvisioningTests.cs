@@ -1395,7 +1395,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
               (SELECT COUNT(*) FROM dbo.AccountingAccounts WHERE TenantId=@TenantId),
               (SELECT COUNT(*) FROM dbo.AccountingAccountMappings WHERE TenantId=@TenantId AND BusinessId IS NULL),
               (SELECT COUNT(*) FROM dbo.AccountingPeriods WHERE TenantId=@TenantId AND Status=N'Open'),
-              (SELECT COUNT(*) FROM dbo.AccountingCostCenters c WHERE c.TenantId=@TenantId AND c.IsDefault=1 AND c.IsActive=1),
+              (SELECT COUNT(*) FROM dbo.AccountingCostCenters c WHERE c.TenantId=@TenantId AND c.CostCenterId=@BusinessId AND c.IsActive=1),
               (SELECT COUNT(*) FROM dbo.AccountingVoucherCursors WHERE TenantId=@TenantId),
               (SELECT COUNT(*) FROM reference.Options optionValue
                  WHERE optionValue.CatalogCode=N'payment-method' AND optionValue.IsActive=1
@@ -1835,7 +1835,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
                    N'businesses.read',N'dashboard.read',N'audit_logs.read',N'payments.read',N'payments.confirm_manual',
                    N'parties.read',N'customers.read',N'suppliers.read',N'catalog.read',N'catalog.costs.read',N'products.read',
                    N'inventory.read',N'inventory.costs.read',N'inventory.reasons.manage',
-                   N'work-sessions.read',N'work-sessions.differences.read',N'work-sessions.cash-reasons.configure',
+                   N'work-sessions.read',N'work-sessions.differences.read',
                    N'dispatches.read-all',N'dispatches.reports.view',N'dispatches.reports.export',
                    N'sales.reports.read',N'sales.reports.read-all',N'sales.returns.read',N'sales.debit-notes.read',
                    N'service-invoices.read',

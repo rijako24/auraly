@@ -612,11 +612,8 @@ its own connection factory and does not reference another module's infrastructur
 `TenantId` owns accounts, periods and vouchers because Tenant is the legal entity.
 `BusinessId` identifies the establishment that originated the entry. Cost centers
 belong to the tenant and are shared across its establishments, like the PUC;
-they classify entry lines without a warehouse restriction. The current processor resolves an
-active center automatically for every posting. The bounded correction design
-(editable and replaceable default, existing rules, stable retries and returns)
-is owned by section 8 of `../decision-contabilidad-minima-colombia-y-cumplimiento.md`;
-that design is not a claim that its pending corrections are already implemented.
+they classify entry lines without a warehouse restriction. Each operation owns its explicit
+allocation under section 8 of `../decision-contabilidad-minima-colombia-y-cumplimiento.md`.
 
 ## Durable flow
 
@@ -751,21 +748,17 @@ Connected authenticated endpoints cover:
 
 ## Operational differences and tenant defaults
 
-Cash movement reasons are maintained in Maestros → Motivos → Caja for the
-selected site. Each active reason must resolve an eligible PUC counterpart
-before initial activation or before saving with accounting enabled. While
-accounting is disabled, a reason may be saved and used without that account.
-The existing tenant/site category mapping remains effective for inherited
-reasons. An account chosen on an individual reason takes precedence, with
-eligibility shared by the paginated picker, save and activation checks. The
-existing cash movement posting rule resolves the current configuration and
-uses the site cash account for the other line. Completed entries retain their
-applied accounts. Enabling accounting leaves earlier operational documents in
-their original accounting mode.
-The versioned deployment fills unconfigured existing reasons from the same
-site mappings for other cash income or expenses. Existing valid mappings and
-explicit decisions are preserved. The deployment cannot silently substitute
-the drawer or a specialized control account as the counterpart.
+Cash movements use the financial concepts managed in Contabilidad → Conceptos
+contables. An enabled credit concept is an entrada de dinero and an enabled
+debit concept a salida. WorkSessions reads only eligible concepts for the
+tenant and site. The existing cash-reasons transport carries concept IDs.
+There is no separate cash reason editor or writer. The automatic Caja
+mapping supplies the cash account, with a site override taking precedence
+over the company mapping. The concept supplies the opposite account. The
+movement takes the explicit cost center of the work session. At acceptance,
+validate the selected direction and account and retain the concept name and
+counterpart for posting and reconciliation, even if the concept changes later.
+Publication uses the existing POS configuration stream.
 
 Inventory and cash differences reuse the ordered document engine and the single
 `SqlAccountingPostingProcessor`; they do not introduce a second ledger writer.
@@ -1614,35 +1607,50 @@ canonical `BusinessCalendar.StartOfDay` instant to `OpeningPositionsValidate`.
 Posting reuses the accepted source instant. No extra SQL round trip, per-line
 lookup, timezone default or historical transaction rewrite is introduced.
 
-### Centro explícito de la factura y automático del POS (2026-11-24)
+<a id="centros-explicitos"></a>
+### Centros explícitos · 13 de diciembre de 2026
 
-El encabezado nullable `SalesDocuments.CostCenterId` conserva la selección de la
-caja al emitir. El selector inicial ofrece Automático (`null`) y el catálogo
-compartido del tenant, sin asignaciones a bodega. La política aprobada mantiene
-el automático también con contabilidad activa: asignación de sede/operación y,
-en su ausencia, centro predeterminado. No se impone elegir manualmente ni se
-crea un centro nuevo desde una venta.
+- La caja web conserva su selección por empresa, usuario, sede y bodega. La
+  instalada conserva la configuración de enrolamiento. La sesión registra el
+  centro de apertura para sus diferencias, conciliaciones y propinas. La
+  entrega de propinas y la liquidación del despacho piden su centro propio.
+- La sede guarda el centro para pedidos junto a la bodega. El procedimiento
+  compartido de alta lo copia en el pedido. Al facturarlo en caja o por lote
+  prevalece el del pedido, incluso si cambió la configuración de la sede.
+- Orden y recepción de compra, incluidos borradores, conservan el centro del
+  documento. La revisión de costos usa la recepción. Un gasto previamente
+  contabilizado conserva su asiento. La contrapartida del gasto usa el centro
+  general y se respetan sus partidas distribuidas.
+- Recibos, comprobantes y apertura registran el centro por partida. Los pagos y
+  la importación de cartera llevan el centro del movimiento. Las novedades de
+  nómina pueden identificar un centro distinto al contractual. El pago conserva
+  la distribución de la obligación causada.
+- El motivo de inventario aporta la categoría y el concepto de caja la contrapartida. Ninguno
+  reemplaza la selección de centro del movimiento. La contabilización sigue
+  usando el procesador y el diario existentes. Una partida sin asignación
+  bloquea el asiento y queda identificada para revisión.
 
-`SqlAccountingPostingProcessor.ResolveAndFreezeCostCenterAsync` toma primero el
-centro explícito del encabezado y conserva su pertenencia al tenant. Si está
-vacío, ejecuta la resolución automática existente. Los asientos conservan sus
-snapshots y la dimensión ya aplicada; un cambio posterior de la caja o del nombre
-del centro no reescribe historia. Sin contabilidad activa se conservan el modo
-comercial y sus submayores, sin forzar un asiento por seleccionar un centro.
+#### Corte de base y reversión
 
-La captura web y el enrolamiento validan centros activos. La aceptación online
-valida de nuevo en el comando transaccional ya existente, antes de confirmar la
-reserva de números; un rechazo revierte la preparación y permite corregirla.
-La recepción del documento verifica identidad y tenant dentro de su lectura de
-referencias, sin reinterpretar la activación actual de un centro de un documento
-que ya fue emitido. Una venta anónima con centro explícito añade una sola lectura
-de referencias, combinada con la de cliente/sede cuando existe cliente. La venta
-anónima automática conserva cero lecturas de referencias. No hay I/O por producto
-ni línea, ni otra regla de contabilización, writer o cola. El viaje del catálogo es una
-página de hasta 100 filas, con el orden/filtros canónicos previos a paginar.
+Antes del corte hay que detener nuevas capturas y drenar las colas, las cajas
+desconectadas y los trabajos pendientes. Respaldar la base y exportar el catálogo,
+reglas, conceptos y motivos. Identificar sesiones abiertas, pedidos sin factura,
+borradores y contratos sin asignación. Resolverlos o registrar las decisiones
+explícitas antes de habilitar el nuevo flujo. Conservar identificadores y comparar
+saldos de diario por empresa, cuenta y centro antes y después.
 
-El cambio es aditivo y no rellena ni reprocesa documentos históricos. La reversión
-de UI puede conservar el backend nuevo. Un rollback completo de los processors
-requiere terminar los trabajos nuevos y drenar los outboxes offline con centro
-explícito o suspenderlos hasta el roll-forward; no se ejecutan con una versión que ignore su dimensión ni se
-eliminan las columnas para forzar un retroceso.
+El publicador ejecuta `Scripts/Releases/0.1.1-rc89/pre.sql` en su transacción
+antes de generar el plan del DACPAC. Guarda las reglas anteriores en auditoría.
+Para el corte se conserva la asignación explícita vigente de la sede o el único
+centro activo de la empresa. Solo se inicializan la configuración de pedidos,
+las sesiones abiertas y los pedidos aún sin facturar ni cancelar. La presencia
+de reglas específicas o de sedes sin una decisión inequívoca bloquea el corte.
+En caja se conservan identificadores, alcance por sede e historial. Se comprueba
+el trabajo del motor para documentos antiguos aceptados. Un trabajo ya terminado
+no se reenvía ni se modifica. Verificar los conceptos por sede y sentido y los
+auxiliares de los movimientos históricos. No desactivar
+el control general de pérdida de datos. Confirmar la configuración de pedidos
+de cada sede y actualizar clientes web e instalados antes de reabrir. No asignar
+por código, nombre o primera coincidencia. Si falla el ensayo o el corte, mantener
+la ventana cerrada, restaurar el respaldo y la versión anterior en conjunto y
+conciliar de nuevo antes de permitir escrituras.

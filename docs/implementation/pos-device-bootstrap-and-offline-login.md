@@ -214,7 +214,7 @@ Incluye etapa, cursor, marcador, procesados, total, porcentaje, último éxito,
 error sanitizado y si puede reanudar.
 
 En la preparación inicial, `Ready` solo se publica después de descargar y confirmar
-geografía, motivos de caja, configuración y catálogos operativos, clientes y el
+geografía, conceptos de entrada y salida de dinero, configuración y catálogos operativos, clientes y el
 catálogo completo de productos con todos sus códigos de barras. La promoción atómica
 del catálogo es el último checkpoint durable; una cantidad distinta al total anunciado
 invalida el bootstrap. La identidad local sigue siendo un requisito independiente de

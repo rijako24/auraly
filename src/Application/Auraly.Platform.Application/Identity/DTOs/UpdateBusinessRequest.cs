@@ -16,7 +16,8 @@ public record UpdateBusinessRequest(
     string? RestaurantOrdersWhatsAppNumber = null,
     Guid? OrderSalesWarehouseId = null,
     bool ClearOrderSalesWarehouse = false,
-    string? PriceChannelConfirmation = null);
+    string? PriceChannelConfirmation = null,
+    Guid? OrderCostCenterId = null);
 
 public sealed record BusinessPriceChannelImpact(string? Confirmation,
     IReadOnlyList<Auraly.Platform.Domain.Repositories.PriceChannelSiteChange> Channels);

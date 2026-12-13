@@ -13,7 +13,6 @@ public sealed record CashMovementReasonDefinition(
     string Name,
     CashMovementDirection Direction,
     string? CounterpartAccountingCategory,
-    Guid? DefaultCostCenterId,
     bool RequiresReference,
     bool IsActive,
     Guid? CounterpartAccountId = null)
@@ -25,7 +24,6 @@ public sealed record CashMovementReasonDefinition(
         string name,
         CashMovementDirection direction,
         string? counterpartAccountingCategory,
-        Guid? defaultCostCenterId,
         bool requiresReference,
         bool isActive,
         Guid? counterpartAccountId = null)
@@ -33,12 +31,12 @@ public sealed record CashMovementReasonDefinition(
         if (reasonId == Guid.Empty || businessId == Guid.Empty)
             throw new CashMovementRuleException(
                 "The cash movement reason requires valid identifiers.");
-        if (string.IsNullOrWhiteSpace(code) || code.Trim().Length > 32)
+        if (string.IsNullOrWhiteSpace(code) || code.Trim().Length > 64)
             throw new CashMovementRuleException(
-                "The reason code is required and limited to 32 characters.");
-        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 120)
+                "The reason code is required and limited to 64 characters.");
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 160)
             throw new CashMovementRuleException(
-                "The reason name is required and limited to 120 characters.");
+                "The reason name is required and limited to 160 characters.");
         if (counterpartAccountingCategory?.Trim().Length > 64)
             throw new CashMovementRuleException(
                 "The counterpart accounting category is limited to 64 characters.");
@@ -48,10 +46,6 @@ public sealed record CashMovementReasonDefinition(
                 "The counterpart accounting category is not supported.");
         if (counterpartAccountId == Guid.Empty)
             throw new CashMovementRuleException("Selecciona una cuenta válida del PUC.");
-        if (defaultCostCenterId == Guid.Empty)
-            throw new CashMovementRuleException(
-                "The default cost center must be null or a valid identifier.");
-
         return new CashMovementReasonDefinition(
             reasonId,
             businessId,
@@ -61,7 +55,6 @@ public sealed record CashMovementReasonDefinition(
             string.IsNullOrWhiteSpace(counterpartAccountingCategory)
                 ? null
                 : counterpartAccountingCategory.Trim(),
-            defaultCostCenterId,
             requiresReference,
             isActive,
             counterpartAccountId);
@@ -109,9 +102,9 @@ public sealed record CashMovement(
                 "The cash movement date is required.");
         var normalizedReference = Normalize(reference, 160, "reference");
         var normalizedNotes = Normalize(notes, 500, "notes");
-        if (costCenterId == Guid.Empty)
+        if (!costCenterId.HasValue || costCenterId == Guid.Empty)
             throw new CashMovementRuleException(
-                "The cost center must be null or a valid identifier.");
+                "Selecciona un centro de costo válido.");
 
         return new CashMovement(
             documentId,
@@ -122,7 +115,7 @@ public sealed record CashMovement(
             occurredAt,
             normalizedReference,
             normalizedNotes,
-            costCenterId ?? reason.DefaultCostCenterId);
+            costCenterId);
     }
 
     private static string? Normalize(string? value, int maximum, string label)

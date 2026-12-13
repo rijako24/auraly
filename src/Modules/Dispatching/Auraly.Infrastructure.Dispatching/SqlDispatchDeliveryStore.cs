@@ -470,6 +470,8 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             IF EXISTS(SELECT 1 FROM dbo.DispatchSettlementOperations WHERE BusinessId=@BusinessId AND IdempotencyKey=@Key)
             BEGIN
               IF NOT EXISTS(SELECT 1 FROM dbo.DispatchSettlementOperations WHERE BusinessId=@BusinessId AND DispatchId=@Id AND IdempotencyKey=@Key
+                AND EXISTS(SELECT 1 FROM dbo.WorkSessions s WHERE s.WorkSessionId=DispatchSettlementOperations.WorkSessionId
+                  AND s.DispatchId=@Id AND s.CostCenterId=@CostCenterId AND s.TenantId=@TenantId)
                 AND RequestedBy=@UserId AND CashReceived=@Cash AND ISNULL(Notes,N'')=ISNULL(@Notes,N'')
                 AND ISNULL(ReturnIdsJson,N'[]')=ISNULL(@ReturnIds,N'[]')
                 AND (CashDifferencePaymentMethodId=@DifferenceForm OR CashDifferencePaymentMethodId IS NULL AND @DifferenceForm IS NULL))
@@ -543,6 +545,11 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             IF EXISTS(SELECT * FROM @ExpectedReturns EXCEPT SELECT * FROM @ActualReturns)
               OR EXISTS(SELECT * FROM @ActualReturns EXCEPT SELECT * FROM @ExpectedReturns)
               THROW 51000,N'Las devoluciones vinculadas deben coincidir con los productos, cantidades y tratamiento registrados en la entrega.',1;
+            UPDATE s SET CostCenterId=@CostCenterId FROM dbo.WorkSessions s
+            JOIN dbo.AccountingCostCenters c WITH(HOLDLOCK) ON c.CostCenterId=@CostCenterId AND c.TenantId=s.TenantId AND c.IsActive=1
+            WHERE s.DispatchId=@Id AND s.Kind=N'Dispatch' AND s.BusinessId=@BusinessId AND s.TenantId=@TenantId
+              AND (s.CostCenterId IS NULL OR s.CostCenterId=@CostCenterId);
+            IF @@ROWCOUNT<>1 THROW 51000,N'Selecciona un centro activo para la liquidación del despacho.',1;
             INSERT dbo.DispatchSettlementOperations(DispatchSettlementOperationId,BusinessId,DispatchId,WorkSessionId,CashReceived,Notes,CashDifferencePaymentMethodId,ReturnIdsJson,RequestedBy,RequestedAt,Status,Attempts,NextAttemptAt,IdempotencyKey,ActivationVersion,ActivationAvailableAt)
             SELECT NEWID(),@BusinessId,@Id,session.WorkSessionId,@Cash,@Notes,@DifferenceForm,@ReturnIds,@UserId,SYSUTCDATETIME(),N'Pending',0,SYSUTCDATETIME(),@Key,
               CASE WHEN @QueueSettlement=1 THEN 0 END,CASE WHEN @QueueSettlement=1 THEN SYSUTCDATETIME() END
@@ -586,7 +593,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             IF @@TRANCOUNT>0 ROLLBACK;
             THROW;
           END CATCH
-        """,connection);Scope(command,actor,dispatchId);Money(command,"@Cash",request.CashReceived);command.Parameters.Add("@ReturnIds",SqlDbType.NVarChar,-1).Value=request.ReturnIds is {Count:>0} ? JsonSerializer.Serialize(request.ReturnIds.Order()) : DBNull.Value;command.Parameters.AddWithValue("@DifferenceForm",(object?)request.CashDifferencePaymentMethodId??DBNull.Value);command.Parameters.AddWithValue("@Notes",(object?)request.Notes??DBNull.Value);command.Parameters.AddWithValue("@Key",request.IdempotencyKey);command.Parameters.AddWithValue("@QueueSettlement",queueSettlement);try{await command.ExecuteNonQueryAsync(ct);}catch(SqlException ex) when(ex.Number==51000){throw new DispatchConflictException(ex.Message);}return(await GetAsync(actor,dispatchId,ct,administrative:true))!;
+        """,connection);Scope(command,actor,dispatchId);Money(command,"@Cash",request.CashReceived);command.Parameters.Add("@ReturnIds",SqlDbType.NVarChar,-1).Value=request.ReturnIds is {Count:>0} ? JsonSerializer.Serialize(request.ReturnIds.Order()) : DBNull.Value;command.Parameters.AddWithValue("@CostCenterId",(object?)request.CostCenterId??DBNull.Value);command.Parameters.AddWithValue("@DifferenceForm",(object?)request.CashDifferencePaymentMethodId??DBNull.Value);command.Parameters.AddWithValue("@Notes",(object?)request.Notes??DBNull.Value);command.Parameters.AddWithValue("@Key",request.IdempotencyKey);command.Parameters.AddWithValue("@QueueSettlement",queueSettlement);try{await command.ExecuteNonQueryAsync(ct);}catch(SqlException ex) when(ex.Number==51000){throw new DispatchConflictException(ex.Message);}return(await GetAsync(actor,dispatchId,ct,administrative:true))!;
     }
 
     private static void Scope(SqlCommand command,DispatchActorIdentity actor,Guid id){command.Parameters.AddWithValue("@TenantId",actor.TenantId);command.Parameters.AddWithValue("@BusinessId",actor.BusinessId);command.Parameters.AddWithValue("@UserId",actor.UserId);command.Parameters.AddWithValue("@ReadAll",actor.Permissions.Contains(DispatchPermissionCodes.ReadAll));command.Parameters.AddWithValue("@Settle",actor.Permissions.Contains(DispatchPermissionCodes.Settle));command.Parameters.AddWithValue("@IsAdministrator",actor.IsAdministrator);command.Parameters.AddWithValue("@Id",id);}

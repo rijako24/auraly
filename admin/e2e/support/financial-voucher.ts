@@ -50,6 +50,10 @@ export async function installFinancialVoucherContext(page: Page, baseURL: string
       { id: "support", code: "SupportDocument", label: "Documento soporte" },
       { id: "cancel-support", code: "SupportDocumentCancellation", label: "Anulación de documento soporte" },
     ];
+    else if (path.endsWith("/accounting/cost-centers")) body = {
+      items: [{ tenantId, costCenterId: "cccccccc-cccc-4ccc-8ccc-000000000001", code: "01", name: "Centro de prueba", isActive: true }],
+      page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+    };
     else if (path.endsWith("/accounting/open-positions")) body =
       { items: [], page: 1, pageSize: 10, totalCount: 0, totalOutstandingAmount: 0 };
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });

@@ -36,7 +36,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
         }
         draft=await CaptureAsync(client,draft);
         var request=new CompleteOnlineSalesDraftRequest(draft.Version,
-            [new OnlineSalesPayment("Cash",draft.PayableAmount,null)],DocumentType:PosSaleDocumentTypes.Invoice);
+            [new OnlineSalesPayment("Cash",draft.PayableAmount,null)],DocumentType:PosSaleDocumentTypes.Invoice, CostCenterId: fixture.BusinessId);
         var key=Guid.NewGuid().ToString("N");
         using(var mutation=Mutation(draft.DraftId,request,key))
         using(var rejected=await client.SendAsync(mutation))
@@ -102,7 +102,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
         }
         var captured = await CaptureAsync(client,draft);
         var request = new CompleteOnlineSalesDraftRequest(captured.Version,
-            [new OnlineSalesPayment("Cash",captured.PayableAmount,null)],DocumentType:PosSaleDocumentTypes.Invoice);
+            [new OnlineSalesPayment("Cash",captured.PayableAmount,null)],DocumentType:PosSaleDocumentTypes.Invoice, CostCenterId: fixture.BusinessId);
         var key = Guid.NewGuid().ToString("N");
         var completed = await CompleteAsync(client,captured.DraftId,request,key);
         var replay = await CompleteAsync(client,captured.DraftId,request,key);
@@ -191,7 +191,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             captured.DraftId,
             new CompleteOnlineSalesDraftRequest(
                 captured.Version,
-                [new OnlineSalesPayment("Cash", captured.PayableAmount, null)], DocumentType: documentType),
+                [new OnlineSalesPayment("Cash", captured.PayableAmount, null)], DocumentType: documentType, CostCenterId: fixture.BusinessId),
             $"natural-person-dian-{Guid.NewGuid():N}");
         Assert.Equal("Dirección principal", completed.Receipt.CustomerAddress);
         Assert.Equal("3001234567", completed.Receipt.CustomerPhone);
@@ -262,7 +262,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
                 "Cash",
                 captured.PayableAmount,
                 null,
-                TenderedAmount: tenderedAmount)]);
+                TenderedAmount: tenderedAmount)], CostCenterId: fixture.BusinessId);
         var key = $"checkout-{Guid.NewGuid():N}";
 
         var completed = await CompleteAsync(
@@ -456,7 +456,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             captured.DraftId,
             new CompleteOnlineSalesDraftRequest(
                 captured.Version,
-                [new OnlineSalesPayment("Cash", captured.PayableAmount, null)]),
+                [new OnlineSalesPayment("Cash", captured.PayableAmount, null)], CostCenterId: fixture.BusinessId),
             $"historical-issued-sale-{Guid.NewGuid():N}");
 
         await using (var connection = new SqlConnection(fixture.ConnectionString))
@@ -508,7 +508,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
                 captured.DraftId,
                 new CompleteOnlineSalesDraftRequest(
                     captured.Version,
-                    [new OnlineSalesPayment("Cash", captured.PayableAmount, null)]),
+                    [new OnlineSalesPayment("Cash", captured.PayableAmount, null)], CostCenterId: fixture.BusinessId),
                 $"promotion-snapshot-{Guid.NewGuid():N}");
 
             await using var connection = new SqlConnection(fixture.ConnectionString);
@@ -556,7 +556,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
                 new OnlineSalesPayment("Transfer", transferAmount - roundingAdjustment,
                     "TRANSFER-SPLIT", BankAccountId: bankAccountId,
                     RoundingAdjustment: roundingAdjustment)
-            ]),
+            ], CostCenterId: fixture.BusinessId),
             $"split-cash-trace-{Guid.NewGuid():N}");
 
         using var closeRequest = new HttpRequestMessage(HttpMethod.Post,
@@ -604,7 +604,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
         var command = new CompleteOnlineSalesDraftRequest(
             captured.Version,
             [new OnlineSalesPayment("Cash", captured.PayableAmount, null)],
-            DocumentType: PosSaleDocumentTypes.Receipt);
+            DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId);
         var key = $"receipt-{Guid.NewGuid():N}";
 
         var completed = await CompleteAsync(client, captured.DraftId, command, key);
@@ -726,7 +726,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             using var invoiceRequest = Mutation(
                 captured.DraftId,
                 new CompleteOnlineSalesDraftRequest(
-                    captured.Version, [payment], DocumentType: PosSaleDocumentTypes.Invoice),
+                    captured.Version, [payment], DocumentType: PosSaleDocumentTypes.Invoice, CostCenterId: fixture.BusinessId),
                 $"no-fiscal-invoice-{Guid.NewGuid():N}");
             using var invoiceResponse = await client.SendAsync(invoiceRequest);
             Assert.Equal(HttpStatusCode.BadRequest, invoiceResponse.StatusCode);
@@ -736,7 +736,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
                 client,
                 captured.DraftId,
                 new CompleteOnlineSalesDraftRequest(
-                    captured.Version, [payment], DocumentType: PosSaleDocumentTypes.Receipt),
+                    captured.Version, [payment], DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
                 $"no-fiscal-receipt-{Guid.NewGuid():N}");
             Assert.Equal(PosSaleDocumentTypes.Receipt, receipt.Receipt.DocumentType);
             Assert.Null(receipt.Receipt.FiscalNumber);
@@ -790,7 +790,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             new CompleteOnlineSalesDraftRequest(
                 captured.Version,
                 [new OnlineSalesPayment("Cash", captured.PayableAmount, null)],
-                DocumentType: PosSaleDocumentTypes.Receipt),
+                DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
             $"required-invoice-{Guid.NewGuid():N}");
         using var response = await client.SendAsync(request);
 
@@ -862,7 +862,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
                     settlement.NetAmount,
                     null,
                     RoundingAdjustment:
-                        PosPaymentRoundingPolicy.Adjustment(settlement.NetAmount))]),
+                        PosPaymentRoundingPolicy.Adjustment(settlement.NetAmount))], CostCenterId: fixture.BusinessId),
             $"sale-withholding-{Guid.NewGuid():N}");
 
         Assert.Equal(PosSaleRemoteStatuses.FiscalVerified, completed.Receipt.FiscalStatus);
@@ -901,13 +901,13 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             firstDraft.DraftId,
             new CompleteOnlineSalesDraftRequest(
                 firstDraft.Version,
-                [new OnlineSalesPayment("Cash", firstDraft.PayableAmount, null)]),
+                [new OnlineSalesPayment("Cash", firstDraft.PayableAmount, null)], CostCenterId: fixture.BusinessId),
             $"parallel-a-{Guid.NewGuid():N}");
         using var secondRequest = Mutation(
             secondDraft.DraftId,
             new CompleteOnlineSalesDraftRequest(
                 secondDraft.Version,
-                [new OnlineSalesPayment("Cash", secondDraft.PayableAmount, null)]),
+                [new OnlineSalesPayment("Cash", secondDraft.PayableAmount, null)], CostCenterId: fixture.BusinessId),
             $"parallel-b-{Guid.NewGuid():N}");
 
         var responses = await Task.WhenAll(
@@ -970,7 +970,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             captured.DraftId,
             new CompleteOnlineSalesDraftRequest(
                 captured.Version,
-                [new OnlineSalesPayment("Credit", captured.PayableAmount, null)]),
+                [new OnlineSalesPayment("Credit", captured.PayableAmount, null)], CostCenterId: fixture.BusinessId),
             $"credit-{Guid.NewGuid():N}");
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -1191,7 +1191,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             new OpenWorkSessionRequest(
                 fixture.BusinessId,
                 fixture.WarehouseId,
-                null));
+                null, CostCenterId: fixture.BusinessId));
         workSessionResponse.EnsureSuccessStatusCode();
         var workSession = await workSessionResponse.Content
             .ReadFromJsonAsync<WorkSessionView>()

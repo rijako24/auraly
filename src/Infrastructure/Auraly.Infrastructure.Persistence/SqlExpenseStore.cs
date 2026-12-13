@@ -21,9 +21,8 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
         await using var connection = connections.Create(); await connection.OpenAsync(ct);
         await using var command = new SqlCommand("""
             SELECT c.ExpenseConceptId,c.BusinessId,c.Code,c.Name,c.ExpenseAccountId,a.Code,a.Name,
-              c.DefaultCostCenterId,cc.Name,c.WithholdingConceptCode,c.IsActive
+              c.WithholdingConceptCode,c.IsActive
             FROM dbo.ExpenseConcepts c JOIN dbo.AccountingAccounts a ON a.AccountId=c.ExpenseAccountId
-            LEFT JOIN dbo.AccountingCostCenters cc ON cc.CostCenterId=c.DefaultCostCenterId
             WHERE c.BusinessId=@BusinessId AND c.IsActive=1 ORDER BY c.Name,c.Code;
             SELECT SupplierId,Identification,Name FROM dbo.Suppliers
                 WHERE @IncludeDirectories=1 AND TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId) AND IsActive=1
@@ -32,8 +31,6 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
               JOIN dbo.Businesses b ON b.TenantId=a.TenantId
                 WHERE @IncludeDirectories=1 AND b.BusinessId=@BusinessId AND a.IsActive=1 AND a.AllowsPosting=1 AND a.AccountType IN(N'Expense',N'Cost')
               ORDER BY a.Code;
-            SELECT CostCenterId,Code,Name,IsDefault FROM dbo.AccountingCostCenters
-              WHERE TenantId=@TenantId AND IsDefault=1 AND IsActive=1;
             SELECT Code,Label,COALESCE(Description,N'') FROM reference.Options
               WHERE CatalogCode=N'purchase-evidence-type' AND IsActive=1
                 AND Code IN(N'SupplierElectronicInvoice',N'BuyerElectronicSupportDocument',N'InternalReceiptVoucher')
@@ -60,8 +57,6 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
         while (await reader.ReadAsync(ct)) suppliers.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2)));
         await reader.NextResultAsync(ct); var accounts = new List<ExpenseAccountOption>();
         while (await reader.ReadAsync(ct)) accounts.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2)));
-        await reader.NextResultAsync(ct); var centers = new List<ExpenseCostCenterOption>();
-        while (await reader.ReadAsync(ct)) centers.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3)));
         await reader.NextResultAsync(ct); var evidence = new List<ExpensePurchaseEvidenceOption>();
         while (await reader.ReadAsync(ct)) evidence.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
         await reader.NextResultAsync(ct); var taxes = new List<ExpenseTaxOption>();
@@ -70,7 +65,7 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
         while (await reader.ReadAsync(ct)) treatments.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
         await reader.NextResultAsync(ct); var withholdingConcepts = new List<string>();
         while (await reader.ReadAsync(ct)) withholdingConcepts.Add(reader.GetString(0));
-        return new(concepts, suppliers, accounts, centers, evidence, taxes, treatments, withholdingConcepts);
+        return new(concepts, suppliers, accounts, evidence, taxes, treatments, withholdingConcepts);
     }
 
     public async Task<IReadOnlyList<ExpenseConceptView>> ListConceptsAsync(ExpenseUserIdentity user, bool includeInactive, CancellationToken ct)
@@ -78,9 +73,8 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
         await using var connection = connections.Create(); await connection.OpenAsync(ct);
         await using var command = new SqlCommand("""
             SELECT c.ExpenseConceptId,c.BusinessId,c.Code,c.Name,c.ExpenseAccountId,a.Code,a.Name,
-              c.DefaultCostCenterId,cc.Name,c.WithholdingConceptCode,c.IsActive
+              c.WithholdingConceptCode,c.IsActive
             FROM dbo.ExpenseConcepts c JOIN dbo.AccountingAccounts a ON a.AccountId=c.ExpenseAccountId
-            LEFT JOIN dbo.AccountingCostCenters cc ON cc.CostCenterId=c.DefaultCostCenterId
             WHERE c.BusinessId=@BusinessId AND (@All=1 OR c.IsActive=1) ORDER BY c.Name,c.Code;
             """, connection);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId); command.Parameters.AddWithValue("@All", includeInactive);
@@ -100,24 +94,20 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
                 IF NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts WHERE AccountId=@AccountId AND TenantId=@TenantId
                   AND AccountType IN(N'Expense',N'Cost') AND AllowsPosting=1 AND IsActive=1)
                   THROW 51601,'La cuenta debe ser una cuenta de gasto o costo activa que permita movimientos.',1;
-                IF @CenterId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters WHERE CostCenterId=@CenterId AND TenantId=@TenantId AND IsActive=1)
-                  THROW 51602,'El centro de costo está fuera de la empresa.',1;
                 UPDATE dbo.ExpenseConcepts WITH(UPDLOCK,HOLDLOCK) SET Name=@Name,ExpenseAccountId=@AccountId,
-                  DefaultCostCenterId=@CenterId,WithholdingConceptCode=@WithholdingCode,IsActive=@Active,UpdatedAt=@Now
+                  WithholdingConceptCode=@WithholdingCode,IsActive=@Active,UpdatedAt=@Now
                   WHERE ExpenseConceptId=@Id AND BusinessId=@BusinessId;
                 IF @@ROWCOUNT=0 INSERT dbo.ExpenseConcepts(ExpenseConceptId,BusinessId,Code,Name,ExpenseAccountId,
-                  DefaultCostCenterId,WithholdingConceptCode,IsActive,CreatedAt,UpdatedAt)
-                  VALUES(@Id,@BusinessId,CONCAT(N'EXP-',UPPER(LEFT(REPLACE(CONVERT(nvarchar(36),@Id),N'-',N''),12))),@Name,@AccountId,@CenterId,@WithholdingCode,@Active,@Now,@Now);
+                  WithholdingConceptCode,IsActive,CreatedAt,UpdatedAt)
+                  VALUES(@Id,@BusinessId,CONCAT(N'EXP-',UPPER(LEFT(REPLACE(CONVERT(nvarchar(36),@Id),N'-',N''),12))),@Name,@AccountId,@WithholdingCode,@Active,@Now,@Now);
                 SELECT c.ExpenseConceptId,c.BusinessId,c.Code,c.Name,c.ExpenseAccountId,a.Code,a.Name,
-                  c.DefaultCostCenterId,cc.Name,c.WithholdingConceptCode,c.IsActive
+                  c.WithholdingConceptCode,c.IsActive
                 FROM dbo.ExpenseConcepts c JOIN dbo.AccountingAccounts a ON a.AccountId=c.ExpenseAccountId
-                LEFT JOIN dbo.AccountingCostCenters cc ON cc.CostCenterId=c.DefaultCostCenterId
                 WHERE c.BusinessId=@BusinessId AND c.ExpenseConceptId=@Id;
                 """, connection, tx);
             command.Parameters.AddWithValue("@Id", request.ConceptId); command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
             command.Parameters.AddWithValue("@TenantId", user.TenantId);
             command.Parameters.AddWithValue("@Name", request.Name); command.Parameters.AddWithValue("@AccountId", request.ExpenseAccountId);
-            command.Parameters.AddWithValue("@CenterId", (object?)request.DefaultCostCenterId ?? DBNull.Value);
             command.Parameters.AddWithValue("@WithholdingCode", (object?)request.WithholdingConceptCode ?? DBNull.Value);
             command.Parameters.AddWithValue("@Active", request.IsActive); command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());
             ExpenseConceptView saved;
@@ -253,30 +243,29 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
             }
             if (request.DispatchExpenseId is not null)
                 await LockDispatchApprovalAsync(connection, tx, user, request, withholding.NetAmount, ct);
-            Guid accountId; Guid? defaultCenter; string? purchaseEvidencePolicy;
+            Guid accountId; string? purchaseEvidencePolicy;
             if (resolution is not null)
             {
                 var locked = await ResolveAsync(connection, tx, user, request, ct);
                 if (JsonSerializer.Serialize(locked) != JsonSerializer.Serialize(resolution))
                     throw new ExpenseConflictException("Las cuentas o impuestos cambiaron durante la confirmación. Revisa el cálculo nuevamente.");
                 accountId = locked.Lines[0].ExpenseAccountId;
-                defaultCenter = null;
                 purchaseEvidencePolicy = locked.PurchaseEvidencePolicy;
             }
             else
             {
             await using (var validate = new SqlCommand("""
-                SELECT c.ExpenseAccountId,c.DefaultCostCenterId,s.PurchaseEvidencePolicy
+                SELECT c.ExpenseAccountId,s.PurchaseEvidencePolicy
                 FROM dbo.ExpenseConcepts c
                 JOIN dbo.Businesses b ON b.BusinessId=c.BusinessId
                 JOIN dbo.Suppliers s ON s.SupplierId=@SupplierId
                   AND s.TenantId=b.TenantId AND s.IsActive=1
                 WHERE c.ExpenseConceptId=@ConceptId AND c.BusinessId=@BusinessId AND b.TenantId=@TenantId AND c.IsActive=1
-                  AND (@CenterId IS NULL OR EXISTS(SELECT 1 FROM dbo.AccountingCostCenters cc WHERE cc.CostCenterId=@CenterId AND cc.TenantId=@TenantId AND cc.IsActive=1));
+                  AND (@CenterId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.AccountingCostCenters cc WHERE cc.CostCenterId=@CenterId AND cc.TenantId=@TenantId AND cc.IsActive=1));
                 """, connection, tx))
             {
                 validate.Parameters.AddWithValue("@ConceptId", (object?)request.ConceptId ?? DBNull.Value); validate.Parameters.AddWithValue("@BusinessId", user.BusinessId); validate.Parameters.AddWithValue("@TenantId", user.TenantId); validate.Parameters.AddWithValue("@SupplierId", request.SupplierId); validate.Parameters.AddWithValue("@CenterId", (object?)request.CostCenterId ?? DBNull.Value);
-                await using var reader = await validate.ExecuteReaderAsync(ct); if (!await reader.ReadAsync(ct)) throw new ExpenseValidationException("Proveedor, concepto o centro de costo no pertenecen a la empresa."); accountId = reader.GetGuid(0); defaultCenter = reader.IsDBNull(1) ? null : reader.GetGuid(1); purchaseEvidencePolicy = reader.IsDBNull(2) ? null : reader.GetString(2);
+                await using var reader = await validate.ExecuteReaderAsync(ct); if (!await reader.ReadAsync(ct)) throw new ExpenseValidationException("Proveedor, concepto o centro de costo no pertenecen a la empresa."); accountId = reader.GetGuid(0); purchaseEvidencePolicy = reader.IsDBNull(1) ? null : reader.GetString(1);
             }
             }
             if (!PurchaseEvidenceTypes.AllowedFor(purchaseEvidencePolicy).Contains(request.PurchaseEvidenceType))
@@ -318,7 +307,7 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
                 }
             }
             var number = await SqlOperationalDocumentAllocator.AllocateNumberAsync(connection, tx, user.BusinessId, ExpenseDocumentTypes.Expense, now, ct);
-            var accountingJobId = ids.NewId(); var center = request.CostCenterId ?? defaultCenter;
+            var accountingJobId = ids.NewId(); var center = request.CostCenterId;
             var payload = new ExpenseDocumentPayload(user.TenantId, user.BusinessId, request.ExpenseId, request.SupplierId,
                 resolution is { Lines.Count: 1 } ? resolution.Lines[0].ConceptId : request.ConceptId,
                 accountId, center, user.UserId, number.FullNumber, number.SeriesId, number.Prefix, number.SeriesCode, number.Consecutive, request.SupplierDocumentNumber, request.IssuedAt, request.DueDate, request.CurrencyCode, request.Description, amounts.TaxExclusiveAmount, amounts.VatAmount, amounts.GrossAmount, request.EvidenceUrl, withholding, PurchaseEvidenceType: request.PurchaseEvidenceType, Lines: resolution?.Lines, PartySiteId: request.PartySiteId,
@@ -338,7 +327,7 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
         catch { await tx.RollbackAsync(CancellationToken.None); throw; }
     }
 
-    private static ExpenseConceptView ReadConcept(SqlDataReader r) => new(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetGuid(4), r.GetString(5), r.GetString(6), r.IsDBNull(7) ? null : r.GetGuid(7), r.IsDBNull(8) ? null : r.GetString(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetBoolean(10));
+    private static ExpenseConceptView ReadConcept(SqlDataReader r) => new(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetGuid(4), r.GetString(5), r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.GetBoolean(8));
 
     private static Task InsertSupportFiscalAsync(SqlConnection connection, SqlTransaction tx,
         ExpenseDocumentPayload expense, SqlGoodsReceiptStore.SupportFiscalAllocation support,

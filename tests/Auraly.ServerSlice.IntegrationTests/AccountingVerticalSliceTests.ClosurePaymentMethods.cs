@@ -32,7 +32,7 @@ public sealed partial class AccountingVerticalSliceTests
                 WorkSessionPermissionCodes.ReadCashDifferences, WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods }, fixture.BusinessId);
         var sessionId = Guid.NewGuid();
         await sessions.RegisterDeviceOpenAsync(identity,
-            new(userId, sessionId, fixture.BusinessId, new DateTimeOffset(2026, 7, 27, 10, 0, 0, TimeSpan.Zero)), fixture.DeviceId);
+            new(userId, sessionId, fixture.BusinessId, new DateTimeOffset(2026, 7, 27, 10, 0, 0, TimeSpan.Zero), CostCenterId: fixture.BusinessId), fixture.DeviceId);
         var sale = WithUblSnapshot(fixture.CreateUniqueValidRequest()) with
         {
             SoldByUserId = userId, WorkSessionId = sessionId,
@@ -122,7 +122,7 @@ public sealed partial class AccountingVerticalSliceTests
         using var scope = fixture.CreateScope();
         var sessions = scope.ServiceProvider.GetRequiredService<WorkSessionService>();
         await sessions.RegisterDeviceOpenAsync(identity,
-            new(userId, sessionId, fixture.BusinessId, new DateTimeOffset(2026, 7, 27, 10, 0, 0, TimeSpan.Zero)), fixture.DeviceId);
+            new(userId, sessionId, fixture.BusinessId, new DateTimeOffset(2026, 7, 27, 10, 0, 0, TimeSpan.Zero), CostCenterId: fixture.BusinessId), fixture.DeviceId);
         var franchise = (await admin.GetFromJsonAsync<ReferenceOption[]>("/api/commerce/v1/reference-options/card-franchise"))!.First().Code;
         var card = originalType is "DebitCard" or "CreditCard";
         var sales = new List<PosSaleUploadRequest>();

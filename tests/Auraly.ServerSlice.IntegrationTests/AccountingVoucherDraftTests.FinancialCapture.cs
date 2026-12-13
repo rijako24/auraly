@@ -31,11 +31,11 @@ public sealed partial class AccountingVoucherDraftTests
         var documentId = Guid.NewGuid(); var priorReference = Guid.NewGuid();
         var command = new SaveVoucherDraftRequest(documentId, AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 10, 26, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Egreso sin identidad adicional", null,
-            [new(expense.AccountId, fixture.SupplierPartyId, null, "Gasto", 100, 0, LineId: Guid.NewGuid(),
+            [new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 100, 0, LineId: Guid.NewGuid(),
                 FinancialGroupId: preexistingDraft ? priorReference : documentId),
-             new(cash.AccountId, fixture.SupplierPartyId, null, "Contrapartida", 0, generalJournal ? 60 : 100, LineId: Guid.NewGuid(),
+             new(cash.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida", 0, generalJournal ? 60 : 100, LineId: Guid.NewGuid(),
                 FinancialGroupId: preexistingDraft ? priorReference : documentId),
-             .. (generalJournal ? new VoucherDraftLine[] { new(cash.AccountId, fixture.SupplierPartyId, null, "Otra contrapartida", 0, 40,
+             .. (generalJournal ? new VoucherDraftLine[] { new(cash.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Otra contrapartida", 0, 40,
                  LineId: Guid.NewGuid(), FinancialGroupId: documentId) } : [])],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: generalJournal ? "Accounting" : "Disbursement");
         using var scope = fixture.CreateScope();
@@ -123,9 +123,9 @@ public sealed partial class AccountingVoucherDraftTests
         var path = $"/api/commerce/v1/accounting/manual/drafts/{id:D}";
         var legacy = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 10, 26, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Captura anterior", null,
-            [new(expense.AccountId, fixture.SupplierPartyId, null, "Gasto", 100, 0,
+            [new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 100, 0,
                 LineId: legacyVersion == 2 ? Guid.NewGuid() : null),
-             new(cash.AccountId, fixture.SupplierPartyId, null, "Caja", 0, 100,
+             new(cash.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Caja", 0, 100,
                 LineId: legacyVersion == 2 ? Guid.NewGuid() : null)],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: legacyVersion);
         using var firstSave = await client.PutAsJsonAsync(path, legacy);
@@ -164,8 +164,8 @@ public sealed partial class AccountingVoucherDraftTests
         var id = Guid.NewGuid();
         var request = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 10, 26, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Comprobante incompleto", null,
-            [new(expense.AccountId, null, null, "Gasto", 100, 0, LineId: Guid.NewGuid()),
-             new(cash.AccountId, null, null, "Caja", 0, 100, LineId: Guid.NewGuid())],
+            [new(expense.AccountId, null, fixture.BusinessId, "Gasto", 100, 0, LineId: Guid.NewGuid()),
+             new(cash.AccountId, null, fixture.BusinessId, "Caja", 0, 100, LineId: Guid.NewGuid())],
             null, null, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{id:D}";
         using var save = await client.PutAsJsonAsync(path, request);
@@ -199,9 +199,9 @@ public sealed partial class AccountingVoucherDraftTests
         var id = Guid.NewGuid();
         var request = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 10, 25, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Caja sin efecto vinculado", null,
-            [new(expense.AccountId, fixture.SupplierPartyId, null, "Gasto", 100, 0,
+            [new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 100, 0,
                 LineId: payloadVersion == 2 ? Guid.NewGuid() : null),
-             new(cash.AccountId, null, null, "Salida de caja", 0, 100,
+             new(cash.AccountId, null, fixture.BusinessId, "Salida de caja", 0, 100,
                 LineId: payloadVersion == 2 ? Guid.NewGuid() : null)], null, null, PayloadVersion: payloadVersion);
         var path = $"/api/commerce/v1/accounting/manual/drafts/{id}";
         using var saving = await client.PutAsJsonAsync(path, request);
@@ -283,9 +283,9 @@ public sealed partial class AccountingVoucherDraftTests
             var evidence=new VoucherPaymentEvidence("VISA","APROBACION-1",100m,"Evidencia de la captura");
             var input=new SaveVoucherDraftRequest(id,AccountingManualDocumentTypes.ManualVoucher,
                 new(2026,10,23,12,0,0,TimeSpan.Zero),"MANUAL_VOUCHER","Captura financiera","REF-CAPTURA",[
-                    new(control.AccountId,fixture.SupplierPartyId,null,"Abono por preparar",100,0,"CAP-2025",Guid.NewGuid(),
+                    new(control.AccountId,fixture.SupplierPartyId,fixture.BusinessId,"Abono por preparar",100,0,"CAP-2025",Guid.NewGuid(),
                         ExistingPosition:new("Payable",positionId),FinancialGroupId:groupId,DueDate:new(2026,9,30,12,0,0,TimeSpan.Zero),PartySiteId:siteId),
-                    new(bank.AccountId,fixture.SupplierPartyId,null,"Tesorería por preparar",0,100,"REF-MEDIO",Guid.NewGuid(),
+                    new(bank.AccountId,fixture.SupplierPartyId,fixture.BusinessId,"Tesorería por preparar",0,100,"REF-MEDIO",Guid.NewGuid(),
                         FinancialGroupId:groupId,PaymentEvidence:evidence)],null,null,
                 MainPartyId:fixture.SupplierPartyId,PayloadVersion:4,VoucherTypeCode:"Disbursement");
             var path=$"/api/commerce/v1/accounting/manual/drafts/{id:D}";

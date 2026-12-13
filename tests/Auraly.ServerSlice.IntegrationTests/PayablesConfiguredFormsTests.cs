@@ -22,7 +22,7 @@ public sealed partial class PayablesVerticalSliceTests
         var at = new DateTimeOffset(2026,8,2,9,0,0,TimeSpan.FromHours(-5));
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(),fixture.BusinessId,fixture.WarehouseId,
             fixture.SupplierId,$"CURRENT-{Guid.NewGuid():N}",at,at,true,at.AddDays(30),"COP",null,
-            [new GoodsReceiptLineRequest(1,product,"Compra a crédito",1,1_000,0,"00",0,PurchasingTaxTreatments.NotApplicable)]);
+            [new GoodsReceiptLineRequest(1,product,"Compra a crédito",1,1_000,0,"00",0,PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client,"/api/commerce/v1/goods-receipts/confirm",receipt,receipt.DocumentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted,response.StatusCode);
         var payable = await ScalarAsync<Guid>("SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id",receipt.DocumentId);
@@ -37,7 +37,7 @@ public sealed partial class PayablesVerticalSliceTests
         Assert.True(saved.IsSuccessStatusCode,await saved.Content.ReadAsStringAsync());
         var form = (await saved.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!.Method;
         var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,at.AddDays(1),"COP",null,
-            [new(payable,100)],[new("Cash",100,100,PaymentMethodId:form.PaymentMethodId,PaymentMethodVersion:form.Version)]);
+            [new(payable,100)],[new("Cash",100,100,PaymentMethodId:form.PaymentMethodId,PaymentMethodVersion:form.Version)], CostCenterId: fixture.BusinessId);
         await PortfolioOriginalAccountScenario.AssertInactiveFormAccountRejectedAsync(fixture,client,before.AccountId,
             form.PaymentMethodId,payment.PaymentId,false,
             () => SendAsync(client,"/api/commerce/v1/payable-payments/confirm",payment,payment.PaymentId.ToString("N")));

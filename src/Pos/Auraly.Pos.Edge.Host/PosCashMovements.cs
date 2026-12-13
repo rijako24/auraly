@@ -15,7 +15,7 @@ public sealed record QueueLocalCashMovementRequest(
     DateTimeOffset OccurredAt,
     string? Reference,
     string? Notes,
-    Guid? CostCenterId);
+    Guid? CostCenterId, string? ExpectedDirection = null, Guid? ExpectedAccountId = null);
 
 public sealed record LocalCashMovementAcceptance(
     Guid DocumentId,
@@ -140,10 +140,13 @@ public sealed class PosCashMovementStore(
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT o.DocumentId,o.Payload,r.Payload
+            SELECT o.DocumentId,o.Payload,COALESCE(json_extract(o.Payload,'$.conceptDirection'),
+                       json_extract(r.Payload,'$.direction')),
+                   COALESCE(json_extract(o.Payload,'$.conceptName'),json_extract(r.Payload,'$.name'))
             FROM PosCashMovements o
-            JOIN PosCashMovementReasons r
+            LEFT JOIN PosCashMovementReasons r
               ON r.ReasonId=json_extract(o.Payload,'$.movement.reasonId')
+             AND r.BusinessId=json_extract(o.Payload,'$.movement.businessId')
             WHERE json_extract(o.Payload,'$.movement.workSessionId')=$session
             ORDER BY json_extract(o.Payload,'$.movement.occurredAt'),o.DocumentId;
             """;
@@ -155,14 +158,13 @@ public sealed class PosCashMovementStore(
             var value = JsonSerializer.Deserialize<DeviceCashMovementRequest>(
                 reader.GetString(1), Json)
                 ?? throw new InvalidDataException("Un movimiento local de caja no es válido.");
-            var reason = JsonSerializer.Deserialize<CashMovementReasonView>(
-                reader.GetString(2), Json)
-                ?? throw new InvalidDataException("Un motivo local de caja no es válido.");
+            if (reader.IsDBNull(2) || reader.IsDBNull(3))
+                throw new InvalidDataException("El movimiento local no tiene un concepto de caja válido.");
             details.Add(new WorkSessionCashMovementDetail(
                 Guid.Parse(reader.GetString(0)),
-                reason.Direction,
+                reader.GetString(2),
                 $"MOV-{reader.GetString(0)[..8].ToUpperInvariant()}",
-                reason.Name,
+                reader.GetString(3),
                 value.Movement.Amount,
                 value.Movement.OccurredAt,
                 responsibleName,
@@ -227,10 +229,12 @@ public sealed class PosCashMovementStore(
         QueueLocalCashMovementRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (request.CostCenterId is null || request.CostCenterId == Guid.Empty)
+            throw new ArgumentException("Selecciona el centro de costo de la caja.");
         if (request.DocumentId == Guid.Empty || request.ReasonId == Guid.Empty ||
             request.Amount <= 0)
             throw new ArgumentException(
-                "El motivo, el valor y el identificador del movimiento son obligatorios.");
+                "El concepto, el valor y el identificador del movimiento son obligatorios.");
         await using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = connection.BeginTransaction(IsolationLevel.Serializable);
@@ -246,11 +250,16 @@ public sealed class PosCashMovementStore(
             read.Parameters.AddWithValue("$business", businessId.ToString("D"));
             var payload = await read.ExecuteScalarAsync(cancellationToken) as string
                 ?? throw new ArgumentException(
-                    "El motivo no esta disponible en la caja local.");
+                    "El concepto no está disponible en la caja local.");
             reason = JsonSerializer.Deserialize<CashMovementReasonView>(payload, Json)
                 ?? throw new InvalidDataException(
-                    "El motivo almacenado en la caja no es valido.");
+                    "El concepto almacenado en la caja no es válido.");
         }
+        if (request.ExpectedDirection is not null && request.ExpectedDirection != reason.Direction ||
+            request.ExpectedAccountId is not null && request.ExpectedAccountId != reason.EffectiveAccountId)
+            throw new ArgumentException("El concepto cambió. Vuelve a seleccionarlo.");
+        if (!reason.IsActive || !reason.IsAccountingConfigured || !CashMovementDirections.IsSupported(reason.Direction))
+            throw new ArgumentException("El concepto no está habilitado para este movimiento de caja.");
         var movement = new ConfirmCashMovementRequest(
             request.DocumentId,
             businessId,
@@ -260,9 +269,9 @@ public sealed class PosCashMovementStore(
             request.OccurredAt,
             request.Reference,
             request.Notes,
-            request.CostCenterId);
+            request.CostCenterId, reason.Direction, reason.EffectiveAccountId);
         var payloadJson = JsonSerializer.Serialize(
-            new DeviceCashMovementRequest(userId, movement), Json);
+            new DeviceCashMovementRequest(userId, movement, reason.Direction, reason.Name), Json);
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText = """

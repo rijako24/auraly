@@ -383,7 +383,7 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
                 request.SupplierId, request.ReceivedAt.AddDays(1), "COP", "Abono comercial sin contabilidad",
                 [new(payableId, paidAmount)],
                 [new(method.MethodCode, paidAmount, paidAmount, PaymentMethodId: method.PaymentMethodId,
-                    PaymentMethodVersion: method.Version)]);
+                    PaymentMethodVersion: method.Version)], CostCenterId: fixture.BusinessId);
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/payable-payments/confirm")
@@ -2028,13 +2028,12 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
                 "/api/commerce/v1/expenses/options")
                 ?? throw new InvalidOperationException("Expense options were not returned.");
             var account = options.ExpenseAccounts.First();
-            var center = Assert.Single(options.CostCenters, item => item.IsDefault);
             var conceptId = Guid.NewGuid();
             using (var concept = await client.PutAsJsonAsync(
                        $"/api/commerce/v1/expenses/concepts/{conceptId:D}",
                        new SaveExpenseConceptRequest(conceptId, fixture.BusinessId,
                            "Servicio documento soporte",
-                           account.AccountId, center.CostCenterId, null, true)))
+                           account.AccountId, null, true)))
                 Assert.Equal(HttpStatusCode.OK, concept.StatusCode);
 
             var issuedAt = new DateTimeOffset(2026, 9, 1, 10, 0, 0,
@@ -2042,7 +2041,7 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
             var supportExpenseId = Guid.NewGuid();
             var expenseCommand = new ConfirmExpenseRequest(
                 supportExpenseId, fixture.BusinessId, fixture.SupplierId,
-                conceptId, null, $"PROV-{supportExpenseId:N}", issuedAt,
+                conceptId, fixture.BusinessId, $"PROV-{supportExpenseId:N}", issuedAt,
                 issuedAt.AddDays(30), "COP", "Servicio de proveedor no obligado",
                 100_000m, 19_000m, null, null,
                 PurchaseEvidenceTypes.BuyerElectronicSupportDocument);
@@ -2193,7 +2192,7 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
                    {
                        Content = JsonContent.Create(new ConfirmExpenseRequest(
                            ordinaryExpenseId, fixture.BusinessId, fixture.SupplierId,
-                           conceptId, null, $"PROV-{ordinaryExpenseId:N}", issuedAt.AddMinutes(1),
+                           conceptId, fixture.BusinessId, $"PROV-{ordinaryExpenseId:N}", issuedAt.AddMinutes(1),
                            issuedAt.AddDays(30), "COP", "Gasto con soporte ordinario",
                            50_000m, 0m, null, null,
                            PurchaseEvidenceTypes.InternalReceiptVoucher))
@@ -2212,7 +2211,7 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
                     ordinaryExpenseId));
             using (var deactivate = await client.PutAsJsonAsync($"/api/commerce/v1/expenses/concepts/{conceptId}",
                 new SaveExpenseConceptRequest(conceptId, fixture.BusinessId, "Concepto retirado",
-                    account.AccountId, center.CostCenterId, null, false))) deactivate.EnsureSuccessStatusCode();
+                    account.AccountId, null, false))) deactivate.EnsureSuccessStatusCode();
             using var retry = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/expenses/confirm")
                 { Content = JsonContent.Create(expenseCommand) };
             retry.Headers.Add("Idempotency-Key", $"expense-support-{supportExpenseId:N}");
@@ -2308,7 +2307,7 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
             received.AddDays(29), "cop", "Entrada E2E",
             [new GoodsReceiptLineRequest(
                 1, fixture.ProductId, "Producto E2E", 10m, 6_000m,
-                10_000m, "01", 19m, PurchasingTaxTreatments.DeductibleInputVat)]);
+                10_000m, "01", 19m, PurchasingTaxTreatments.DeductibleInputVat)], CostCenterId: fixture.BusinessId);
     }
 
     private async Task SeedIndependentReceiptProductsAsync(IReadOnlyList<Guid> productIds,

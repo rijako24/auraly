@@ -96,23 +96,21 @@ public sealed partial class SqlAccountingPostingProcessor
         while (await reader.ReadAsync(token))
         {
             var partyId = reader.GetGuid(0);
-            if (reader.IsDBNull(1) || !seen.Add(partyId))
+            if (reader.IsDBNull(1) || reader.IsDBNull(3) || !seen.Add(partyId))
                 return FinancialFactsResult.Pending("PayrollOriginalPayableMissing",
                     "No se puede identificar una única cuenta y centro de la causación original para cada trabajador.");
             if (!requested.TryGetValue(partyId, out var amount) || amount != reader.GetDecimal(2))
                 throw new InvalidOperationException("The payroll payment members do not match their accepted source.");
-            originalPayables.Add(new(reader.GetGuid(1), amount, 0, partyId, reader.IsDBNull(3)?null:reader.GetGuid(3), payload.Description));
+            originalPayables.Add(new(reader.GetGuid(1), amount, 0, partyId, reader.GetGuid(3), payload.Description));
         }
         if (originalPayables.Count != requested.Count)
             throw new InvalidOperationException("The payroll payment members are incomplete.");
-        if (settlementAccount is { } accountId)
-        {
-            originalPayables.Add(new(accountId, 0, credits[0].Credit, null, null, credits[0].Description!));
-            return FinancialFactsResult.Ready(FinancialFacts.Manual(payload.Description, originalPayables));
-        }
-        // Historical requests without a tenant form keep their settlement category;
-        // they still cancel the original payable through the same posting path.
-        return FinancialFactsResult.Ready(FinancialFacts.Payroll(payload.Description,
-            [new(credits[0].Category, 0, credits[0].Credit, null, credits[0].Description!)], originalPayables));
+        // A payment can settle accruals from different centers. Keep both sides
+        // at the centers of the original payables, without a global assignment.
+        var settlements = originalPayables.GroupBy(line => line.CostCenterId)
+            .Select(group => new CategoryLineSpec(credits[0].Category, 0, group.Sum(line => line.Debit),
+                null, credits[0].Description!, AccountId: settlementAccount, CostCenterId: group.Key))
+            .ToArray();
+        return FinancialFactsResult.Ready(FinancialFacts.Payroll(payload.Description, settlements, originalPayables));
     }
 }

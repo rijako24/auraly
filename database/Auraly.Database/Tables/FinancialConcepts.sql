@@ -9,6 +9,9 @@ CREATE TABLE reference.FinancialConcepts
     UseForReceipts bit NOT NULL,
     UseForSupplierPayments bit NOT NULL,
     UseForVouchers bit NOT NULL,
+    UseForCashMovements bit NOT NULL CONSTRAINT DF_FinancialConcepts_Cash DEFAULT(0),
+    CashRequiresReference bit NOT NULL CONSTRAINT DF_FinancialConcepts_Reference DEFAULT(0),
+    CashBusinessId uniqueidentifier NULL REFERENCES dbo.Businesses(BusinessId),
     IsActive bit NOT NULL,
     SortOrder int NOT NULL,
     CreatedAt datetimeoffset(7) NOT NULL,
@@ -17,6 +20,7 @@ CREATE TABLE reference.FinancialConcepts
     CONSTRAINT UQ_FinancialConcepts_Tenant_Code UNIQUE(TenantId,Code),
     CONSTRAINT CK_FinancialConcepts_Code CHECK(LEN(LTRIM(RTRIM(Code)))>0),
     CONSTRAINT CK_FinancialConcepts_Name CHECK(LEN(LTRIM(RTRIM(Name)))>0),
+    CONSTRAINT CK_FinancialConcepts_CashReference CHECK(CashRequiresReference=0 OR UseForCashMovements=1),
     CONSTRAINT CK_FinancialConcepts_Order CHECK(SortOrder BETWEEN 0 AND 9999)
 );
 GO

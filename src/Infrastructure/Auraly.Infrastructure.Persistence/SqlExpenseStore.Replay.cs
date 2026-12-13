@@ -73,10 +73,9 @@ public sealed partial class SqlExpenseStore
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand("""
             SELECT c.ExpenseConceptId,c.BusinessId,c.Code,c.Name,c.ExpenseAccountId,a.Code,a.Name,
-              c.DefaultCostCenterId,cc.Name,c.WithholdingConceptCode,c.IsActive
+              c.WithholdingConceptCode,c.IsActive
             FROM dbo.ExpenseConcepts c JOIN dbo.AccountingAccounts a ON a.AccountId=c.ExpenseAccountId
             JOIN dbo.Businesses b ON b.BusinessId=c.BusinessId AND b.TenantId=@TenantId
-            LEFT JOIN dbo.AccountingCostCenters cc ON cc.CostCenterId=c.DefaultCostCenterId
             WHERE c.BusinessId=@BusinessId AND c.ExpenseConceptId=@Id;
             """, connection);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);

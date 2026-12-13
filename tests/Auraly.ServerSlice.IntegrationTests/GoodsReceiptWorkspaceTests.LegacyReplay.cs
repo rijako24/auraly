@@ -28,7 +28,7 @@ public sealed partial class GoodsReceiptWorkspaceTests
                 PurchasingTaxTreatments.NotApplicable,PurchaseCostTreatments.Capitalize,PurchaseCostAllocationMethods.Value)]);
         var request = new ConfirmGoodsReceiptRequest(draft.DraftId,fixture.BusinessId,fixture.WarehouseId,
             fixture.SupplierId,draft.SupplierInvoiceNumber,draft.SupplierInvoiceDate,draft.ReceivedAt,
-            true,draft.DueDate,"COP",draft.Notes,draft.Lines,AdditionalCostDocuments:[cost]);
+            true,draft.DueDate,"COP",draft.Notes,draft.Lines,AdditionalCostDocuments:[cost], CostCenterId: fixture.BusinessId);
         var key = $"legacy-cash-cost-{request.DocumentId:N}";
         var newId = Guid.Empty;
         fixture.PauseDocumentProcessing();

@@ -1,4 +1,5 @@
 using Auraly.Application.Catalog;
+using Auraly.BuildingBlocks.Application.Synchronization;
 using Auraly.Contracts.Catalog;
 
 namespace Auraly.Api;
@@ -15,10 +16,17 @@ public static class FinancialConceptsApi
             catch(CatalogValidationException error){return Results.Problem(error.Message,statusCode:400);}
         });
         group.MapPut("/{conceptId:guid}",async(HttpContext context,Guid conceptId,SaveFinancialConceptRequest request,
-            [AsParameters] FinancialConceptQuery query,FinancialConceptService service,CancellationToken token)=>
+            [AsParameters] FinancialConceptQuery query,FinancialConceptService service,IPosSynchronizationOutboxDispatcher sync,CancellationToken token)=>
         {
             if(conceptId!=request.FinancialConceptId)return Results.Problem("La identidad no coincide.",statusCode:400);
-            try{return Results.Ok(await service.SaveAsync(context.User.ToCatalogUserIdentity(),request,query,token));}
+            try
+            {
+                var user=context.User.ToCatalogUserIdentity();
+                var saved=await service.SaveAsync(user,request,query,token);
+                if(saved.NotifyCashRegisters)
+                    await sync.DispatchTenantPendingAsync(user.TenantId,CancellationToken.None);
+                return Results.Ok(saved);
+            }
             catch(CatalogForbiddenException error){return Results.Problem(error.Message,statusCode:403);}
             catch(CatalogValidationException error){return Results.Problem(error.Message,statusCode:400);}
             catch(CatalogConflictException error){return Results.Problem(error.Message,statusCode:409);}

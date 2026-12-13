@@ -214,8 +214,12 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         var draftRequest = new SavePurchaseOrderDraftRequest(
             purchaseOrderId, fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
             orderedAt, orderedAt.AddDays(7), "COP", "Captura local",
-            [line], null);
+            [line], null, CostCenterId: fixture.BusinessId);
 
+        using var rejected = await client.PutAsJsonAsync(
+            $"/api/commerce/v1/purchase-orders/{purchaseOrderId:D}/draft",
+            draftRequest with { CostCenterId = fractional ? Guid.NewGuid() : null });
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, rejected.StatusCode);
         using var save = await client.PutAsJsonAsync(
             $"/api/commerce/v1/purchase-orders/{purchaseOrderId:D}/draft", draftRequest);
         var saveBody = await save.Content.ReadAsStringAsync();
@@ -224,6 +228,7 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         var saved = await save.Content.ReadFromJsonAsync<PurchaseOrderDetail>();
         Assert.NotNull(saved);
         Assert.Equal(PurchaseOrderStatuses.Draft, saved.Status);
+        Assert.Equal(draftRequest.CostCenterId, saved.CostCenterId);
         Assert.False(string.IsNullOrWhiteSpace(saved.ConcurrencyToken));
         Assert.Equal(expectedQuantity, Assert.Single(saved.Lines).OrderedQuantity);
 
@@ -239,7 +244,7 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         var confirmRequest = new ConfirmPurchaseOrderRequest(
             purchaseOrderId, fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
             orderedAt, orderedAt.AddDays(7), "COP", "Captura local",
-            [line], saved.ConcurrencyToken);
+            [line], saved.ConcurrencyToken, CostCenterId: fixture.BusinessId);
         using var confirmMessage = new HttpRequestMessage(
             HttpMethod.Post, "/api/commerce/v1/purchase-orders/confirm")
         {
@@ -263,7 +268,7 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         var purchaseOrderId = Guid.NewGuid();
         var request = new SavePurchaseOrderDraftRequest(
             purchaseOrderId, fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
-            orderedAt, orderedAt.AddDays(12), "COP", "Borrador descartable", [], null);
+            orderedAt, orderedAt.AddDays(12), "COP", "Borrador descartable", [], null, CostCenterId: fixture.BusinessId);
         using var save = await client.PutAsJsonAsync(
             $"/api/commerce/v1/purchase-orders/{purchaseOrderId:D}/draft", request);
         save.EnsureSuccessStatusCode();
@@ -511,7 +516,7 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
             orderedAt, orderedAt.AddDays(5), "COP", "Orden de prueba",
             [new PurchaseOrderLineRequest(Guid.NewGuid(), 1, fixture.ProductId,
                 "Producto E2E", quantity, 5_000m, 0m, "01", 19m,
-                PurchasingTaxTreatments.DeductibleInputVat, "Unidad", quantity, 1m)], null);
+                PurchasingTaxTreatments.DeductibleInputVat, "Unidad", quantity, 1m)], null, CostCenterId: fixture.BusinessId);
     }
 
     private static HttpRequestMessage CreateOrderMessage(ConfirmPurchaseOrderRequest request)
@@ -543,7 +548,7 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
                 orderLine.TaxRate, orderLine.TaxTreatment, orderLine.PresentationName,
                 quantity / orderLine.UnitsPerPresentation, orderLine.UnitsPerPresentation,
                 orderLine.LineId, overReceiptReason)], PurchaseEvidenceType:
-                PurchaseEvidenceTypes.SupplierElectronicInvoice, PurchaseOrderId: source.PurchaseOrderId);
+                PurchaseEvidenceTypes.SupplierElectronicInvoice, PurchaseOrderId: source.PurchaseOrderId, CostCenterId: fixture.BusinessId);
         var message = new HttpRequestMessage(HttpMethod.Post,
             "/api/commerce/v1/goods-receipts/confirm") { Content = JsonContent.Create(request) };
         message.Headers.Add("Idempotency-Key", $"purchase-receipt-{request.DocumentId:N}");

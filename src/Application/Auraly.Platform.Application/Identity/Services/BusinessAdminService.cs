@@ -193,6 +193,14 @@ public class BusinessAdminService : IBusinessAdminService
             business.OrderSalesWarehouseId = null;
         else if (request.OrderSalesWarehouseId is not null)
             business.OrderSalesWarehouseId = request.OrderSalesWarehouseId;
+        if (request.ClearOrderSalesWarehouse && request.OrderCostCenterId is not null)
+            throw new DomainValidationException(nameof(UpdateBusinessRequest.OrderCostCenterId),
+                "Selecciona la bodega de pedidos antes de asignar el centro de costo.");
+        business.OrderCostCenterId = request.ClearOrderSalesWarehouse ? null
+            : request.OrderCostCenterId ?? business.OrderCostCenterId;
+        if (business.OrderSalesWarehouseId.HasValue != business.OrderCostCenterId.HasValue)
+            throw new DomainValidationException(nameof(UpdateBusinessRequest.OrderCostCenterId),
+                "Configura juntos la bodega y el centro de costo de pedidos.");
         if (request.Email is not null) business.Email = request.Email;
         if (request.Website is not null) business.Website = request.Website;
         if (request.TimeZone is not null) business.TimeZone = timeZone;
@@ -210,6 +218,10 @@ public class BusinessAdminService : IBusinessAdminService
         business.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
+            if (request.OrderCostCenterId is { } selectedCenter &&
+                !await _unitOfWork.Businesses.IsActiveOrderCenterAsync(business.TenantId, selectedCenter, ct))
+                throw new DomainValidationException(nameof(UpdateBusinessRequest.OrderCostCenterId),
+                    "Selecciona un centro de costo activo de esta empresa para los pedidos.");
             if (pricePolicyChanged)
                 await ValidatePriceChannelChangeAsync(business, business.IsActive, request.PriceChannelConfirmation, ct);
             await _unitOfWork.Businesses.UpdateAsync(business);
@@ -342,5 +354,5 @@ public class BusinessAdminService : IBusinessAdminService
         b.Phone, b.Email, b.Website, BusinessTimeZoneResolver.NormalizeConfiguredId(b.TimeZone), b.SharesProductPrices, b.IsActive, b.CreatedAt,
         b.PointOfSaleMode, b.RestaurantRequireWaiterCredential,
         b.RestaurantRestrictTableToWaiter, b.RestaurantSuggestedTipPercent, b.RestaurantOrdersWhatsAppNumber,
-        b.OrderSalesWarehouseId);
+        b.OrderSalesWarehouseId, OrderCostCenterId: b.OrderCostCenterId);
 }

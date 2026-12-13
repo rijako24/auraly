@@ -125,7 +125,7 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
                 new DateOnly(2026, 8, 1), null, 500_000m, 100_000m, 100, true, true, null));
         var payrollCenterId=Guid.NewGuid();
         var noveltyCenter=await PostAsync<AccountingCostCenterView>(client,"/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(payrollCenterId,fixture.TenantId,"PN"+Guid.NewGuid().ToString("N")[..18],"Centro de nómina",null,false));
+            new CreateCostCenterRequest(payrollCenterId,fixture.TenantId,"PN"+Guid.NewGuid().ToString("N")[..18],"Centro de nómina"));
         var noveltyRequest=new SavePayrollNoveltyRequest(Guid.NewGuid(), employmentId, loanConceptId,
             Option(PayrollCatalogCodes.NoveltyType, "Amount"), null, agreementId,
             new DateOnly(2026, 8, 1), new DateOnly(2026, 8, 31), 0m, null,
@@ -258,10 +258,6 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
         Assert.True(run.IsPartialCalculation);Assert.Equal(1,run.EmployeeCount);Assert.Single(run.Employees);
         run=await AddZeroDayWorkerAsync(client,options,run,employmentRequest);
 
-        await PutAsync<AccountingCostCenterAssignmentView>(client,
-            "/api/commerce/v1/accounting/cost-center-assignments",
-            new SaveAccountingCostCenterAssignmentRequest(Guid.NewGuid(), fixture.BusinessId,
-                payrollCenterId, AccountingCostCenterOperationKinds.All, true));
 
         using var approveRequest = new HttpRequestMessage(HttpMethod.Post,
             $"/api/commerce/v1/payroll/runs/{runId:D}/approve")
@@ -334,7 +330,7 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
         var center = Assert.Single(centers.Items);
         await PutAsync<AccountingCostCenterView>(client,
             $"/api/commerce/v1/accounting/cost-centers/{payrollCenterId:D}",
-            new UpdateCostCenterRequest(center.Code, "Nombre posterior", null, false, true, center.RowVersion));
+            new UpdateCostCenterRequest(center.Code, "Nombre posterior", true, center.RowVersion));
         using(var replayCommands=new InventoryBalanceProcessingTests.CommandCounter(
             new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog,
             commandFilter:command=>command.CommandText.Contains("payroll.",StringComparison.Ordinal)))

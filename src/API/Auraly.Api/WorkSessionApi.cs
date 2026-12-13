@@ -215,26 +215,6 @@ public static class WorkSessionApi
                     direction,
                     cancellationToken))));
 
-        group.MapPut("/cash-reasons/{reasonId:guid}", async (
-            HttpContext context,
-            Guid reasonId,
-            UpsertCashMovementReasonRequest request,
-            WorkSessionService service,
-            IPosSynchronizationOutboxDispatcher synchronization,
-            CancellationToken cancellationToken) =>
-            await Handle(async () =>
-            {
-                if (request.ReasonId != reasonId)
-                    throw new WorkSessionValidationException(
-                        "The route and request reason identifiers differ.");
-                var identity = context.User.ToWorkSessionIdentity();
-                var saved = await service.UpsertCashReasonAsync(
-                    identity, request, cancellationToken);
-                await synchronization.DispatchPendingAsync(
-                    identity.TenantId, request.BusinessId, CancellationToken.None);
-                return Results.Ok(saved);
-            }));
-
         group.MapPost("/{workSessionId:guid}/cash-movements", async (
             HttpContext context,
             Guid workSessionId,

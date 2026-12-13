@@ -257,7 +257,7 @@ public sealed record ConfirmGoodsReceiptRequest(
     GoodsReceiptFinancialDiscountRequest? FinancialDiscount = null,
     Guid? CostEditOfReceiptId = null,
     Guid? CostEditDraftId = null,
-    int? BaseCostRevisionNumber = null);
+    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null);
 
 public sealed record GoodsReceiptLineSnapshot(
     int LineNumber,
@@ -355,7 +355,7 @@ public sealed record GoodsReceiptDocumentPayload(
     IReadOnlyList<GoodsReceiptVoucherCostSnapshot>? ReferencedCostDocuments = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     GoodsReceiptFinancialDiscountSnapshot? FinancialDiscount = null,
-    string? WithholdingConceptCode = null);
+    string? WithholdingConceptCode = null, Guid? CostCenterId = null);
 
 public sealed record GoodsReceiptAcceptance(
     Guid DocumentId,
@@ -416,7 +416,7 @@ public sealed record SaveGoodsReceiptDraftRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     GoodsReceiptFinancialDiscountRequest? FinancialDiscount = null,
     Guid? CostEditOfReceiptId = null,
-    int? BaseCostRevisionNumber = null);
+    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null);
 
 public sealed record GoodsReceiptDraft(
     Guid DraftId, Guid BusinessId, Guid? WarehouseId, Guid? SupplierId,
@@ -439,7 +439,7 @@ public sealed record GoodsReceiptDraft(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     GoodsReceiptFinancialDiscountRequest? FinancialDiscount = null,
     Guid? CostEditOfReceiptId = null,
-    int? BaseCostRevisionNumber = null);
+    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null);
 
 public sealed record GoodsReceiptCostEditState(
     Guid GoodsReceiptId, int BaseCostRevisionNumber, GoodsReceiptDraft? Draft);
@@ -467,7 +467,7 @@ public sealed record GoodsReceiptDetail(
     GoodsReceiptPayableView? Payable = null,
     GoodsReceiptFinancialDiscountSnapshot? FinancialDiscount = null,
     Guid? PartySiteId = null,
-    string? WithholdingConceptCode = null);
+    string? WithholdingConceptCode = null, Guid? CostCenterId = null);
 
 public sealed record GoodsReceiptPayableView(
     Guid PayableId, string Status, decimal OutstandingAmount, string CurrencyCode,

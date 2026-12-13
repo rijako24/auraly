@@ -29,7 +29,7 @@ public sealed partial class OnlineSalesCheckoutTests
         var conceptId = Guid.NewGuid();
         using (var response = await client.PutAsJsonAsync($"/api/commerce/v1/expenses/concepts/{conceptId}",
             new SaveExpenseConceptRequest(conceptId, fixture.BusinessId, "Domicilio online", options.ExpenseAccounts.First().AccountId,
-                options.CostCenters.First().CostCenterId, null, true))) response.EnsureSuccessStatusCode();
+                null, true))) response.EnsureSuccessStatusCode();
         var id = Guid.NewGuid();
         var code = $"ONLINE-{id:N}"[..32];
         using var taxResponse = await client.PostAsJsonAsync("/api/commerce/v1/tax-profiles",
@@ -99,7 +99,7 @@ public sealed partial class OnlineSalesCheckoutTests
         Assert.Equal(products + included, draft.PayableAmount);
         var checkout = new CompleteOnlineSalesDraftRequest(draft.Version, [new(method, draft.PayableAmount, null,
             CardFranchiseCode: method == "CreditCard" ? "Visa" : null,
-            ApprovalNumber: method == "CreditCard" ? "TEST-CARGO" : null)]);
+            ApprovalNumber: method == "CreditCard" ? "TEST-CARGO" : null)], CostCenterId: fixture.BusinessId);
         var checkoutKey = Guid.NewGuid().ToString("N");
         var completed = await CompleteAsync(client, draft.DraftId, checkout, checkoutKey);
         var duplicated = await CompleteAsync(client, draft.DraftId, checkout, checkoutKey);

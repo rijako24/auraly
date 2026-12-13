@@ -26,8 +26,8 @@ public sealed partial class AccountingConfigurationReadinessTests
         using (var posted = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
             new ConfirmManualAccountingVoucherRequest(source, fixture.BusinessId,
                 new(2026, 10, 21, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Historia de un auxiliar general", [
-                    new(account.AccountId, null, null, "Partida general histórica", payable ? 0m : 100m, payable ? 100m : 0m),
-                    new(counterpart.AccountId, null, null, "Contrapartida", payable ? 100m : 0m, payable ? 0m : 100m)])))
+                    new(account.AccountId, null, fixture.BusinessId, "Partida general histórica", payable ? 0m : 100m, payable ? 100m : 0m),
+                    new(counterpart.AccountId, null, fixture.BusinessId, "Contrapartida", payable ? 100m : 0m, payable ? 0m : 100m)])))
             Assert.Equal(HttpStatusCode.Accepted, posted.StatusCode);
         var before = (await store.ListAccountsAsync(User, default)).Single(item => item.AccountId == account.AccountId);
         var balanceBefore = await store.GetBalanceSheetAsync(User, new(2026, 10, 21), default);

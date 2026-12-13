@@ -1406,6 +1406,8 @@ public sealed partial class SqlOnlineSalesDraftStore(
         command.Transaction = transaction;
         command.CommandText = sql;
         command.Parameters.AddRange(parameters);
+        if (tenantId.HasValue && !acceptedCostCenterId.HasValue)
+            throw new OnlineSalesDraftValidationException("Selecciona un centro de costo para facturar.");
         if (acceptedCostCenterId is { } centerId)
         {
             // Validate inside the existing acceptance command and transaction: no extra trip.

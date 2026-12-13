@@ -50,7 +50,7 @@ public sealed partial class GoodsReceiptProcessingTests
                     original.ReceivedAt, true, original.DueDate, "COP", original.Notes, [line], null,
                     original.PurchaseEvidenceType, original.PurchaseOrderId, original.ExchangeRate,
                     detail.ExchangeRateDate, original.ExchangeRateSource, PartySiteId: original.PartySiteId,
-                    CostEditOfReceiptId: original.DocumentId, BaseCostRevisionNumber: revisionNumber);
+                    CostEditOfReceiptId: original.DocumentId, BaseCostRevisionNumber: revisionNumber, CostCenterId: fixture.BusinessId);
                 using var saved = await client.PutAsJsonAsync($"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
                 Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
                 var draft = (await saved.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;

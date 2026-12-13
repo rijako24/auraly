@@ -19,4 +19,5 @@ public record BusinessDto(
     decimal RestaurantSuggestedTipPercent = 0,
     string? RestaurantOrdersWhatsAppNumber = null,
     Guid? OrderSalesWarehouseId = null,
-    Auraly.Platform.Domain.Repositories.BusinessOrderWarehouse? OrderSalesWarehouse = null);
+    Auraly.Platform.Domain.Repositories.BusinessOrderWarehouse? OrderSalesWarehouse = null,
+    Guid? OrderCostCenterId = null);

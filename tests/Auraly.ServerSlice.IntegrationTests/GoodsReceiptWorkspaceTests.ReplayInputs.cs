@@ -15,7 +15,7 @@ public sealed partial class GoodsReceiptWorkspaceTests
         var draft = CreateDraft();
         var request = new ConfirmGoodsReceiptRequest(draft.DraftId, fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, draft.SupplierInvoiceNumber, draft.SupplierInvoiceDate, draft.ReceivedAt,
-            true, draft.DueDate, "COP", draft.Notes, draft.Lines);
+            true, draft.DueDate, "COP", draft.Notes, draft.Lines, CostCenterId: fixture.BusinessId);
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts,
             PurchasingPermissionCodes.CreateGoodsReceipts, PurchasingPermissionCodes.ConfirmGoodsReceipts);
         await using var connection = new SqlConnection(fixture.ConnectionString);

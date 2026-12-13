@@ -11,9 +11,9 @@ public sealed class CashMovementTests
     {
         var businessId = Guid.NewGuid();
         var reason = CashMovementReasonDefinition.Create(Guid.NewGuid(), businessId, "reason",
-            "Movimiento", direction, "OtherIncome", null, false, true);
+            "Movimiento", direction, "OtherIncome", false, true);
         var movement = CashMovement.Create(Guid.NewGuid(), businessId, Guid.NewGuid(), reason,
-            25_000m, DateTimeOffset.UtcNow, "REF-001", "Nota", null);
+            25_000m, DateTimeOffset.UtcNow, "REF-001", "Nota", Guid.NewGuid());
 
         Assert.Equal(signed, movement.SignedAmount);
         Assert.Equal("REASON", movement.Reason.Code);
@@ -24,11 +24,11 @@ public sealed class CashMovementTests
     {
         var businessId = Guid.NewGuid();
         var reason = CashMovementReasonDefinition.Create(Guid.NewGuid(), businessId, "bank",
-            "Consignacion", CashMovementDirection.Out, "Bank", null, true, true);
+            "Consignacion", CashMovementDirection.Out, "Bank", true, true);
 
         var movement = CashMovement.Create(
             Guid.NewGuid(), businessId, Guid.NewGuid(), reason, 1m, DateTimeOffset.UtcNow,
-            null, null, null);
+            null, null, Guid.NewGuid());
         Assert.Null(movement.Reference);
         Assert.Throws<CashMovementRuleException>(() => CashMovement.Create(
             Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), reason, 1m, DateTimeOffset.UtcNow,

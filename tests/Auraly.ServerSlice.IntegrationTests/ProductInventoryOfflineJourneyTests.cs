@@ -89,7 +89,7 @@ public sealed class ProductInventoryOfflineJourneyTests(ServerSliceFixture fixtu
                 "01",
                 19m,
                 PurchasingTaxTreatments.DeductibleInputVat)],
-            null);
+            null, CostCenterId: fixture.BusinessId);
         await SendAcceptedAsync(inventory, "/api/commerce/v1/goods-receipts/confirm",
             receipt, $"receipt-{receiptId:N}");
         Assert.Equal(10m, await QuantityAsync(product.ProductId));
@@ -115,7 +115,7 @@ public sealed class ProductInventoryOfflineJourneyTests(ServerSliceFixture fixtu
                        occurredAt.AddMinutes(1),
                        "PHYSICAL_COUNT",
                        "Conteo físico de ocho unidades",
-                       [new StartStockCountLineRequest(product.ProductId, 9m)])))
+                       [new StartStockCountLineRequest(product.ProductId, 9m)], CostCenterId: fixture.BusinessId)))
         {
             start.EnsureSuccessStatusCode();
             var draft = await start.Content.ReadFromJsonAsync<StockCountDraft>();
@@ -141,7 +141,7 @@ public sealed class ProductInventoryOfflineJourneyTests(ServerSliceFixture fixtu
                 fixture.WarehouseId,
                 occurredAt.AddMinutes(2),
                 "FOUND_SURPLUS",
-                null,
+                fixture.BusinessId,
                 "Unidad encontrada",
                 [new InventoryAdjustmentLineRequest(1, product.ProductId, 1m, null)]),
             $"adjustment-{adjustmentId:N}");

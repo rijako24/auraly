@@ -36,25 +36,25 @@ public sealed partial class PortfolioManualAdvanceTests
         var cash = await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture,client);
         var at = new DateTimeOffset(2026,8,10,12,0,0,TimeSpan.Zero);
         var targetLine = Guid.NewGuid();
-        var lines = Enumerable.Range(0,41).Select(index => new VoucherDraftLine(control.AccountId,party,null,$"Obligación {index}",
+        var lines = Enumerable.Range(0,41).Select(index => new VoucherDraftLine(control.AccountId,party,fixture.BusinessId,$"Obligación {index}",
             supplier ? 0 : index == 0 ? 600 : index == 1 ? 400 : 10,
             supplier ? index == 0 ? 600 : index == 1 ? 400 : 10 : 0,
             $"SEL-{index}-{Guid.NewGuid():N}",index == 0 ? targetLine : Guid.NewGuid(), DueDate:at.AddDays(index == 0 ? 30 : 1))).ToList();
-        lines.Add(new(general.AccountId,party,null,"Contrapartida",supplier ? 1390 : 0,supplier ? 0 : 1390,LineId:Guid.NewGuid()));
+        lines.Add(new(general.AccountId,party,fixture.BusinessId,"Contrapartida",supplier ? 1390 : 0,supplier ? 0 : 1390,LineId:Guid.NewGuid()));
         var opened = await Send(new(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,at,"MANUAL_VOUCHER","Selección paginada",null,
             lines,null,null,MainPartyId:party,PayloadVersion:4,VoucherTypeCode:"Accounting"));
         var target = opened.FinancialEffects!.Positions.Single(item => item.SourceLineId == targetLine);
         await Send(new(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,at,"MANUAL_VOUCHER","Abono",null,
-            [new(control.AccountId,party,null,"Aplicación",supplier ? 100 : 0,supplier ? 0 : 100,LineId:Guid.NewGuid(),
+            [new(control.AccountId,party,fixture.BusinessId,"Aplicación",supplier ? 100 : 0,supplier ? 0 : 100,LineId:Guid.NewGuid(),
                 ExistingPosition:new(supplier ? "Payable" : "Receivable",target.PositionId)),
-             new(cash.AccountId,party,null,"Dinero",supplier ? 0 : 100,supplier ? 100 : 0,LineId:Guid.NewGuid())],
+             new(cash.AccountId,party,fixture.BusinessId,"Dinero",supplier ? 0 : 100,supplier ? 100 : 0,LineId:Guid.NewGuid())],
             null,null,MainPartyId:party,PayloadVersion:4,VoucherTypeCode:supplier ? "Disbursement" : "CashReceipt"));
         using var scope = fixture.CreateScope();
         var accounting = scope.ServiceProvider.GetRequiredService<AccountingService>();
         await accounting.ConfirmAccountAdjustmentAsync(new(fixture.UserId,fixture.TenantId,fixture.BusinessId,
             new HashSet<string>{AccountingPermissionCodes.ManualCreate,AccountingPermissionCodes.ManualSend}),
             new(Guid.NewGuid(),fixture.BusinessId,supplier ? "Payable" : "Receivable",target.PositionId,
-                "Decrease",50,general.AccountId,null,at,"ACCOUNT_ADJUSTMENT","Ajuste explícito"));
+                "Decrease",50,general.AccountId,fixture.BusinessId,at,"ACCOUNT_ADJUSTMENT","Ajuste explícito"));
         var path = supplier ? "payables" : "receivables";
         var idKey = supplier ? "payableId" : "receivableId";
         var partyKey = supplier ? "supplierId" : "customerId";

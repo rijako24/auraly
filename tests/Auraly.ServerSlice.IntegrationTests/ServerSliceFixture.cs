@@ -572,7 +572,7 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
         using var client = CreateAdminClient();
         using var response = await client.PostAsJsonAsync(
             "/api/commerce/v1/work-sessions/current",
-            new OpenWorkSessionRequest(BusinessId, WarehouseId, null));
+            new OpenWorkSessionRequest(BusinessId, WarehouseId, null, CostCenterId: BusinessId));
         response.EnsureSuccessStatusCode();
         var session = await response.Content.ReadFromJsonAsync<WorkSessionView>();
         return session?.WorkSessionId ?? throw new InvalidDataException(
@@ -708,7 +708,7 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
     {
         using var response = await client.PostAsJsonAsync(
             "/api/commerce/v1/work-sessions/current",
-            new OpenWorkSessionRequest(BusinessId, WarehouseId, deviceId));
+            new OpenWorkSessionRequest(BusinessId, WarehouseId, deviceId, CostCenterId: BusinessId));
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<WorkSessionView>()
             ?? throw new InvalidOperationException("Empty work-session response.");
@@ -828,7 +828,7 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
                     19m,
                     6_000m)
             ],
-            [new PosSalePaymentContract(1, "Cash", payable, null)]);
+            [new PosSalePaymentContract(1, "Cash", payable, null)],CostCenterId: BusinessId);
     }
 
     internal PosSaleUploadRequest WithHistoricalSaleUblSnapshot(PosSaleUploadRequest request)
@@ -1217,12 +1217,17 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
             (WarehouseId, BusinessId, Code, Name, AllowNegativeStockSales, IsActive, CreatedAt)
             VALUES (@WarehouseId, @BusinessId, N'B01', N'Bodega E2E', 1, 1, SYSDATETIMEOFFSET());
 
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+            VALUES(@BusinessId,@TenantId,N'SEDE-E2E',N'Sede E2E',1,SYSDATETIMEOFFSET());
+            UPDATE dbo.Businesses SET OrderCostCenterId=@BusinessId,OrderSalesWarehouseId=@WarehouseId
+            WHERE BusinessId=@BusinessId;
+
             INSERT dbo.BusinessReasons(
                 ReasonId,BusinessId,ReasonType,Code,Name,Direction,
-                CounterpartAccountingCategory,DefaultCostCenterId,RequiresReference,
+                CounterpartAccountingCategory,RequiresReference,
                 IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
             SELECT NEWID(),@BusinessId,t.ReasonType,t.Code,t.Name,t.Direction,
-                   t.CounterpartAccountingCategory,NULL,t.RequiresReference,
+                   t.CounterpartAccountingCategory,t.RequiresReference,
                    1,1,t.DisplayOrder,SYSDATETIMEOFFSET(),SYSDATETIMEOFFSET()
             FROM dbo.AccountingConfigurationProfiles p
             INNER JOIN dbo.ReasonTemplates t ON t.ProfileCode=p.ProfileCode
@@ -1247,10 +1252,10 @@ public sealed partial class ServerSliceFixture : IAsyncLifetime
              @DeniedSalt, @DeniedHash, @DeniedIterations, 1, SYSDATETIMEOFFSET());
 
             INSERT INTO dbo.WorkSessions
-            (WorkSessionId, TenantId, BusinessId, WarehouseId, UserId, DeviceId,
+            (WorkSessionId, TenantId, BusinessId, WarehouseId, UserId, DeviceId, CostCenterId,
              OpenedAt, LastActivityAt, Status)
             VALUES
-            (@WorkSessionId, @TenantId, @BusinessId, @WarehouseId, @UserId, @DeviceId,
+            (@WorkSessionId, @TenantId, @BusinessId, @WarehouseId, @UserId, @DeviceId, @BusinessId,
              SYSDATETIMEOFFSET(), SYSDATETIMEOFFSET(), N'Open');
 
             INSERT INTO dbo.FiscalAuthorizations

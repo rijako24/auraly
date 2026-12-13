@@ -9,7 +9,7 @@ function definition(supplier = false, advance = true): FinancialConcept {
     accountId: "aaaaaaaa-2222-2222-2222-222222222222", accountCode: advance ? supplier ? "13300501" : "28050501" : supplier ? "51959501" : "42959501",
     accountName: advance ? "Anticipos" : "Cuenta general", financialFunction: advance ? supplier ? "SupplierAdvance" : "CustomerAdvance" : "General",
     sideOptionId: supplier ? "debit" : "credit", sideCode: supplier ? "Debit" : "Credit", sideLabel: supplier ? "Débito" : "Crédito",
-    useForReceipts: !supplier, useForSupplierPayments: supplier, useForVouchers: true, isActive: true, sortOrder: 10, rowVersion: "AAAAAAAAAAE=" };
+    useForCashMovements: false, cashRequiresReference: false, useForReceipts: !supplier, useForSupplierPayments: supplier, useForVouchers: true, isActive: true, sortOrder: 10, rowVersion: "AAAAAAAAAAE=" };
 }
 
 for (const supplier of [false,true]) for (const width of [1366,390]) test(`${supplier?"egreso":"recibo"}: captura directa sin selector de conceptos en ${width}`,async({page,baseURL},testInfo)=>{
@@ -38,7 +38,7 @@ for (const supplier of [false,true]) for (const width of [1366,390]) test(`${sup
     await route.fallback();
   });
   await page.goto(`/dashboard/${supplier?"financial-traceability":"cash-receipts"}?document=${scenario.documentId}`);
-  await expect(page.getByRole("region",{name:"Formas de pago del comprobante",exact:true})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Formas de pago del comprobante",exact:true})).toHaveCount(supplier ? 0 : 1);
   await expect(page.getByRole("region",{name:"Agregar concepto financiero",exact:true})).toHaveCount(0);
   await expect(page.getByRole("combobox",{name:"Concepto financiero",exact:true})).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Agregar concepto",exact:true})).toHaveCount(0);
@@ -160,6 +160,14 @@ test("el maestro guarda la cuenta y naturaleza y reutiliza la página devuelta s
   await page.getByPlaceholder("Buscar por código o nombre…", { exact: true }).fill(concept.accountCode);
   await page.getByRole("option", { name: new RegExp(concept.accountCode) }).click();
   await page.getByRole("combobox", { name: "Naturaleza", exact: true }).click(); await page.getByRole("option", { name: "Crédito", exact: true }).click();
+  const incoming = page.getByRole("checkbox", { name: "Entrada de dinero", exact: true });
+  const outgoing = page.getByRole("checkbox", { name: "Salida de dinero", exact: true });
+  await outgoing.check();
+  await expect(page.getByRole("combobox", {name:"Naturaleza"})).toContainText("Débito");
+  await incoming.check();
+  await expect(outgoing).not.toBeChecked();
+  await expect(page.getByRole("combobox", {name:"Naturaleza"})).toContainText("Crédito");
+  await incoming.uncheck();
   await page.getByRole("checkbox", { name: "Recibos de caja", exact: true }).check();
   await page.getByRole("button", { name: "Guardar concepto", exact: true }).click();
   await expect(page.getByText("Concepto concurrente", { exact: true })).toBeVisible();

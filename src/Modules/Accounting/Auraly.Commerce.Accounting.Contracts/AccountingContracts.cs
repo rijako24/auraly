@@ -224,22 +224,18 @@ public sealed record CreateCostCenterRequest(
     Guid CostCenterId,
     Guid TenantId,
     string Code,
-    string Name,
-    Guid? ParentCostCenterId,
-    bool IsDefault);
+    string Name);
 
 public sealed record AccountingCostCenterView(
     Guid CostCenterId,
     Guid TenantId,
     string Code,
     string Name,
-    Guid? ParentCostCenterId,
-    bool IsDefault,
     bool IsActive,
     string RowVersion = "");
 
 public sealed record AccountingCostCenterQuery(
-    string? Search = null, bool? IsActive = null, bool? IsDefault = null,
+    string? Search = null, bool? IsActive = null,
     Guid? CostCenterId = null, int Page = 1, int PageSize = 50,
     string SortBy = "code", string SortDirection = "asc", IReadOnlyList<Guid>? Ids = null);
 
@@ -250,31 +246,9 @@ public sealed record AccountingCostCenterPage(
 }
 
 public sealed record UpdateCostCenterRequest(
-    string Code, string Name, Guid? ParentCostCenterId,
-    bool IsDefault, bool IsActive, string RowVersion);
+    string Code, string Name, bool IsActive, string RowVersion);
 
 public sealed record SetAccountingCostCenterStatusRequest(bool IsActive, string? RowVersion = null);
-
-public static class AccountingCostCenterOperationKinds
-{
-    public const string All = "All";
-    public const string Sales = "Sales";
-    public const string Purchasing = "Purchasing";
-    public const string Expenses = "Expenses";
-    public const string Inventory = "Inventory";
-    public static bool IsValid(string value) => value is All or Sales or Purchasing or Expenses or Inventory;
-}
-
-public sealed record AccountingCostCenterAssignmentView(
-    Guid AssignmentId, Guid BusinessId, Guid CostCenterId,
-    string CostCenterCode, string CostCenterName, string OperationKind,
-    bool IsActive,
-    string RowVersion = "");
-
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record SaveAccountingCostCenterAssignmentRequest(
-    Guid AssignmentId, Guid BusinessId, Guid CostCenterId,
-    string OperationKind, bool IsActive, string? RowVersion = null);
 
 public sealed record CreateAccountingPeriodRequest(
     Guid PeriodId,
@@ -311,7 +285,7 @@ public sealed record AccountingMappingView(
 public sealed record AccountingDefaultsResult(
     int AccountCount,
     int MappingCount,
-    bool HasDefaultCostCenter,
+    bool HasActiveCostCenter,
     bool HasOpenPeriod,
     bool IsReady);
 
@@ -643,7 +617,7 @@ public sealed record AccountingPostingView(
 
 public sealed record AccountingAccountOptionQuery(int Page, int PageSize, string? Search, bool ExpenseOnly = false, Guid? AccountId = null,
     bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false,
-    bool CashReasonOnly = false, string? PaymentType = null, Guid? PaymentBankId = null);
+    string? PaymentType = null, Guid? PaymentBankId = null);
 public sealed record AccountingAccountOptionPage(IReadOnlyList<AccountingAccountView> Items, int Page, int PageSize, int TotalCount)
 {
     public int TotalPages => (int)Math.Ceiling(TotalCount / (decimal)PageSize);

@@ -195,7 +195,7 @@ public sealed partial class SqlGoodsReceiptStore(
                 PartySiteId: request.PartySiteId,
                 ReferencedCostDocuments: referencedDocuments,
                 FinancialDiscount: costCalculation.FinancialDiscount,
-                WithholdingConceptCode: request.WithholdingConceptCode);
+                WithholdingConceptCode: request.WithholdingConceptCode, CostCenterId: request.CostCenterId);
             var payloadJson = GoodsReceiptContractSerializer.Serialize(payload);
             var payloadHash = SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson));
 
@@ -292,6 +292,10 @@ public sealed partial class SqlGoodsReceiptStore(
         const string sql = """
             IF NOT EXISTS (SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
               THROW 51100,'La sede no pertenece a la empresa autenticada.',1;
+            IF NOT EXISTS (SELECT 1 FROM dbo.AccountingCostCenters c WITH(HOLDLOCK)
+                JOIN dbo.Businesses b ON b.TenantId=c.TenantId WHERE b.BusinessId=@BusinessId
+                AND c.CostCenterId=@CostCenterId AND c.IsActive=1)
+                THROW 51101,N'Selecciona un centro de costo activo de la empresa.',1;
             IF NOT EXISTS (SELECT 1 FROM dbo.Warehouses WHERE WarehouseId=@WarehouseId AND BusinessId=@BusinessId AND IsActive=1 AND IsSystem=0 AND UseForGoodsReceipts=1)
               THROW 51101,'Selecciona una bodega activa para recibir mercancía.',1;
             IF NOT EXISTS (SELECT 1 FROM dbo.Suppliers WHERE SupplierId=@SupplierId
@@ -403,6 +407,7 @@ public sealed partial class SqlGoodsReceiptStore(
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
+        command.Parameters.AddWithValue("@CostCenterId", (object?)request.CostCenterId ?? DBNull.Value);
         command.Parameters.AddWithValue("@WarehouseId", request.WarehouseId);
         command.Parameters.AddWithValue("@SupplierId", request.SupplierId);
         command.Parameters.AddWithValue("@PartySiteId", (object?)request.PartySiteId ?? DBNull.Value);
@@ -518,14 +523,14 @@ public sealed partial class SqlGoodsReceiptStore(
     {
         const string sql = """
             INSERT dbo.GoodsReceipts
-              (GoodsReceiptId,BusinessId,WarehouseId,SupplierId,PartySiteId,DocumentSeriesId,DocumentNumber,
+              (GoodsReceiptId,BusinessId,CostCenterId,WarehouseId,SupplierId,PartySiteId,DocumentSeriesId,DocumentNumber,
                DocumentPrefix,DocumentSeriesCode,DocumentConsecutive,IdempotencyKey,PayloadHash,
                PurchaseOrderId,PurchaseEvidenceType,SupportFiscalSeriesId,SupportFiscalAuthorizationId,SupportFiscalNumber,
                SupplierInvoiceNumber,SupplierInvoiceDate,ReceivedAt,CreatesPayable,DueDate,CurrencyCode,
                Notes,NetAmount,TaxAmount,GrandTotal,ExchangeRate,ExchangeRateDate,ExchangeRateSource,
                FunctionalNetAmount,FunctionalTaxAmount,FunctionalGrandTotal,Status,ConfirmedByUserId,AcceptedAt)
             VALUES
-              (@Id,@BusinessId,@WarehouseId,@SupplierId,@PartySiteId,@SeriesId,@Number,@Prefix,@SeriesCode,@Consecutive,
+              (@Id,@BusinessId,@CostCenterId,@WarehouseId,@SupplierId,@PartySiteId,@SeriesId,@Number,@Prefix,@SeriesCode,@Consecutive,
                @IdempotencyKey,@PayloadHash,@PurchaseOrderId,@PurchaseEvidenceType,@SupportFiscalSeriesId,@SupportFiscalAuthorizationId,@SupportFiscalNumber,
                @SupplierInvoiceNumber,@SupplierInvoiceDate,@ReceivedAt,
                @CreatesPayable,@DueDate,@CurrencyCode,@Notes,@NetAmount,@TaxAmount,@GrandTotal,
@@ -535,6 +540,7 @@ public sealed partial class SqlGoodsReceiptStore(
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddWithValue("@Id", request.DocumentId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+        command.Parameters.AddWithValue("@CostCenterId", (object?)request.CostCenterId ?? DBNull.Value);
         command.Parameters.AddWithValue("@WarehouseId", request.WarehouseId);
         command.Parameters.AddWithValue("@SupplierId", request.SupplierId);
         command.Parameters.AddWithValue("@PartySiteId", (object?)request.PartySiteId ?? DBNull.Value);
@@ -1070,6 +1076,7 @@ public sealed partial class SqlGoodsReceiptStore(
         {
             request.DocumentId,
             request.BusinessId,
+            request.CostCenterId,
             request.WarehouseId,
             request.SupplierId,
             request.SupplierInvoiceNumber,

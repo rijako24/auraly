@@ -41,9 +41,9 @@ public sealed partial class AccountingVerticalSliceTests
         {
         var options = (await client.GetFromJsonAsync<ExpenseWorkspaceOptions>("/api/commerce/v1/expenses/options"))!;
         var date = new DateTimeOffset(2026,10,2,12,0,0,TimeSpan.FromHours(-5));
-        var expense = new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,null,null,
+        var expense = new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,null,fixture.BusinessId,
             $"HISTORY-{Guid.NewGuid():N}",date,date.AddDays(30),"COP","Crédito histórico de gasto",0,0,null,null,
-            Lines:[new(options.ExpenseAccounts.First().AccountId,null,null,"Servicio",6_000m,null,"CapitalizedCost",null)]);
+            Lines:[new(options.ExpenseAccounts.First().AccountId,null,fixture.BusinessId,"Servicio",6_000m,null,"CapitalizedCost",null)]);
         using(var preview=await client.PostAsJsonAsync("/api/commerce/v1/expenses/preview",expense))
         {
             Assert.True(preview.IsSuccessStatusCode,await preview.Content.ReadAsStringAsync());
@@ -67,7 +67,7 @@ public sealed partial class AccountingVerticalSliceTests
             "/api/commerce/v1/accounting/settlement-configuration"))!;
         var cash=Assert.Single(configuration.PaymentMethods!.Forms.Where(form=>form.MethodCode=="Cash"&&form.UseForSupplierPayments));
         var payment=new ConfirmSupplierPaymentRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,date.AddDays(1),"COP",null,
-            [new(payable,amount)],[new(cash.MethodCode,amount,amount,PaymentMethodId:cash.PaymentMethodId,PaymentMethodVersion:cash.Version)]);
+            [new(payable,amount)],[new(cash.MethodCode,amount,amount,PaymentMethodId:cash.PaymentMethodId,PaymentMethodVersion:cash.Version)], CostCenterId: fixture.BusinessId);
         using (var message=new HttpRequestMessage(HttpMethod.Post,"/api/commerce/v1/payable-payments/confirm")
             {Content=JsonContent.Create(payment)})
         {

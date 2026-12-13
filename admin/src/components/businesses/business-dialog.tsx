@@ -15,6 +15,7 @@ import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useBusiness, useBusinesses, useCreateBusiness, useUpdateBusiness } from "@/hooks/use-businesses";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
+import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import type { Business, BusinessOrderWarehouse } from "@/types/entities";
 import { businessesApi, type BusinessPriceChannelImpact, type CreateBusinessRequest } from "@/services/api/businesses";
 
@@ -45,6 +46,11 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
   const [channelImpact, setChannelImpact] = useState<BusinessPriceChannelImpact>();
   const [checkingChannels, setCheckingChannels] = useState(false);
   const [orderWarehouse, setOrderWarehouse] = useState<BusinessOrderWarehouse | null>();
+  const [orderCenter, setOrderCenter] = useState<string | null>();
+  const hasOrderWarehouse = !!(orderWarehouse === undefined ? business?.orderSalesWarehouseId : orderWarehouse?.warehouseId);
+  const { sole } = useSingleActiveCostCenter(business?.tenantId, hasOrderWarehouse && !readOnly && !business?.orderCostCenterId && orderCenter === undefined);
+  const centerId = orderCenter === undefined ? business?.orderCostCenterId ?? sole?.costCenterId ?? null : orderCenter;
+  const centers = useCostCenterLabels([hasOrderWarehouse ? centerId : null]);
   const [form, setForm] = useState<CreateBusinessRequest>(() => ({
     name: business?.name ?? "", description: business?.description ?? "", address: business?.address ?? "",
     phone: business?.phone ?? "", email: business?.email ?? "", website: business?.website ?? "",
@@ -56,7 +62,7 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
   }));
   const pending = checkingChannels || create.isPending || update.isPending;
   const set = <K extends keyof CreateBusinessRequest>(key: K, value: CreateBusinessRequest[K]) => setForm(current => ({ ...current, [key]: value }));
-  const valid = Boolean(form.name.trim() && form.timeZone.trim() && posModes.data?.some(option => option.code === form.pointOfSaleMode)
+  const valid = (!hasOrderWarehouse || !!centerId) && Boolean(form.name.trim() && form.timeZone.trim() && posModes.data?.some(option => option.code === form.pointOfSaleMode)
     && (mode !== "create" || form.address.trim() && form.phone.trim() && form.email.trim() && form.priceSourceBusinessId)
     && (form.pointOfSaleMode !== "RestaurantBar" || Number.isFinite(form.restaurantSuggestedTipPercent) && form.restaurantSuggestedTipPercent >= 0 && form.restaurantSuggestedTipPercent <= 10
     && Math.abs(form.restaurantSuggestedTipPercent * 100 - Math.round(form.restaurantSuggestedTipPercent * 100)) < 0.000001));
@@ -87,6 +93,7 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
           ...updated,
           sharesProductPrices: business.sharesProductPrices === form.sharesProductPrices ? undefined : form.sharesProductPrices,
           priceChannelConfirmation: channelImpact?.confirmation ?? undefined,
+          orderCostCenterId: hasOrderWarehouse && centerId !== business.orderCostCenterId ? centerId : undefined,
           orderSalesWarehouseId: orderWarehouse?.warehouseId === business.orderSalesWarehouseId
             ? undefined : orderWarehouse?.warehouseId,
           clearOrderSalesWarehouse: orderWarehouse === null && Boolean(business.orderSalesWarehouseId) || undefined,
@@ -116,6 +123,11 @@ function BusinessForm({ mode, business, canEdit, onEdit, onClose, onSaving }: Pr
         </Field>}
         {business && <OrderSalesWarehouseField business={business} readOnly={readOnly}
           selection={orderWarehouse} onSelect={setOrderWarehouse} />}
+          {business && hasOrderWarehouse && <div className="space-y-2">
+            <Label>Centro de costo de pedidos *</Label>
+            <CostCenterSelect value={centerId} onChange={setOrderCenter} disabled={readOnly}
+              selected={centerId ? centers.data?.get(centerId) ?? sole : undefined} ariaLabel="Centro de costo de pedidos" />
+          </div>}
         <Field label="Sitio web" id="business-website"><Input id="business-website" readOnly={readOnly} value={form.website} onChange={event => set("website", event.target.value)}/></Field>
         <Field label="Zona horaria" id="business-timezone"><Input id="business-timezone" required maxLength={100} readOnly={readOnly} aria-describedby="business-timezone-help" placeholder="America/Bogota" value={form.timeZone} onChange={event => set("timeZone", event.target.value)}/><p id="business-timezone-help" className="text-xs text-muted-foreground">Define el día y la hora de operación de esta sede. Usa una zona como America/Bogota; las fechas de calendario conservan su día.</p></Field>
         <Field label="Descripción" id="business-description" className="sm:col-span-2"><Textarea id="business-description" readOnly={readOnly} value={form.description} onChange={event => set("description", event.target.value)}/></Field>

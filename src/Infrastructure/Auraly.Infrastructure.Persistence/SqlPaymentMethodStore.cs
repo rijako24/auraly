@@ -39,15 +39,12 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
             AND (@Active IS NULL OR IsActive=@Active)
             AND (@Method IS NULL OR MethodCode=@Method)
             AND (@ExcludedMethod IS NULL OR MethodCode<>@ExcludedMethod)
-            AND (@Search IS NULL OR (@Usage=N'DisbursementAccounts' AND
-                (LEFT(AccountCode,LEN(@Search))=@Search OR LEFT(AccountName,LEN(@Search))=@Search))
-                OR ((@Usage IS NULL OR @Usage<>N'DisbursementAccounts') AND (Code LIKE @Search OR Name LIKE @Search)))
+            AND (@Search IS NULL OR Code LIKE @Search OR Name LIKE @Search)
             AND (@Usage IS NULL OR IsActive=1 AND IsReady=1 AND
               ((@Usage=N'Sales' AND UseForSales=1)
                OR (@Usage=N'OrderReceipts' AND UseForSales=1) OR (@Usage=N'Receipts' AND UseForReceipts=1)
                OR (@Usage=N'ServiceInvoices' AND UseForSales=1 AND MethodCode IN(N'Cash',N'Transfer',N'DebitCard',N'CreditCard'))
                OR (@Usage=N'TipPayments' AND UseForSupplierPayments=1 AND MethodCode IN(N'Cash',N'Transfer'))
-               OR (@Usage=N'DisbursementAccounts' AND UseForSupplierPayments=1 AND MethodCode IN(N'Cash',N'Transfer'))
                OR (@Usage=N'SupplierPayments' AND UseForSupplierPayments=1) OR (@Usage=N'Payroll' AND UseForPayroll=1)
                OR (@Usage=N'VoucherReceipts' AND UseForVouchers=1 AND IsReceiptAccountReady=1)
                OR (@Usage=N'VoucherPayments' AND UseForVouchers=1 AND IsSupplierPaymentAccountReady=1)))
@@ -56,18 +53,7 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
             """;
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
-        // One eligible cash/transfer form per auxiliary, in configured list order.
-        // Other catalogs keep their original query without the account partition.
-        var disbursement = query.Usage == "DisbursementAccounts";
-        var candidates = disbursement ? $"""
-            SELECT PaymentMethodId,SortOrder,Code INTO #EligiblePaymentForms
-            FROM (
-                SELECT PaymentMethodId,SortOrder,Code,
-                  ROW_NUMBER() OVER(PARTITION BY AccountId ORDER BY SortOrder,Code,PaymentMethodId) AccountOrder
-                FROM reference.PaymentMethodDetails WHERE {filter}
-            ) eligible
-            WHERE AccountOrder=1;
-            """ : $"""
+        var candidates = $"""
             SELECT PaymentMethodId,SortOrder,Code INTO #EligiblePaymentForms
             FROM reference.PaymentMethodDetails WHERE {filter};
             """;
@@ -90,7 +76,7 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
         command.Parameters.Add(new("@Active", SqlDbType.Bit) { Value = (object?)query.IsActive ?? DBNull.Value });
         command.Parameters.Add(new("@Method", SqlDbType.NVarChar, 32) { Value = (object?)query.MethodCode ?? DBNull.Value });
         command.Parameters.Add(new("@ExcludedMethod", SqlDbType.NVarChar, 32) { Value = (object?)query.ExcludeMethodCode ?? DBNull.Value });
-        command.Parameters.Add(new("@Search", SqlDbType.NVarChar, 162) { Value = string.IsNullOrEmpty(query.Search) ? DBNull.Value : query.Usage == "DisbursementAccounts" ? query.Search : $"%{query.Search}%" });
+        command.Parameters.Add(new("@Search", SqlDbType.NVarChar, 162) { Value = string.IsNullOrEmpty(query.Search) ? DBNull.Value : $"%{query.Search}%" });
         command.Parameters.Add(new("@Usage", SqlDbType.NVarChar, 64) { Value = (object?)query.Usage ?? DBNull.Value });
         command.Parameters.AddWithValue("@Offset", checked((query.Page - 1) * query.PageSize));
         command.Parameters.AddWithValue("@Size", query.PageSize);

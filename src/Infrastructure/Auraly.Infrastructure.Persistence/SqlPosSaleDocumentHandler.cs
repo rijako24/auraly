@@ -56,8 +56,9 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
             return;
         }
         await ValidateWorkSessionAsync(session, request, cancellationToken);
-        var (inventoryWarehouseId, reservationWarehouseId) = await ResolveInventoryWarehousesAsync(
+        var (inventoryWarehouseId, reservationWarehouseId, acceptedCenter) = await ResolveInventoryWarehousesAsync(
             session, request, cancellationToken);
+        request = request with { CostCenterId = acceptedCenter };
         var inventory = await ReadSaleInventoryPlanAsync(session,request,inventoryWarehouseId,cancellationToken);
         var reservationReturn = reservationWarehouseId is Guid source
             ? await PrepareRecoveredOrderReservationReturnAsync(session, request, source, inventory.Postings, cancellationToken)
@@ -198,17 +199,17 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
 
     internal const short RecoveredOrderInventoryContractVersion = 3;
 
-    private static async Task<(Guid SaleWarehouseId, Guid? ReturnFromWarehouseId)> ResolveInventoryWarehousesAsync(
+    private static async Task<(Guid SaleWarehouseId, Guid? ReturnFromWarehouseId, Guid? CostCenterId)> ResolveInventoryWarehousesAsync(
         SqlDocumentProcessingSessionAccessor.Session session,
         PosSaleUploadRequest request,
         CancellationToken cancellationToken)
     {
         if (request.SourceOrderId is null)
-            return (request.WarehouseId, null);
+            return (request.WarehouseId, null, request.CostCenterId);
 
         const string sql = """
             SELECT orders.OrdersWarehouseId,orders.WarehouseId,
-                   CONVERT(bit,CASE WHEN payload.ContractVersion=@RecoveredOrderVersion THEN 1 ELSE 0 END),orders.ReleaseTransferId
+                   CONVERT(bit,CASE WHEN payload.ContractVersion=@RecoveredOrderVersion THEN 1 ELSE 0 END),orders.ReleaseTransferId,orders.CostCenterId
             FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
             JOIN dbo.DocumentProcessingPayloads payload ON payload.DocumentId=@DocumentId
               AND payload.DocumentType=@DocumentType AND payload.BusinessId=orders.BusinessId
@@ -245,10 +246,11 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
             throw new InvalidOperationException(
                 "El pedido de origen no tiene una reserva de inventario válida en la bodega PED.");
         var pending = reader.GetGuid(0);
-        if (!reader.GetBoolean(2)) return (pending, null);
+        var center = reader.IsDBNull(4) ? (Guid?)null : reader.GetGuid(4);
+        if (!reader.GetBoolean(2)) return (pending, null, center);
         if (reader.IsDBNull(1) || reader.GetGuid(1) != request.WarehouseId || pending == request.WarehouseId)
             throw new InvalidOperationException("La venta recuperada no pertenece a la bodega de origen del pedido.");
-        return (request.WarehouseId, reader.IsDBNull(3) ? pending : null);
+        return (request.WarehouseId, reader.IsDBNull(3) ? pending : null, center);
     }
 
     private static async Task<IReadOnlyList<InventoryLedgerPosting>> PrepareRecoveredOrderReservationReturnAsync(

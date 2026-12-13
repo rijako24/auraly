@@ -47,7 +47,7 @@ public sealed partial class GoodsReceiptProcessingTests
             original.Lines, null, original.PurchaseEvidenceType, original.PurchaseOrderId,
             original.ExchangeRate, before.ExchangeRateDate, original.ExchangeRateSource,
             PartySiteId: original.PartySiteId, CostEditOfReceiptId: original.DocumentId,
-            BaseCostRevisionNumber: 0, AdditionalCostDocuments: [invoice]);
+            BaseCostRevisionNumber: 0, AdditionalCostDocuments: [invoice], CostCenterId: fixture.BusinessId);
         using var saved = await client.PutAsJsonAsync(
             $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
         Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
@@ -137,7 +137,7 @@ public sealed partial class GoodsReceiptProcessingTests
             original.Lines, null, original.PurchaseEvidenceType, original.PurchaseOrderId,
             original.ExchangeRate, before.ExchangeRateDate, original.ExchangeRateSource,
             PartySiteId: original.PartySiteId, CostEditOfReceiptId: original.DocumentId,
-            BaseCostRevisionNumber: 0);
+            BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
         using var saved = await client.PutAsJsonAsync(
             $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
         Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
@@ -187,13 +187,13 @@ public sealed partial class GoodsReceiptProcessingTests
         var account = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(
             fixture, client, "5196", "Expense", "General", "Debit");
         var concept = new SaveExpenseConceptRequest(Guid.NewGuid(), fixture.BusinessId,
-            "Flete para edición de costo", account.AccountId, null, null, true);
+            "Flete para edición de costo", account.AccountId, null, true);
         using (var response = await client.PutAsJsonAsync(
             $"/api/commerce/v1/expenses/concepts/{concept.ConceptId}", concept))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var occurredAt = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var expense = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId,
-            fixture.SupplierId, concept.ConceptId, null, $"FLETE-{Guid.NewGuid():N}",
+            fixture.SupplierId, concept.ConceptId, fixture.BusinessId, $"FLETE-{Guid.NewGuid():N}",
             occurredAt, occurredAt.AddDays(30), "COP", "Flete compartido",
             5_000m, 0, null, null);
         using (var message = new HttpRequestMessage(HttpMethod.Post,
@@ -239,7 +239,7 @@ public sealed partial class GoodsReceiptProcessingTests
             original.Lines, null, original.PurchaseEvidenceType, original.PurchaseOrderId,
             original.ExchangeRate, before.ExchangeRateDate, original.ExchangeRateSource,
             PartySiteId: original.PartySiteId, CostEditOfReceiptId: original.DocumentId,
-            BaseCostRevisionNumber: 0, ReferencedCostDocuments: [reference]);
+            BaseCostRevisionNumber: 0, ReferencedCostDocuments: [reference], CostCenterId: fixture.BusinessId);
         using var saved = await client.PutAsJsonAsync(
             $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
         Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
@@ -436,7 +436,7 @@ public sealed partial class GoodsReceiptProcessingTests
             null, original.PurchaseEvidenceType, original.PurchaseOrderId,
             original.ExchangeRate, before.ExchangeRateDate, original.ExchangeRateSource,
             PartySiteId: original.PartySiteId,
-            CostEditOfReceiptId: original.DocumentId, BaseCostRevisionNumber: 0);
+            CostEditOfReceiptId: original.DocumentId, BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
         using (var invalid = await client.PutAsJsonAsync(
             $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}",
             draftRequest with { Lines = [changedLine with { Quantity = changedLine.Quantity + 1m }] }))

@@ -35,7 +35,7 @@ public sealed partial class AccountingVerticalSliceTests
             var batch = Guid.NewGuid();
             var cut = new DateOnly(2026, 11, existing ? supplier ? 26 : 27 : supplier ? 24 : 25);
             var reference = $"ANT-{batch:N}";
-            var advance = new AccountingOpeningBalanceLineRequest(advanceAccount.AccountId, partyId, null,
+            var advance = new AccountingOpeningBalanceLineRequest(advanceAccount.AccountId, partyId, fixture.BusinessId,
                 reference, supplier ? 1_000.1254m : 0, supplier ? 0 : 1_000.1254m, Guid.NewGuid(),
                 NewAdvance: new(reference, cut.AddDays(-70), siteId));
             if (existing)
@@ -78,11 +78,11 @@ public sealed partial class AccountingVerticalSliceTests
                 await arrange.ExecuteNonQueryAsync();
                 advance = advance with { NewAdvance = null, ExistingPosition = new(supplier ? "SupplierCredit" : "CustomerCredit", creditId) };
             }
-            var invoice = new AccountingOpeningBalanceLineRequest(invoiceAccount, partyId, null, "Factura inicial",
+            var invoice = new AccountingOpeningBalanceLineRequest(invoiceAccount, partyId, fixture.BusinessId, "Factura inicial",
                 supplier ? 0 : 2_000.1254m, supplier ? 2_000.1254m : 0, Guid.NewGuid(),
                 NewInvoice: new($"FAC-{batch:N}", cut.AddDays(-60), cut.AddDays(-30), siteId));
             var request = new SaveAccountingOpeningBalanceRequest(batch, fixture.BusinessId, cut, "COP", "Apertura con anticipo", null,
-                [advance, invoice, new(equity.AccountId, null, null, "Contrapartida", supplier ? 1_000 : 0, supplier ? 0 : 1_000)]);
+                [advance, invoice, new(equity.AccountId, null, fixture.BusinessId, "Contrapartida", supplier ? 1_000 : 0, supplier ? 0 : 1_000)]);
             const string path = "/api/commerce/v1/accounting/opening-balances";
             using var savedResponse = await client.PutAsJsonAsync(path, request);
             Assert.True(savedResponse.IsSuccessStatusCode, await savedResponse.Content.ReadAsStringAsync());
@@ -204,9 +204,9 @@ public sealed partial class AccountingVerticalSliceTests
             var applicationId = Guid.NewGuid();
             var application = new SaveVoucherDraftRequest(applicationId, AccountingManualDocumentTypes.ManualVoucher,
                 new DateTimeOffset(cut.ToDateTime(new TimeOnly(12, 0)), TimeSpan.FromHours(-5)), "MANUAL_VOUCHER", "Cruce del anticipo inicial", null,
-                [new(advanceAccount.AccountId, partyId, null, "Aplicar anticipo", supplier ? 0 : 250, supplier ? 250 : 0,
+                [new(advanceAccount.AccountId, partyId, fixture.BusinessId, "Aplicar anticipo", supplier ? 0 : 250, supplier ? 250 : 0,
                     LineId: Guid.NewGuid(), ExistingPosition: new(creditKind, credit.SubledgerId)),
-                    new(invoiceAccount, partyId, null, "Saldar factura", supplier ? 250 : 0, supplier ? 0 : 250,
+                    new(invoiceAccount, partyId, fixture.BusinessId, "Saldar factura", supplier ? 250 : 0, supplier ? 0 : 250,
                     LineId: Guid.NewGuid(), ExistingPosition: new(positionKind, debt.SubledgerId))],
                 null, null, MainPartyId: partyId, PayloadVersion: 4, VoucherTypeCode: supplier ? "Disbursement" : "CashReceipt");
             var draftPath = $"/api/commerce/v1/accounting/manual/drafts/{applicationId}";

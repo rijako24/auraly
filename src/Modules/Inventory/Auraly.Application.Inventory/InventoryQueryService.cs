@@ -147,11 +147,6 @@ public sealed class InventoryQueryService(
         var category = Normalize(request.CounterpartAccountingCategory);
         if (category?.Length > 64)
             throw new InventoryValidationException("La categoría contable no puede superar 64 caracteres.");
-        if ((request.OperationType.Trim() is InventoryDocumentTypes.StockCount or
-                InventoryDocumentTypes.Adjustment or InventoryDocumentTypes.Damage) &&
-            string.IsNullOrWhiteSpace(category))
-            throw new InventoryValidationException(
-                "Los conteos, ajustes de inventario y averías requieren una categoría contable de contrapartida.");
         if (StringComparer.Ordinal.Equals(category, "Inventory"))
             throw new InventoryValidationException(
                 "La categoría contable de contrapartida debe ser diferente de Inventario.");

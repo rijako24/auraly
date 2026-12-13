@@ -48,15 +48,16 @@ BEGIN
       NOT EXISTS (SELECT 1 FROM dbo.AccountingAccountMappings mapping
                       WHERE mapping.TenantId=@TenantId AND mapping.BusinessId IS NULL
                         AND mapping.Category=a.Category);
+    EXEC dbo.CashConceptDefaultsProvision @TenantId,@Now;
 
-    IF NOT EXISTS (SELECT 1 FROM dbo.AccountingCostCenters WHERE TenantId=@TenantId AND IsDefault=1 AND IsActive=1)
-        INSERT dbo.AccountingCostCenters(
-            CostCenterId,TenantId,Code,Name,ParentCostCenterId,IsDefault,IsActive,CreatedAt)
-        VALUES(NEWID(),@TenantId,N'PRINCIPAL',N'Operación principal',NULL,1,1,@Now);
+    IF NOT EXISTS (SELECT 1 FROM dbo.AccountingCostCenters WITH (UPDLOCK,HOLDLOCK)
+                   WHERE TenantId=@TenantId AND CostCenterId=@BusinessId)
+        INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+        SELECT BusinessId,TenantId,REPLACE(CONVERT(nvarchar(36),BusinessId),'-',''),LEFT(Name,160),1,@Now
+        FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId;
 
-    DECLARE @DefaultCostCenterId uniqueidentifier=(SELECT TOP(1) CostCenterId FROM dbo.AccountingCostCenters WHERE TenantId=@TenantId AND IsDefault=1 AND IsActive=1 ORDER BY CreatedAt);
-    INSERT dbo.ExpenseConcepts(ExpenseConceptId,BusinessId,Code,Name,ExpenseAccountId,DefaultCostCenterId,WithholdingConceptCode,IsActive,CreatedAt,UpdatedAt)
-    SELECT NEWID(),@BusinessId,concept.Code,concept.Name,account.AccountId,@DefaultCostCenterId,NULL,1,@Now,@Now
+    INSERT dbo.ExpenseConcepts(ExpenseConceptId,BusinessId,Code,Name,ExpenseAccountId,WithholdingConceptCode,IsActive,CreatedAt,UpdatedAt)
+    SELECT NEWID(),@BusinessId,concept.Code,concept.Name,account.AccountId,NULL,1,@Now,@Now
     FROM dbo.AccountingConfigurationProfileExpenseConcepts concept
     INNER JOIN dbo.AccountingConfigurationProfileAccounts definition
       ON definition.ProfileCode=concept.ProfileCode AND definition.Category=concept.ExpenseAccountCategory
@@ -73,9 +74,9 @@ BEGIN
 
     INSERT dbo.BusinessReasons(
       ReasonId,BusinessId,ReasonType,Code,Name,Direction,CounterpartAccountingCategory,
-      DefaultCostCenterId,RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
+      RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
     SELECT NEWID(),@BusinessId,template.ReasonType,template.Code,template.Name,template.Direction,
-      template.CounterpartAccountingCategory,NULL,template.RequiresReference,1,1,
+      template.CounterpartAccountingCategory,template.RequiresReference,1,1,
       template.DisplayOrder,@Now,@Now
     FROM dbo.ReasonTemplates template
     WHERE template.ProfileCode=@ProfileCode AND template.IsActive=1

@@ -1336,7 +1336,7 @@ public sealed partial class SqlWorkSessionStore
               -- The previous scalar counts returned zero for an absent kind.
               COALESCE(NULLIF(customerPayment.ApplicationCount,0),supplierPayment.ApplicationCount,0) ApplicationCount,
               COALESCE(NULLIF(customerPayment.TenderCount,0),supplierPayment.TenderCount,0) TenderCount,
-              cashReason.CounterpartAccountingCategory,
+              CAST(NULL AS nvarchar(64)) CounterpartAccountingCategory,
               CAST(CASE WHEN
                 (source.MovementType IN(N'Sale',N'CreditSale') AND sale.ProcessingStatus=N'Completed') OR
                 (source.MovementType=N'RestaurantTip' AND restaurantTip.Status=N'Captured') OR
@@ -1457,8 +1457,6 @@ public sealed partial class SqlWorkSessionStore
               ON source.MovementType IN(N'CashIn',N'CashOut')
                 AND cashDocument.DocumentId=COALESCE(cashMovement.DocumentId,source.SourceId)
                 AND cashDocument.BusinessId=@BusinessId
-            LEFT JOIN dbo.CashMovementReasons cashReason WITH(FORCESEEK(PK_CashMovementReasons(ReasonId)))
-              ON cashReason.ReasonId=cashDocument.ReasonId AND cashReason.BusinessId=@BusinessId
             -- Corrections are already selected by key. Optional source joins
             -- must seek that identity: LOOP JOIN alone can still scan all
             -- documents or session movements for each selected correction.

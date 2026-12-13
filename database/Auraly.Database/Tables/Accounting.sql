@@ -194,8 +194,6 @@ CREATE TABLE [dbo].[AccountingCostCenters]
     [LegacyBusinessId] UNIQUEIDENTIFIER NULL,
     [Code] NVARCHAR(32) NOT NULL,
     [Name] NVARCHAR(160) NOT NULL,
-    [ParentCostCenterId] UNIQUEIDENTIFIER NULL,
-    [IsDefault] BIT NOT NULL CONSTRAINT [DF_AccountingCostCenters_IsDefault] DEFAULT (0),
     [IsActive] BIT NOT NULL CONSTRAINT [DF_AccountingCostCenters_IsActive] DEFAULT (1),
     [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
     [RowVersion] ROWVERSION NOT NULL,
@@ -203,37 +201,9 @@ CREATE TABLE [dbo].[AccountingCostCenters]
     CONSTRAINT [UQ_AccountingCostCenters_Tenant_Center] UNIQUE ([TenantId],[CostCenterId]),
     CONSTRAINT [UQ_AccountingCostCenters_Tenant_Code] UNIQUE ([TenantId],[Code]),
     CONSTRAINT [FK_AccountingCostCenters_Tenant] FOREIGN KEY ([TenantId]) REFERENCES [dbo].[Tenants]([TenantId]),
-    CONSTRAINT [FK_AccountingCostCenters_LegacyBusiness] FOREIGN KEY ([LegacyBusinessId],[TenantId]) REFERENCES [dbo].[Businesses]([BusinessId],[TenantId]),
-    CONSTRAINT [FK_AccountingCostCenters_Parent] FOREIGN KEY ([TenantId],[ParentCostCenterId]) REFERENCES [dbo].[AccountingCostCenters]([TenantId],[CostCenterId])
+    CONSTRAINT [FK_AccountingCostCenters_LegacyBusiness] FOREIGN KEY ([LegacyBusinessId],[TenantId]) REFERENCES [dbo].[Businesses]([BusinessId],[TenantId])
 );
 GO
-CREATE UNIQUE INDEX [UX_AccountingCostCenters_Tenant_Default]
-    ON [dbo].[AccountingCostCenters]([TenantId]) WHERE [IsDefault]=1 AND [IsActive]=1;
-GO
-
-CREATE TABLE [dbo].[AccountingCostCenterAssignments]
-(
-    [AssignmentId] UNIQUEIDENTIFIER NOT NULL,
-    [TenantId] UNIQUEIDENTIFIER NOT NULL,
-    [BusinessId] UNIQUEIDENTIFIER NOT NULL,
-    [CostCenterId] UNIQUEIDENTIFIER NOT NULL,
-    [OperationKind] NVARCHAR(32) NOT NULL,
-    [LegacyWarehouseId] UNIQUEIDENTIFIER NULL,
-    [IsActive] BIT NOT NULL CONSTRAINT [DF_AccountingCostCenterAssignments_IsActive] DEFAULT (1),
-    [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
-    [UpdatedAt] DATETIMEOFFSET(7) NOT NULL,
-    [RowVersion] ROWVERSION NOT NULL,
-    CONSTRAINT [PK_AccountingCostCenterAssignments] PRIMARY KEY ([AssignmentId]),
-    CONSTRAINT [UQ_AccountingCostCenterAssignments_Rule] UNIQUE ([BusinessId],[OperationKind]),
-    CONSTRAINT [FK_AccountingCostCenterAssignments_Tenant] FOREIGN KEY ([TenantId]) REFERENCES [dbo].[Tenants]([TenantId]),
-    CONSTRAINT [FK_AccountingCostCenterAssignments_Business] FOREIGN KEY ([BusinessId],[TenantId]) REFERENCES [dbo].[Businesses]([BusinessId],[TenantId]),
-    CONSTRAINT [FK_AccountingCostCenterAssignments_Center] FOREIGN KEY ([TenantId],[CostCenterId]) REFERENCES [dbo].[AccountingCostCenters]([TenantId],[CostCenterId]),
-    CONSTRAINT [FK_AccountingCostCenterAssignments_LegacyWarehouse] FOREIGN KEY ([BusinessId],[LegacyWarehouseId]) REFERENCES [dbo].[Warehouses]([BusinessId],[WarehouseId]),
-    CONSTRAINT [CK_AccountingCostCenterAssignments_NoWarehouse] CHECK ([LegacyWarehouseId] IS NULL),
-    CONSTRAINT [CK_AccountingCostCenterAssignments_Kind] CHECK ([OperationKind] IN (N'All',N'Sales',N'Purchasing',N'Expenses',N'Inventory'))
-);
-GO
-
 CREATE TABLE [dbo].[BusinessReasons]
 (
     [ReasonId] UNIQUEIDENTIFIER NOT NULL,
@@ -244,7 +214,6 @@ CREATE TABLE [dbo].[BusinessReasons]
     [Direction] NVARCHAR(8) NULL,
     [CounterpartAccountingCategory] NVARCHAR(64) NULL,
     [CounterpartAccountId] UNIQUEIDENTIFIER NULL,
-    [DefaultCostCenterId] UNIQUEIDENTIFIER NULL,
     [RequiresReference] BIT NOT NULL CONSTRAINT [DF_BusinessReasons_RequiresReference] DEFAULT (0),
     [IsSystem] BIT NOT NULL CONSTRAINT [DF_BusinessReasons_IsSystem] DEFAULT (0),
     [IsActive] BIT NOT NULL CONSTRAINT [DF_BusinessReasons_IsActive] DEFAULT (1),
@@ -256,7 +225,6 @@ CREATE TABLE [dbo].[BusinessReasons]
     CONSTRAINT [UQ_BusinessReasons_Business_Reason] UNIQUE ([BusinessId],[ReasonId]),
     CONSTRAINT [UQ_BusinessReasons_Business_Type_Code] UNIQUE ([BusinessId],[ReasonType],[Code]),
     CONSTRAINT [FK_BusinessReasons_Businesses] FOREIGN KEY ([BusinessId]) REFERENCES [dbo].[Businesses]([BusinessId]),
-    CONSTRAINT [FK_BusinessReasons_CostCenters] FOREIGN KEY ([DefaultCostCenterId]) REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
     CONSTRAINT [FK_BusinessReasons_CounterpartAccount] FOREIGN KEY ([CounterpartAccountId]) REFERENCES [dbo].[AccountingAccounts]([AccountId]),
     CONSTRAINT [CK_BusinessReasons_CashCounterpartAccount] CHECK ([CounterpartAccountId] IS NULL OR [ReasonType] IN(N'CashIn',N'CashOut')),
     CONSTRAINT [CK_BusinessReasons_Direction] CHECK ([Direction] IS NULL OR [Direction] IN (N'In',N'Out')),
@@ -265,7 +233,7 @@ CREATE TABLE [dbo].[BusinessReasons]
 GO
 CREATE INDEX [IX_BusinessReasons_Business_Type_Active]
     ON [dbo].[BusinessReasons]([BusinessId],[ReasonType],[IsActive],[DisplayOrder])
-    INCLUDE([Code],[Name],[Direction],[CounterpartAccountingCategory],[DefaultCostCenterId],[RequiresReference]);
+    INCLUDE([Code],[Name],[Direction],[CounterpartAccountingCategory],[RequiresReference]);
 GO
 
 CREATE TABLE [dbo].[AccountingPeriods]

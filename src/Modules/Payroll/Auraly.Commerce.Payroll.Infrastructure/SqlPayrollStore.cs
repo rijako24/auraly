@@ -344,7 +344,7 @@ public sealed partial class SqlPayrollStore(
                     SELECT 1 FROM payroll.AccountingProfiles WHERE ProfileId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@Configuration,'$.accountingProfileId'))
                       AND TenantId=@TenantId AND IsActive=1)
                     THROW 51704,N'El perfil de nómina no está activo en esta empresa.',1;
-                  IF JSON_VALUE(@Configuration,'$.costCenterId') IS NOT NULL AND NOT EXISTS(
+                  IF NOT EXISTS(
                     SELECT 1 FROM dbo.AccountingCostCenters WHERE CostCenterId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@Configuration,'$.costCenterId'))
                       AND TenantId=@TenantId AND IsActive=1)
                     THROW 51704,N'El centro de costo no está activo en esta empresa.',1;
@@ -1554,6 +1554,18 @@ public sealed partial class SqlPayrollStore(
 
                 IF (SELECT COUNT(*) FROM payroll.RunEmployees WHERE PayrollRunId=@RunId)>500
                   THROW 51765,N'Recalcula y selecciona hasta 500 trabajadores antes de contabilizar.',1;
+                IF EXISTS (
+                  SELECT 1 FROM payroll.RunEmployees e
+                  LEFT JOIN dbo.AccountingCostCenters c WITH (HOLDLOCK)
+                    ON c.TenantId=e.TenantId AND c.IsActive=1
+                    AND c.CostCenterId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(e.EmployeeSnapshotJson,'$.Configuration.Values.CostCenterId'))
+                  WHERE e.PayrollRunId=@RunId AND c.CostCenterId IS NULL)
+                  OR EXISTS (
+                  SELECT 1 FROM payroll.RunEmployees e JOIN payroll.RunLines l ON l.PayrollRunEmployeeId=e.PayrollRunEmployeeId
+                  LEFT JOIN dbo.AccountingCostCenters c WITH (HOLDLOCK)
+                    ON c.TenantId=e.TenantId AND c.IsActive=1 AND c.CostCenterId=l.CostCenterId
+                  WHERE e.PayrollRunId=@RunId AND l.CostCenterId IS NOT NULL AND c.CostCenterId IS NULL)
+                  THROW 51763,N'Revisa los centros de costo de contratos y novedades y recalcula la nómina.',1;
                 DECLARE @ProfileRules TABLE(ProfileId uniqueidentifier PRIMARY KEY,RuleSetId uniqueidentifier,Issue nvarchar(40));
                 INSERT @ProfileRules(ProfileId)
                 SELECT DISTINCT employment.AccountingProfileId FROM @Snapshots result

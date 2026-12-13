@@ -38,13 +38,13 @@ public sealed partial class PortfolioManualAdvanceTests
             for(var i=0;i<2;i++)
             {
                 var opened=await SendAsync("Accounting",[
-                    new(receivable.AccountId,party,null,"Factura",500_000,0,$"REPORT-{i}",Guid.NewGuid(),DueDate:at.AddDays(30)),
-                    new(revenue.AccountId,party,null,"Ingreso",0,500_000,LineId:Guid.NewGuid())]);
+                    new(receivable.AccountId,party,fixture.BusinessId,"Factura",500_000,0,$"REPORT-{i}",Guid.NewGuid(),DueDate:at.AddDays(30)),
+                    new(revenue.AccountId,party,fixture.BusinessId,"Ingreso",0,500_000,LineId:Guid.NewGuid())]);
                 debtIds.Add(Assert.Single(opened.FinancialEffects!.Positions).PositionId);
             }
         var receipt=await SendAsync("CashReceipt",[
-            new(cash.AccountId,party,null,"Recaudo",2_000_000,0,LineId:Guid.NewGuid()),
-            new(advance.AccountId,party,null,"Anticipo elegido",0,2_000_000,LineId:Guid.NewGuid())]);
+            new(cash.AccountId,party,fixture.BusinessId,"Recaudo",2_000_000,0,LineId:Guid.NewGuid()),
+            new(advance.AccountId,party,fixture.BusinessId,"Anticipo elegido",0,2_000_000,LineId:Guid.NewGuid())]);
         var creditId=Assert.Single(receipt.FinancialEffects!.Positions).PositionId;
         using var scope=fixture.CreateScope();
         var service=scope.ServiceProvider.GetRequiredService<ReceivablesService>();
@@ -126,8 +126,8 @@ public sealed partial class PortfolioManualAdvanceTests
                 role.Parameters.AddWithValue("@SupplierParty",fixture.SupplierPartyId);Assert.Equal(2,await role.ExecuteNonQueryAsync());
             }
             await SendAsync("CashReceipt",[
-                new(cash.AccountId,party,null,"Otro recaudo",100_000,0,LineId:Guid.NewGuid()),
-                new(advance.AccountId,party,null,"Anticipo posterior al rol",0,100_000,LineId:Guid.NewGuid())]);
+                new(cash.AccountId,party,fixture.BusinessId,"Otro recaudo",100_000,0,LineId:Guid.NewGuid()),
+                new(advance.AccountId,party,fixture.BusinessId,"Anticipo posterior al rol",0,100_000,LineId:Guid.NewGuid())]);
             using(var reads=new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
                 commandFilter: command => command.CommandText.Contains("SELECT TimeZone FROM dbo.Businesses", StringComparison.Ordinal)
                     || command.CommandText.Contains("CREATE TABLE #Scoped(ReceivableId", StringComparison.Ordinal)))
@@ -146,9 +146,9 @@ public sealed partial class PortfolioManualAdvanceTests
             Assert.True(oldCredit.IsDBNull(0));Assert.True(oldCredit.IsDBNull(1));
             return;
         }
-        var crossLines=debtIds.Select(id=>new VoucherDraftLine(receivable.AccountId,party,null,"Cruce",0,500_000,
+        var crossLines=debtIds.Select(id=>new VoucherDraftLine(receivable.AccountId,party,fixture.BusinessId,"Cruce",0,500_000,
             LineId:Guid.NewGuid(),ExistingPosition:new("Receivable",id))).ToList();
-        crossLines.Add(new(advance.AccountId,party,null,"Aplicación del anticipo",1_000_000,0,
+        crossLines.Add(new(advance.AccountId,party,fixture.BusinessId,"Aplicación del anticipo",1_000_000,0,
             LineId:Guid.NewGuid(),ExistingPosition:new("CustomerCredit",creditId)));
         var gate="credit-report-"+Guid.NewGuid().ToString("N");
         var debtRead=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -207,8 +207,8 @@ public sealed partial class PortfolioManualAdvanceTests
             site.Parameters.AddWithValue("@User",fixture.UserId);Assert.Equal(1,await site.ExecuteNonQueryAsync());
         }
         await SendAsync("CashReceipt",[
-            new(cash.AccountId,party,null,"Recaudo en otra sede del tercero",100_000,0,LineId:Guid.NewGuid(),PartySiteId:otherSite),
-            new(advance.AccountId,party,null,"Anticipo en otra sede del tercero",0,100_000,LineId:Guid.NewGuid(),PartySiteId:otherSite)]);
+            new(cash.AccountId,party,fixture.BusinessId,"Recaudo en otra sede del tercero",100_000,0,LineId:Guid.NewGuid(),PartySiteId:otherSite),
+            new(advance.AccountId,party,fixture.BusinessId,"Anticipo en otra sede del tercero",0,100_000,LineId:Guid.NewGuid(),PartySiteId:otherSite)]);
         var invoiceNumber=complete.Items.Single(item=>item.ReceivableId==debtIds[0]).DocumentNumber;
         var invoiceReport=await service.ReportAsync(actor,query with {DocumentNumber=invoiceNumber,OutstandingOnly=false,PageSize=50});
         Assert.Equal(1,invoiceReport.TotalInvoiceCount);Assert.Equal(1_100_000,invoiceReport.TotalAvailableAdvances);

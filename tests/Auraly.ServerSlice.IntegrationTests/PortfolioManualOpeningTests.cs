@@ -25,10 +25,10 @@ public sealed partial class PayablesVerticalSliceTests
         var id = Guid.NewGuid();
         var capture = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Dos obligaciones del mismo proveedor", $"AP-{id:N}",
-            [new(expense.AccountId, fixture.SupplierPartyId, null, "Gasto reconocido", 3_000m, 0m, LineId: Guid.NewGuid()),
-                new(first.AccountId, fixture.SupplierPartyId, null, "Primera obligación", 0m, 1_000m,
+            [new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Gasto reconocido", 3_000m, 0m, LineId: Guid.NewGuid()),
+                new(first.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Primera obligación", 0m, 1_000m,
                     "FACTURA-UNO", Guid.NewGuid(), DueDate: at.AddDays(-15)),
-                new(second.AccountId, fixture.SupplierPartyId, null, "Segunda obligación", 0m, 2_000m,
+                new(second.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Segunda obligación", 0m, 2_000m,
                     "FACTURA-DOS", Guid.NewGuid(), DueDate: at.AddDays(30))], null, null,
             MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{id}";
@@ -115,7 +115,7 @@ public sealed partial class PayablesVerticalSliceTests
         var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId,
             at.AddDays(1), "COP", "Pago asistido de obligaciones manuales",
             posted.FinancialEffects.Positions.Select(item => new SupplierPaymentAllocationRequest(item.PositionId, 100m)).ToArray(),
-            [new(SupplierPaymentMethods.Cash, 200m, 200m)]);
+            [new(SupplierPaymentMethods.Cash, 200m, 200m)], CostCenterId: fixture.BusinessId);
         using (var writes = PortfolioOriginalAccountScenario.CountApplicationWrites(fixture))
         using (var response = await SendAsync(client, "/api/commerce/v1/payable-payments/confirm", payment, payment.PaymentId.ToString("N")))
         {

@@ -51,7 +51,7 @@ public sealed partial class AccountingVerticalSliceTests
             using var request=new HttpRequestMessage(HttpMethod.Post,"/api/commerce/v1/receivable-payments/confirm"){
                 Content=JsonContent.Create(new ConfirmCustomerPaymentRequest(attemptedPayment,fixture.BusinessId,customer,null,
                     new DateTimeOffset(2026,11,18,12,0,0,TimeSpan.Zero),"COP",null,[new(receivable,11900)],
-                    [new("Cash",11900,PaymentMethodId:cash.PaymentMethodId,PaymentMethodVersion:cash.Version)]))};
+                    [new("Cash",11900,PaymentMethodId:cash.PaymentMethodId,PaymentMethodVersion:cash.Version)], CostCenterId: fixture.BusinessId))};
             request.Headers.Add("Idempotency-Key",Guid.NewGuid().ToString("N"));
             using var response=await admin.SendAsync(request);
             Assert.True(response.StatusCode==HttpStatusCode.Conflict,await response.Content.ReadAsStringAsync());

@@ -29,8 +29,8 @@ public sealed class AccountingDirectTreasuryTests(ServerSliceFixture fixture)
         {
             var document = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
                 new DateTimeOffset(2026, 10, 25, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Asiento puro sin tesorería", null,
-                [new(expense.AccountId, null, null, "Gasto", 100m, 0, LineId: Guid.NewGuid()),
-                 new(counterpart.AccountId, null, null, "Contrapartida general", 0, 100m, LineId: Guid.NewGuid())],
+                [new(expense.AccountId, null, fixture.BusinessId, "Gasto", 100m, 0, LineId: Guid.NewGuid()),
+                 new(counterpart.AccountId, null, fixture.BusinessId, "Contrapartida general", 0, 100m, LineId: Guid.NewGuid())],
                 null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: type);
             var path = $"/api/commerce/v1/accounting/manual/drafts/{document.DocumentId}";
             using var save = await client.PutAsJsonAsync(path, document);
@@ -92,7 +92,7 @@ public sealed class AccountingDirectTreasuryTests(ServerSliceFixture fixture)
         var counterpart = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             outgoing ? "5194" : "4194", outgoing ? "Expense" : "Revenue", "General", outgoing ? "Debit" : "Credit");
         using var opened = await client.PostAsJsonAsync("/api/commerce/v1/work-sessions/current",
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, OpeningCash: 1_000m));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, OpeningCash: 1_000m, CostCenterId: fixture.BusinessId));
         Assert.True(opened.IsSuccessStatusCode, await opened.Content.ReadAsStringAsync());
         var session = (await opened.Content.ReadFromJsonAsync<WorkSessionView>())!.WorkSessionId;
         var before = (await client.GetFromJsonAsync<WorkSessionClosurePreviewView>(
@@ -100,10 +100,10 @@ public sealed class AccountingDirectTreasuryTests(ServerSliceFixture fixture)
         var at = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
         var document = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             at, "MANUAL_VOUCHER", "Movimiento directo de tesorería", "TESORERIA-DIRECTA",
-            [new(cash.AccountId, fixture.SupplierPartyId, null, "Efectivo", outgoing ? 0 : 500m,
+            [new(cash.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Efectivo", outgoing ? 0 : 500m,
                 outgoing ? 500m : 0, Reference: reference, LineId: Guid.NewGuid(),
                 PaymentEvidence: card ? new("Visa", "APROBACION-DIRECTA") : null),
-             new(counterpart.AccountId, fixture.SupplierPartyId, null, "Contrapartida identificada",
+             new(counterpart.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida identificada",
                 outgoing ? 500m : 0, outgoing ? 0 : 500m, LineId: Guid.NewGuid())],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4,
             VoucherTypeCode: outgoing ? "Disbursement" : "Accounting", WorkSessionId: session);
@@ -116,7 +116,7 @@ public sealed class AccountingDirectTreasuryTests(ServerSliceFixture fixture)
             Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         var preparedSession = Guid.NewGuid();
         using (var preparedMessage = new HttpRequestMessage(HttpMethod.Post, "/api/pos/v1/work-sessions/opened")
-               { Content = JsonContent.Create(new RegisterDeviceWorkSessionRequest(userId, preparedSession, fixture.BusinessId, DateTimeOffset.UtcNow)) })
+               { Content = JsonContent.Create(new RegisterDeviceWorkSessionRequest(userId, preparedSession, fixture.BusinessId, DateTimeOffset.UtcNow, CostCenterId: fixture.BusinessId)) })
         {
             preparedMessage.Headers.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
             preparedMessage.Headers.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);

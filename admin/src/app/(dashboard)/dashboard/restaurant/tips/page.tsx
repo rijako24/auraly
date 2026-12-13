@@ -13,6 +13,7 @@ import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
 import { paymentMethodsApi, type PaymentMethod } from "@/services/api/payment-methods";
 import { restaurantAccountApi, type RestaurantTipSettlement,
   type RestaurantTipSettlementRequest, type RestaurantTipPendingPage } from "@/services/api/restaurant-account";
+import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
@@ -61,7 +62,10 @@ export default function RestaurantTipsPage() {
   }, [recipients, total]);
   const agreedTotal = recipients.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
   const selectedForm = paymentForm?.methodCode === method ? paymentForm : undefined;
-  const canSubmit = allowed && !busy && selected.length > 0 && total > 0 &&
+  const [selectedCenter,setSelectedCenter] = useState<string|null>(null);
+  const {sole} = useSingleActiveCostCenter(tenantId, allowed && !!businessId);
+  const costCenterId = selectedCenter ?? sole?.costCenterId;
+  const canSubmit = !!costCenterId && allowed && !busy && selected.length > 0 && total > 0 &&
     recipients.length > 0 && (basis === "EqualByLaw"
       ? [...equalShares.values()].every(value => value > 0)
       : agreementReference.trim().length > 0 &&
@@ -77,6 +81,7 @@ export default function RestaurantTipsPage() {
       distributionBasis: basis, agreementReference: basis === "WorkerAgreement"
         ? agreementReference.trim() : null,
       paymentMethodCode: method, bankAccountId: method === "Transfer" ? selectedForm!.bankAccountId : null,
+      costCenterId,
       paymentMethodId: selectedForm!.paymentMethodId, paymentMethodVersion: selectedForm!.version,
       paymentReference: method === "Transfer" ? paymentReference.trim() : null,
     } satisfies Omit<RestaurantTipSettlementRequest, "settlementId">;
@@ -148,6 +153,9 @@ export default function RestaurantTipsPage() {
         ariaLabel="Forma de entrega de propinas" placeholder="Selecciona la forma de pago"
         disabled={busy || !allowed || !businessId}
       /></div>{method === "Transfer" && <div className="mt-4 grid gap-3 sm:grid-cols-2"><Input aria-label="Referencia de transferencia" className="h-11" maxLength={160} value={paymentReference} onChange={event => setPaymentReference(event.target.value)} placeholder="Referencia de transferencia"/></div>}
+        <div className="mt-4 space-y-2">Centro de costo
+          <CostCenterSelect value={costCenterId??null} onChange={setSelectedCenter} selected={selectedCenter?undefined:sole} ariaLabel="Centro de costo de la entrega" disabled={busy}/>
+        </div>
         <Button className="mt-6 min-h-14 w-full text-base" disabled={!canSubmit} onClick={() => void settle()}><HandCoins className="mr-2 h-5 w-5"/>{busy ? "Registrando entrega…" : `Liquidar ${money.format(total)}`}</Button>
       </section>
       {last && <section role="status" className="rounded-3xl border border-teal-300 bg-teal-50 p-5"><h2 className="font-bold text-teal-900">Entrega registrada · {money.format(last.totalAmount)}</h2><p className="mt-1 text-sm text-teal-800">{last.recipients.length} trabajador(es) · {last.paymentMethodCode === "Cash" ? "Efectivo" : "Transferencia"} · {last.settlementId.slice(0, 8)}</p></section>}

@@ -379,7 +379,7 @@ public sealed partial class AccountingConfigurationReadinessTests
         fixture.SupplierId,$"VAT-UPGRADE-{Guid.NewGuid():N}",new(date.ToDateTime(new(9,0)),TimeSpan.FromHours(-5)),
         new(date.ToDateTime(new(9,0)),TimeSpan.FromHours(-5)),true,
         new(date.AddDays(30).ToDateTime(new(9,0)),TimeSpan.FromHours(-5)),"COP",null,
-        [new(1,fixture.ProductId,"Compra para migración de IVA",1m,10_000m,0m,"01",19m,PurchasingTaxTreatments.DeductibleInputVat)]);
+        [new(1,fixture.ProductId,"Compra para migración de IVA",1m,10_000m,0m,"01",19m,PurchasingTaxTreatments.DeductibleInputVat)], CostCenterId: fixture.BusinessId);
 
     private string InputVatPlan(PostingMapping original,Guid targetId,string code,DateOnly? from=null) => JsonSerializer.Serialize(new[] {
         new { category="InputVat", sourceCode="240810", sourceName="IVA descontable", sourceType="Asset",

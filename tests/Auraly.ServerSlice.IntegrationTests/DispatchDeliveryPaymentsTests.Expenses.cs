@@ -38,7 +38,7 @@ public sealed partial class DispatchDeliveryPaymentsTests
         using(var otherMethods=await receiver.GetAsync("/api/commerce/v1/payment-methods/?usage=SupplierPayments&methodCode=Transfer&page=1&pageSize=10"))Assert.Equal(HttpStatusCode.Forbidden,otherMethods.StatusCode);
         var before=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,admin,"5292","Expense","General","Debit");
         var current=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,admin,"6292","Cost","General","Debit");
-        var conceptRequest=new SaveExpenseConceptRequest(Guid.NewGuid(),fixture.BusinessId,"Gasto de recorrido "+Guid.NewGuid().ToString("N")[..8],before.AccountId,null,null,true);
+        var conceptRequest=new SaveExpenseConceptRequest(Guid.NewGuid(),fixture.BusinessId,"Gasto de recorrido "+Guid.NewGuid().ToString("N")[..8],before.AccountId,null,true);
         using(var configured=await admin.PutAsJsonAsync($"/api/commerce/v1/expenses/concepts/{conceptRequest.ConceptId}",conceptRequest))
             Assert.True(configured.IsSuccessStatusCode,await configured.Content.ReadAsStringAsync());
         var options=(await driver.GetFromJsonAsync<ExpenseConceptOptionPage>($"/api/commerce/v1/expenses/concept-options?page=1&pageSize=10&search={Uri.EscapeDataString(conceptRequest.Name)}"))!;
@@ -78,8 +78,8 @@ public sealed partial class DispatchDeliveryPaymentsTests
         }
         using(var unlinkedApproval=await admin.PutAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/expenses/{expense.ExpenseId}/review",new ReviewDispatchExpenseRequest("Approved",1000,null,Guid.NewGuid().ToString("N"))))
             Assert.Equal(HttpStatusCode.BadRequest,unlinkedApproval.StatusCode);
-        var request=new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,null,null,null,at,at,"COP","Gasto aprobado del recorrido",0,0,null,null,
-            PurchaseEvidenceTypes.InternalReceiptVoucher,Lines:[new(null,conceptRequest.ConceptId,null,"Gasto del recorrido",1000,null,"CapitalizedCost",null)],
+        var request=new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,null,fixture.BusinessId,null,at,at,"COP","Gasto aprobado del recorrido",0,0,null,null,
+            PurchaseEvidenceTypes.InternalReceiptVoucher,Lines:[new(null,conceptRequest.ConceptId,fixture.BusinessId,"Gasto del recorrido",1000,null,"CapitalizedCost",null)],
             DispatchExpenseId:expense.ExpenseId,DispatchId:dispatch,DispatchCashPaymentMethodId:cash.PaymentMethodId,DispatchCashPaymentMethodVersion:cash.Version);
         using var previewResponse=await admin.PostAsJsonAsync("/api/commerce/v1/expenses/preview",request);
         Assert.True(previewResponse.IsSuccessStatusCode,await previewResponse.Content.ReadAsStringAsync());

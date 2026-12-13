@@ -56,6 +56,8 @@
     <Build Include="Functions\ManualVoucherCreditTargets.sql" />
     <Build Include="Functions\AccountingAccountReferences.sql" />
     <Build Include="Functions\CashReasonPostingAccount.sql" />
+    <Build Include="Functions\CashMovementConcepts.sql" />
+    <Build Include="StoredProcedures\CashConceptDefaultsProvision.sql" />
     <Build Include="Functions\ObligationAvailability.sql" />
     <Build Include="Functions\GoodsReceiptFinancialDiscount.sql" />
     <Build Include="Functions\GoodsReceiptFinancialDiscountLines.sql" />
@@ -325,7 +327,6 @@
     <Build Include="Tables\SalesReturnReceivableApplications.sql" />
     <Build Include="Tables\SalesReturnFiscalSnapshots.sql" />
 
-    <Build Include="Tables\CashMovementReasons.sql" />
     <Build Include="Tables\CashMovementDocuments.sql" />
     <Build Include="Tables\WorkSessionMovements.sql" />
     <Build Include="Tables\FiscalSnapshots.sql" />

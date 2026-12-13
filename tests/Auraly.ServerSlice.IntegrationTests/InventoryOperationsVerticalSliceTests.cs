@@ -17,6 +17,34 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFixture fixture)
 {
     [Fact]
+    public async Task Inventory_reason_api_cannot_list_or_modify_cash_reasons()
+    {
+        using var client = fixture.CreateAdminClient(InventoryPermissionCodes.Read, InventoryPermissionCodes.ManageReasons);
+        const string url = "/api/commerce/v1/inventory/reasons";
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new SqlCommand("""
+            SELECT TOP (1) FinancialConceptId FROM reference.FinancialConcepts c
+            JOIN dbo.Businesses b ON b.TenantId=c.TenantId WHERE b.BusinessId=@Business AND c.UseForCashMovements=1
+            ORDER BY FinancialConceptId;
+            """, connection);
+        command.Parameters.AddWithValue("@Business", fixture.BusinessId);
+        var id = Assert.IsType<Guid>(await command.ExecuteScalarAsync());
+        var rows = await client.GetFromJsonAsync<InventoryReasonItem[]>(url + "?includeInactive=true");
+        Assert.DoesNotContain(rows!, item => item.OperationType is "CashIn" or "CashOut");
+        var request = new SaveInventoryReasonRequest(InventoryDocumentTypes.Adjustment, "Control de permisos",
+            true, 10);
+        using var update = await client.PutAsJsonAsync($"{url}/{id}", request);
+        Assert.Equal(HttpStatusCode.BadRequest, update.StatusCode);
+        using var create = await client.PostAsJsonAsync(url, request with { OperationType = "CashOut" });
+        Assert.Equal(HttpStatusCode.BadRequest, create.StatusCode);
+        Assert.Equal(id, await command.ExecuteScalarAsync());
+        using var valid = await client.PostAsJsonAsync(url, request);
+        valid.EnsureSuccessStatusCode();
+        Assert.Equal("InventoryDifferences", (await valid.Content.ReadFromJsonAsync<InventoryReasonItem>())!.CounterpartAccountingCategory);
+    }
+
+    [Fact]
     public async Task One_and_twenty_transfer_lines_keep_round_trips_bounded_for_dispatch_and_partial_receipt()
     {
         using var client = fixture.CreateAdminClient(InventoryPermissionCodes.Adjust, InventoryPermissionCodes.Read,
@@ -58,7 +86,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             using (var ledger = InventoryLedgerCounter(database))
             {
                 await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-                    DateTimeOffset.UtcNow, "INITIAL_BALANCE", null, null,
+                    DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId, null,
                     products.Select((id, index) => new InventoryAdjustmentLineRequest(index + 1, id, 10m, 5m)).ToArray()));
                 adjustmentCommands.Add(counter.Count);
                 Assert.Equal(2, ledger.Count);
@@ -81,7 +109,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             var receiptId = Guid.NewGuid();
             var receipt = new ReceiveWarehouseTransferRequest(receiptId, fixture.BusinessId, DateTimeOffset.UtcNow,
                 null, null, detail.RowVersion,
-                products.Select((id, index) => new WarehouseTransferReceiptLineRequest(index + 1, id, 2m)).ToArray());
+                products.Select((id, index) => new WarehouseTransferReceiptLineRequest(index + 1, id, 2m)).ToArray(), CostCenterId: fixture.BusinessId);
             using (var counter = new InventoryBalanceProcessingTests.CommandCounter(database,
                 commandFilter: _ => Activity.Current?.DisplayName == requestActivity))
             using (var ledger = InventoryLedgerCounter(database))
@@ -124,7 +152,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         await SeedAsync(products[0], products[1], products[2], destination);
         using var client = fixture.CreateAdminClient(InventoryPermissionCodes.Adjust, InventoryPermissionCodes.DispatchTransfer);
         await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-            DateTimeOffset.UtcNow, "INITIAL_BALANCE", null, null,
+            DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId, null,
             products.Select((id, index) => new InventoryAdjustmentLineRequest(index + 1, id, 10m, 5m)).ToArray()));
         var transferId = Guid.NewGuid();
         var request = new DispatchWarehouseTransferRequest(transferId, fixture.BusinessId, fixture.WarehouseId,
@@ -227,14 +255,14 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         var occurred = new DateTimeOffset(2026, 8, 1, 9, 0, 0, TimeSpan.FromHours(-5));
 
         await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-            occurred, "INITIAL_BALANCE", null, "Saldo inicial",
+            occurred, "INITIAL_BALANCE", fixture.BusinessId, "Saldo inicial",
             [new(1, source, 20m, 5m)]));
         Assert.Equal((20m, 5m, 100m), await BalanceAsync(fixture.WarehouseId, source));
 
         var countId = Guid.NewGuid();
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/stock-counts/start",
                    new StartStockCountRequest(countId, fixture.BusinessId, fixture.WarehouseId,
-                       occurred.AddMinutes(1), "PHYSICAL_COUNT", "Conteo ciego", [new StartStockCountLineRequest(source, 19m)])))
+                       occurred.AddMinutes(1), "PHYSICAL_COUNT", "Conteo ciego", [new StartStockCountLineRequest(source, 19m)], CostCenterId: fixture.BusinessId)))
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var draft = await response.Content.ReadFromJsonAsync<StockCountDraft>();
@@ -244,7 +272,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         }
 
         await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-            occurred.AddMinutes(2), "FOUND_SURPLUS", null, null,
+            occurred.AddMinutes(2), "FOUND_SURPLUS", fixture.BusinessId, null,
             [new(1, source, 5m, 5m)]));
         Assert.Equal(25m, (await BalanceAsync(fixture.WarehouseId, source)).Quantity);
 
@@ -287,7 +315,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         await SendAsync(client, $"/api/commerce/v1/warehouse-transfers/{transferId:D}/receipts",
             new ReceiveWarehouseTransferRequest(receiptId, fixture.BusinessId, occurred.AddMinutes(4),
                 "TRANSFER_SHORTAGE", "Se verificó la pérdida de una unidad en tránsito", transferDetail.RowVersion,
-                [new(1, source, 2m)]), $"receipt-{receiptId:N}");
+                [new(1, source, 2m)], CostCenterId: fixture.BusinessId), $"receipt-{receiptId:N}");
         Assert.Equal((2m, 5m, 10m), await BalanceAsync(destination, source));
         Assert.Equal((0m, 5m, 0m), await BalanceAsync(transit, source));
         Assert.Equal((3m, 2m), await TransferQuantitiesAsync(transferId, 1));
@@ -303,7 +331,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         await SendAsync<ConfirmProductConversionRequest>(client,
             "/api/commerce/v1/product-conversions/confirm",
             new(conversionId, fixture.BusinessId, fixture.WarehouseId, occurred.AddMinutes(4),
-                "SPLIT", "PRESENTATION_CHANGE", null, "Conversión E2E",
+                "SPLIT", "PRESENTATION_CHANGE", fixture.BusinessId, "Conversión E2E",
                 [new(1,"INPUT",source,4m,null), new(2,"OUTPUT",outputOne,2m,60m), new(3,"OUTPUT",outputTwo,1m,40m)]),
             $"conversion-{conversionId:N}");
         Assert.Equal((16m, 5m, 80m), await BalanceAsync(fixture.WarehouseId, source));
@@ -345,7 +373,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         await SendAsync<ConfirmProductConversionRequest>(client,
             "/api/commerce/v1/product-conversions/confirm",
             new(reverseId, fixture.BusinessId, fixture.WarehouseId, occurred.AddMinutes(5),
-                "MERGE", "PRESENTATION_CHANGE", null, "Conversión inversa entre vinculados",
+                "MERGE", "PRESENTATION_CHANGE", fixture.BusinessId, "Conversión inversa entre vinculados",
                 [new(1,"INPUT",outputOne,2m,null), new(2,"INPUT",outputTwo,1m,null), new(3,"OUTPUT",source,4m,null)]),
             $"conversion-reverse-{reverseId:N}");
         Assert.Equal((20m, 5m, 100m), await BalanceAsync(fixture.WarehouseId, source));
@@ -368,19 +396,19 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         var occurred = new DateTimeOffset(2026, 8, 26, 9, 0, 0, TimeSpan.FromHours(-5));
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, occurred,
-            "INITIAL_BALANCE", null, null, [new(1, product, 10m, 5m)]));
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, product, 10m, 5m)]));
 
         if (priorBalance != 10)
             await ConfirmAdjustmentAsync(client, new(
                 Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, occurred,
-                "FOUND_SURPLUS", null, null, [new(1, product, priorBalance - 10m, null)]));
+                "FOUND_SURPLUS", fixture.BusinessId, null, [new(1, product, priorBalance - 10m, null)]));
         Assert.Equal(priorBalance, (await BalanceAsync(fixture.WarehouseId, product)).Quantity);
 
         var documentId = Guid.NewGuid();
         var request = new ApplyStockCountRequest(
             documentId, fixture.BusinessId, fixture.WarehouseId, occurred.AddMinutes(1),
             "PHYSICAL_COUNT", "Aplicación directa desde la grilla",
-            [new(product, initialCount, finalCount)]);
+            [new(product, initialCount, finalCount)], CostCenterId: fixture.BusinessId);
         var key = $"direct-count-{documentId:N}";
         var accepted = await SendAsync(client, "/api/commerce/v1/stock-counts/apply", request, key);
         var replay = await SendAsync(client, "/api/commerce/v1/stock-counts/apply", request, key);
@@ -408,7 +436,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             InventoryPermissionCodes.CapturePhysicalCounts);
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null, [new(1, first, 5m, 2m), new(2, added, 3m, 2m)]));
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, first, 5m, 2m), new(2, added, 3m, 2m)]));
         var countId = Guid.NewGuid();
         InventoryPhysicalCountDraft draft;
         using (var response = await client.PostAsJsonAsync(
@@ -502,7 +530,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             InventoryPermissionCodes.CapturePhysicalCounts);
         await ConfirmAdjustmentAsync(client, new ConfirmInventoryAdjustmentRequest(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null, [new(1, first, 1m, 1m)]));
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, first, 1m, 1m)]));
         var countId = Guid.NewGuid();
         using var created = await client.PostAsJsonAsync("/api/commerce/v1/inventory/physical-counts",
             new CreateInventoryPhysicalCountRequest(countId, fixture.BusinessId, fixture.WarehouseId,
@@ -542,7 +570,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             InventoryPermissionCodes.Convert);
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null, [new(1, source, 20m, 5m)]));
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, source, 20m, 5m)]));
 
         var initialBalance = await BalanceAsync(fixture.WarehouseId, source);
         var adjustmentId = Guid.NewGuid();
@@ -556,7 +584,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         {
             await SendWithinBudgetAsync(client, "/api/commerce/v1/inventory-adjustments/confirm",
                 new ConfirmInventoryAdjustmentRequest(adjustmentId, fixture.BusinessId, fixture.WarehouseId,
-                    occurredAt, "FOUND_SURPLUS", null, null, [new(1, source, 1m, 5m)]),
+                    occurredAt, "FOUND_SURPLUS", fixture.BusinessId, null, [new(1, source, 1m, 5m)]),
                 $"budget-adjustment-{adjustmentId:N}");
             await SendWithinBudgetAsync(client, "/api/commerce/v1/warehouse-transfers/dispatch",
                 new DispatchWarehouseTransferRequest(transferId, fixture.BusinessId, fixture.WarehouseId,
@@ -564,16 +592,16 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
                 $"budget-transfer-{transferId:N}");
             await SendWithinBudgetAsync(client, "/api/commerce/v1/inventory-damages/confirm",
                 new ConfirmInventoryDamageRequest(damageId, fixture.BusinessId, fixture.WarehouseId,
-                    occurredAt, "DAMAGE", null, null, [new(1, source, 1m)]),
+                    occurredAt, "DAMAGE", fixture.BusinessId, null, [new(1, source, 1m)]),
                 $"budget-damage-{damageId:N}");
             await SendWithinBudgetAsync(client, "/api/commerce/v1/product-conversions/confirm",
                 new ConfirmProductConversionRequest(conversionId, fixture.BusinessId, fixture.WarehouseId,
-                    occurredAt, "SPLIT", "PRESENTATION_CHANGE", null, null,
+                    occurredAt, "SPLIT", "PRESENTATION_CHANGE", fixture.BusinessId, null,
                     [new(1, "INPUT", source, 1m, null), new(2, "OUTPUT", output, 1m, null)]),
                 $"budget-conversion-{conversionId:N}");
             await SendWithinBudgetAsync(client, "/api/commerce/v1/stock-counts/apply",
                 new ApplyStockCountRequest(countId, fixture.BusinessId, fixture.WarehouseId,
-                    occurredAt, "PHYSICAL_COUNT", null, [new(source, 20m, 19m)]),
+                    occurredAt, "PHYSICAL_COUNT", null, [new(source, 20m, 19m)], CostCenterId: fixture.BusinessId),
                 $"budget-count-{countId:N}");
 
             Assert.Equal(initialBalance, await BalanceAsync(fixture.WarehouseId, source));
@@ -604,7 +632,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             InventoryPermissionCodes.CapturePhysicalCounts);
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null, [new(1, product, 1m, 1m)]));
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, product, 1m, 1m)]));
         var countId = Guid.NewGuid();
         InventoryPhysicalCountDraft draft;
         using (var create = await client.PostAsJsonAsync(
@@ -652,7 +680,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             InventoryPermissionCodes.CapturePhysicalCounts);
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null, [new(1, product, 1m, 1m)]));
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, product, 1m, 1m)]));
         var firstCountId = Guid.NewGuid();
         var secondCountId = Guid.NewGuid();
 
@@ -702,7 +730,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             InventoryPermissionCodes.CapturePhysicalCounts);
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null,
+            "INITIAL_BALANCE", fixture.BusinessId, null,
             [new(1, counted, 5m, 2m), new(2, originalUncounted, 4m, 2m), new(3, third, 2m, 2m)]));
         var countId = Guid.NewGuid();
         InventoryPhysicalCountDraft draft;
@@ -760,7 +788,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, occurred,
-            "INITIAL_BALANCE", null, "Base para inventario físico",
+            "INITIAL_BALANCE", fixture.BusinessId, "Base para inventario físico",
             [new(1, first, 10m, 5m), new(2, second, 20m, 5m)]));
 
         var countId = Guid.NewGuid();
@@ -867,7 +895,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         {
             using var staleApply = await client.PostAsJsonAsync(
                 $"/api/commerce/v1/inventory/physical-counts/{countId:D}/reconciliations/{reconciliation.ReconciliationId:D}/apply",
-                new ApplyInventoryReconciliationRequest(fixture.BusinessId, "Counted"));
+                new ApplyInventoryReconciliationRequest(fixture.BusinessId, "Counted", CostCenterId: fixture.BusinessId));
             Assert.Equal(HttpStatusCode.Conflict, staleApply.StatusCode);
         }
         finally
@@ -880,7 +908,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, occurred.AddMinutes(5),
-            "FOUND_SURPLUS", null, "Movimiento posterior al conteo",
+            "FOUND_SURPLUS", fixture.BusinessId, "Movimiento posterior al conteo",
             [new(1, first, 3m, 5m)]));
 
         Guid finalOperationId = Guid.Empty;
@@ -889,7 +917,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         {
             using (var apply = await client.PostAsJsonAsync(
                        $"/api/commerce/v1/inventory/physical-counts/{countId:D}/reconciliations/{reconciliation.ReconciliationId:D}/apply",
-                       new ApplyInventoryReconciliationRequest(fixture.BusinessId, "Counted")))
+                       new ApplyInventoryReconciliationRequest(fixture.BusinessId, "Counted", CostCenterId: fixture.BusinessId)))
             {
                 Assert.True(apply.StatusCode == HttpStatusCode.Accepted,
                     $"Expected Accepted but received {apply.StatusCode}: {await apply.Content.ReadAsStringAsync()}");
@@ -973,7 +1001,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             InventoryPermissionCodes.CapturePhysicalCounts);
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null,
+            "INITIAL_BALANCE", fixture.BusinessId, null,
             [new(1, countedProduct, 5m, 2m), new(2, uncountedProduct, 6m, 2m)]));
         await ExecuteAsync("UPDATE dbo.InventoryBalances SET QuantityOnHand=-2,InventoryValue=-4,OriginContextId=NULL,OriginSnapshotSequence=NULL WHERE ProductId=@Id", uncountedProduct);
 
@@ -1030,7 +1058,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
 
         using (var response = await client.PostAsJsonAsync(
                    $"/api/commerce/v1/inventory/physical-counts/{countId:D}/reconciliations/{reconciliation.ReconciliationId:D}/apply",
-                   new ApplyInventoryReconciliationRequest(fixture.BusinessId, "Uncounted")))
+                   new ApplyInventoryReconciliationRequest(fixture.BusinessId, "Uncounted", CostCenterId: fixture.BusinessId)))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
 
         for (var attempt = 0; attempt < 80 && (await BalanceAsync(fixture.WarehouseId, uncountedProduct)).Quantity != 0; attempt++)
@@ -1052,7 +1080,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, occurred,
-            "INITIAL_BALANCE", null, "Base para conteo de dos líneas",
+            "INITIAL_BALANCE", fixture.BusinessId, "Base para conteo de dos líneas",
             [new(1, first, 10m, 5m), new(2, second, 8m, 5m)]));
 
         var countId = Guid.NewGuid();
@@ -1061,7 +1089,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
             new StartStockCountRequest(
                 countId, fixture.BusinessId, fixture.WarehouseId,
                 occurred.AddMinutes(1), "PHYSICAL_COUNT", "Conteo de dos líneas",
-                [new StartStockCountLineRequest(first, 9m), new StartStockCountLineRequest(second, 7m)])))
+                [new StartStockCountLineRequest(first, 9m), new StartStockCountLineRequest(second, 7m)], CostCenterId: fixture.BusinessId)))
         {
             Assert.Equal(HttpStatusCode.OK, start.StatusCode);
             var draft = await start.Content.ReadFromJsonAsync<StockCountDraft>();
@@ -1096,9 +1124,9 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         var product = Guid.NewGuid();
         await SeedAsync(product, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         using var client = fixture.CreateAdminClient(InventoryPermissionCodes.Adjust, InventoryPermissionCodes.Damage, InventoryPermissionCodes.Read, InventoryPermissionCodes.ReadCosts);
-        await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", null, null, [new(1, product, 10m, 5m)]));
+        await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, product, 10m, 5m)]));
         var damageId = Guid.NewGuid();
-        var request = new ConfirmInventoryDamageRequest(damageId, fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow, "DAMAGE", null, "Empaque destruido", [new(1, product, 3m)]);
+        var request = new ConfirmInventoryDamageRequest(damageId, fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow, "DAMAGE", fixture.BusinessId, "Empaque destruido", [new(1, product, 3m)]);
         var key = $"damage-{damageId:N}";
         var accepted = await SendAsync(client, "/api/commerce/v1/inventory-damages/confirm", request, key);
         var replay = await SendAsync(client, "/api/commerce/v1/inventory-damages/confirm", request, key);
@@ -1214,12 +1242,12 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         using var client = fixture.CreateAdminClient(
             InventoryPermissionCodes.Adjust, InventoryPermissionCodes.Damage);
         await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId,
-            fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", null,
+            fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId,
             null, [new(1, first, 10m, 5m), new(2, second, 10m, 7m)]));
         var documentId = Guid.NewGuid();
         var request = new ConfirmInventoryDamageRequest(documentId,
             fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "DAMAGE", null, "Platos preparados descartados",
+            "DAMAGE", fixture.BusinessId, "Platos preparados descartados",
             [new(1, first, 3m), new(2, second, 2m)], "Irreversible");
         var key = $"irreversible-{documentId:N}";
         var accepted = await SendAsync(client,
@@ -1327,7 +1355,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         var damageId = Guid.NewGuid();
         await SendAsync(client, "/api/commerce/v1/inventory-damages/confirm",
             new ConfirmInventoryDamageRequest(damageId, fixture.BusinessId,
-                fixture.WarehouseId, DateTimeOffset.UtcNow, "DAMAGE", null,
+                fixture.WarehouseId, DateTimeOffset.UtcNow, "DAMAGE", fixture.BusinessId,
                 "Avería con saldo negativo", [new(1, product, 5.5m)]),
             $"damage-negative-{damageId:N}");
         Assert.Equal((-10.45m, 5m, -52.25m),
@@ -1339,7 +1367,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         using (var start = await client.PostAsJsonAsync("/api/commerce/v1/stock-counts/start",
             new StartStockCountRequest(countId, fixture.BusinessId,
                 fixture.WarehouseId, DateTimeOffset.UtcNow, "PHYSICAL_COUNT",
-                "Conteo después de avería", [new StartStockCountLineRequest(product, 20.5m)])))
+                "Conteo después de avería", [new StartStockCountLineRequest(product, 20.5m)], CostCenterId: fixture.BusinessId)))
             Assert.Equal(HttpStatusCode.OK, start.StatusCode);
         using (var request = CreateMessage(
             $"/api/commerce/v1/stock-counts/{countId:D}/confirm",
@@ -1372,26 +1400,26 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         // must never be accepted as an unscoped center reference.
         using (var invalidReason = await client.PostAsJsonAsync(
             "/api/commerce/v1/inventory/reasons", new SaveInventoryReasonRequest(
-                InventoryDocumentTypes.Conversion, "Merma con centro inválido", true, 900,
-                "OtherExpense", Guid.NewGuid(), true)))
+                InventoryDocumentTypes.Conversion, "Merma con categoría inexistente", true, 900,
+                "InvalidCategory", true)))
             Assert.Equal(HttpStatusCode.BadRequest, invalidReason.StatusCode);
         using var reasonResponse = await client.PostAsJsonAsync(
             "/api/commerce/v1/inventory/reasons",
             new SaveInventoryReasonRequest(
                 InventoryDocumentTypes.Conversion, "Merma configurable de prueba", true, 900,
-                "OtherExpense", null, true));
+                "OtherExpense", true));
         reasonResponse.EnsureSuccessStatusCode();
         var configurableReason = await reasonResponse.Content.ReadFromJsonAsync<InventoryReasonItem>()
             ?? throw new InvalidOperationException("The configurable conversion reason is missing.");
         await ConfirmAdjustmentAsync(client, new(Guid.NewGuid(), fixture.BusinessId,
-            fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", null,
+            fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId,
             "Base para probar merma", [new(1, source, 10m, 5m)]));
 
         var conversionId = Guid.NewGuid();
         await SendAsync<ConfirmProductConversionRequest>(client,
             "/api/commerce/v1/product-conversions/confirm",
             new(conversionId, fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-                "SPLIT", configurableReason.Code, null, "Merma física verificada",
+                "SPLIT", configurableReason.Code, fixture.BusinessId, "Merma física verificada",
                 [new(1, "INPUT", source, 10m, null), new(2, "OUTPUT", output, 9.5m, null)]),
             $"conversion-loss-{conversionId:N}");
 
@@ -1413,7 +1441,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         var source = Guid.NewGuid(); var output = Guid.NewGuid(); var destination = Guid.NewGuid();
         await SeedAsync(source, output, Guid.NewGuid(), destination);
         var request = new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
-            fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", null, null,
+            fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId, null,
             [new(1, source, 1m, 2m)]);
         using (var deniedClient = fixture.CreateAdminClient())
         using (var deniedMessage = CreateMessage("/api/commerce/v1/inventory-adjustments/confirm", request, Guid.NewGuid().ToString("N")))
@@ -1430,7 +1458,7 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
         var conversionId = Guid.NewGuid();
         var conversion = new ConfirmProductConversionRequest(
             conversionId, fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "SPLIT", "PRESENTATION_CHANGE", null, null,
+            "SPLIT", "PRESENTATION_CHANGE", fixture.BusinessId, null,
             [new(1,"INPUT",source,99m,null),new(2,"OUTPUT",output,99m,null)]);
         using (var message = CreateMessage("/api/commerce/v1/product-conversions/confirm", conversion, $"negative-{conversionId:N}"))
         using (var response = await client.SendAsync(message))
@@ -1450,31 +1478,31 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, "Costo inicial",
+            "INITIAL_BALANCE", fixture.BusinessId, "Costo inicial",
             [new(1, product, 10m, 5m)]));
         Assert.Equal((10m, 5m, 50m), await BalanceAsync(fixture.WarehouseId, product));
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, "Agota existencia",
+            "INITIAL_BALANCE", fixture.BusinessId, "Agota existencia",
             [new(1, product, -10m, null)]));
         Assert.Equal((0m, 5m, 0m), await BalanceAsync(fixture.WarehouseId, product));
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, "Cruza a negativo",
+            "INITIAL_BALANCE", fixture.BusinessId, "Cruza a negativo",
             [new(1, product, -2m, null)]));
         Assert.Equal((-2m, 5m, -10m), await BalanceAsync(fixture.WarehouseId, product));
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, "Entrada parcial en negativo",
+            "INITIAL_BALANCE", fixture.BusinessId, "Entrada parcial en negativo",
             [new(1, product, 1m, 7m)]));
         Assert.Equal((-1m, 5m, -5m), await BalanceAsync(fixture.WarehouseId, product));
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, "Entrada cruza a positivo",
+            "INITIAL_BALANCE", fixture.BusinessId, "Entrada cruza a positivo",
             [new(1, product, 2m, 9m)]));
         Assert.Equal((1m, 9m, 9m), await BalanceAsync(fixture.WarehouseId, product));
     }
@@ -1551,13 +1579,13 @@ public sealed partial class InventoryOperationsVerticalSliceTests(ServerSliceFix
 
         await ConfirmAdjustmentAsync(client, new(
             Guid.NewGuid(), fixture.BusinessId, created.WarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null, [new(1, product, 2m, 3m)]));
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, product, 2m, 3m)]));
         Assert.Equal((2m,3m,6m), await BalanceAsync(created.WarehouseId, product));
 
         var systemWarehouseId = await SystemWarehouseIdAsync("AVE");
         var rejectedAdjustment = new ConfirmInventoryAdjustmentRequest(
             Guid.NewGuid(), fixture.BusinessId, systemWarehouseId, DateTimeOffset.UtcNow,
-            "INITIAL_BALANCE", null, null, [new(1, product, 1m, 1m)]);
+            "INITIAL_BALANCE", fixture.BusinessId, null, [new(1, product, 1m, 1m)]);
         using (var request = CreateMessage(
                    "/api/commerce/v1/inventory-adjustments/confirm", rejectedAdjustment,
                    $"system-warehouse-{Guid.NewGuid():N}"))

@@ -11,6 +11,23 @@ public sealed class ProductCategoryRepository : IProductCategoryRepository
 
     public ProductCategoryRepository(ApplicationDbContext context) => _context = context;
 
+    public async Task<IReadOnlyList<ProductCategory>> GetEditContextAsync(
+        Guid tenantId, Guid? parentId, string name, Guid? currentId, CancellationToken ct)
+    {
+        // Fetch just the selected branch and at most one conflicting name, including inactive records.
+        var query = _context.ProductCategories.AsNoTracking().Where(row => row.TenantId == tenantId);
+        var conflict = query.Where(row => row.ProductCategoryId != currentId && row.Name == name)
+            .OrderBy(row => row.ProductCategoryId).Select(row => row.ProductCategoryId).Take(1);
+        var rows = await query.Where(row => row.ProductCategoryId == parentId || conflict.Contains(row.ProductCategoryId))
+            .Include(row => row.Parent).ThenInclude(row => row!.Parent).ThenInclude(row => row!.Parent)
+            .ToListAsync(ct);
+        var result = new Dictionary<Guid, ProductCategory>();
+        foreach (var row in rows)
+            for (ProductCategory? item = row; item is not null && item.TenantId == tenantId; item = item.Parent)
+                if (!result.TryAdd(item.ProductCategoryId, item)) break;
+        return result.Values.ToArray();
+    }
+
     public Task<ProductCategory?> GetByIdAsync(
         Guid businessId,
         Guid productCategoryId,

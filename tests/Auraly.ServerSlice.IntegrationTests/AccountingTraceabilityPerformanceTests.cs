@@ -29,8 +29,8 @@ public sealed class AccountingTraceabilityPerformanceTests(ServerSliceFixture fi
         await service.EnsureDefaultsAsync(user);
         var accounts = await service.ListAccountsAsync(user);
         var lines = JsonSerializer.Serialize(new ManualVoucherLineRequest[] {
-            new(accounts.First(account => account.Code == "519595").AccountId, null, null, "Gasto", 100m, 0m),
-            new(accounts.First(account => account.Code == "111005").AccountId, null, null, "Contrapartida", 0m, 100m) });
+            new(accounts.First(account => account.Code == "519595").AccountId, null, fixture.BusinessId, "Gasto", 100m, 0m),
+            new(accounts.First(account => account.Code == "111005").AccountId, null, fixture.BusinessId, "Contrapartida", 0m, 100m) });
         user = user with { BusinessId = Guid.NewGuid() };
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();

@@ -24,17 +24,19 @@ public sealed class OrderBatchInvoiceTests(
     ITestOutputHelper output)
 {
     [Fact]
-    public async Task Batch_invoice_uses_the_selected_cost_center_for_each_document_and_replay_keeps_it()
+    public async Task Batch_invoice_preserves_each_order_cost_center_and_replay_keeps_it()
     {
         var user=Guid.NewGuid();var session=Guid.NewGuid();var first=Guid.NewGuid();var second=Guid.NewGuid();
         await SeedAsync(user,session,first,second);
         var center=Guid.NewGuid();
         await using var connection=new SqlConnection(fixture.ConnectionString);await connection.OpenAsync();
         await using(var create=new SqlCommand("""
-            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
-            VALUES(@Center,@Tenant,@Code,N'Caja de pedidos',0,1,SYSUTCDATETIME());
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+            VALUES(@Center,@Tenant,@Code,N'Caja de pedidos',1,SYSUTCDATETIME());
+            UPDATE dbo.Orders SET CostCenterId=@Center WHERE OrderId=@First;
             """,connection))
         {
+            create.Parameters.AddWithValue("@First",first);
             create.Parameters.AddWithValue("@Center",center);create.Parameters.AddWithValue("@Tenant",fixture.TenantId);
             create.Parameters.AddWithValue("@Code","PED-"+center.ToString("N")[..12]);await create.ExecuteNonQueryAsync();
         }
@@ -59,8 +61,9 @@ public sealed class OrderBatchInvoiceTests(
         await using var rows=await verify.ExecuteReaderAsync();var count=0;
         while(await rows.ReadAsync())
         {
-            count++;Assert.Equal(center,rows.GetGuid(1));Assert.Equal(1,rows.GetInt32(2));
-            Assert.Equal(0m,rows.GetDecimal(3));Assert.Equal(1,rows.GetInt32(4));Assert.Equal(center,Guid.Parse(rows.GetString(5)));
+            var expected = rows.GetGuid(0) == result.Results[0].DocumentId ? center : fixture.BusinessId;
+            count++;Assert.Equal(expected,rows.GetGuid(1));Assert.Equal(1,rows.GetInt32(2));
+            Assert.Equal(0m,rows.GetDecimal(3));Assert.Equal(1,rows.GetInt32(4));Assert.Equal(expected,Guid.Parse(rows.GetString(5)));
         }
         Assert.Equal(2,count);
     }
@@ -999,9 +1002,7 @@ public sealed class OrderBatchInvoiceTests(
                        fixture.BusinessId,
                        "Domicilio lote de pedidos",
                        options.ExpenseAccounts.First().AccountId,
-                       options.CostCenters.First().CostCenterId,
-                       null,
-                       true)))
+                       null, true)))
             conceptResponse.EnsureSuccessStatusCode();
 
         var chargeId = Guid.NewGuid();

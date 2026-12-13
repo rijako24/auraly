@@ -91,7 +91,7 @@ public sealed record ConfirmCustomerPaymentRequest(Guid PaymentId, Guid Business
     Guid? WorkSessionId, DateTimeOffset PaidAt, string CurrencyCode, string? Notes,
     IReadOnlyCollection<CustomerPaymentAllocationRequest> Allocations,
     IReadOnlyCollection<CustomerPaymentTenderRequest> Payments,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? PaidOn = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? PaidOn = null, Guid? CostCenterId = null);
 public sealed record CustomerPaymentAllocationSnapshot(int LineNumber, Guid ReceivableId, decimal Amount);
 public sealed record CustomerPaymentTenderSnapshot(int LineNumber, string MethodCode, decimal Amount,
     decimal? TenderedAmount = null, Guid? BankAccountId = null, string? Reference = null,
@@ -103,7 +103,7 @@ public sealed record CustomerPaymentDocumentPayload(Guid TenantId, Guid Business
     Guid DocumentSeriesId, string DocumentPrefix, string DocumentSeriesCode, long DocumentConsecutive,
     DateTimeOffset PaidAt, string CurrencyCode, string? Notes,
     decimal TotalAmount, IReadOnlyList<CustomerPaymentAllocationSnapshot> Allocations,
-    IReadOnlyList<CustomerPaymentTenderSnapshot> Payments);
+    IReadOnlyList<CustomerPaymentTenderSnapshot> Payments, Guid? CostCenterId = null);
 public sealed record CustomerPaymentAcceptance(Guid PaymentId, Guid AccountingJobId,
     string DocumentNumber, string Status, bool IdempotentReplay, DateTimeOffset? PaidAt = null);
 public sealed record CustomerPaymentHistoryItem(Guid PaymentId, string DocumentNumber,
@@ -216,10 +216,10 @@ public sealed record PreexistingReceivableItemRequest(Guid ReceivableId,Guid? Cu
     Guid? PartySiteId,string DocumentNumber,DateTimeOffset IssuedAt,DateTimeOffset DueDate,
     decimal Amount,Guid CounterpartAccountId,string? Notes);
 public sealed record ImportPreexistingReceivablesRequest(Guid BusinessId,
-    IReadOnlyCollection<PreexistingReceivableItemRequest> Items);
+    IReadOnlyCollection<PreexistingReceivableItemRequest> Items, Guid? CostCenterId = null);
 public sealed record PreexistingReceivablePayload(Guid TenantId,Guid BusinessId,Guid ReceivableId,
     Guid CustomerId,Guid? PartySiteId,Guid ConfirmedByUserId,string DocumentNumber,
-    DateTimeOffset IssuedAt,DateTimeOffset DueDate,decimal Amount,Guid CounterpartAccountId,string? Notes);
+    DateTimeOffset IssuedAt,DateTimeOffset DueDate,decimal Amount,Guid CounterpartAccountId,string? Notes,Guid? CostCenterId = null);
 public sealed record ImportPreexistingReceivablesAcceptance(int AcceptedCount,IReadOnlyList<Guid> ReceivableIds);
 
 public static class CustomerPaymentContractSerializer

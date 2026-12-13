@@ -38,7 +38,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         var at=new DateTimeOffset(2026,8,1,12,0,0,TimeSpan.FromHours(-5));
         using(var imported=await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
             new ImportPreexistingReceivablesRequest(fixture.BusinessId,[new(invoice,customerId,null,null,
-                $"CURRENT-{invoice:N}",at,at.AddDays(30),1000,await AccountIdByCodeAsync("413595"),null)])))
+                $"CURRENT-{invoice:N}",at,at.AddDays(30),1000,await AccountIdByCodeAsync("413595"),null)], CostCenterId: fixture.BusinessId)))
             Assert.True(imported.IsSuccessStatusCode,await imported.Content.ReadAsStringAsync());
         var opening=await ScalarAsync<Guid>("SELECT OpeningEntryId FROM dbo.Receivables WHERE ReceivableId=@Id",invoice);
         var line=await ScalarAsync<int>("SELECT OpeningEntryLineNumber FROM dbo.Receivables WHERE ReceivableId=@Id",invoice);
@@ -47,7 +47,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         binding.Parameters.AddWithValue("@Id",invoice);
         Assert.Equal(1,await binding.ExecuteNonQueryAsync());
         var payment=new ConfirmCustomerPaymentRequest(Guid.NewGuid(),fixture.BusinessId,customerId,null,at.AddDays(1),"COP",null,
-            [new(invoice,100)],[new("Cash",100,100,PaymentMethodId:form.PaymentMethodId,PaymentMethodVersion:form.Version)]);
+            [new(invoice,100)],[new("Cash",100,100,PaymentMethodId:form.PaymentMethodId,PaymentMethodVersion:form.Version)], CostCenterId: fixture.BusinessId);
         await PortfolioOriginalAccountScenario.AssertInactiveFormAccountRejectedAsync(fixture,client,before.AccountId,
             form.PaymentMethodId,payment.PaymentId,true,
             () => SendAsync(client,"/api/commerce/v1/receivable-payments/confirm",payment,payment.PaymentId.ToString("N")));
@@ -143,12 +143,12 @@ public sealed partial class ReceivablesVerticalSliceTests
         using(var imported=await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
             new ImportPreexistingReceivablesRequest(fixture.BusinessId,[
                 new(invoice1,customerId,null,null,$"FORMS-1-{invoice1:N}",issued,issued.AddDays(30),1000,counterpart,null),
-                new(invoice2,customerId,null,null,$"FORMS-2-{invoice2:N}",issued,issued.AddDays(30),1000,counterpart,null)])))
+                new(invoice2,customerId,null,null,$"FORMS-2-{invoice2:N}",issued,issued.AddDays(30),1000,counterpart,null)], CostCenterId: fixture.BusinessId)))
             Assert.True(imported.IsSuccessStatusCode,await imported.Content.ReadAsStringAsync());
         var payment=new ConfirmCustomerPaymentRequest(Guid.NewGuid(),fixture.BusinessId,customerId,null,issued.AddDays(1),"COP",null,
             [new(invoice1,500),new(invoice2,500)],[
                 new("Cash",600,600,PaymentMethodId:form1.PaymentMethodId,PaymentMethodVersion:form1.Version),
-                new("Cash",400,400,PaymentMethodId:form2.PaymentMethodId,PaymentMethodVersion:form2.Version)],PaidOn:new(2026,8,2));
+                new("Cash",400,400,PaymentMethodId:form2.PaymentMethodId,PaymentMethodVersion:form2.Version)],PaidOn:new(2026,8,2), CostCenterId: fixture.BusinessId);
         if (historical)
         {
             // Reconstruct a receipt accepted before the new capture policy using

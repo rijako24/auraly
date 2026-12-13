@@ -75,7 +75,7 @@ public sealed partial class AccountingVerticalSliceTests
             var worker=ActivatorUtilities.CreateInstance<DispatchSettlementHostedService>(fixture.Services);await worker.StartAsync(default);
             try
             {
-                var request=new SettleDispatchRequest(2975,null,$"settle-{dispatch:N}");
+                var request=new SettleDispatchRequest(2975,null,$"settle-{dispatch:N}", CostCenterId: fixture.BusinessId);
                 for(var attempt=0;attempt<2;attempt++)
                 {
                     using var accepted=await admin.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/settle",request);

@@ -54,19 +54,19 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
                 supplier ? "5196" : "4196", supplier ? "Expense" : "Revenue", "General", supplier ? "Debit" : "Credit");
             var obligation = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
                 "MANUAL_VOUCHER", "Obligación antes del abono y anticipo", "OBL-ANTICIPO",
-                [new(control.AccountId, partyId, null, "Obligación", supplier ? 0 : 1_000m, supplier ? 1_000m : 0,
+                [new(control.AccountId, partyId, fixture.BusinessId, "Obligación", supplier ? 0 : 1_000m, supplier ? 1_000m : 0,
                     "OBL-ANTICIPO", Guid.NewGuid(), DueDate: at.AddDays(30)),
-                 new(counterpart.AccountId, partyId, null, "Contrapartida", supplier ? 1_000m : 0, supplier ? 0 : 1_000m, LineId: Guid.NewGuid())],
+                 new(counterpart.AccountId, partyId, fixture.BusinessId, "Contrapartida", supplier ? 1_000m : 0, supplier ? 0 : 1_000m, LineId: Guid.NewGuid())],
                 null, null, MainPartyId: partyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
             var opened = await SaveAndSendAsync(obligation);
             obligationSourceId = obligation.DocumentId;
             obligationId = Assert.Single(opened.FinancialEffects!.Positions).PositionId;
-            lines.Add(new(control.AccountId, partyId, null, "Abono a la obligación", supplier ? 250m : 0, supplier ? 0 : 250m,
+            lines.Add(new(control.AccountId, partyId, fixture.BusinessId, "Abono a la obligación", supplier ? 250m : 0, supplier ? 0 : 250m,
                 LineId: Guid.NewGuid(), ExistingPosition: new(supplier ? "Payable" : "Receivable", obligationId.Value)));
         }
-        lines.Add(new(advance.AccountId, partyId, null, "Anticipo sin factura", supplier ? 500m : 0, supplier ? 0 : 500m, LineId: Guid.NewGuid()));
+        lines.Add(new(advance.AccountId, partyId, fixture.BusinessId, "Anticipo sin factura", supplier ? 500m : 0, supplier ? 0 : 500m, LineId: Guid.NewGuid()));
         // Treasury first proves that implicit groups are not identified by the position row order.
-        lines.Insert(0, new(cash.AccountId, partyId, null, "Dinero del comprobante", supplier ? 0 : withObligation ? 750m : 500m,
+        lines.Insert(0, new(cash.AccountId, partyId, fixture.BusinessId, "Dinero del comprobante", supplier ? 0 : withObligation ? 750m : 500m,
             supplier ? withObligation ? 750m : 500m : 0, LineId: Guid.NewGuid()));
         var session = await fixture.OpenWebWorkSessionAsync();
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
@@ -229,10 +229,10 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
                 using (var expenseScope = fixture.CreateScope())
                     await expenseScope.ServiceProvider.GetRequiredService<ExpenseService>().SaveConceptAsync(
                         new(fixture.UserId, fixture.TenantId, fixture.BusinessId, new HashSet<string> { ExpensePermissionCodes.Configure }),
-                        new(conceptId, fixture.BusinessId, "Concepto automático para cruce", counterpart.AccountId, null, null, true));
+                        new(conceptId, fixture.BusinessId, "Concepto automático para cruce", counterpart.AccountId, null, true));
                 var expense = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null,
-                    null, Guid.NewGuid().ToString("N"), at.AddDays(1), at.AddDays(30), "COP", "Gasto asistido posterior al anticipo",
-                    0, 0, null, null, Lines: [new(null, conceptId, null, "Servicio", 1_000m, null, PurchasingTaxTreatments.CapitalizedCost, null)]);
+                    fixture.BusinessId, Guid.NewGuid().ToString("N"), at.AddDays(1), at.AddDays(30), "COP", "Gasto asistido posterior al anticipo",
+                    0, 0, null, null, Lines: [new(null, conceptId, fixture.BusinessId, "Servicio", 1_000m, null, PurchasingTaxTreatments.CapitalizedCost, null)]);
                 using var previewResponse = await client.PostAsJsonAsync("/api/commerce/v1/expenses/preview", expense);
                 Assert.True(previewResponse.IsSuccessStatusCode, await previewResponse.Content.ReadAsStringAsync());
                 var preview = (await previewResponse.Content.ReadFromJsonAsync<ExpensePreview>())!;
@@ -258,11 +258,11 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
             {
                 var invoice = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at.AddDays(1),
                     "MANUAL_VOUCHER", "Obligaciones posteriores al anticipo", "APLICAR-ANTICIPO",
-                    [new(control.AccountId, partyId, null, "Primera obligación", 500m, 0,
+                    [new(control.AccountId, partyId, fixture.BusinessId, "Primera obligación", 500m, 0,
                         "PRIMERA", Guid.NewGuid(), DueDate: at.AddDays(30)),
-                     new(control.AccountId, partyId, null, "Segunda obligación", 500m, 0,
+                     new(control.AccountId, partyId, fixture.BusinessId, "Segunda obligación", 500m, 0,
                         "SEGUNDA", Guid.NewGuid(), DueDate: at.AddDays(30)),
-                     new(counterpart.AccountId, partyId, null, "Contrapartida", 0, 1_000m, LineId: Guid.NewGuid())],
+                     new(counterpart.AccountId, partyId, fixture.BusinessId, "Contrapartida", 0, 1_000m, LineId: Guid.NewGuid())],
                     null, null, MainPartyId: partyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
                 var invoiced = await SaveAndSendAsync(invoice);
                 obligationSourceId = invoice.DocumentId;
@@ -273,10 +273,10 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
         var positionKind = supplier ? "Payable" : "Receivable";
         var creditKind = role + "Credit";
         var appliedPerPosition = 300m / targets.Count;
-        var crossLines = targets.Select(targetId => new VoucherDraftLine(control!.AccountId, partyId, null,
+        var crossLines = targets.Select(targetId => new VoucherDraftLine(control!.AccountId, partyId, fixture.BusinessId,
             "Aplicar anticipo a obligación", supplier ? appliedPerPosition : 0, supplier ? 0 : appliedPerPosition,
             LineId: Guid.NewGuid(), ExistingPosition: new(positionKind, targetId))).ToList();
-        crossLines.Add(new(advance.AccountId, partyId, null, "Consumir saldo a favor", supplier ? 0 : 300m,
+        crossLines.Add(new(advance.AccountId, partyId, fixture.BusinessId, "Consumir saldo a favor", supplier ? 0 : 300m,
             supplier ? 300m : 0, LineId: Guid.NewGuid(), ExistingPosition: new(creditKind, opening.PositionId)));
         var cross = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at.AddDays(1),
             "MANUAL_VOUCHER", "Aplicación sin dinero", "CRUCE-ANTICIPO", crossLines, null, null,
@@ -325,9 +325,9 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
         var excessive = (withObligation ? 750m : 1_000m / targets.Count) - appliedPerPosition + 1m;
         var rival = cross with { DocumentId = Guid.NewGuid(), VoucherTypeCode = supplier ? "Disbursement" : "Accounting",
             Description = "Abono que supera el disponible reservado", Lines = [
-                new(control!.AccountId, partyId, null, "Abono rival", supplier ? excessive : 0, supplier ? 0 : excessive,
+                new(control!.AccountId, partyId, fixture.BusinessId, "Abono rival", supplier ? excessive : 0, supplier ? 0 : excessive,
                     LineId: Guid.NewGuid(), ExistingPosition: new(positionKind, targets[0])),
-                new(cash.AccountId, partyId, null, "Tesorería rival", supplier ? 0 : excessive, supplier ? excessive : 0,
+                new(cash.AccountId, partyId, fixture.BusinessId, "Tesorería rival", supplier ? 0 : excessive, supplier ? excessive : 0,
                     LineId: Guid.NewGuid())] };
         var rivalPath = $"/api/commerce/v1/accounting/manual/drafts/{rival.DocumentId}";
         using (var save = await client.PutAsJsonAsync(rivalPath, rival))
@@ -386,15 +386,15 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
         {
             var anotherCredit = await SaveAndSendAsync(capture with { DocumentId = Guid.NewGuid(), OccurredAt = at.AddDays(2),
                 Description = "Otro anticipo del mismo tercero y auxiliar", Lines = [
-                    new(advance.AccountId, partyId, null, "Otro anticipo", 100m, 0m, LineId: Guid.NewGuid()),
-                    new(cash.AccountId, partyId, null, "Salida real independiente", 0m, 100m, LineId: Guid.NewGuid())] });
+                    new(advance.AccountId, partyId, fixture.BusinessId, "Otro anticipo", 100m, 0m, LineId: Guid.NewGuid()),
+                    new(cash.AccountId, partyId, fixture.BusinessId, "Salida real independiente", 0m, 100m, LineId: Guid.NewGuid())] });
             var wrongCreditId = Assert.Single(anotherCredit.FinancialEffects!.Positions).PositionId;
             var originalApplication = Assert.Single(crossPosted.FinancialEffects!.CreditApplications);
             var hijacked = cross with { DocumentId = Guid.NewGuid(), OccurredAt = at.AddDays(3),
                 Description = "No restituir un crédito distinto aunque coincidan cuenta y tercero", Lines = [
-                    new(control!.AccountId, partyId, null, "Reabrir obligación", 0m, 1m, LineId: Guid.NewGuid(),
+                    new(control!.AccountId, partyId, fixture.BusinessId, "Reabrir obligación", 0m, 1m, LineId: Guid.NewGuid(),
                         ExistingPosition: new(positionKind, originalApplication.PositionId, originalApplication.EffectId)),
-                    new(advance.AccountId, partyId, null, "Crédito incorrecto", 1m, 0m, LineId: Guid.NewGuid(),
+                    new(advance.AccountId, partyId, fixture.BusinessId, "Crédito incorrecto", 1m, 0m, LineId: Guid.NewGuid(),
                         ExistingPosition: new(creditKind, wrongCreditId))] };
             var badDraft = await SaveDraftAsync(hijacked);
             using (var send = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{hijacked.DocumentId}/send", new SendVoucherDraftRequest(badDraft.RowVersion)))
@@ -435,10 +435,10 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
             Assert.Equal(advance.AccountId, preparation.Lines[1].Value.AccountId);
             Assert.Equal(appliedPerPosition / (part == 0 ? 1m : 2m), supplier ? preparation.Lines[0].Value.Credit : preparation.Lines[0].Value.Debit);
             var restoreLines = crossPosted.FinancialEffects.CreditApplications.Select(application =>
-                new VoucherDraftLine(control!.AccountId, partyId, null, "Reabrir obligación del cruce", supplier ? 0 : application.Amount / 2,
+                new VoucherDraftLine(control!.AccountId, partyId, fixture.BusinessId, "Reabrir obligación del cruce", supplier ? 0 : application.Amount / 2,
                     supplier ? application.Amount / 2 : 0, LineId: Guid.NewGuid(),
                     ExistingPosition: new(positionKind, application.PositionId, application.EffectId))).ToList();
-            restoreLines.Add(new(advance.AccountId, partyId, null, "Restituir crédito original", supplier ? 150m : 0,
+            restoreLines.Add(new(advance.AccountId, partyId, fixture.BusinessId, "Restituir crédito original", supplier ? 150m : 0,
                 supplier ? 0 : 150m, LineId: Guid.NewGuid(), ExistingPosition: new(creditKind, opening.PositionId)));
             var restoreCapture = cross with { DocumentId = Guid.NewGuid(), OccurredAt = at.AddDays(2 + part),
                 VoucherTypeCode = crossAccepted.VoucherTypeCode,
@@ -511,10 +511,10 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
             competitors.Add(await SaveDraftAsync(cross with { DocumentId = Guid.NewGuid(), OccurredAt = at.AddDays(5),
                 VoucherTypeCode = reapplied.VoucherTypeCode,
                 Description = "Restituciones concurrentes del mismo movimiento", Lines = [
-                    new(control!.AccountId, partyId, null, "Reabrir obligación", supplier ? 0 : competingOriginal.Amount,
+                    new(control!.AccountId, partyId, fixture.BusinessId, "Reabrir obligación", supplier ? 0 : competingOriginal.Amount,
                         supplier ? competingOriginal.Amount : 0, LineId: Guid.NewGuid(),
                         ExistingPosition: new(positionKind, competingOriginal.PositionId, competingOriginal.EffectId)),
-                    new(advance.AccountId, partyId, null, "Restituir el mismo crédito", supplier ? competingOriginal.Amount : 0,
+                    new(advance.AccountId, partyId, fixture.BusinessId, "Restituir el mismo crédito", supplier ? competingOriginal.Amount : 0,
                         supplier ? 0 : competingOriginal.Amount, LineId: Guid.NewGuid(), ExistingPosition: new(creditKind, opening.PositionId))] }));
         var concurrent = await Task.WhenAll(competitors.Select(draft => client.PostAsJsonAsync(
             $"/api/commerce/v1/accounting/manual/drafts/{draft.DocumentId}/send", new SendVoucherDraftRequest(draft.RowVersion))));

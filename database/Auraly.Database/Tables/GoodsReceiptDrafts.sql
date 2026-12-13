@@ -5,6 +5,7 @@ CREATE TABLE [dbo].[GoodsReceiptDrafts]
     [CostEditOfReceiptId] UNIQUEIDENTIFIER NULL,
     [BaseCostRevisionNumber] INT NULL,
     [WarehouseId] UNIQUEIDENTIFIER NULL,
+    [CostCenterId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
     [SupplierId] UNIQUEIDENTIFIER NULL,
     [PartySiteId] UNIQUEIDENTIFIER NULL,
     [PurchaseOrderId] UNIQUEIDENTIFIER NULL,

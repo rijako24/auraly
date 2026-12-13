@@ -78,7 +78,7 @@ public sealed class SalesWorkspaceService(
         CancellationToken cancellationToken = default)
     {
         DemandWorkspacePermission(user);
-        if (selection.BusinessId == Guid.Empty || selection.WarehouseId == Guid.Empty || selection.CostCenterId == Guid.Empty)
+        if (selection.BusinessId == Guid.Empty || selection.WarehouseId == Guid.Empty || selection.CostCenterId is null || selection.CostCenterId == Guid.Empty)
             throw new SalesWorkspaceValidationException(
                 "La sede y la bodega son obligatorias.");
 

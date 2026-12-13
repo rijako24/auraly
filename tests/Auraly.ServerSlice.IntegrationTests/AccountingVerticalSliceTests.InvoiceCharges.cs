@@ -61,7 +61,7 @@ public sealed partial class AccountingVerticalSliceTests
                    new ActivateAccountingRequest(new DateOnly(2026, 1, 1), "COP", "ZeroDeclared"))) activate.EnsureSuccessStatusCode();
         var bankAccountId = await CreatePrimaryBankAccountAsync(admin);
         using var openResponse = await admin.PostAsJsonAsync("/api/commerce/v1/work-sessions/current",
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         Assert.True(openResponse.IsSuccessStatusCode, await openResponse.Content.ReadAsStringAsync());
         var sessionId = (await openResponse.Content.ReadFromJsonAsync<WorkSessionView>())!.WorkSessionId;
         await SetWarehouseNegativeSalesPolicyAsync(true);
@@ -70,7 +70,7 @@ public sealed partial class AccountingVerticalSliceTests
         var conceptId = Guid.NewGuid();
         using (var concept = await admin.PutAsJsonAsync($"/api/commerce/v1/expenses/concepts/{conceptId}",
                    new SaveExpenseConceptRequest(conceptId, fixture.BusinessId, "Domicilio matriz",
-                       expenseAccount.AccountId, options.CostCenters.First(center => center.IsDefault).CostCenterId, null, true)))
+                       expenseAccount.AccountId, null, true)))
             concept.EnsureSuccessStatusCode();
         var code = $"MATRIX-{Guid.NewGuid():N}"[..26];
         using var taxResponse = await admin.PostAsJsonAsync("/api/commerce/v1/tax-profiles",
@@ -192,7 +192,7 @@ public sealed partial class AccountingVerticalSliceTests
         Assert.Equal("Domicilio matriz", Assert.Single(conceptPayables.Items).ExpenseConceptName);
         var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId,
             issued[0].CommercialSnapshot.IssuedAt.AddHours(1), "COP", "Pago domiciliario matriz",
-            [new(payableId, firstCharge.Amount)],[new(SupplierPaymentMethods.Cash,firstCharge.Amount,firstCharge.Amount)],sessionId);
+            [new(payableId, firstCharge.Amount)],[new(SupplierPaymentMethods.Cash,firstCharge.Amount,firstCharge.Amount)],sessionId, CostCenterId: fixture.BusinessId);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/payable-payments/confirm") { Content = JsonContent.Create(payment) };
@@ -320,7 +320,7 @@ public sealed partial class AccountingVerticalSliceTests
         var receivableId = await ScalarAsync<Guid>("SELECT ReceivableId FROM dbo.Receivables WHERE SourceDocumentId=@Id", creditSale.DocumentId);
         var collection = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId, creditSale.CustomerId!.Value,
             sessionId, DateTimeOffset.UtcNow, "COP", "Recaudo factura con domicilio",
-            [new(receivableId, creditSale.Credit!.Amount)],[new(CustomerPaymentMethods.Cash,creditSale.Credit.Amount,creditSale.Credit.Amount)]);
+            [new(receivableId, creditSale.Credit!.Amount)],[new(CustomerPaymentMethods.Cash,creditSale.Credit.Amount,creditSale.Credit.Amount)], CostCenterId: fixture.BusinessId);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/receivable-payments/confirm")
@@ -381,7 +381,7 @@ public sealed partial class AccountingVerticalSliceTests
         var partialPayment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             fixture.SupplierId, DateTimeOffset.UtcNow, "COP", "Abono parcial de cargo",
             [new(partialPayableId, paidPart)],
-            [new(SupplierPaymentMethods.Cash, paidPart, paidPart)]);
+            [new(SupplierPaymentMethods.Cash, paidPart, paidPart)], CostCenterId: fixture.BusinessId);
         using (var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/payable-payments/confirm")
             { Content = JsonContent.Create(partialPayment) })
         {
@@ -468,7 +468,7 @@ public sealed partial class AccountingVerticalSliceTests
         var billedPayment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             fixture.SupplierId, DateTimeOffset.UtcNow, "COP", "Pago previo a anulación de cargo facturado",
             [new(billedPayableId, billedCharge.Amount)],
-            [new(SupplierPaymentMethods.Cash, billedCharge.Amount, billedCharge.Amount)]);
+            [new(SupplierPaymentMethods.Cash, billedCharge.Amount, billedCharge.Amount)], CostCenterId: fixture.BusinessId);
         using (var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/payable-payments/confirm")
             { Content = JsonContent.Create(billedPayment) })
         {
@@ -495,7 +495,7 @@ public sealed partial class AccountingVerticalSliceTests
             $"/api/commerce/v1/sales-returns/sales/{billedSale.DocumentId:D}");
         Assert.Equal("Cancelled", Assert.Single(billedReturnable!.Charges).ExpenseStatus);
         using var reopenResponse = await admin.PostAsJsonAsync("/api/commerce/v1/work-sessions/current",
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         Assert.True(reopenResponse.IsSuccessStatusCode, await reopenResponse.Content.ReadAsStringAsync());
         var refundSessionId = (await reopenResponse.Content.ReadFromJsonAsync<WorkSessionView>())!.WorkSessionId;
         var billedReturnId = Guid.NewGuid();

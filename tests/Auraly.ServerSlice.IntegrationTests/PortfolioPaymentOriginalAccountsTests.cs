@@ -45,7 +45,7 @@ public sealed partial class PayablesVerticalSliceTests
             var request = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
                 fixture.SupplierId, $"ORIGINAL-{Guid.NewGuid():N}", date, date, true, date.AddDays(30), "COP", null,
                 [new(1, product, "Compra para probar el auxiliar original", 1m, 10_000m, 0m, "00", 0m,
-                    PurchasingTaxTreatments.NotApplicable)]);
+                    PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
             using var response = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm", request,
                 request.DocumentId.ToString("N"));
             Assert.True(response.StatusCode == HttpStatusCode.Accepted, await response.Content.ReadAsStringAsync());
@@ -58,7 +58,7 @@ public sealed partial class PayablesVerticalSliceTests
             var second = await ReceiveAsync();
             var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId,
                 date.AddDays(1), "COP", "Un pago, dos auxiliares originales", [new(first, 1_000m), new(second, 1_000m)],
-                [new(SupplierPaymentMethods.Cash, 2_000m, 2_000m)]);
+                [new(SupplierPaymentMethods.Cash, 2_000m, 2_000m)], CostCenterId: fixture.BusinessId);
             using var counter = PortfolioOriginalAccountScenario.CountOriginalReads(fixture, false);
             using var applicationWrites = PortfolioOriginalAccountScenario.CountApplicationWrites(fixture);
             using var accepted = await SendAsync(client, "/api/commerce/v1/payable-payments/confirm", payment,
@@ -100,7 +100,7 @@ public sealed partial class ReceivablesVerticalSliceTests
             var id = Guid.NewGuid();
             using var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
                 new ImportPreexistingReceivablesRequest(fixture.BusinessId,
-                    [new(id, customerId, null, null, $"ORIGINAL-{id:N}", date, date.AddDays(30), 10_000m, counterpart, null)]));
+                    [new(id, customerId, null, null, $"ORIGINAL-{id:N}", date, date.AddDays(30), 10_000m, counterpart, null)], CostCenterId: fixture.BusinessId));
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             return id;
         }
@@ -111,7 +111,7 @@ public sealed partial class ReceivablesVerticalSliceTests
             var second = await ImportAsync();
             var payment = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId, customerId, null,
                 date.AddDays(1), "COP", "Un recaudo, dos auxiliares originales", [new(first, 1_000m), new(second, 1_000m)],
-                [new("Cash", 2_000m, 2_000m)]);
+                [new("Cash", 2_000m, 2_000m)], CostCenterId: fixture.BusinessId);
             using var counter = PortfolioOriginalAccountScenario.CountOriginalReads(fixture, true);
             using var applicationWrites = PortfolioOriginalAccountScenario.CountApplicationWrites(fixture);
             using var accepted = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm", payment,
@@ -398,7 +398,7 @@ internal static class PortfolioOriginalAccountScenario
         foreach (var direction in new[] { AccountingAdjustmentDirections.Increase, AccountingAdjustmentDirections.Decrease })
         {
             var request = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
-                receivable ? "Receivable" : "Payable", positionId, direction, 100m, counterpartId, null,
+                receivable ? "Receivable" : "Payable", positionId, direction, 100m, counterpartId, fixture.BusinessId,
                 date, "ACCOUNT_ADJUSTMENT", "Ajuste en el auxiliar de origen");
             using var accepted = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/account-adjustments", request);
             Assert.True(accepted.StatusCode == HttpStatusCode.Accepted, await accepted.Content.ReadAsStringAsync());

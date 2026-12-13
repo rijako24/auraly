@@ -91,7 +91,7 @@ public sealed class AccountingObligationAvailabilityTests(ServerSliceFixture fix
         {
             var documentId = Guid.NewGuid();
             var request = new ConfirmAccountAdjustmentRequest(documentId, fixture.BusinessId, kind, id,
-                "Decrease", 2m, accountId, null, now, "ACCOUNT_ADJUSTMENT", "Disponibilidad de prueba");
+                "Decrease", 2m, accountId, fixture.BusinessId, now, "ACCOUNT_ADJUSTMENT", "Disponibilidad de prueba");
             return new SqlAccountingPostingJobWriter.Source(fixture.TenantId, fixture.BusinessId, documentId,
                 "AccountAdjustment", JsonSerializer.Serialize(request), now, Guid.NewGuid());
         })).ToArray();
@@ -400,7 +400,7 @@ public sealed class AccountingObligationAvailabilityTests(ServerSliceFixture fix
                 {
                     var request = new ConfirmSupplierPaymentRequest(paymentId, fixture.BusinessId, fixture.SupplierId,
                         now, "COP", null, selected.Select(position => new SupplierPaymentAllocationRequest(position, 0.25m)).ToArray(),
-                        [new("Cash", total, total)]);
+                        [new("Cash", total, total)], CostCenterId: fixture.BusinessId);
                     var settlement = PayableSettlement.Create(selected.Select(position => new PayableAllocation(position, 0.25m)));
                     var result = await payables.AcceptPaymentAsync(payableUser, paymentId.ToString("N"), request,
                         settlement, tenders, default);
@@ -411,7 +411,7 @@ public sealed class AccountingObligationAvailabilityTests(ServerSliceFixture fix
                 {
                     var request = new ConfirmCustomerPaymentRequest(paymentId, fixture.BusinessId, customerId,
                         null, now, "COP", null, selected.Select(position => new CustomerPaymentAllocationRequest(position, 0.25m)).ToArray(),
-                        [new("Cash", total, total)]);
+                        [new("Cash", total, total)], CostCenterId: fixture.BusinessId);
                     var settlement = ReceivableSettlement.Create(selected.Select(position => new ReceivableAllocation(position, 0.25m)));
                     var result = await receivables.AcceptPaymentAsync(receivableUser, paymentId.ToString("N"), request,
                         settlement, tenders, default);

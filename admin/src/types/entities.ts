@@ -66,6 +66,7 @@ export interface Business {
   restaurantRestrictTableToWaiter: boolean;
   restaurantSuggestedTipPercent: number;
   restaurantOrdersWhatsAppNumber?: string | null;
+  orderCostCenterId?: string | null;
   orderSalesWarehouseId?: string | null;
   orderSalesWarehouse?: BusinessOrderWarehouse | null;
   isActive: boolean;

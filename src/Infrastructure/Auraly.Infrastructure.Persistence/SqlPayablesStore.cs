@@ -668,7 +668,7 @@ public sealed partial class SqlPayablesStore(
                 settlement.Allocations.Select((item, index) =>
                     new SupplierPaymentAllocationSnapshot(index + 1, item.PayableId, item.Amount,
                         discountDecisions[item.PayableId]))
-                    .ToArray(), paymentSnapshots, request.WorkSessionId);
+                    .ToArray(), paymentSnapshots, request.WorkSessionId, request.CostCenterId);
             var payloadJson = SupplierPaymentContractSerializer.Serialize(payload);
             await AcceptPaymentRecordAsync(connection, transaction, user, payloadJson,
                 idempotencyKey, requestHash, now, cancellationToken);
@@ -767,13 +767,13 @@ public sealed partial class SqlPayablesStore(
             return SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             {
                 request.PaymentId, request.BusinessId, request.SupplierId, request.PaidAt,
-                Currency = request.CurrencyCode, request.Notes, request.WorkSessionId,
+                Currency = request.CurrencyCode, request.Notes, request.WorkSessionId, request.CostCenterId,
                 settlement.TotalAmount, settlement.Allocations, tenders.Tenders
             }));
         return SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             request.PaymentId, request.BusinessId, request.SupplierId, request.PaidAt,
-            Currency = request.CurrencyCode, request.Notes, request.WorkSessionId,
+            Currency = request.CurrencyCode, request.Notes, request.WorkSessionId, request.CostCenterId,
             settlement.TotalAmount, settlement.Allocations,
             DiscountDecisions = request.Allocations.Select(item => new { item.PayableId, item.FinancialDiscountEarned }),
             tenders.Tenders

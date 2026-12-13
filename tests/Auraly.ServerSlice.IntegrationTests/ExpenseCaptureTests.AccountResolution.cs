@@ -29,7 +29,7 @@ public sealed partial class ExpenseCaptureTests
         var processor=scope.ServiceProvider.GetRequiredService<SqlAccountingPostingProcessor>();
         var actor=new ExpenseUserIdentity(fixture.UserId,fixture.TenantId,fixture.BusinessId,
             new HashSet<string>{ExpensePermissionCodes.Configure,ExpensePermissionCodes.Create,ExpensePermissionCodes.Cancel});
-        var configuration=new SaveExpenseConceptRequest(Guid.NewGuid(),fixture.BusinessId,"Concepto con cuenta vigente",before.AccountId,null,null,true);
+        var configuration=new SaveExpenseConceptRequest(Guid.NewGuid(),fixture.BusinessId,"Concepto con cuenta vigente",before.AccountId,null,true);
         await service.SaveConceptAsync(actor,configuration);
         using var profileResponse=await client.GetAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}");
         var previous=profileResponse.StatusCode==HttpStatusCode.NotFound?null:await profileResponse.Content.ReadFromJsonAsync<CounterpartyTaxProfileView>();
@@ -38,9 +38,9 @@ public sealed partial class ExpenseCaptureTests
         Assert.StartsWith("AuralyServerSlice_",connection.Database);
         var date=new DateTimeOffset(2026,9,30,12,0,0,TimeSpan.FromHours(-5));
         var request=new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,
-            legacyHeader?configuration.ConceptId:null,null,Guid.NewGuid().ToString("N"),date,date.AddDays(30),"COP",
+            legacyHeader?configuration.ConceptId:null,fixture.BusinessId,Guid.NewGuid().ToString("N"),date,date.AddDays(30),"COP",
             "Cuenta automática de concepto",legacyHeader?100m:0m,0m,null,null,
-            Lines:legacyHeader?null:Enumerable.Range(0,count).Select(_=>new ExpenseLineInput(direct?before.AccountId:null,direct?null:configuration.ConceptId,null,
+            Lines:legacyHeader?null:Enumerable.Range(0,count).Select(_=>new ExpenseLineInput(direct?before.AccountId:null,direct?null:configuration.ConceptId,fixture.BusinessId,
                 "Concepto",100m,null,"CapitalizedCost",null)).ToArray());
         Guid? periodId=null;
         try

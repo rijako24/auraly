@@ -91,8 +91,8 @@ public sealed class AccountingAccountMovementTests(ServerSliceFixture fixture, I
         // The old array API must remain compatible while the admin pages it.
         var largeId=Guid.NewGuid();
         var largeLines=Enumerable.Range(1,201).Select(index=>new ManualVoucherLineRequest(
-            first.AccountId,fixture.SupplierPartyId,null,$"Línea {index}",1m,0m)).ToList();
-        largeLines.Add(new(second.AccountId,fixture.SupplierPartyId,null,"Contrapartida del lote",0m,201m));
+            first.AccountId,fixture.SupplierPartyId,fixture.BusinessId,$"Línea {index}",1m,0m)).ToList();
+        largeLines.Add(new(second.AccountId,fixture.SupplierPartyId,fixture.BusinessId,"Contrapartida del lote",0m,201m));
         using(var accepted=await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
             new ConfirmManualAccountingVoucherRequest(largeId,fixture.BusinessId,new(2026,10,15,12,0,0,TimeSpan.Zero),
                 "MANUAL_VOUCHER","Compatibilidad del auxiliar",largeLines,fixture.SupplierPartyId)))
@@ -134,8 +134,8 @@ public sealed class AccountingAccountMovementTests(ServerSliceFixture fixture, I
             var id = Guid.NewGuid();
             var request = new ConfirmManualAccountingVoucherRequest(id,fixture.BusinessId,
                 new(2026,10,day,12,0,0,TimeSpan.Zero),"MANUAL_VOUCHER","Auxiliar por tercero",
-                [new(first.AccountId,partyId,null,"Partida del auxiliar",Math.Max(amount,0),Math.Max(-amount,0)),
-                 new(second.AccountId,partyId,null,"Contrapartida",Math.Max(-amount,0),Math.Max(amount,0))],otherParty);
+                [new(first.AccountId,partyId,fixture.BusinessId,"Partida del auxiliar",Math.Max(amount,0),Math.Max(-amount,0)),
+                 new(second.AccountId,partyId,fixture.BusinessId,"Contrapartida",Math.Max(-amount,0),Math.Max(amount,0))],otherParty);
             using var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",request);
             Assert.Equal(HttpStatusCode.Accepted,response.StatusCode);
             using var entry = await client.GetAsync($"/api/commerce/v1/accounting/entries/by-document/{id}");
@@ -229,8 +229,8 @@ public sealed class AccountingAccountMovementTests(ServerSliceFixture fixture, I
             using var accepted = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
                 new ConfirmManualAccountingVoucherRequest(id, fixture.BusinessId, new(2026, 10, 18, 12, 0, 0, TimeSpan.Zero),
                     "MANUAL_VOUCHER", "Lectura concurrente",
-                    [new(account.AccountId, null, null, "Débito", amount, 0m),
-                     new(account.AccountId, null, null, "Crédito", 0m, amount)]));
+                    [new(account.AccountId, null, fixture.BusinessId, "Débito", amount, 0m),
+                     new(account.AccountId, null, fixture.BusinessId, "Crédito", 0m, amount)]));
             Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
             using var posted = await client.GetAsync($"/api/commerce/v1/accounting/entries/by-document/{id}");
             Assert.Equal(HttpStatusCode.OK, posted.StatusCode);

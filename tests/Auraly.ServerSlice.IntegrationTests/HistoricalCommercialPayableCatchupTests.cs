@@ -28,7 +28,7 @@ public sealed partial class PayablesVerticalSliceTests
         var at = new DateTimeOffset(2026, 9, corruptOldJournal ? 10 : 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, $"HIST-CXP-{Guid.NewGuid():N}", at, at, true, at.AddDays(30), "COP", null,
-            [new(1, productId, "Obligación histórica", 2_000, 1_000, 0, "00", 0, PurchasingTaxTreatments.NotApplicable)]);
+            [new(1, productId, "Obligación histórica", 2_000, 1_000, 0, "00", 0, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm", receipt, receipt.DocumentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var receiptState = await ScalarAsync<string>("""
@@ -62,7 +62,7 @@ public sealed partial class PayablesVerticalSliceTests
         var form = (await saved.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!.Method;
         ConfirmSupplierPaymentRequest Payment(decimal amount) => new(Guid.NewGuid(), fixture.BusinessId,
             fixture.SupplierId, at.AddDays(3), "COP", null, [new(positionId, amount)],
-            [new("Cash", amount, amount, PaymentMethodId: form.PaymentMethodId, PaymentMethodVersion: form.Version)]);
+            [new("Cash", amount, amount, PaymentMethodId: form.PaymentMethodId, PaymentMethodVersion: form.Version)], CostCenterId: fixture.BusinessId);
         var oldPayment = Payment(500_000);
         using (var response = await SendAsync(client, "/api/commerce/v1/payable-payments/confirm", oldPayment, oldPayment.PaymentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);

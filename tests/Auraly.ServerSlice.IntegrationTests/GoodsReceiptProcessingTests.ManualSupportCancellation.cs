@@ -156,7 +156,7 @@ public sealed partial class GoodsReceiptProcessingTests
                 Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM accounting.SourcePositionIndex WHERE SourceDocumentId=@Id AND EffectKind=N'Cancellation'", saved.DocumentId));
                 var increaseId = Guid.NewGuid();
                 var increase = new ConfirmAccountAdjustmentRequest(increaseId, fixture.BusinessId, "Payable", payableId,
-                    "Increase", 1m, lines.First(line => line.Credit > 0).AccountId, null, cancellation.OccurredAt,
+                    "Increase", 1m, lines.First(line => line.Credit > 0).AccountId, fixture.BusinessId, cancellation.OccurredAt,
                     "ACCOUNT_ADJUSTMENT", "Ajuste competidor de una anulación pendiente");
                 using var blocked = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/account-adjustments", increase);
                 Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);

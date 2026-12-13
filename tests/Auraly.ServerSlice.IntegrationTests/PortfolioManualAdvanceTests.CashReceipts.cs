@@ -56,9 +56,9 @@ public sealed partial class PortfolioManualAdvanceTests
         var at = new DateTimeOffset(2026,8,10,12,0,0,TimeSpan.Zero);
         var accepted = await SendReceiptScenarioAsync(client,new(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,
             at,"MANUAL_VOUCHER","Dinero recibido del tercero","RC-TERCERO-02",
-            [new(cash.AccountId,liability ? party : null,null,"Entrada real",500,0,LineId:Guid.NewGuid(),
+            [new(cash.AccountId,liability ? party : null,fixture.BusinessId,"Entrada real",500,0,LineId:Guid.NewGuid(),
                 PaymentEvidence:form is null ? null : VoucherFormEvidence(form)),
-             new(counterpart.AccountId,liability ? party : null,null,"Contrapartida",0,500,LineId:Guid.NewGuid(),DueDate:liability ? at.AddDays(30) : null)],
+             new(counterpart.AccountId,liability ? party : null,fixture.BusinessId,"Contrapartida",0,500,LineId:Guid.NewGuid(),DueDate:liability ? at.AddDays(30) : null)],
             null,null,MainPartyId:party,PayloadVersion:4,VoucherTypeCode:"CashReceipt"));
         Assert.Equal("CashReceipt",accepted.VoucherTypeCode);
         Assert.Equal("Posted",accepted.Status);
@@ -93,8 +93,8 @@ public sealed partial class PortfolioManualAdvanceTests
         var party = supplier ? fixture.SupplierPartyId : await CreateCustomerPartyAsync(false);
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,
             new DateTimeOffset(2026,8,10,12,0,0,TimeSpan.Zero),"MANUAL_VOUCHER","Anticipo recibido","RC-TERCERO-01",
-            [new(cash.AccountId,party,null,"Salida no permitida",0,500,LineId:Guid.NewGuid()),
-             new(advance.AccountId,party,null,"Contrapartida",500,0,LineId:Guid.NewGuid())],null,null,
+            [new(cash.AccountId,party,fixture.BusinessId,"Salida no permitida",0,500,LineId:Guid.NewGuid()),
+             new(advance.AccountId,party,fixture.BusinessId,"Contrapartida",500,0,LineId:Guid.NewGuid())],null,null,
             MainPartyId:party,PayloadVersion:4,VoucherTypeCode:"CashReceipt");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
         using var saved = await client.PutAsJsonAsync(path,capture);
@@ -190,12 +190,12 @@ public sealed partial class PortfolioManualAdvanceTests
             ForDirection(lines),
             null,null,MainPartyId:party,PayloadVersion:4,VoucherTypeCode:type == "CashReceipt" ? paidType : type);
         var invoice = await SendReceiptScenarioAsync(client,Capture("Accounting",[
-            new(debt.AccountId,party,null,"Cuenta por cobrar",1_000,0,LineId:Guid.NewGuid(),DueDate:at.AddDays(30)),
-            new(revenue.AccountId,party,null,"Contrapartida",0,1_000,LineId:Guid.NewGuid())]));
+            new(debt.AccountId,party,fixture.BusinessId,"Cuenta por cobrar",1_000,0,LineId:Guid.NewGuid(),DueDate:at.AddDays(30)),
+            new(revenue.AccountId,party,fixture.BusinessId,"Contrapartida",0,1_000,LineId:Guid.NewGuid())]));
         var receivable = Assert.Single(invoice.FinancialEffects!.Positions).PositionId;
         var prepaid = await SendReceiptScenarioAsync(client,Capture("CashReceipt",[
-            new(cash.AccountId,party,null,"Dinero del anticipo",500,0,LineId:Guid.NewGuid()),
-            new(advance.AccountId,party,null,"Anticipo elegido",0,500,LineId:Guid.NewGuid())]));
+            new(cash.AccountId,party,fixture.BusinessId,"Dinero del anticipo",500,0,LineId:Guid.NewGuid()),
+            new(advance.AccountId,party,fixture.BusinessId,"Anticipo elegido",0,500,LineId:Guid.NewGuid())]));
         var credit = Assert.Single(prepaid.FinancialEffects!.Positions).PositionId;
         using (var collectionsReader = fixture.CreateAdminClient(supplier ? PayablesPermissionCodes.Read : ReceivablesPermissionCodes.Read))
         {
@@ -222,15 +222,15 @@ public sealed partial class PortfolioManualAdvanceTests
         var firstForm = configured ? await CreateVoucherCashFormAsync(client,cash,"Caja A") : null;
         var secondForm = configured ? await CreateVoucherCashFormAsync(client,cash,"Caja B") : null;
         VoucherDraftLine[] MixedLines(decimal appliedCredit,decimal money) => [
-            new(debt.AccountId,party,null,"Cruzar anticipo",0,appliedCredit,LineId:Guid.NewGuid(),
+            new(debt.AccountId,party,fixture.BusinessId,"Cruzar anticipo",0,appliedCredit,LineId:Guid.NewGuid(),
                 ExistingPosition:new("Receivable",receivable),FinancialGroupId:creditGroup),
-            new(advance.AccountId,party,null,"Anticipo de origen",appliedCredit,0,LineId:Guid.NewGuid(),
+            new(advance.AccountId,party,fixture.BusinessId,"Anticipo de origen",appliedCredit,0,LineId:Guid.NewGuid(),
                 ExistingPosition:new("CustomerCredit",credit),FinancialGroupId:creditGroup),
-            new(debt.AccountId,party,null,"Abono con dinero",0,money,LineId:Guid.NewGuid(),
+            new(debt.AccountId,party,fixture.BusinessId,"Abono con dinero",0,money,LineId:Guid.NewGuid(),
                 ExistingPosition:new("Receivable",receivable),FinancialGroupId:moneyGroup),
-            new(cash.AccountId,party,null,"Dinero nuevo",configured ? money/2 : money,0,LineId:Guid.NewGuid(),FinancialGroupId:moneyGroup,
+            new(cash.AccountId,party,fixture.BusinessId,"Dinero nuevo",configured ? money/2 : money,0,LineId:Guid.NewGuid(),FinancialGroupId:moneyGroup,
                 PaymentEvidence:firstForm is null ? null : VoucherFormEvidence(firstForm)),
-            .. secondForm is null ? Array.Empty<VoucherDraftLine>() : [new(cash.AccountId,party,null,"Otra forma",money/2,0,
+            .. secondForm is null ? Array.Empty<VoucherDraftLine>() : [new(cash.AccountId,party,fixture.BusinessId,"Otra forma",money/2,0,
                 LineId:Guid.NewGuid(),FinancialGroupId:moneyGroup,PaymentEvidence:VoucherFormEvidence(secondForm))]
         ];
         // Both parts fit separately, but together exceed the debt. The existing
@@ -261,8 +261,8 @@ public sealed partial class PortfolioManualAdvanceTests
         Assert.Equal(350,await CountAsync($"SELECT CONVERT(int,AvailableAmount) FROM dbo.{creditTable} WHERE {creditKind}Id=@Id",credit));
 
         var noMoney = Capture("CashReceipt",[
-            new(debt.AccountId,party,null,"Cruzar sin dinero",0,100,LineId:Guid.NewGuid(),ExistingPosition:new("Receivable",receivable)),
-            new(advance.AccountId,party,null,"Consumir anticipo",100,0,LineId:Guid.NewGuid(),ExistingPosition:new("CustomerCredit",credit))]);
+            new(debt.AccountId,party,fixture.BusinessId,"Cruzar sin dinero",0,100,LineId:Guid.NewGuid(),ExistingPosition:new("Receivable",receivable)),
+            new(advance.AccountId,party,fixture.BusinessId,"Consumir anticipo",100,0,LineId:Guid.NewGuid(),ExistingPosition:new("CustomerCredit",credit))]);
         var purePath = $"/api/commerce/v1/accounting/manual/drafts/{noMoney.DocumentId}";
         using var pureSave = await client.PutAsJsonAsync(purePath,noMoney);
         Assert.True(pureSave.IsSuccessStatusCode,await pureSave.Content.ReadAsStringAsync());

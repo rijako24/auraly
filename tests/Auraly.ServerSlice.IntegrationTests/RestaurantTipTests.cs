@@ -262,7 +262,7 @@ public sealed class RestaurantTipTests(ServerSliceFixture fixture)
                             [Native(new OnlineSalesPayment("Cash", initial.Total, null,
                                 TenderedAmount: initial.Total + 5_000m + partialAdjustment,
                                 RoundingAdjustment: adjustment))],
-                            DocumentType: documentType)))
+                            DocumentType: documentType, CostCenterId: fixture.BusinessId)))
                 };
                 complete.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
                 using var issued = await cashier.SendAsync(complete);
@@ -332,7 +332,7 @@ public sealed class RestaurantTipTests(ServerSliceFixture fixture)
                 [productCollectionId, secondCollectionId],
                 [new RestaurantTipRecipientRequest(partyId, 0),
                  new RestaurantTipRecipientRequest(secondPartyId, 0)],
-                "EqualByLaw", null, "Cash", null, null, nativeForm?.PaymentMethodId, nativeForm?.Version);
+                "EqualByLaw", null, "Cash", null, null, nativeForm?.PaymentMethodId, nativeForm?.Version, CostCenterId: fixture.BusinessId);
             using (var settled = await supervisor.PostAsJsonAsync(
                 "/api/commerce/v1/restaurant/tips/settlements", settlementRequest))
             {
@@ -355,7 +355,7 @@ public sealed class RestaurantTipTests(ServerSliceFixture fixture)
                 new SettleRestaurantTipsRequest(agreedSettlementId,
                     [collectionId], [new RestaurantTipRecipientRequest(partyId, tipAmount)],
                     "WorkerAgreement", "Acta de trabajadores 2026-10-14",
-                    "Cash", null, null)))
+                    "Cash", null, null, CostCenterId: fixture.BusinessId)))
             {
                 agreed.EnsureSuccessStatusCode();
                 var result = (await agreed.Content.ReadFromJsonAsync<RestaurantTipSettlement>())!;
@@ -366,7 +366,7 @@ public sealed class RestaurantTipTests(ServerSliceFixture fixture)
                 "/api/commerce/v1/restaurant/tips/settlements",
                 new SettleRestaurantTipsRequest(Guid.NewGuid(), [collectionId],
                     [new RestaurantTipRecipientRequest(partyId, 0)],
-                    "EqualByLaw", null, "Cash", null, null)))
+                    "EqualByLaw", null, "Cash", null, null, CostCenterId: fixture.BusinessId)))
                 Assert.Equal(System.Net.HttpStatusCode.Conflict, duplicate.StatusCode);
             using (var historyResponse = await supervisor.GetAsync(
                 "/api/commerce/v1/restaurant/tips/settlements"))

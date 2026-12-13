@@ -37,7 +37,7 @@ public sealed partial class ReceivablesVerticalSliceTests
                 sourceAt.AddDays(30), 200_000m, revenueAccountId, null),
              new(uncollectedPositionId, customerId, null, null,
                 $"HIST-CATCHUP-{uncollectedPositionId:N}", sourceAt,
-                sourceAt.AddDays(30), 300_000m, revenueAccountId, null)]);
+                sourceAt.AddDays(30), 300_000m, revenueAccountId, null)], CostCenterId: fixture.BusinessId);
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import", import))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
 
@@ -45,7 +45,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         {
             var previous = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
                 customerId, null, paymentAt, "COP", "Recaudo previo", [new(positionId, amount)],
-                [new("Cash", amount, amount)]);
+                [new("Cash", amount, amount)], CostCenterId: fixture.BusinessId);
             using var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
                 previous, previous.PaymentId.ToString("N"));
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -53,7 +53,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         var combined = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             customerId, null, paymentAt, "COP", "Recaudo de dos facturas",
             [new(positionId, 50_000m), new(otherPositionId, 100_000m)],
-            [new("Cash", 150_000m, 150_000m)]);
+            [new("Cash", 150_000m, 150_000m)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
             combined, combined.PaymentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -72,7 +72,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         {
             var adjustment = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
                 AccountingSubledgerKinds.Receivable, otherPositionId, direction, amount,
-                revenueAccountId, null, paymentAt.AddDays(1), "ACCOUNT_ADJUSTMENT",
+                revenueAccountId, fixture.BusinessId, paymentAt.AddDays(1), "ACCOUNT_ADJUSTMENT",
                 "Ajuste previo de cartera migrada");
             using var response = await client.PostAsJsonAsync(
                 "/api/commerce/v1/accounting/manual/account-adjustments", adjustment);
@@ -126,7 +126,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         {
             var pending = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
                 customerId, null, paymentAt.AddDays(index + 1), "COP", "Recaudo pendiente",
-                [new(positionId, 20_000m)], [new("Cash", 20_000m, 20_000m)]);
+                [new(positionId, 20_000m)], [new("Cash", 20_000m, 20_000m)], CostCenterId: fixture.BusinessId);
             using var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
                 pending, pending.PaymentId.ToString("N"));
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);

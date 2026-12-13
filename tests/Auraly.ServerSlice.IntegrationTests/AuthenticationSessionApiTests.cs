@@ -178,7 +178,7 @@ public sealed class AuthenticationSessionApiTests(ServerSliceFixture fixture)
         using (var open = await authenticated.PostAsJsonAsync(
                    "/api/commerce/v1/work-sessions/current",
                    new OpenWorkSessionRequest(
-                       fixture.BusinessId, fixture.WarehouseId, null)))
+                       fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId)))
             open.EnsureSuccessStatusCode();
 
         using var revoke = new HttpRequestMessage(
@@ -215,7 +215,7 @@ public sealed class AuthenticationSessionApiTests(ServerSliceFixture fixture)
         using var open = await authenticated.PostAsJsonAsync(
             "/api/commerce/v1/work-sessions/current",
             new OpenWorkSessionRequest(
-                fixture.BusinessId, fixture.WarehouseId, null));
+                fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         open.EnsureSuccessStatusCode();
         var workSession = await open.Content.ReadFromJsonAsync<WorkSessionView>();
         Assert.NotNull(workSession);
@@ -311,7 +311,7 @@ public sealed class AuthenticationSessionApiTests(ServerSliceFixture fixture)
         using (var open = await browser.PostAsJsonAsync(
                    "/api/commerce/v1/work-sessions/current",
                    new OpenWorkSessionRequest(
-                       fixture.BusinessId, fixture.WarehouseId, null)))
+                       fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId)))
             open.EnsureSuccessStatusCode();
 
         using var acquire = new HttpRequestMessage(
@@ -361,7 +361,7 @@ public sealed class AuthenticationSessionApiTests(ServerSliceFixture fixture)
         using var opened = await browser.PostAsJsonAsync(
             "/api/commerce/v1/work-sessions/current",
             new OpenWorkSessionRequest(
-                fixture.BusinessId, fixture.WarehouseId, null));
+                fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         opened.EnsureSuccessStatusCode();
         var workSession = await opened.Content.ReadFromJsonAsync<WorkSessionView>();
         Assert.NotNull(workSession);

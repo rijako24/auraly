@@ -3,6 +3,7 @@ CREATE TABLE [dbo].[WorkSessions]
     [WorkSessionId] UNIQUEIDENTIFIER NOT NULL,
     [TenantId] UNIQUEIDENTIFIER NOT NULL,
     [BusinessId] UNIQUEIDENTIFIER NOT NULL,
+    [CostCenterId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
     -- Historical sessions retain their warehouse snapshot. New sessions are
     -- scoped by tenant, business, user and optional enrolled device; inventory
     -- documents continue to own and validate their WarehouseId independently.

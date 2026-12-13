@@ -18,7 +18,7 @@ import {
   type PosPreparationHealth,
 } from "./pos-preparation-progress";
 import { posPublicError } from "./pos-public-error";
-import { CostCenterSelect } from "@/components/accounting/cost-center-select";
+import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import type { AccountingCostCenterQuery, AccountingCostCenterPage } from "@/services/api/accounting";
 import { rememberedSalesCostCenter } from "@/services/pos/online-pos-client";
 
@@ -57,8 +57,7 @@ export function PosOnlineSetup({ options, loading, error, notice, tenantName, us
   const businesses = useMemo(() => Array.from(new Map(options.map((option) => [option.businessId, option.businessName]))), [options]);
   const [businessId, setBusinessId] = useState("");
   const [warehouseId, setWarehouseId] = useState("");
-  const [costCenterId, setCostCenterId] = useState<string|null>(null);
-  const [costCenterName, setCostCenterName] = useState<string|null>(null);
+  const [center, setCenter] = useState<{ key: string; id: string | null; name: string | null } | null>(null);
   const [tenantId, setTenantId] = useState<string|null>(null);
   const [documentType, setDocumentType] = useState<PosSaleDocumentType>("SalesReceipt");
   const [busy, setBusy] = useState(false);
@@ -66,18 +65,25 @@ export function PosOnlineSetup({ options, loading, error, notice, tenantName, us
   const [fiscalError, setFiscalError] = useState<string | null>(null);
   const warehouses = useMemo(() => options.filter((option) => option.businessId === businessId), [businessId, options]);
   const selected = useMemo(() => warehouses.find((option) => option.warehouseId === warehouseId), [warehouseId, warehouses]);
+  const workspaceKey = selected ? salesWorkspaceKey(businessId, warehouseId) : null;
   useEffect(() => {
     setTenantId(window.localStorage.getItem("selected_tenant_id"));
-    if(!businessId||!warehouseId) return;
-    const option=options.find(row=>row.businessId===businessId&&row.warehouseId===warehouseId);
+    setFiscalError(null);
+    if (!workspaceKey) { setCenter(null); return; }
     try {
-      const saved=option?.costCenterId!==undefined ? option : rememberedSalesCostCenter({businessId,warehouseId});
-      setCostCenterId(saved.costCenterId??null);
-      setCostCenterName(saved.costCenterName??null);
+      const saved = selected?.costCenterId !== undefined
+        ? { costCenterId: selected.costCenterId, costCenterName: selected.costCenterName }
+        : rememberedSalesCostCenter({businessId, warehouseId});
+      setCenter({ key: workspaceKey, id: saved.costCenterId ?? null, name: saved.costCenterName ?? null });
     } catch (error) {
+      setCenter({ key: workspaceKey, id: null, name: null });
       setFiscalError(error instanceof Error ? error.message : "Revisa el centro de costo de esta caja.");
     }
-  }, [businessId,warehouseId,options]);
+  }, [businessId, warehouseId, workspaceKey, selected?.costCenterId, selected?.costCenterName]);
+  const currentCenter = center?.key === workspaceKey ? center : null;
+  const centers = useSingleActiveCostCenter(tenantId, !!currentCenter && !configurationOffline && !currentCenter.id, loadCostCenterPage);
+  const confirmedCenter = currentCenter?.id ?? centers.sole?.costCenterId ?? null;
+  const centerLabel = currentCenter?.id ? currentCenter.name : centers.sole ? centers.sole.code + " · " + centers.sole.name : null;
   const offlineAllowed = (selected?.pointOfSaleMode ?? "DirectSale") === "DirectSale";
 
   useEffect(() => {
@@ -111,6 +117,10 @@ export function PosOnlineSetup({ options, loading, error, notice, tenantName, us
       return;
     }
     if (!selected) return;
+    if (!confirmedCenter) {
+      setFiscalError("Selecciona el centro de costo de la caja.");
+      return;
+    }
     setBusy(true);
     setFiscalError(null);
     try {
@@ -124,8 +134,8 @@ export function PosOnlineSetup({ options, loading, error, notice, tenantName, us
           return;
         }
       }
-      if (mode === "enroll") await onEnroll?.({...selected,costCenterId,costCenterName}, documentType);
-      else await onSelect({...selected,costCenterId,costCenterName}, documentType);
+      if (mode === "enroll") await onEnroll?.({...selected,costCenterId:confirmedCenter,costCenterName:centerLabel}, documentType);
+      else await onSelect({...selected,costCenterId:confirmedCenter,costCenterName:centerLabel}, documentType);
     } catch (caught) {
       setFiscalError(caught instanceof Error ? caught.message : "No fue posible cargar esta ubicación.");
     } finally { setBusy(false); }
@@ -145,11 +155,17 @@ export function PosOnlineSetup({ options, loading, error, notice, tenantName, us
           : <Combo title="Sede" icon={Building2} value={businessId} onChange={(value) => { setBusinessId(value); setWarehouseId(""); }} disabled={configurationOffline} items={businesses.map(([id, name]) => ({ id, name }))} />}
         <Combo title="Bodega" icon={Warehouse} value={warehouseId} onChange={setWarehouseId} disabled={configurationOffline || !businessId} items={warehouses.map((option) => ({ id: option.warehouseId, name: [option.warehouseCode, option.warehouseName].filter(Boolean).join(" · ") }))} />
         {selected && <div><p className="mb-2 block text-sm font-semibold">Centro de costo</p>
-          <CostCenterSelect value={costCenterId} selectedName={costCenterName} ariaLabel="Centro de costo de facturación"
+          <CostCenterSelect value={confirmedCenter} selectedName={centerLabel} ariaLabel="Centro de costo de facturación"
             className="min-h-12 rounded-xl border-teal-300/30 bg-[#102e33] px-4 py-3 font-semibold text-white hover:bg-[#15383e] hover:text-white"
-            wrapLabels tenantIdOverride={tenantId} disabled={configurationOffline} loadPage={loadCostCenterPage}
-            onChange={(id,row)=>{setCostCenterId(id);setCostCenterName(row?`${row.code} · ${row.name}`:null);}} />
-          <p className="mt-2 text-xs leading-5 text-slate-300">Automático usa la asignación contable de la sede o el centro predeterminado de la empresa. Puedes elegir otro centro para las facturas de esta caja.</p>
+            wrapLabels tenantIdOverride={tenantId} disabled={configurationOffline || !currentCenter} loadPage={loadCostCenterPage}
+            onChange={(id,row) => {
+              if (!workspaceKey) return;
+              setFiscalError(null);
+              setCenter({ key: workspaceKey, id, name: row ? row.code + " · " + row.name : null });
+            }} />
+          <p className="mt-2 text-xs leading-5 text-slate-300">{centers.data?.totalCount === 0 && !confirmedCenter
+            ? "Activa un centro de costo para configurar la caja."
+            : "Este centro se usará en ventas y movimientos de esta caja."}</p>
         </div>}
         {selected && <InventoryPolicyNotice allowsNegativeStock={selected.warehouseAllowsNegativeStockSales}/>}
         {selected && <div><p className="mb-2 text-sm font-semibold">{forcedDocumentType ? "Documento de habilitación" : "Documento predeterminado"}</p><div className="grid grid-cols-2 gap-2"><DocumentButton active={invoice} icon={FileKey2} title="Factura electrónica" disabled={configurationOffline} onClick={() => setDocumentType("SalesInvoice")} /><DocumentButton active={!invoice} icon={Receipt} title="Comprobante de venta" disabled={Boolean(forcedDocumentType) || configurationOffline} onClick={() => setDocumentType("SalesReceipt")} /></div><p className="mt-2 text-xs text-slate-400">{forcedDocumentType ? "El asistente mantiene la factura electrónica para enviar el documento al set de pruebas DIAN." : "Un cliente configurado para factura electrónica la fuerza automáticamente sin cambiar este predeterminado."}</p></div>}
