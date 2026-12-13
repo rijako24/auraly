@@ -408,27 +408,23 @@ public sealed partial class SqlAccountingStore(
         var parentFilter = query.ClosestPrefix ? $"AND AccountId=({NearestPrefixAccount})" :
             query.ParentOfCode is null ? "" : $"AND ({EligibleAccountParent})";
         var paymentFilter = query.PaymentType is null ? "" : """
-            AND EXISTS(SELECT 1 FROM accounting.PaymentMethodCandidateReadiness(@TenantId,@PaymentType,AccountingAccounts.AccountId,@PaymentBankId) ready)
-            """;
-        var voucherControls = query.VoucherDate is null ? "" : VoucherControlAccounts;
-        var voucherFilter = query.VoucherDate is null ? "" : """
-            AND (FinancialFunction IS NOT NULL OR AccountId IN (SELECT AccountId FROM @ControlAccounts))
+            AND (EXISTS(SELECT 1 FROM accounting.PaymentMethodCandidateReadiness(@TenantId,@PaymentType,AccountingAccounts.AccountId,@PaymentBankId))
+              OR EXISTS(SELECT 1 FROM accounting.PaymentPostingCategory(N'PosPaymentMethod',@PaymentType) category
+                CROSS APPLY accounting.InitialPostingControl(@TenantId,AccountingAccounts.AccountId,category.Category,@PaymentBankId,NULL) initial))
             """;
         await using var command = new SqlCommand($"""
-            {voucherControls}
             SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
               ParentAccountId,FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
-            FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {parentFilter} {voucherFilter} {paymentFilter} ORDER BY Code,AccountId
+            FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {parentFilter} {paymentFilter} ORDER BY Code,AccountId
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {parentFilter} {voucherFilter} {paymentFilter};
+            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {cashReasonFilter} {parentFilter} {paymentFilter};
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@ExpenseOnly", query.ExpenseOnly);
         command.Parameters.AddWithValue("@LiabilityOnly", query.LiabilityOnly);
-        if (query.CashReasonOnly || query.VoucherDate is not null)
-            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         if (query.CashReasonOnly)
         {
+            command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
             command.Parameters.AddWithValue("@Today", timeProvider.GetUtcNow().UtcDateTime.Date);
         }
         if (query.PaymentType is not null)
@@ -440,11 +436,6 @@ public sealed partial class SqlAccountingStore(
         command.Parameters.AddWithValue("@IncludeInactive", query.ClosestPrefix || query.IncludeInactive);
         command.Parameters.AddWithValue("@IncludeStructural", query.IncludeStructural);
         command.Parameters.AddWithValue("@GroupingOnly", query.GroupingOnly && !query.ClosestPrefix);
-        if (query.VoucherDate is { } voucherDate)
-        {
-            command.Parameters.Add("@Final", SqlDbType.Bit).Value = true;
-            command.Parameters.Add("@Date", SqlDbType.Date).Value = voucherDate.ToDateTime(TimeOnly.MinValue);
-        }
         if (query.ParentOfCode is not null)
         {
             command.Parameters.Add("@ChildCode", SqlDbType.NVarChar, 32).Value = query.ParentOfCode;
@@ -749,6 +740,13 @@ public sealed partial class SqlAccountingStore(
             {
                 var existing = await ReadAccountForEditAsync(connection, transaction, user.TenantId, accountId, cancellationToken)
                     ?? throw new AccountingConflictException("La cuenta no está disponible en esta empresa.");
+                if (request.Semantics.FinancialFunction is null)
+                    request = request with { Semantics = request.Semantics with
+                    {
+                        FinancialFunction = existing.Semantics?.FinancialFunction ?? "General",
+                        BankAccountId = existing.Semantics?.BankAccountId,
+                        PaymentMethodOptionId = existing.Semantics?.PaymentMethodOptionId
+                    } };
                 configurationChanged = existing.Semantics != request.Semantics;
                 if (configurationChanged)
                 {
@@ -882,6 +880,9 @@ public sealed partial class SqlAccountingStore(
         try
         {
             await using (var validate = new SqlCommand("""
+                IF @BusinessId IS NULL AND @EffectiveTo IS NULL AND @EffectiveFrom<=@Today
+                    AND EXISTS(SELECT 1 FROM accounting.PostingCategoryControlFunction(@Category) WHERE PortfolioControl=1)
+                  EXEC accounting.BindPostingControl @TenantId,@AccountId,@Category;
                 IF NOT EXISTS(SELECT 1 FROM accounting.PostingAccountReadiness(@TenantId,@Category,@AccountId))
                   THROW 51402,N'El auxiliar no está disponible o no corresponde al tipo contable y configuración de esta categoría.',1;
                 IF @BusinessId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.Businesses
@@ -895,7 +896,11 @@ public sealed partial class SqlAccountingStore(
                     AND COALESCE(EffectiveTo,'9999-12-31')>=@EffectiveFrom)
                   THROW 51404,'The accounting mapping overlaps another validity range.',1;
                 """, connection, transaction))
-            { AddMapping(validate, request); await validate.ExecuteNonQueryAsync(cancellationToken); }
+            {
+                validate.Parameters.Add("@Today", SqlDbType.Date).Value = timeProvider.GetUtcNow().UtcDateTime.Date;
+                AddMapping(validate, request);
+                await validate.ExecuteNonQueryAsync(cancellationToken);
+            }
             await using (var upsert = new SqlCommand("""
                 DELETE dbo.AccountingAccountMappings
                 WHERE TenantId=@TenantId AND Category=@Category AND EffectiveFrom=@EffectiveFrom

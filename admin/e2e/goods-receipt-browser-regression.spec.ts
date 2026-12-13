@@ -161,10 +161,9 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     await editor.getByLabel("Tipo de cuenta", { exact: true }).click();
     await page.getByRole("option", { name: "Activo", exact: true }).click();
     await expect(editor.getByText(`${parentCode} · ${parentName}`, { exact: true })).toBeVisible();
-    await editor.getByLabel("Función financiera", { exact: true }).click();
-    await page.getByRole("option", { name: "Costos de compra por distribuir", exact: true }).click();
     await editor.getByLabel("Naturaleza del saldo", { exact: true }).click();
     await page.getByRole("option", { name: "Débito", exact: true }).click();
+    await editor.getByRole("checkbox", { name: "Costos de compra por distribuir" }).check();
     await expect(editor.getByLabel("Cuenta bancaria vinculada", { exact: true })).toHaveCount(0);
     await expect(editor.getByLabel("Medio de pago del auxiliar", { exact: true })).toHaveCount(0);
     const creating = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/accounting/accounts"));

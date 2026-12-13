@@ -417,7 +417,7 @@ public sealed partial class PayablesVerticalSliceTests
             "MANUAL_VOUCHER", "Un comprobante con dos abonos", "MAN-GROUPS", lines, null, null,
             MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Disbursement", WorkSessionId: session.WorkSessionId);
         var unclassified = new List<Guid>();
-        foreach (var definition in new[] { (Prefix: "51", Type: "Expense"), (Prefix: "23", Type: "Liability") })
+        foreach (var definition in new[] { (Prefix: "51", Type: "Expense"), (Prefix: "23", Type: "Liability"), (Prefix: "13", Type: "Asset") })
         {
             var accountId = Guid.NewGuid();
             var code = definition.Prefix + BitConverter.ToUInt64(accountId.ToByteArray()).ToString("D20");
@@ -426,24 +426,40 @@ public sealed partial class PayablesVerticalSliceTests
             response.EnsureSuccessStatusCode();
             unclassified.Add(accountId);
         }
+        // A default for automatic card sales is not evidence of a payment in a manual journal.
+        using var cardDefault = await client.PutAsJsonAsync("/api/commerce/v1/accounting/account-mappings",
+            new SetAccountMappingRequest(fixture.TenantId, fixture.BusinessId, "DebitCardClearing", unclassified[2],
+                DateOnly.FromDateTime(at.Date), DateOnly.FromDateTime(at.AddDays(1).Date)));
+        Assert.True(cardDefault.IsSuccessStatusCode, await cardDefault.Content.ReadAsStringAsync());
         var unclassifiedId = Guid.NewGuid();
-        using (var response = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}", capture with
+        try
         {
-            DocumentId = unclassifiedId, VoucherTypeCode = "Accounting", WorkSessionId = null,
-            Lines = [new(unclassified[0], fixture.SupplierPartyId, null, "Cuenta por clasificar", 100, 0, LineId: Guid.NewGuid()),
-                new(unclassified[1], fixture.SupplierPartyId, null, "Contrapartida por clasificar", 0, 100, LineId: Guid.NewGuid())]
-        }))
-        {
-            response.EnsureSuccessStatusCode();
-            var incomplete = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
-            using var rejected = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}/send", new SendVoucherDraftRequest(incomplete.RowVersion));
-            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
-            var problem = await rejected.Content.ReadAsStringAsync();
-            Assert.Contains("Configura la función financiera del auxiliar", problem);
-            Assert.Contains("en Plan de cuentas", problem);
-            Assert.Contains(incomplete.Lines, line => !string.IsNullOrEmpty(line.AccountCode) && problem.Contains(line.AccountCode));
+            using (var response = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}", capture with
+            {
+                DocumentId = unclassifiedId, VoucherTypeCode = "Accounting", WorkSessionId = null,
+                Lines = [new(unclassified[0], fixture.SupplierPartyId, null, "Gasto", 60, 0, LineId: Guid.NewGuid()),
+                    new(unclassified[2], fixture.SupplierPartyId, null, "Otros deudores", 40, 0, LineId: Guid.NewGuid()),
+                    new(unclassified[1], fixture.SupplierPartyId, null, "Contrapartida por clasificar", 0, 100, LineId: Guid.NewGuid())]
+            }))
+            {
+                response.EnsureSuccessStatusCode();
+                var ordinary = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+                using var submittedOrdinary = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}/send", new SendVoucherDraftRequest(ordinary.RowVersion));
+                Assert.True(submittedOrdinary.IsSuccessStatusCode, await submittedOrdinary.Content.ReadAsStringAsync());
+                Assert.Equal("Posted", (await submittedOrdinary.Content.ReadFromJsonAsync<VoucherDraftView>())!.Status);
+            }
         }
-        Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id", unclassifiedId));
+        finally
+        {
+            await using var cleanup = new SqlConnection(fixture.ConnectionString);
+            await cleanup.OpenAsync();
+            await using var remove = new SqlCommand("DELETE dbo.AccountingAccountMappings WHERE TenantId=@Tenant AND BusinessId=@Business AND AccountId=@Id AND Category=N'DebitCardClearing'", cleanup);
+            remove.Parameters.AddWithValue("@Tenant", fixture.TenantId);
+            remove.Parameters.AddWithValue("@Business", fixture.BusinessId);
+            remove.Parameters.AddWithValue("@Id", unclassified[2]);
+            Assert.Equal(1, await remove.ExecuteNonQueryAsync());
+        }
+        Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id", unclassifiedId));
         VoucherDraftView saved;
         using (var response = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{documentId}", capture))
         {

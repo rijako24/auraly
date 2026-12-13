@@ -471,8 +471,9 @@ contables obligatorios en sedes, bancos ni medios de pago.
 
 - `AccountingAccounts` conserva código numérico único por tenant (hasta 32 dígitos,
   incluidos ceros), nombre, tipo, agrupación/movimiento, tercero, padre, naturaleza
-  de saldo y función financiera. La función usa `reference.Options`; general no
-  exige banco, medio ni sede. El código y tipo mantienen su identidad al editar.
+  de saldo y controles operativos internos. El tipo sigue siendo obligatorio.
+  Activo, por ejemplo, comprende inventarios, bancos y cartera. El tipo no
+  determina qué efecto genera una partida. Código y tipo no se editan.
 - En Automatización, los selectores cerrados muestran el código y el nombre que trae
   la consulta de asignaciones. Al abrir un selector, el componente compartido
   busca auxiliares activos por código o nombre y pide páginas de diez al catálogo
@@ -529,8 +530,10 @@ contables obligatorios en sedes, bancos ni medios de pago.
   tercero; naturaleza débito/crédito no restringe el lado de cada partida.
 - Un único editor y los contratos existentes de crear/editar cuentas gestionan
   estas propiedades. Se retiran endpoints, DTOs, tablas y pantalla del generador
-  experimental, nunca desplegado. Los clientes antiguos pueden seguir creando
-  cuentas sin clasificación nueva; no se inventa su función financiera.
+  experimental, nunca desplegado. El editor no pide escoger una función.
+  En altas con naturaleza se registra el uso general, salvo la selección
+  expresa de costos de compra por distribuir. Una edición de jerarquía o saldo
+  conserva el control, banco y medio dentro de la misma transacción.
 - Antes de uso se pueden corregir las propiedades explícitas con rowversion.
   La aceptación canónica protege las cuentas referenciadas explícitamente en el
   payload, incluso con posting pendiente; el processor protege las que resuelve
@@ -581,12 +584,36 @@ Presupuesto del camino: crear cuenta configurada, máximo tres comandos SQL;
 editar propiedades, máximo tres; edición simple conserva un comando. El selector
 de padre filtra agrupaciones activas antes de contar/paginar (una consulta por
 página). Aplica el mismo predicado de tipo y prefijo que el guardado, después
-de ingresar el código y tipo del auxiliar. En captura v4, el selector de
-partidas libres muestra auxiliares activos con función explícita o una
-asignación de control vigente para la fecha y sede del comprobante. La consulta
-usa las mismas asignaciones que la validación final y conserva las cuentas
-históricas que el borrador ya contiene. Un borrador con un auxiliar sin función
-recibe el código afectado en el error de contabilización.
+de ingresar el código y tipo del auxiliar.
+
+**Captura de auxiliares y comprobantes (2026-12-13)**
+
+El selector de partidas libres muestra todos los auxiliares activos que permiten
+movimientos en la empresa. La búsqueda por prefijo, el orden y el límite se
+aplican antes de devolver la página. No requiere fecha para resolver el catálogo.
+Al enviar, el motor valida en conjunto las partidas, sus terceros y los vínculos
+efectivos de la sede en la fecha del documento. Un auxiliar sin control específico
+admite un asiento ordinario. Un asiento ordinario por sí solo no acredita el pago
+de una obligación. Cartera, anticipos y tesorería conservan sus efectos, permisos
+y comprobaciones específicos. Los vínculos contradictorios bloquean el envío.
+
+La activación de una forma de pago y la asignación empresarial vigente sin
+vencimiento de cartera o anticipos emplean `accounting.BindPostingControl` en la
+transacción del comando existente. La selección explícita de la operación permite
+vincular un auxiliar disponible de tipo, naturaleza y tercero compatibles.
+`accounting.InitialPostingControl` comparte la elegibilidad de primera asignación
+con la consulta de candidatos. `accounting.UnusedPostingAccount` impide reconvertir
+un auxiliar con uso previo, jerarquía dependiente, documentos, otras formas o
+asignaciones. La forma que se reactiva se excluye solo de la comprobación de
+su propia referencia. Cualquier fallo posterior revierte ambas escrituras.
+Una excepción por sede o una vigencia temporal o futura no redefine el uso
+del auxiliar de toda la empresa. Requiere un auxiliar ya compatible.
+
+El cambio no reclasifica el catálogo en lote. Se publica primero el esquema
+con las funciones y el procedimiento y luego la aplicación. Antes de revertir
+el esquema deben detenerse los escritores nuevos. Después de registrar operaciones
+se preservan los vínculos y asientos y se corrige hacia adelante.
+
 Al crear desde el editor, el prefijo existente más largo propone el padre.
 El guardado comprueba el mismo prefijo dentro de su transacción. Solo un
 auxiliar general sin uso, vínculos ni configuración especial puede pasar
@@ -5645,13 +5672,9 @@ las tres categorías de compensación de tarjetas aceptaban un auxiliar con
 función explícita Receivable porque coincidía su AccountType Asset. Las cinco
 consultas devolvían readiness 1 antes del arreglo. La política compartida
 rechaza ahora esa contradicción; el guardado del mapping devuelve el conflicto
-publicado existente. La interpretación manual de controles de factura sigue
-limitada a CxC/CxP; ampliar la validación nativa no inventa una clasificación de
-tesorería en cuentas históricas sin función. Las categorías técnicas describen
-reglas estables de dominio; esto no promete ausencia de términos como
-CustomerAdvance en código. Lo configurable es el auxiliar real y su función,
-el concepto, el tercero, los medios y la aplicación; no se decide por números
-PUC ni por textos comerciales.
+publicado existente. La captura manual consulta los controles comerciales
+indicados en la matriz vigente. El código PUC y los nombres comerciales no
+definen la tesorería de una partida.
 
 También se detectó por inspección que normalizar PaidOn a UTC antes de aceptar
 la fuente podía desplazar 01-01-2026 en UTC+14 a 31-12-2025. Esa misma fecha
@@ -5811,11 +5834,13 @@ PUC, nombres de clientes ni otra tabla de configuración:
 La elegibilidad exige esa correspondencia para una función definida. Conserva
 las comprobaciones de banco/medio de las tarjetas del proveedor, retirando la
 comparación duplicada de su función. La política pura y su adaptador con lock
-siguen siendo los mismos propietarios; no se agregan viajes SQL. La captura
-manual con categoría nula sigue filtrando sólo AccountsReceivable/AccountsPayable:
-ampliar la matriz no infiere anticipos o préstamos para auxiliares sin función.
-Tampoco crea posiciones genéricas nuevas de nómina: su propietario, fuentes,
-proyecciones y cancelación del auxiliar original permanecen intactos.
+siguen siendo los mismos propietarios sin agregar viajes SQL. En captura
+manual, `PortfolioControl` identifica las asignaciones vigentes de cuentas por
+cobrar, por pagar y anticipos de clientes y proveedores. Las formas activas
+aportan el uso de sus auxiliares conforme a su configuración. Los valores
+predeterminados de compensación de tarjetas y las asignaciones de nómina
+no generan recaudos ni obligaciones en las partidas libres. Se conserva
+la validación de la fuente original para reversiones.
 
 La regresión existente de costos descubrió un caso válido que el primer
 predicado demasiado restrictivo había bloqueado: usar un auxiliar de costos

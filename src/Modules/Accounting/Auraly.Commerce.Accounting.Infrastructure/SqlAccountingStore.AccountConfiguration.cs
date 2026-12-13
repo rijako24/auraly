@@ -32,33 +32,8 @@ public sealed partial class SqlAccountingStore
             IF EXISTS(SELECT 1 FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK)
                 WHERE TenantId=@TenantId AND AccountId=@Nearest AND AllowsPosting=1)
             BEGIN
-                IF EXISTS(SELECT 1 FROM dbo.AccountingAccounts WHERE TenantId=@TenantId AND AccountId=@Nearest
-                    AND (IsActive=0 OR ConfigurationLockedAt IS NOT NULL OR FinancialFunction IS NULL OR FinancialFunction<>N'General'
-                         OR RequiresParty=1 OR BankAccountId IS NOT NULL OR PaymentMethodOptionId IS NOT NULL))
-                  OR EXISTS(SELECT 1 FROM [dbo].[AccountingAccounts] WHERE [ParentAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[BusinessReasons] WHERE [CounterpartAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[AccountingOpeningBalanceLines] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[AccountingAccountMappings] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[AccountingEntryLines] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [accounting].[VoucherDrafts] WHERE [CounterpartAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [accounting].[VoucherDraftLines] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [accounting].[BankAccounts] WHERE [AccountingAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [accounting].[BankAccounts] WHERE [HistoricalAccountingAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [compliance].[ComplianceConceptMappings] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[DocumentWithholdingLines] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[ExpenseConcepts] WHERE [ExpenseAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM reference.FinancialConcepts WHERE AccountId=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [sales].[InvoiceChargeVersions] WHERE [ExpenseAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[SupplierPaymentTenders] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [reference].[PaymentMethods] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [payroll].[PaymentBatches] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM payroll.ProfileAccountMappings WHERE DebitAccountId=@Nearest)
-                  OR EXISTS(SELECT 1 FROM payroll.ProfileAccountMappings WHERE CreditAccountId=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[CustomerPaymentTenders] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[SalesDocuments] WHERE [CreditAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[SalesPayments] WHERE [AccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[SalesReturnCharges] WHERE [ExpenseAccountId]=@Nearest)
-                  OR EXISTS(SELECT 1 FROM [dbo].[WithholdingRules] WHERE [DefaultAccountId]=@Nearest)
+                IF NOT EXISTS(SELECT 1 FROM accounting.UnusedPostingAccount(@TenantId,@Nearest,NULL))
+                  OR EXISTS(SELECT 1 FROM dbo.AccountingAccounts WHERE TenantId=@TenantId AND AccountId=@Nearest AND RequiresParty=1)
                   THROW 51411,N'El prefijo corresponde a un auxiliar configurado o utilizado. Conserva sus movimientos y elige otro código.',1;
                 UPDATE dbo.AccountingAccounts SET AllowsPosting=0 WHERE TenantId=@TenantId AND AccountId=@Nearest;
             END;
@@ -99,7 +74,7 @@ public sealed partial class SqlAccountingStore
               THROW 51411,N'Selecciona la cuenta padre del auxiliar.',1;
             IF NOT EXISTS(SELECT 1 FROM reference.Options WITH(HOLDLOCK)
               WHERE CatalogCode=N'accounting-financial-function' AND Code=@Function AND IsActive=1)
-              THROW 51411,N'La función financiera no está activa.',1;
+              THROW 51411,N'El uso configurado para el auxiliar no está activo.',1;
             IF @BankId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM accounting.BankAccounts WITH(HOLDLOCK)
               WHERE TenantId=@TenantId AND BankAccountId=@BankId AND IsActive=1)
               THROW 51411,N'La cuenta bancaria no está activa o no pertenece a esta empresa.',1;

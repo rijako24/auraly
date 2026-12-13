@@ -133,15 +133,15 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
               WHERE OptionId=@TypeId AND CatalogCode=N'payment-method' AND (@Active=0 OR IsActive=1);
             IF @Type IS NULL
               THROW 51220,N'El tipo de pago seleccionado no está disponible. Revisa el tipo de la forma de pago.',1;
-            DECLARE @AccountCode nvarchar(32),@Postable bit,@AccountActive bit,@Function nvarchar(64);
-            SELECT @AccountCode=Code,@Postable=AllowsPosting,@AccountActive=IsActive,@Function=FinancialFunction
+            DECLARE @AccountCode nvarchar(32),@Postable bit,@AccountActive bit;
+            SELECT @AccountCode=Code,@Postable=AllowsPosting,@AccountActive=IsActive
               FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@Tenant AND AccountId=@Account;
             IF @AccountCode IS NULL THROW 51220,N'Selecciona un auxiliar contable de esta empresa.',1;
             IF @Active=1 BEGIN
               DECLARE @AccountError nvarchar(2048)=CASE
                 WHEN @AccountActive=0 THEN CONCAT(N'El auxiliar ',@AccountCode,N' está inactivo. Selecciona un auxiliar activo.')
                 WHEN @Postable=0 THEN CONCAT(N'La cuenta ',@AccountCode,N' es de agrupación. Selecciona un auxiliar que permita movimientos.')
-                WHEN @Function IS NULL THEN CONCAT(N'Configura la función financiera del auxiliar ',@AccountCode,N' en el PUC para activar esta forma de pago.') END;
+              END;
               IF @AccountError IS NOT NULL THROW 51220,@AccountError,1;
             END;
             IF (@Type<>N'Transfer' AND @Bank IS NOT NULL) OR (@Bank IS NOT NULL AND NOT EXISTS(
@@ -151,6 +151,10 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
             IF (@Type=N'Credit' AND (@Receipts=1 OR @Suppliers=1 OR @Payroll=1 OR @VoucherUsage=1))
               OR (@Payroll=1 AND @Type NOT IN(N'Cash',N'Transfer'))
               THROW 51220,N'El tipo no admite los usos seleccionados.',1;
+            IF @Active=1 BEGIN
+              DECLARE @Category nvarchar(128)=(SELECT Category FROM accounting.PaymentPostingCategory(N'PosPaymentMethod',@Type));
+              EXEC accounting.BindPostingControl @Tenant,@Account,@Category,@Bank,@Id;
+            END;
             IF @RowVersion IS NULL
               INSERT reference.PaymentMethods(TenantId,PaymentMethodId,Code,Name,PaymentTypeId,AccountId,BankAccountId,
                 UseForSales,UseForReceipts,UseForSupplierPayments,UseForPayroll,UseForVouchers,IsActive,SortOrder,Version,CreatedAt,UpdatedAt)

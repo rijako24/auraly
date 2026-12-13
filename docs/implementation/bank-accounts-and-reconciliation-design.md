@@ -88,10 +88,9 @@ auditar y levantar local; no desplegar en DEV ni PROD.
 
 ## Decisión
 
-La cuenta bancaria es un maestro contable del tenant. La relación inicial de un
-solo auxiliar queda sustituida por la ampliación final: los auxiliares se vinculan
-desde el PUC a una cuenta bancaria real. La cuenta principal sirve solo
-como valor inicial en la captura: el usuario puede cambiarla en cada operación.
+La cuenta bancaria es un maestro contable de la empresa. En la forma de pago
+de transferencia se seleccionan el banco y el auxiliar del PUC. El banco
+principal sirve como valor inicial en la captura.
 
 Una venta por transferencia conserva cuenta, referencia, nota y valor. Una
 devolución por transferencia conserva la misma evidencia y acredita la cuenta
@@ -502,9 +501,10 @@ las cuentas de cobro al adquirente. El rollback del corte debe conservar binario
 propósitos sin sugerencia de cuenta; un `EnsureDefaults` antiguo que intente crear
 cuentas desde todas las definiciones no es compatible con esas filas opcionales.
 
-- El banco se crea sin exigir auxiliar. Cada auxiliar configura su vínculo desde
-  el PUC; el maestro devuelve su cantidad real. Los campos singulares de la API
-  compatible solo tienen valor cuando existe exactamente un vínculo.
+- El banco se crea sin exigir auxiliar. Al activar una transferencia, la forma
+  de pago vincula el auxiliar disponible con el banco seleccionado. El editor
+  del PUC conserva los vínculos existentes. La creación de la forma y la
+  validación de su uso se confirman o revierten juntas.
 - El parámetro antiguo `AccountingAccountId` se admite al crear un banco como
   traducción al participante transaccional de edición del PUC. No se escribe el
   FK inverso. Al editar un banco, ese parámetro solo puede confirmar un vínculo

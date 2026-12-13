@@ -308,7 +308,7 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
     }
 
     [Theory]
-    [InlineData("Cash", "General")]
+    [InlineData("Cash", "Receivable")]
     [InlineData("Transfer", "Bank")]
     public async Task A_form_cannot_use_an_incompatible_or_unbacked_treasury_account(string methodCode, string function)
     {
@@ -318,7 +318,7 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
         await using var command = new SqlCommand("""
             INSERT dbo.AccountingAccounts(AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,
               IsActive,CreatedAt,FinancialFunction,BalanceSide)
-            VALUES(@Id,@Tenant,@Code,N'Auxiliar sin capacidad de recaudo',N'Asset',1,0,1,SYSUTCDATETIME(),@Function,N'Debit');
+            VALUES(@Id,@Tenant,@Code,N'Auxiliar sin capacidad de recaudo',N'Asset',1,1,1,SYSUTCDATETIME(),@Function,N'Debit');
             SELECT OptionId FROM reference.Options WHERE CatalogCode=N'payment-method' AND Code=@Method;
             """, connection);
         command.Parameters.AddWithValue("@Id", accountId);
@@ -337,7 +337,7 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
     }
 
     [Fact]
-    public async Task Retiring_a_legacy_form_preserves_its_configuration_and_requires_a_valid_auxiliary_to_reactivate()
+    public async Task Reactivating_a_cash_form_binds_its_unused_auxiliary_in_the_same_transaction()
     {
         var id = Guid.NewGuid();
         var account = Guid.NewGuid();
@@ -366,17 +366,19 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
         var updated = (await deactivated.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!.Method;
         Assert.False(updated.IsActive);
         Assert.True(updated.UseForReceipts);
-        using var rejected = await client.PutAsJsonAsync(url,request with {IsActive=true,RowVersion=updated.RowVersion});
-        Assert.Equal(HttpStatusCode.BadRequest,rejected.StatusCode);
-        var details = await rejected.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains("función financiera",details.GetProperty("detail").GetString());
-        await using var configure = new SqlCommand("UPDATE dbo.AccountingAccounts SET FinancialFunction=N'Cash',BalanceSide=N'Debit' WHERE AccountId=@Account AND TenantId=@Tenant",connection);
-        configure.Parameters.AddWithValue("@Account", account);
-        configure.Parameters.AddWithValue("@Tenant",fixture.TenantId);
-        Assert.Equal(1,await configure.ExecuteNonQueryAsync());
+        // A stale write must roll back the inferred control as well as the form.
+        using var stale = await client.PutAsJsonAsync(url,request with { IsActive=true });
+        Assert.Equal(HttpStatusCode.Conflict,stale.StatusCode);
+        await using var rolledBack = new SqlCommand("SELECT COUNT(*) FROM dbo.AccountingAccounts WHERE AccountId=@Id AND TenantId=@Tenant AND FinancialFunction IS NULL",connection);
+        rolledBack.Parameters.AddWithValue("@Id",account);
+        rolledBack.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+        Assert.Equal(1,await rolledBack.ExecuteScalarAsync());
         using var activated = await client.PutAsJsonAsync(url,request with { IsActive=true,RowVersion=updated.RowVersion });
         Assert.True(activated.IsSuccessStatusCode,await activated.Content.ReadAsStringAsync());
-
+        await using var check = new SqlCommand("SELECT FinancialFunction FROM dbo.AccountingAccounts WHERE AccountId=@Account AND TenantId=@Tenant",connection);
+        check.Parameters.AddWithValue("@Account",account);
+        check.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+        Assert.Equal("Cash",await check.ExecuteScalarAsync());
     }
 
     [Fact]

@@ -642,7 +642,7 @@ public sealed record AccountingPostingView(
 
 public sealed record AccountingAccountOptionQuery(int Page, int PageSize, string? Search, bool ExpenseOnly = false, Guid? AccountId = null,
     bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false, bool GroupingOnly = false,
-    bool CashReasonOnly = false, DateOnly? VoucherDate = null, string? ParentOfCode = null, string? ParentOfType = null, bool ClosestPrefix = false, string? PaymentType = null, Guid? PaymentBankId = null);
+    bool CashReasonOnly = false, string? ParentOfCode = null, string? ParentOfType = null, bool ClosestPrefix = false, string? PaymentType = null, Guid? PaymentBankId = null);
 public sealed record AccountingAccountOptionPage(IReadOnlyList<AccountingAccountView> Items, int Page, int PageSize, int TotalCount)
 {
     public int TotalPages => (int)Math.Ceiling(TotalCount / (decimal)PageSize);

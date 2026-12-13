@@ -11,7 +11,7 @@ namespace Auraly.Commerce.Accounting.Infrastructure;
 public sealed partial class SqlAccountingStore
 {
     private const string VoucherControlAccounts = """
-        DECLARE @ControlAccounts TABLE(AccountId uniqueidentifier,Kind nvarchar(16));
+        DECLARE @ControlAccounts TABLE(AccountId uniqueidentifier,Kind nvarchar(64));
         IF @Final=1
           INSERT @ControlAccounts SELECT effective.AccountId,control.FinancialFunction
           FROM accounting.PostingCategoryControlFunction(NULL) control
@@ -19,7 +19,23 @@ public sealed partial class SqlAccountingStore
             WHERE m.TenantId=@TenantId AND m.Category=control.Category AND (m.BusinessId=@BusinessId OR m.BusinessId IS NULL)
               AND m.EffectiveFrom<=CONVERT(date,@Date) AND (m.EffectiveTo IS NULL OR m.EffectiveTo>=CONVERT(date,@Date))
             ORDER BY CASE WHEN m.BusinessId=@BusinessId THEN 0 ELSE 1 END,m.EffectiveFrom DESC) effective
-          WHERE control.Category IN(N'AccountsReceivable',N'AccountsPayable');
+          -- Only commercial portfolio bindings open obligations in a manual voucher.
+          -- Payroll mappings and payment defaults cannot turn a journal line into a collection.
+          WHERE control.PortfolioControl=1;
+        -- A linked payment form remains a control even if it is not the site's default.
+        IF @Final=1
+          INSERT @ControlAccounts
+          SELECT DISTINCT form.AccountId,control.FinancialFunction
+          FROM reference.PaymentMethods form
+          JOIN reference.Options method ON method.OptionId=form.PaymentTypeId AND method.CatalogCode=N'payment-method'
+          CROSS APPLY (VALUES(N'PosPaymentMethod',form.UseForSales),
+            (N'CustomerPaymentMethod',form.UseForReceipts),(N'SupplierPaymentMethod',form.UseForSupplierPayments),
+            (N'CustomerPaymentMethod',form.UseForPayroll)) useCase(SourceType,Enabled)
+          CROSS APPLY accounting.PaymentPostingCategory(useCase.SourceType,method.Code) category
+          CROSS APPLY accounting.PostingCategoryControlFunction(category.Category) control
+          WHERE form.TenantId=@TenantId AND form.IsActive=1 AND useCase.Enabled=1
+            AND control.FinancialFunction<>N'General'
+            AND EXISTS(SELECT 1 FROM @RequestedLines requested WHERE requested.AccountId=form.AccountId);
         """;
     public async Task<VoucherDraftView?> GetVoucherDraftAsync(AccountingUserIdentity user,
         Guid documentId, CancellationToken cancellationToken)
@@ -451,7 +467,7 @@ public sealed partial class SqlAccountingStore
                 THEN N'El comprobante no se contabilizó ni se registró un pago. Las cuentas de cartera, anticipos y tesorería requieren captura financiera y su efecto vinculado.'
               WHEN @Final=1 AND @FinancialCapture=0 AND EXISTS(SELECT 1 FROM @ControlAccounts effective
                 JOIN @RequestedLines l ON l.AccountId=effective.AccountId)
-                THEN N'Las cuentas de cartera requieren su operación de cuentas por cobrar o pagar.'
+                THEN N'El auxiliar está vinculado a una operación financiera. Usa el comprobante con su vínculo correspondiente.'
               ELSE NULL END OPTION(RECOMPILE);
             IF @FinancialCapture=1
             BEGIN
@@ -509,7 +525,7 @@ public sealed partial class SqlAccountingStore
                     AND NOT EXISTS(SELECT 1 FROM @RequestedLines requested WHERE requested.AccountId=a.AccountId
                       AND NOT EXISTS(SELECT 1 FROM @LegacyCashReturns legacy
                         WHERE legacy.AccountId=requested.AccountId AND legacy.GroupId=requested.GroupId))
-                    THEN N'Cash' END,N'Unclassified') END,method.Code,a.BankAccountId,
+                    THEN N'Cash' END,N'General') END,method.Code,a.BankAccountId,
                 CASE WHEN a.PaymentMethodOptionId IS NOT NULL AND method.OptionId IS NULL THEN 1 ELSE 0 END,a.AccountType,a.Code
               FROM (SELECT DISTINCT AccountId FROM @RequestedLines) input
               JOIN dbo.AccountingAccounts a ON a.AccountId=input.AccountId AND a.TenantId=@TenantId
@@ -618,7 +634,7 @@ public sealed partial class SqlAccountingStore
         while (await reader.ReadAsync(token))
         {
             if (reader.GetInt32(4) != 0 || reader.GetString(1) == "Ambiguous")
-                throw new AccountingValidationException("El auxiliar requiere revisar su función o medio de pago configurado.");
+                throw new AccountingValidationException("El auxiliar tiene vínculos incompatibles. Revisa las asignaciones contables y las formas de pago.");
             accounts.Add(new(reader.GetGuid(0), reader.GetString(1), NullableText(reader, 2), NullableId(reader, 3),
                 reader.GetString(5), reader.GetString(6)));
         }

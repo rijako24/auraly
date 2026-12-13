@@ -45,6 +45,7 @@ public sealed partial class AccountingConfigurationReadinessTests
         await using var command=new SqlCommand("",connection);
         command.Parameters.AddWithValue("@Tenant",fixture.TenantId); command.Parameters.AddWithValue("@Account",source.AccountId);
         command.Parameters.AddWithValue("@Bank",bank);
+        command.Parameters.AddWithValue("@Target",target);
         try
         {
             // The used historical auxiliary existed before financial semantics were
@@ -55,7 +56,28 @@ public sealed partial class AccountingConfigurationReadinessTests
                 legacy.Parameters.AddWithValue("@Account",source.AccountId);
                 Assert.Equal(1,await legacy.ExecuteNonQueryAsync());
             }
-            await PostAsync(historical,source.AccountId);
+            // The historical entry also predates the payment catalog. A linked
+            // form now protects its auxiliary even when the old PUC field is null.
+            // Restore exactly those test links before exercising the real upgrade.
+            command.CommandText="""
+                DECLARE @Forms TABLE (Id uniqueidentifier PRIMARY KEY);
+                UPDATE reference.PaymentMethods SET IsActive=0
+                OUTPUT inserted.PaymentMethodId INTO @Forms
+                WHERE TenantId=@Tenant AND AccountId=@Account AND IsActive=1;
+                SELECT (SELECT Id FROM @Forms FOR JSON PATH);
+                """;
+            var historicalForms=(string)(await command.ExecuteScalarAsync())!;
+            try { await PostAsync(historical,source.AccountId); }
+            finally
+            {
+                command.CommandText="""
+                    UPDATE form SET IsActive=1 FROM reference.PaymentMethods form
+                    JOIN OPENJSON(@Restore) WITH (Id uniqueidentifier) previous ON previous.Id=form.PaymentMethodId
+                    WHERE form.TenantId=@Tenant AND form.AccountId=@Account;
+                    """;
+                command.Parameters.AddWithValue("@Restore",historicalForms);
+                await command.ExecuteNonQueryAsync();
+            }
             command.CommandText="""
                 UPDATE dbo.AccountingAccounts SET FinancialFunction=N'Bank',BalanceSide=N'Debit',BankAccountId=@Bank
                 WHERE TenantId=@Tenant AND AccountId=@Account;
@@ -69,7 +91,7 @@ public sealed partial class AccountingConfigurationReadinessTests
                     INSERT dbo.AccountingAccounts(AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,CreatedAt)
                     VALUES(@Target,@Tenant,@Code,N'Cuenta propia del cliente',N'Asset',1,0,1,SYSDATETIMEOFFSET());
                     """;
-                command.Parameters.AddWithValue("@Target",target); command.Parameters.AddWithValue("@Code",targetCode);
+                command.Parameters.AddWithValue("@Code",targetCode);
                 await command.ExecuteNonQueryAsync();
             }
             var plan=JsonSerializer.Serialize(new[]{new {
@@ -116,7 +138,6 @@ public sealed partial class AccountingConfigurationReadinessTests
                     WHERE method.TenantId=@Tenant AND method.AccountId=@Target AND type.Code=N'Cash'
                       AND method.UseForReceipts=1 AND method.UseForSupplierPayments=1 AND method.IsActive=1;
                     """;
-                command.Parameters.AddWithValue("@Target",target);
                 Assert.Equal(1,Convert.ToInt32(await command.ExecuteScalarAsync()));
                 var next=Guid.NewGuid();
                 await PostAsync(next,target); var posted=await JournalAsync(next);
