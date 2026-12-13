@@ -127,7 +127,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await authenticate(page, granted);
     await page.goto("/dashboard/accounting");
     if (viewport.width === 390) {
-      await closeOpeningNotificationHint(page);
+      // This fixture grants both approval permissions. On a cold load the
+      // notification portal can mount after navigation has already completed.
+      const expectHint = await page.evaluate(() => typeof Notification !== "undefined" && Notification.permission === "default");
+      await closeOpeningNotificationHint(page, expectHint);
       await expect(page.getByText("Recibe aprobaciones con Auraly cerrada", { exact: true })).not.toBeVisible();
     }
     await page.getByRole("button", { name: "Saldos iniciales" }).click();
