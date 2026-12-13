@@ -13,9 +13,9 @@ public static class PucAuxiliaryDefinition
             "Payable" or "CustomerAdvance" or "CreditCardLiability" => accountType == "Liability" && balanceSide == "Credit",
             _ => false
         };
-        if (!compatible) return "La función financiera no corresponde al tipo y naturaleza de la cuenta.";
+        if (!compatible) return "El uso del auxiliar no corresponde al tipo y naturaleza de la cuenta.";
         if (!allowsPosting && function != "General") return "Las agrupaciones no ejecutan funciones financieras.";
-        if (RequiresParty(function) && !requiresParty) return "Esta función financiera requiere tercero en todas sus partidas.";
+        if (RequiresParty(function) && !requiresParty) return "Las cuentas de cartera y anticipos exigen un tercero en cada partida.";
         if (function == "Bank" && requiresParty) return "El auxiliar bancario no debe exigir tercero en todas sus partidas.";
         if (function == "CreditCardLiability" && !hasBank)
             return "Esta función requiere identificar la cuenta bancaria.";

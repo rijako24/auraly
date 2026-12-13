@@ -596,6 +596,8 @@ public sealed partial class AccountingService(
         ValidateText(request.Name, 200, "Nombre de cuenta");
         if (request.ResolveParentByCode && request.Semantics is null)
             throw new AccountingValidationException("La creación por prefijo requiere las propiedades de la cuenta.");
+        if (request.Semantics is { FinancialFunction: null } details)
+            request = request with { Semantics = details with { FinancialFunction = "General" } };
         ValidateAccountSemantics(request.Semantics);
         var code = request.Code.Trim();
         if (code.Any(character => !char.IsAsciiDigit(character)) ||
@@ -641,7 +643,8 @@ public sealed partial class AccountingService(
         if (value is null) return;
         if (value.BusinessId is not null)
             throw new AccountingValidationException("Las cuentas del PUC se comparten entre todas las sedes de la empresa; no admiten una sede propia.");
-        ValidateText(value.FinancialFunction, 64, "Función financiera");
+        if (value.FinancialFunction is not null)
+            ValidateText(value.FinancialFunction, 64, "Uso del auxiliar");
         ValidateText(value.BalanceSide, 6, "Naturaleza del saldo");
         if (value.ParentAccountId == Guid.Empty ||
             value.BankAccountId == Guid.Empty || value.PaymentMethodOptionId == Guid.Empty)

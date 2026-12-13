@@ -637,12 +637,12 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
             identity with { Permissions = new HashSet<string> { AccountingPermissionCodes.ManualCreate } }, parentQuery));
         var legacy = await service.CreateAccountAsync(identity,
             new(Guid.NewGuid(), fixture.TenantId, "51459805", "Auxiliar antiguo", "Expense", true, false));
-        var voucherQuery = new AccountingAccountOptionQuery(1, 1, "514598", VoucherDate: new(2026, 10, 23));
+        var voucherQuery = new AccountingAccountOptionQuery(1, 1, "514598");
         var voucherAccounts = await service.AccountOptionsAsync(identity, voucherQuery);
-        Assert.Equal(1, voucherAccounts.TotalCount);
+        Assert.Equal(2, voucherAccounts.TotalCount);
         Assert.Equal(maintenance.AccountId, Assert.Single(voucherAccounts.Items).AccountId);
-        Assert.Contains((await service.AccountOptionsAsync(identity, voucherQuery with { VoucherDate = null, PageSize = 10 })).Items,
-            item => item.AccountId == legacy.AccountId);
+        var next = await service.AccountOptionsAsync(identity, voucherQuery with { Page = 2 });
+        Assert.Equal(legacy.AccountId, Assert.Single(next.Items).AccountId);
         var payableBase = await service.CreateAccountAsync(identity,
             new(Guid.NewGuid(), fixture.TenantId, "220598", "Base de proveedores libre", "Liability", false, false));
         var payable = await service.CreateAccountAsync(identity,
@@ -650,6 +650,86 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
                 new(payableBase.AccountId, "Payable", "Credit", null, null, null)));
         await Assert.ThrowsAsync<AccountingValidationException>(() => service.UpdateAccountAsync(identity, payable.AccountId,
             new(payable.Name, false, payable.RowVersion!)));
+    }
+
+    [Fact]
+    public async Task Puc_capture_omits_operational_roles_and_a_form_only_offers_unused_compatible_accounts()
+    {
+        using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Configure, AccountingPermissionCodes.Read);
+        using var setup = await client.PutAsync("/api/commerce/v1/accounting/defaults", null);
+        setup.EnsureSuccessStatusCode();
+        var id = Guid.NewGuid();
+        const string code = "119867";
+        using var created = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts", new
+        {
+            accountId = id, tenantId = fixture.TenantId, code, name = "Caja sin clasificador",
+            accountType = "Asset", allowsPosting = true, requiresParty = false,
+            semantics = new { balanceSide = "Debit" }
+        });
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var account = (await created.Content.ReadFromJsonAsync<AccountingAccountView>())!;
+        Assert.Equal("General",account.Semantics!.FinancialFunction);
+        var options = await client.GetFromJsonAsync<AccountingAccountOptionPage>(
+            $"/api/commerce/v1/accounting/account-options?paymentType=Cash&search={code}");
+        Assert.Contains(options!.Items, item => item.AccountId == id);
+        using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var prevent = new SqlCommand("UPDATE dbo.AccountingAccounts SET ConfigurationLockedAt=SYSUTCDATETIME() WHERE TenantId=@Tenant AND AccountId=@Id", connection);
+        prevent.Parameters.AddWithValue("@Id",id);
+        prevent.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+        Assert.Equal(1,await prevent.ExecuteNonQueryAsync());
+        var locked = await client.GetFromJsonAsync<AccountingAccountOptionPage>(
+            $"/api/commerce/v1/accounting/account-options?paymentType=Cash&search={code}");
+        Assert.DoesNotContain(locked!.Items, item => item.AccountId == id);
+    }
+
+    [Theory]
+    [InlineData("AccountsReceivable", "Receivable", "Asset", "Debit", "138951")]
+    [InlineData("AccountsPayable", "Payable", "Liability", "Credit", "229851")]
+    [InlineData("CustomerCreditsPayable", "CustomerAdvance", "Liability", "Credit", "289851")]
+    [InlineData("SupplierCreditsReceivable", "SupplierAdvance", "Asset", "Debit", "139851")]
+    public async Task Portfolio_binding_requires_a_dedicated_auxiliary_and_preserves_its_control_on_edit(
+        string category, string expected, string accountType, string balanceSide, string code)
+    {
+        using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure);
+        using var defaults = await client.PutAsync("/api/commerce/v1/accounting/defaults", null);
+        defaults.EnsureSuccessStatusCode();
+        const string mappingsUrl = "/api/commerce/v1/accounting/account-mappings";
+        var mappings = (await client.GetFromJsonAsync<AccountingMappingView[]>(mappingsUrl))!;
+        var original = mappings.Single(m => m.Category == category && m.BusinessId is null && m.EffectiveTo is null);
+        var restore = new SetAccountMappingRequest(fixture.TenantId, null, category, original.AccountId, original.EffectiveFrom, null);
+        var accountId = Guid.NewGuid();
+        const string accountsUrl = "/api/commerce/v1/accounting/accounts";
+        using var created = await client.PostAsJsonAsync(accountsUrl, new
+        {
+            accountId, tenantId = fixture.TenantId, code, name = "Auxiliar para cartera", accountType,
+            allowsPosting = true, requiresParty = true, semantics = new { balanceSide }
+        });
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var assignment = restore with { AccountId = accountId };
+        try
+        {
+            using var overlap = await client.PutAsJsonAsync(mappingsUrl, assignment with { EffectiveFrom = original.EffectiveFrom.AddDays(1) });
+            Assert.Equal(HttpStatusCode.Conflict, overlap.StatusCode);
+            var lookup = $"/api/commerce/v1/accounting/account-options?accountId={accountId}";
+            var before = Assert.Single((await client.GetFromJsonAsync<AccountingAccountOptionPage>(lookup))!.Items);
+            Assert.Equal("General", before.Semantics!.FinancialFunction);
+            using var saved = await client.PutAsJsonAsync(mappingsUrl, assignment);
+            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+            var after = Assert.Single((await client.GetFromJsonAsync<AccountingAccountOptionPage>(lookup))!.Items);
+            Assert.Equal(expected, after.Semantics!.FinancialFunction);
+            using var edited = await client.PutAsJsonAsync($"{accountsUrl}/{accountId}", new
+            {
+                name = "Cartera con tercero", requiresParty = true, after.RowVersion, semantics = new { balanceSide }
+            });
+            Assert.True(edited.IsSuccessStatusCode, await edited.Content.ReadAsStringAsync());
+            Assert.Equal(expected, (await edited.Content.ReadFromJsonAsync<AccountingAccountView>())!.Semantics!.FinancialFunction);
+        }
+        finally
+        {
+            using var restored = await client.PutAsJsonAsync(mappingsUrl, restore);
+            Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
+        }
     }
 
     [Fact]

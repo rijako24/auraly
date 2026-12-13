@@ -126,10 +126,6 @@ public static partial class AccountingVoucherFinancialValidation
             ValidatePaymentFormEvidence(line.PaymentEvidence, line.AccountId);
             if (!accounts.TryGetValue(line.AccountId, out var account))
                 throw new AccountingValidationException("Una partida no tiene un auxiliar disponible para esta sede.");
-            if (account.Function == "Unclassified" && line.ExistingPosition is null)
-                throw new AccountingValidationException(account.AccountCode is { } code
-                    ? $"Configura la función financiera del auxiliar {code} en Plan de cuentas antes de contabilizar."
-                    : "Configura la función financiera del auxiliar en Plan de cuentas antes de contabilizar.");
             if (line.PaymentEvidence is not null && !IsTreasury(account.Function))
                 throw new AccountingValidationException("La evidencia de pago corresponde a las partidas de tesorería.");
             if (line.FinancialDiscountEarned is not null &&

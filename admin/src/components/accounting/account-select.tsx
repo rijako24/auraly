@@ -7,14 +7,13 @@ import { accountingApi, type AccountingAccount } from "@/services/api/accounting
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 
-export function AccountSelect({ value, accounts, onChange, expenseOnly = false, liabilityOnly = false, cashReasonOnly = false, voucherDate, paymentType, paymentBankId, disabled = false, resolveMissing = true, ariaLabel = "Seleccionar cuenta contable" }: {
+export function AccountSelect({ value, accounts, onChange, expenseOnly = false, liabilityOnly = false, cashReasonOnly = false, paymentType, paymentBankId, disabled = false, resolveMissing = true, ariaLabel = "Seleccionar cuenta contable" }: {
   value: string;
   accounts?: Array<{ accountId: string; code: string; name: string }>;
   onChange: (value: string, account?: Pick<AccountingAccount, "accountId" | "code" | "name">) => void;
   expenseOnly?: boolean;
   liabilityOnly?: boolean;
   cashReasonOnly?: boolean;
-  voucherDate?: string;
   paymentType?: string;
   paymentBankId?: string;
   disabled?: boolean;
@@ -34,10 +33,10 @@ export function AccountSelect({ value, accounts, onChange, expenseOnly = false, 
   });
   const current = selected ?? (resolveMissing ? resolved.data?.items[0] : undefined);
   return <PagedEntitySelect<AccountingAccount>
-    queryKey={["account-options", tenantId, businessId, expenseOnly, liabilityOnly, cashReasonOnly, voucherDate, paymentType, paymentBankId]}
+    queryKey={["account-options", tenantId, businessId, expenseOnly, liabilityOnly, cashReasonOnly, paymentType, paymentBankId]}
     value={value}
     onChange={(id, option, account) => { if (account) setPicked(account); onChange(id, account); }}
-    loadPage={(search, page, pageSize) => accountingApi.accountOptions({ search, page, pageSize, expenseOnly, liabilityOnly, cashReasonOnly: cashReasonOnly || undefined, voucherDate, paymentType, paymentBankId })}
+    loadPage={(search, page, pageSize) => accountingApi.accountOptions({ search, page, pageSize, expenseOnly, liabilityOnly, cashReasonOnly: cashReasonOnly || undefined, paymentType, paymentBankId })}
     getOption={account => ({ value: account.accountId, label: `${account.code} · ${account.name}` })}
     selectedOption={current ? { value: current.accountId, label: current.code ? `${current.code} · ${current.name}` : current.name } : null}
     placeholder="Seleccionar cuenta"
