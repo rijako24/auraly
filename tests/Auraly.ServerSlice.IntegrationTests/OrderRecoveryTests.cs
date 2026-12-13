@@ -874,6 +874,20 @@ public sealed partial class OrderRecoveryTests(
         await RecoverAsync(
             client, userId, workSession.WorkSessionId, removalOrderId, activeForRemoval);
         var recoveredForRemoval = await OpenDraftAsync(client, workSession.WorkSessionId);
+        // Positive balance and a fully reserved line: the same permission check applies.
+        using (var deniedPositive = await reviewer.PutAsJsonAsync($"/api/commerce/v1/seller-orders/{removalOrderId:D}", new
+        {
+            customerId,
+            partySiteId,
+            workSessionId = workSession.WorkSessionId,
+            orderRecoveryClaimId = recoveredForRemoval.OrderRecoveryClaimId,
+            idempotencyKey = Guid.NewGuid().ToString("N"),
+            lines = new[] { new { productId = firstProductId, quantity = 2m, unitPrice = 1111m } }
+        }))
+        {
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden, deniedPositive.StatusCode);
+            Assert.Contains("Editar pedidos", await deniedPositive.Content.ReadAsStringAsync());
+        }
         Assert.Equal((6m, -8m, 1m, 10m),
             await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId));
         using var resetRequester = fixture.CreateUserClient(
