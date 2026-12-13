@@ -470,10 +470,10 @@ Se elimina el generador obligatorio de formatos y segmentos. No existen códigos
 contables obligatorios en sedes, bancos ni medios de pago.
 
 - `AccountingAccounts` conserva código numérico único por tenant (hasta 32 dígitos,
-  incluidos ceros), nombre, tipo, agrupación/movimiento, tercero, padre, naturaleza
+  incluidos ceros), nombre, tipo, admisión de movimientos, tercero, naturaleza
   de saldo y controles operativos internos. El tipo sigue siendo obligatorio.
   Activo, por ejemplo, comprende inventarios, bancos y cartera. El tipo no
-  determina qué efecto genera una partida. Código y tipo no se editan.
+  determina qué efecto genera una partida. El tipo permanece fijo. El código solo se edita en auxiliares libres.
 - En Automatización, los selectores cerrados muestran el código y el nombre que trae
   la consulta de asignaciones. Al abrir un selector, el componente compartido
   busca auxiliares activos por código o nombre y pide páginas de diez al catálogo
@@ -494,10 +494,10 @@ contables obligatorios en sedes, bancos ni medios de pago.
   del auxiliar sigue siendo libre. No se reconfiguran cuentas usadas ni se
   incorporan saldos históricos por inferencia.
 - El contador escribe el sufijo que necesite: sede, concepto, vehículo u otra
-  convención propia. El padre explícito debe ser una agrupación activa del mismo
-  tenant, tipo y prefijo, con código más corto; esto impide ciclos. Las referencias
-  no se deducen de posiciones del código ni del nombre. No se crea un maestro de
-  placas ni un nuevo motor de segmentación.
+  convención propia. La lectura usa exclusivamente prefijos de código de la empresa.
+  Cada auxiliar conserva sus movimientos aunque aparezcan códigos más largos.
+  Los niveles de uno, dos y cuatro dígitos solo resumen. Dar de alta un auxiliar
+  nunca cambia la admisión de movimientos de otra cuenta.
 - Banco y medio son propiedades independientes, cuando correspondan. El objetivo
   del 2026-11-09 usa auxiliares compartidos del tenant sin restricción por sede;
   el movimiento conserva su sede operativa. El editor no selecciona sede y el
@@ -581,10 +581,13 @@ de DEV mediante la herramienta de carga ni se publica este checkout sucio.
 La regla temporal de acceso a SQL se retiró después de la inspección.
 
 Presupuesto del camino: crear cuenta configurada, máximo tres comandos SQL;
-editar propiedades, máximo tres; edición simple conserva un comando. El selector
-de padre filtra agrupaciones activas antes de contar/paginar (una consulta por
-página). Aplica el mismo predicado de tipo y prefijo que el guardado, después
-de ingresar el código y tipo del auxiliar.
+editar propiedades, máximo tres. Editar nombre y tercero conserva un comando.
+La renumeración usa dos comandos en la misma transacción serializable de edición,
+incluidos el bloqueo de la cuenta, el control de versión, el cambio y su auditoría.
+Se valida clase, tipo, disponibilidad del destino, dependencias de toda la empresa,
+uso previo y reservas del perfil contable. Un código con descendientes no se mueve.
+El editor muestra los niveles básicos sin consultas adicionales. Un cambio de orden
+requiere releer solo la página actual. Las demás quedan invalidadas.
 
 **Captura de auxiliares y comprobantes (2026-12-13)**
 
@@ -3061,15 +3064,27 @@ El usuario confirmó que debe ampliarse el auxiliar existente: `BalanceSection`
 en la vista de Contabilidad abre `accountingApi.accountMovements`, que pasa por
 `AccountingService.GetAccountMovementsAsync` hasta el mismo store. Conservar
 ese punto de entrada; no agregar otra pantalla con una consulta financiera paralela.
-La revisión también debe cubrir agrupaciones auxiliares intermedias de numeración
-libre: no basta expandir siempre 1/2/4/6 dígitos y luego saltar a la hoja si existe
-un padre explícito de más de seis dígitos. Nombres y jerarquía provienen del PUC.
+Desde RC88 el balance y el auxiliar comparten los prefijos estructurales de
+1, 2, 4 y 6 dígitos, cada prefijo de 7 a 32 registrado en la empresa, incluso
+inactivo, y el código exacto. Cada identidad aporta una vez por longitud al
+consolidado. El nombre sale del catálogo y los niveles virtuales muestran el código.
+Una fila con movimientos propios y descendientes abre el consolidado y permite
+consultar solo la cuenta exacta mediante límites iguales, conservando fechas,
+tercero y centro en pantalla y exportación. El total general usa solo las clases.
 
-El balance de prueba ya recorre los padres explícitos y agrega cada hoja una sola
-vez por ancestro, conservando los niveles estructurales anteriores para cuentas
-históricas sin clasificación. Un prefijo que no forma parte de esa cadena no
-crea otra agrupación auxiliar. Los nombres se leen del PUC; si no está configurado
-el nombre de un nivel estructural, se presenta su código sin inventar una etiqueta.
+El corte de RC88 compara las rutas de cada cuenta del diario antes de detener
+los escritores y bloquea las diferencias históricas. El paso previo guarda por
+empresa la evidencia de códigos, admisión de movimientos y vínculos anteriores
+en AuditLogs, acción AccountingAccount.PrefixCutover. Retira columna, claves e
+índice. No cambia cuentas, asientos, saldos, asignaciones ni formas de pago.
+Para reversión detener escritores, recuperar la columna anulable del esquema
+anterior, restaurar vínculos por empresa e identidad desde OldValues con OPENJSON
+y restablecer restricciones e índice. Comparar antes de reiniciar las rutas
+de todas las cuentas con asientos, incluidos los posteriores al corte. Si hay
+diferencias, mantener escritores detenidos y corregir hacia adelante.
+
+Evidencia de la versión anterior del informe.
+
 La consulta materializa sus agregados una vez y no escribe saldos persistidos.
 La regresión funcional pasó con apertura anterior, corte final, dos auxiliares,
 padres de siete/ocho dígitos, hoja de 32 dígitos, aislamiento y ausencia de doble
@@ -3093,10 +3108,10 @@ de centros desde el diálogo.
 
 La auditoría reprodujo que convertir una agrupación en un rango exacto dejaba
 fuera sus auxiliares. Balance y detalle ahora consumen el mismo CTE canónico de
-ancestros explícitos y niveles estructurales; el detalle filtra sus claves antes
+prefijos registrados y niveles estructurales. El detalle filtra sus claves antes
 de capturar hechos, contar, paginar y enriquecer. También lo reutiliza el contrato
 anterior de arreglo. Nueve pruebas SQL/API pasaron: padres de 6/7/8 dígitos, hoja
-de 32, agrupación ajena con prefijo coincidente, alcance, contrato anterior y
+de 32, criterio anterior de exclusión de prefijos no vinculados, alcance, contrato anterior y
 concurrencia. Con 100.000 partidas ajenas, cada apertura de agrupación hizo una
 consulta (93,6–117,8 ms); las páginas uno/dos usaron una cada una (152,5/138,6 ms).
 La compilación de backend pasó. La nueva interfaz de rango pasó compilación y

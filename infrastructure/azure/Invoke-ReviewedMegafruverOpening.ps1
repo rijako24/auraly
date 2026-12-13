@@ -103,7 +103,7 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts WHERE AccountId=@Counterpart AND TenantId=@Tenant
   AND Code=N'36990101' AND Name=N'Saldos iniciales por conciliar' AND AccountType=N'Equity'
   AND FinancialFunction=N'General' AND BalanceSide=N'Credit' AND RequiresParty=0 AND AllowsPosting=1 AND IsActive=1
-  AND ParentAccountId IS NULL AND BankAccountId IS NULL AND PaymentMethodOptionId IS NULL)
+  AND BankAccountId IS NULL AND PaymentMethodOptionId IS NULL)
   THROW 51990,N'La cuenta de apertura ya tiene otra identidad o configuración; no se sobrescribe.',1;
 END
 ELSE

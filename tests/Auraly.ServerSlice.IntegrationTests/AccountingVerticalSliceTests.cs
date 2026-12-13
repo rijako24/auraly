@@ -129,10 +129,10 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                 .Where(code => accounts.All(account => account.Code != code)).Take(2).ToArray();
             var debit = await service.CreateAccountAsync(user, new(Guid.NewGuid(), fixture.TenantId, codes[0],
                 "Auxiliar compartido para apertura", "Asset", true, true,
-                new(null, "General", "Debit", null, null, null)));
+                new("General", "Debit", null, null, null)));
             var other = await service.CreateAccountAsync(user, new(Guid.NewGuid(), fixture.TenantId, codes[1],
                 "Otro auxiliar compartido", "Asset", true, false,
-                new(null, "General", "Debit", null, null, null)));
+                new("General", "Debit", null, null, null)));
             var credit = accounts.First(account => account.AllowsPosting && account.IsActive && account.AccountType == "Equity" && !account.RequiresParty);
             var request = new SaveAccountingOpeningBalanceRequest(Guid.NewGuid(), fixture.BusinessId,
                 new(2026, 10, 22), "COP", "Captura que debe conservarse", null, [

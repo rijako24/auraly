@@ -1,11 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { accountingApi, type AccountingAccount, type CreateAccount } from "@/services/api/accounting";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
-import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -21,51 +20,33 @@ export function AccountEditor({ tenantId, account, types, typesLoading, typesErr
   const [accountId] = useState(() => crypto.randomUUID());
   const [code, setCode] = useState(account?.code ?? ""), [name, setName] = useState(account?.name ?? "");
   const [type, setType] = useState(account?.accountType ?? ""), [party, setParty] = useState(account?.requiresParty ?? false);
-  const [prefixCode, setPrefixCode] = useState("");
-  const prefix = useQuery({
-    queryKey: ["account-prefix", tenantId, prefixCode, type],
-    queryFn: () => accountingApi.accountOptions({ page: 1, pageSize: 1, groupingOnly: true, closestPrefix: true, parentOfCode: prefixCode, parentOfType: type }),
-    enabled: !account && !!type && prefixCode === code && code.length >= 2,
-  });
-  const [properties, setProperties] = useState<Pick<NonNullable<AccountingAccount["semantics"]>, "parentAccountId" | "balanceSide"> | null>(account?.semantics ?? null);
-  const [parent, setParent] = useState<AccountingAccount | null>(null);
+  const [properties, setProperties] = useState<Pick<NonNullable<AccountingAccount["semantics"]>, "balanceSide"> | null>(account?.semantics ?? null);
   const locked = account?.configurationLocked ?? false;
   const allowsPosting = account?.allowsPosting ?? (code.length >= 6);
   const balances = useReferenceOptions("accounting-balance-side");
   const [purchaseCost, setPurchaseCost] = useState(account?.semantics?.financialFunction === "UnallocatedPurchaseCost");
   const canDistribute = allowsPosting && type === "Asset" && properties?.balanceSide === "Debit" &&
     (!account?.semantics || ["General", "UnallocatedPurchaseCost"].includes(account.semantics.financialFunction));
-  const parentId = properties?.parentAccountId ?? "";
-  const resolvedParent = useQuery({
-    queryKey: ["account-parent", tenantId, parentId],
-    queryFn: () => accountingApi.accountOptions({ page: 1, pageSize: 1, accountId: parentId, groupingOnly: true }),
-    enabled: !!parentId && !parent, staleTime: 300_000,
-  });
-  const currentParent = parent ?? resolvedParent.data?.items[0];
-  const proposedParent = prefix.data?.items[0];
   const original = account?.semantics;
-  const propertiesChanged = !locked && (parentId !== (original?.parentAccountId ?? "") ||
-    properties?.balanceSide !== original?.balanceSide || purchaseCost !== (original?.financialFunction === "UnallocatedPurchaseCost"));
+  const propertiesChanged = !locked && (properties?.balanceSide !== original?.balanceSide || purchaseCost !== (original?.financialFunction === "UnallocatedPurchaseCost"));
   const details: NonNullable<CreateAccount["semantics"]> = {
-    parentAccountId: account ? parentId || null : proposedParent?.accountId ?? null,
     balanceSide: properties?.balanceSide ?? "",
     ...(canDistribute && purchaseCost ? { financialFunction: "UnallocatedPurchaseCost" } :
       original?.financialFunction === "UnallocatedPurchaseCost" ? { financialFunction: "General" } : {}),
   };
   const setProperty = (value: Partial<NonNullable<typeof properties>>) => setProperties(current => ({
-    parentAccountId: null, balanceSide: "", ...current, ...value,
+    balanceSide: "", ...current, ...value,
   }));
-  const clearParent = () => {
-    if (!parentId) return;
-    setParent(null);
-    setProperty({ parentAccountId: null });
-  };
+  const codeLocked = account && (locked || !allowsPosting || !account.isActive ||
+    (original && original.financialFunction !== "General"));
+  const route = [1, 2, 4, 6].filter(size => size < code.length).map(size => code.slice(0, size));
   const save = useMutation({
     mutationFn: () => account
       ? accountingApi.updateAccount(account.accountId, { name: name.trim(), requiresParty: party, rowVersion: account.rowVersion ?? "",
+          ...(code !== account.code ? { code } : {}),
           ...(propertiesChanged ? { semantics: details } : {}) })
       : accountingApi.createAccount({ accountId, tenantId, code, name: name.trim(), accountType: type,
-          allowsPosting, requiresParty: allowsPosting && party, semantics: details, resolveParentByCode: true }),
+          allowsPosting, requiresParty: allowsPosting && party, semantics: details }),
     onSuccess: value => onSaved(value, !account), onError: error => toast.error(error.message),
   });
   const failed = balances.isError ? balances : null;
@@ -73,39 +54,28 @@ export function AccountEditor({ tenantId, account, types, typesLoading, typesErr
   const configurationDisabled = locked || save.isPending;
   const validatesProperties = !account || propertiesChanged;
   const propertiesUnavailable = loading || !!failed;
-  const incomplete = !properties?.balanceSide || (code.length > 6 && !(account ? parentId : proposedParent)) ||
-    (!account && code.length >= 2 && (prefixCode !== code || !prefix.isSuccess || proposedParent?.isActive === false));
-  const canSave = !save.isPending && !!code && !!name.trim() && !!type && (!account || !!account.rowVersion) &&
+  const incomplete = !properties?.balanceSide;
+  const canSave = !save.isPending && !!code && code.length !== 3 && code.length !== 5 && !!name.trim() && !!type && (!account || !!account.rowVersion) &&
     (!validatesProperties || (!incomplete && !propertiesUnavailable));
   return <Dialog open onOpenChange={open => { if (!open && !save.isPending) onClose(); }}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
       <DialogHeader><DialogTitle>{account ? "Editar cuenta PUC" : "Nueva cuenta PUC"}</DialogTitle>
         <DialogDescription>La cuenta pertenece a la empresa y se comparte entre todas sus sedes. Define el auxiliar con tu propia numeración.</DialogDescription></DialogHeader>
       <form className="space-y-4" onSubmit={event => { event.preventDefault(); if (canSave) save.mutate(); }}>
-        <div className="space-y-2"><Label htmlFor="puc-code">Código PUC</Label><Input id="puc-code" value={code} maxLength={32} inputMode="numeric" disabled={!!account || save.isPending} onBlur={() => setPrefixCode(code)} onChange={event => { const nextCode = event.target.value.replace(/\D/g, ""); if (nextCode !== code) { setCode(nextCode); clearParent(); } }} required/>
-          <p className="text-xs text-muted-foreground">Conserva el prefijo de la cuenta padre y agrega los dígitos que necesites, hasta 32 en total.</p></div>
+        <div className="space-y-2"><Label htmlFor="puc-code">Código PUC</Label><Input id="puc-code" value={code} maxLength={32} inputMode="numeric" disabled={!!codeLocked || save.isPending}
+          onChange={event => setCode(event.target.value.replace(/\D/g, ""))} required/>
+          {route.length > 0 && <p className="break-all text-xs text-muted-foreground">Niveles básicos · {[...route, code].join(" › ")}</p>}
+          {codeLocked && !locked && <p className="text-xs text-muted-foreground">{!allowsPosting ? "Código de resumen." :
+            !account.isActive ? "Cuenta inactiva." : "Código reservado para un uso contable."}</p>}</div>
         <div className="space-y-2"><Label htmlFor="puc-name">Nombre</Label><Input id="puc-name" value={name} maxLength={200} disabled={save.isPending} onChange={event => setName(event.target.value)} required autoFocus={!!account}/></div>
-        <div className="space-y-2"><Label htmlFor="puc-type">Tipo de cuenta</Label><Select value={type} disabled={!!account || save.isPending || typesLoading} onValueChange={nextType => { setType(nextType); setPurchaseCost(false); clearParent(); }}><SelectTrigger id="puc-type"><SelectValue placeholder="Seleccionar tipo"/></SelectTrigger><SelectContent>{types.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select>
+        <div className="space-y-2"><Label htmlFor="puc-type">Tipo de cuenta</Label><Select value={type} disabled={!!account || save.isPending || typesLoading} onValueChange={nextType => { setType(nextType); setPurchaseCost(false); }}><SelectTrigger id="puc-type"><SelectValue placeholder="Seleccionar tipo"/></SelectTrigger><SelectContent>{types.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select>
           {typesError && <div role="alert"><p>{typesError.message}</p><Button type="button" variant="outline" onClick={onRetryTypes}>Reintentar tipos de cuenta</Button></div>}
           {!typesLoading && !typesError && types.length === 0 && <p>No hay tipos de cuenta activos.</p>}
         </div>
         <div><label className="flex items-center gap-2 text-sm"><Checkbox checked={allowsPosting && party} disabled={!allowsPosting || save.isPending} onCheckedChange={checked => setParty(checked === true)}/>Exigir tercero en cada partida</label>
           <p className="mt-1 text-xs text-muted-foreground">La opción se aplica a los movimientos de la cuenta. Es obligatoria para cuentas por cobrar, por pagar y de anticipos.</p></div>
-        {locked && <p className="text-sm text-muted-foreground">Esta cuenta ya fue utilizada. Se conservan la naturaleza y los vínculos registrados.</p>}
+        {locked && <p className="text-sm text-muted-foreground">Esta cuenta ya fue utilizada. Se conservan el código, la naturaleza y los vínculos registrados.</p>}
         {loading ? <p>Cargando propiedades contables…</p> : failed ? <div role="alert"><p>{failed.error.message}</p><Button type="button" variant="outline" onClick={() => void failed.refetch()}>Reintentar</Button></div> : <>
-          <div className="space-y-2"><Label>Cuenta padre</Label>{account ? <><PagedEntitySelect<AccountingAccount>
-            queryKey={["account-parent-options", tenantId, code, type]} value={parentId} disabled={configurationDisabled || code.length < 2 || !type}
-            loadPage={(search, page, pageSize) => accountingApi.accountOptions({ search, page, pageSize, groupingOnly: true, parentOfCode: code, parentOfType: type })}
-            getOption={item => ({ value: item.accountId, label: `${item.code} · ${item.name}` })}
-            selectedOption={currentParent ? { value: currentParent.accountId, label: `${currentParent.code} · ${currentParent.name}` } : parentId ? { value: parentId, label: "Cuenta padre guardada" } : null}
-            onChange={(id, _option, item) => { setParent(item ?? null); setProperty({ parentAccountId: id }); }}
-            onClear={clearParent} ariaLabel="Cuenta padre" searchPlaceholder="Buscar agrupación por código o nombre…" openOnTyping/>
-            <p className="text-xs text-muted-foreground">{code.length < 2 || !type ? "Ingresa el código y el tipo para ver las agrupaciones compatibles." : "Se muestran las agrupaciones activas compatibles con este código y tipo."}</p>
-          </> : <div className="text-sm" aria-live="polite">{prefix.isError
-            ? <Button type="button" variant="link" onClick={() => void prefix.refetch()}>Reintentar consulta del padre</Button>
-            : proposedParent ? <span>{proposedParent.code} · {proposedParent.name}{proposedParent.isActive ? "" : " · Inactiva"}</span>
-              : code.length > 6 && prefix.isSuccess ? "Falta una cuenta padre con este prefijo." : "Según el prefijo del código"}</div>}
-          </div>
           <div className="space-y-2"><Label htmlFor="puc-balance">Naturaleza del saldo</Label><Select value={properties?.balanceSide ?? ""} disabled={configurationDisabled} onValueChange={balanceSide => { setProperty({ balanceSide }); if (balanceSide !== "Debit") setPurchaseCost(false); }}><SelectTrigger id="puc-balance"><SelectValue placeholder="Débito o crédito"/></SelectTrigger><SelectContent>{balances.data?.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select></div>
           {canDistribute && <label className="flex items-center gap-2 text-sm">
             <Checkbox checked={purchaseCost} disabled={configurationDisabled} onCheckedChange={checked => setPurchaseCost(checked === true)}/>

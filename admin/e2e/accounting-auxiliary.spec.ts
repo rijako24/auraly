@@ -40,7 +40,7 @@ test("auxiliar pagina más de 200 movimientos, conserva totales y comparte el ca
       else centerReads++;
       body = {items:[{ costCenterId: centerId, code: "CENTRO", name: "Centro contable", isActive: true }],page:1,pageSize:10,totalCount:1,totalPages:1};
     } else if (path.endsWith("/trial-balance")) body = [{ accountCode: "13300501", accountName: "Anticipos a proveedores",
-      level: "Auxiliary", openingDebit: 50, openingCredit: 0, debit: 201, credit: 0, closingDebit: 251, closingCredit: 0 }];
+      level: "Auxiliary", hasOwnAndDescendantMovements: true, openingDebit: 50, openingCredit: 0, debit: 201, credit: 0, closingDebit: 251, closingCredit: 0 }];
     else if (path.endsWith("/account-movements") || path.endsWith("/account-movements/print")) {
       const printing = path.endsWith("/print");
       (printing ? printRequests : requests).push(url);
@@ -223,4 +223,15 @@ test("auxiliar pagina más de 200 movimientos, conserva totales y comparte el ca
   await page.getByRole("button", { name: "Libros y estados", exact: true }).click();
   expect(requests).toHaveLength(11);
   expect(centerReads).toBe(1);
+  await page.getByRole("button", { name: "Balance de prueba", exact: true }).click();
+  await page.getByRole("button", { name: "13300501 · Anticipos a proveedores", exact: true }).click();
+  await dialog.getByRole("button", { name: "Solo esta cuenta" }).click();
+  await expect.poll(() => requests.at(-1)?.searchParams.get("accountFrom")).toBe("13300501");
+  expect(requests.at(-1)?.searchParams.get("accountTo")).toBe("13300501");
+  expect(requests.at(-1)?.searchParams.has("accountRootCode")).toBe(false);
+  await dialog.getByRole("button", { name: "Imprimir / exportar libro completo", exact: true }).click();
+  await expect(report).toBeVisible();
+  expect(printRequests.at(-1)?.searchParams.get("accountFrom")).toBe("13300501");
+  expect(printRequests.at(-1)?.searchParams.get("accountTo")).toBe("13300501");
+  expect(printRequests.at(-1)?.searchParams.has("accountRootCode")).toBe(false);
 });

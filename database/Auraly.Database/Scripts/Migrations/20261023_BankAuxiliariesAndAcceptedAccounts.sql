@@ -116,11 +116,11 @@ IF EXISTS(SELECT 1 FROM #FutureBanks bank WHERE NOT EXISTS(
   THROW 51734,N'No hay suficientes códigos PUC libres para separar los auxiliares bancarios. Configúralos antes del corte.',1;
 
 INSERT dbo.AccountingAccounts(AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,
-  IsActive,CreatedAt,ParentAccountId,FinancialFunction,BalanceSide,LegacyBusinessId,BankAccountId,PaymentMethodOptionId)
+  IsActive,CreatedAt,FinancialFunction,BalanceSide,LegacyBusinessId,BankAccountId,PaymentMethodOptionId)
 SELECT NEWID(),future.TenantId,code.Code,LEFT(CONCAT(original.Name,N' · ',bank.DisplayName),200),
   original.AccountType,original.AllowsPosting,original.RequiresParty,
   CONVERT(bit,CASE WHEN original.IsActive=1 AND future.BankIsActive=1 THEN 1 ELSE 0 END),SYSUTCDATETIME(),
-  original.ParentAccountId,N'Bank',N'Debit',original.LegacyBusinessId,future.BankAccountId,original.PaymentMethodOptionId
+  N'Bank',N'Debit',original.LegacyBusinessId,future.BankAccountId,original.PaymentMethodOptionId
 FROM #FutureBanks future JOIN #FutureCodes code ON code.TenantId=future.TenantId
   AND code.AccountingAccountId=future.AccountingAccountId AND code.CodeRank=future.BankRank
 JOIN dbo.AccountingAccounts original ON original.AccountId=future.AccountingAccountId AND original.TenantId=future.TenantId

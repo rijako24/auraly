@@ -68,7 +68,7 @@ IF EXISTS(SELECT 1 FROM @PostingMappingUpgradeActions action
   WHERE source.Code<>reviewed.SourceCode OR source.Name COLLATE Latin1_General_100_BIN2<>reviewed.SourceName
     OR source.AccountType<>reviewed.SourceType
     OR source.IsActive<>1 OR source.AllowsPosting<>1 OR source.RequiresParty<>0
-    OR source.ParentAccountId IS NOT NULL OR source.LegacyBusinessId IS NOT NULL
+    OR source.LegacyBusinessId IS NOT NULL
     OR EXISTS(SELECT source.FinancialFunction,source.BalanceSide,source.BankAccountId
       EXCEPT SELECT reviewed.SourceFunction,reviewed.SourceSide,reviewed.SourceBankAccountId)
     OR source.PaymentMethodOptionId IS NOT NULL)
@@ -89,7 +89,7 @@ IF EXISTS(SELECT 1 FROM @PostingMappingUpgradeActions action
   WHERE existing.AccountId<>action.TargetAccountId OR existing.TenantId<>action.TenantId
     OR existing.Code<>action.TargetCode OR existing.Name COLLATE Latin1_General_100_BIN2<>action.TargetName
     OR existing.AccountType<>reviewed.TargetType OR existing.IsActive<>1 OR existing.AllowsPosting<>1 OR existing.RequiresParty<>0
-    OR existing.ParentAccountId IS NOT NULL OR existing.FinancialFunction<>reviewed.TargetFunction OR existing.FinancialFunction IS NULL
+    OR existing.FinancialFunction<>reviewed.TargetFunction OR existing.FinancialFunction IS NULL
     OR existing.BalanceSide<>reviewed.TargetSide OR existing.BalanceSide IS NULL OR existing.LegacyBusinessId IS NOT NULL
     OR existing.BankAccountId IS NOT NULL OR existing.PaymentMethodOptionId IS NOT NULL)
   THROW 51933,N'El código o identidad de cuenta destino ya tiene otra configuración; no se sobrescribió.',1;

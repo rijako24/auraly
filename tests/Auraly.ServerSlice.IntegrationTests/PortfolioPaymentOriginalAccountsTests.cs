@@ -235,7 +235,7 @@ internal static class PortfolioOriginalAccountScenario
         using var auxiliary = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
             new CreateAccountingAccountRequest(Guid.NewGuid(), fixture.TenantId, parentCode + "01", "Auxiliar de comprobantes de prueba", type, true,
                 function is "Payable" or "Receivable" or "SupplierAdvance" or "CustomerAdvance",
-                new(parentId, function, side, null, bankAccountId, paymentMethodOptionId)));
+                new(function, side, null, bankAccountId, paymentMethodOptionId)));
         Assert.True(auxiliary.IsSuccessStatusCode, await auxiliary.Content.ReadAsStringAsync());
         return (await auxiliary.Content.ReadFromJsonAsync<AccountingAccountView>())!;
     }

@@ -11,6 +11,68 @@ namespace Auraly.ServerSlice.IntegrationTests;
 [Collection(ServerSliceCollection.Name)]
 public sealed class AccountingSharedPucUpgradeTests(ServerSliceFixture fixture)
 {
+    [Fact]
+    public async Task Prefix_cut_preserves_ids_posting_and_restorable_links_and_can_run_twice()
+    {
+        const string release = "0.1.1-rc88";
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        Assert.StartsWith("AuralyServerSlice_", connection.Database);
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync();
+        await using var command = new SqlCommand("""
+            ALTER TABLE dbo.AccountingAccounts ADD ParentAccountId uniqueidentifier NULL;
+            INSERT dbo.AccountingAccounts(AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,CreatedAt)
+            VALUES(@Root,@Tenant,'51998702','Directo','Expense',1,0,SYSUTCDATETIME()),
+                  (@Child,@Tenant,'5199870201','Detalle','Expense',1,0,SYSUTCDATETIME());
+            """, connection, tx);
+        command.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+        command.Parameters.AddWithValue("@Root",Guid.NewGuid());
+        command.Parameters.AddWithValue("@Child",Guid.NewGuid());
+        await command.ExecuteNonQueryAsync();
+        command.CommandText = """
+            -- This shared fixture can contain posted branches created by other tests on
+            -- the new schema. Reconstruct their old links too, otherwise the gate is
+            -- correctly detecting missing historical membership in unrelated branches.
+            UPDATE a SET ParentAccountId=prefix.AccountId
+            FROM dbo.AccountingAccounts a
+            CROSS APPLY (
+              SELECT TOP(1) candidate.AccountId FROM dbo.AccountingAccounts candidate
+              WHERE candidate.TenantId=a.TenantId AND LEN(candidate.Code)>6
+                AND LEN(candidate.Code)<LEN(a.Code) AND LEFT(a.Code,LEN(candidate.Code))=candidate.Code
+              ORDER BY LEN(candidate.Code) DESC
+            ) prefix;
+            IF NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts WHERE AccountId=@Child AND ParentAccountId=@Root)
+              THROW 51411,'Missing test prefix',1;
+            CREATE INDEX IX_AccountingAccounts_Parent ON dbo.AccountingAccounts(TenantId,ParentAccountId) WHERE ParentAccountId IS NOT NULL;
+            ALTER TABLE dbo.AccountingAccounts ADD CONSTRAINT FK_AccountingAccounts_Parent
+              FOREIGN KEY(TenantId,ParentAccountId) REFERENCES dbo.AccountingAccounts(TenantId,AccountId);
+            ALTER TABLE dbo.AccountingAccounts ADD CONSTRAINT CK_AccountingAccounts_Parent CHECK(ParentAccountId<>AccountId);
+            """;
+        await command.ExecuteNonQueryAsync();
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await fixture.ApplyReleaseScriptAsync(release, "cutover.sql", connection, tx);
+            await fixture.ApplyReleaseScriptAsync(release, "pre.sql", connection, tx);
+        }
+        command.CommandText = """
+            IF COL_LENGTH('dbo.AccountingAccounts','ParentAccountId') IS NOT NULL THROW 51411,'Parent retained',1;
+            ALTER TABLE dbo.AccountingAccounts ADD ParentAccountId uniqueidentifier NULL;
+            """;
+        await command.ExecuteNonQueryAsync();
+        command.CommandText = """
+            UPDATE a SET ParentAccountId=s.ParentAccountId
+            FROM dbo.AuditLogs log CROSS APPLY OPENJSON(CASE WHEN ISJSON(log.OldValues)=1 THEN log.OldValues END) WITH
+              (AccountId uniqueidentifier,ParentAccountId uniqueidentifier,Code nvarchar(32),AllowsPosting bit) s
+            JOIN dbo.AccountingAccounts a ON a.TenantId=log.TenantId AND a.AccountId=s.AccountId
+              AND a.Code=s.Code AND a.AllowsPosting=s.AllowsPosting
+            WHERE log.TenantId=@Tenant AND log.Action='AccountingAccount.PrefixCutover' AND log.EntityId='0.1.1-rc88';
+            SELECT COUNT(*) FROM dbo.AccountingAccounts WHERE TenantId=@Tenant AND AllowsPosting=1
+              AND ((AccountId=@Root AND ParentAccountId IS NULL) OR (AccountId=@Child AND ParentAccountId=@Root));
+            """;
+        Assert.Equal(2, (int)(await command.ExecuteScalarAsync())!);
+        await tx.RollbackAsync();
+    }
+
     // Reconstruct the deployed index/FK as well as the old column. SQL Server
     // forbids renaming a column while its filtered index still references it.
     private const string LegacyScopeShapeSql = """
@@ -95,6 +157,7 @@ public sealed class AccountingSharedPucUpgradeTests(ServerSliceFixture fixture)
         command.Parameters.AddWithValue("@Business", fixture.BusinessId);
         command.Parameters.AddWithValue("@Account", account.AccountId);
         await command.ExecuteNonQueryAsync();
+        command.Parameters.AddWithValue("@Entry",entry.EntryId);
         // Only the retired scope column is reconstructed. The real posted journal
         // and the new runtime stay intact; deployment must rename without DML.
         var before = await SnapshotAsync("BusinessId");
@@ -121,14 +184,14 @@ public sealed class AccountingSharedPucUpgradeTests(ServerSliceFixture fixture)
         {
             command.CommandText = $"""
                 SELECT (SELECT AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,
-                    ParentAccountId,FinancialFunction,BalanceSide,{scopeColumn} HistoricalBusinessId,
+                    FinancialFunction,BalanceSide,{scopeColumn} HistoricalBusinessId,
                     BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt,RowVersion
                     FROM dbo.AccountingAccounts WHERE TenantId=@Tenant AND AccountId=@Account
                     FOR JSON PATH,INCLUDE_NULL_VALUES) Account,
-                  (SELECT entry.* FROM dbo.AccountingEntries entry WHERE entry.TenantId=@Tenant AND entry.SourceDocumentId=@Voucher
+                  (SELECT entry.* FROM dbo.AccountingEntries entry WHERE entry.EntryId=@Entry AND entry.TenantId=@Tenant AND entry.SourceDocumentId=@Voucher
                     FOR JSON PATH,INCLUDE_NULL_VALUES) Entries,
                   (SELECT line.* FROM dbo.AccountingEntryLines line JOIN dbo.AccountingEntries entry ON entry.EntryId=line.EntryId
-                    WHERE entry.TenantId=@Tenant AND entry.SourceDocumentId=@Voucher ORDER BY line.LineNumber
+                    WHERE line.EntryId=@Entry AND entry.TenantId=@Tenant AND entry.SourceDocumentId=@Voucher ORDER BY line.LineNumber
                     FOR JSON PATH,INCLUDE_NULL_VALUES) Lines
                 FOR JSON PATH,INCLUDE_NULL_VALUES;
                 """;

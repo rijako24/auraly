@@ -44,7 +44,7 @@ public sealed partial class PayablesVerticalSliceTests
         {
             using var response=await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                 new CreateAccountingAccountRequest(Guid.NewGuid(),fixture.TenantId,$"1119920{number}",
-                    $"Banco auxiliar {number}","Asset",true,false,new(parentId,"Bank","Debit",null,bankId,method)));
+                    $"Banco auxiliar {number}","Asset",true,false,new("Bank","Debit",null,bankId,method)));
             Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
             return (await response.Content.ReadFromJsonAsync<AccountingAccountView>())!;
         }
@@ -159,7 +159,7 @@ public sealed partial class PayablesVerticalSliceTests
             await using var legacy=new SqlCommand("""
                 UPDATE accounting.BankAccounts SET AccountingAccountId=@AccountId WHERE BankAccountId=@BankId;
                 UPDATE dbo.AccountingAccounts SET BankAccountId=NULL,FinancialFunction=NULL,BalanceSide=NULL,
-                  ParentAccountId=NULL,LegacyBusinessId=NULL,PaymentMethodOptionId=NULL WHERE AccountId=@AccountId;
+                  LegacyBusinessId=NULL,PaymentMethodOptionId=NULL WHERE AccountId=@AccountId;
                 UPDATE dbo.AccountingPostingJobs SET ResolvedBankAccountsJson=NULL
                   WHERE SourceDocumentId=@PaymentId AND SourceDocumentType=N'PayablePayment';
                 SELECT CONCAT(CONVERT(varchar(64),entry.SourcePayloadHash,2),N'|',entry.EntryId,N'|',line.LineNumber,N'|',

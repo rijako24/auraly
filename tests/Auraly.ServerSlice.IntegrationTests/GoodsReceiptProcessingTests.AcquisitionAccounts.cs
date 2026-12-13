@@ -21,7 +21,7 @@ public sealed partial class GoodsReceiptProcessingTests
             item => item.Category == AccountingCategories.AccountsPayable && item.BusinessId is null);
         var alternatePayable = await service.CreateAccountAsync(actor, new(Guid.NewGuid(), fixture.TenantId,
             "220591", "Obligación alterna de prueba de correcciones", "Liability", true, true,
-            new(null, "Payable", "Credit", null, null, null)));
+            new("Payable", "Credit", null, null, null)));
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts,
             PurchasingPermissionCodes.CreateGoodsReceipts, PurchasingPermissionCodes.ConfirmGoodsReceipts,
             PurchasingPermissionCodes.CreatePurchaseReturns, PurchasingPermissionCodes.ConfirmPurchaseReturns);

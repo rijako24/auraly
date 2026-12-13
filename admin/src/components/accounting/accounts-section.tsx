@@ -38,14 +38,14 @@ export function AccountsSection({ tenantId }: { tenantId: string }) {
     await client.invalidateQueries({ queryKey: ["accounting", tenantId], refetchType: "none" });
     setEditing(undefined);
     toast.success(created ? "Cuenta creada" : "Cuenta actualizada");
-    // A creation or rename under search can change membership/count and requires one bounded page read.
-    if (created || search) await list.refetch();
+    // A creation, code change or rename under search can change membership/count and requires one bounded page read.
+    if (created || search || editing?.code !== account.code) await list.refetch();
   };
   const columns: ColumnDef<AccountingAccount>[] = [
     { accessorKey: "code", header: "Código", cell: ({ row }) => <span className="font-mono font-semibold">{row.original.code}</span> },
     { accessorKey: "name", header: "Nombre" },
     { accessorKey: "accountType", header: "Tipo de cuenta", cell: ({ row }) => types.data?.find(type => type.code === row.original.accountType)?.label ?? row.original.accountType },
-    { accessorKey: "allowsPosting", header: "Movimientos", cell: ({ row }) => row.original.allowsPosting ? "Sí" : "Agrupación" },
+    { accessorKey: "allowsPosting", header: "Movimientos", cell: ({ row }) => row.original.allowsPosting ? "Sí" : "No" },
     { accessorKey: "requiresParty", header: "Tercero en cada partida", cell: ({ row }) => row.original.requiresParty ? "Obligatorio" : "Opcional" },
     { accessorKey: "isActive", header: "Estado", cell: ({ row }) => <Badge variant={row.original.isActive ? "secondary" : "outline"}>{row.original.isActive ? "Activa" : "Inactiva"}</Badge> },
     { id: "actions", header: "Acciones", cell: ({ row }) => canConfigure && <Button variant="outline" size="sm" onClick={() => setEditing(row.original)}><Pencil className="mr-2 h-4 w-4"/>Editar</Button> },

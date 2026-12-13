@@ -14,7 +14,7 @@ export interface AccountingAccount {
   level: "Class"|"Group"|"Account"|"Subaccount"|"Auxiliary";
   rowVersion?: string | null;
   configurationLocked?: boolean;
-  semantics?: { parentAccountId:string|null;financialFunction:string;balanceSide:string;businessId:string|null;
+  semantics?: { financialFunction:string;balanceSide:string;businessId:string|null;
     bankAccountId:string|null;paymentMethodOptionId:string|null } | null;
 }
 export interface AccountingAccountPage { items: AccountingAccount[]; page: number; pageSize: number; totalCount: number; totalPages: number; }
@@ -98,16 +98,15 @@ export interface AccountingOpeningBalanceLine { newInvoice?:AccountingOpeningInv
 export interface AccountingOpeningBalance { batchId:string;businessId:string;effectiveOn:string;currencyCode:string;description:string;status:"Draft"|"Approved"|"Posted";debitTotal:number;creditTotal:number;rowVersion:string;updatedAt:string;approvedAt:string|null;postedAt:string|null;lines:AccountingOpeningBalanceLine[]; }
 export interface SaveAccountingOpeningBalance { batchId:string;businessId:string;effectiveOn:string;currencyCode:"COP";description:string;rowVersion:string|null;lines:Array<Omit<AccountingOpeningBalanceLine,"lineNumber"|"existingPositionDocumentNumber"|"newInvoicePartySiteName"|"newAdvancePartySiteName"|"partyName"|"partyIdentification">>; }
 export interface AccountingCategoryDefinition { category: string; displayName: string; accountType: string; isRequired: boolean; displayOrder: number; }
-export interface TrialBalanceRow { accountCode: string; accountName: string; level:"Class"|"Group"|"Account"|"Subaccount"|"Auxiliary"; openingDebit:number; openingCredit:number; debit:number; credit:number; closingDebit:number; closingCredit:number; }
+export interface TrialBalanceRow { hasOwnAndDescendantMovements?:boolean; accountCode: string; accountName: string; level:"Class"|"Group"|"Account"|"Subaccount"|"Auxiliary"; openingDebit:number; openingCredit:number; debit:number; credit:number; closingDebit:number; closingCredit:number; }
 export interface AccountMovementRow { lineNumber:number;costCenterId:string|null;costCenterCode:string|null;costCenterName:string|null;entryId: string; entryNumber: string; sourceDocumentId: string; sourceDocumentType: string; occurredAt: string; description: string; debit: number; credit: number; balance: number; accountCode:string|null;accountName:string|null;partyId:string|null;partyIdentification:string|null;partyName:string|null;sourceDocumentNumber:string|null;reference:string|null;baseAmount:number|null; }
 export interface AccountMovementTotal { accountCode:string;accountName:string;openingBalance:number;debit:number;credit:number;closingBalance:number;movementCount:number;baseAmount:number|null; }
 export interface AccountMovementPage { items:AccountMovementRow[];accounts:AccountMovementTotal[];page:number;pageSize:number;totalCount:number;totalPages:number; }
 export interface AccountMovementQuery { from:string;to:string;page:number;pageSize:number;accountFrom?:string;accountTo?:string;accountRootCode?:string;partyId?:string;costCenterId?:string; }
-type AccountProperties = Pick<NonNullable<AccountingAccount["semantics"]>, "parentAccountId" | "balanceSide"> & {
+type AccountProperties = Pick<NonNullable<AccountingAccount["semantics"]>, "balanceSide"> & {
   financialFunction?: "General" | "UnallocatedPurchaseCost";
 };
 export interface CreateAccount {
-  resolveParentByCode?: boolean;
   accountId: string; tenantId: string; code: string; name: string;
   accountType: string; allowsPosting: boolean; requiresParty: boolean; semantics?: AccountProperties;
 }
@@ -178,7 +177,7 @@ export const accountingApi = {
     apiClient.post<AccountingManualAcceptance>(`/commerce/v1/accounting/manual/vouchers/${sourceId}/cancel`,
       { cancellationId, occurredAt }),
   sendVoucherDraft: (id: string, rowVersion: string) => apiClient.post<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${id}/send`, { rowVersion }),
-  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;accountId?:string;groupingOnly?:boolean;cashReasonOnly?:boolean;parentOfCode?:string;parentOfType?:string;closestPrefix?:boolean;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
+  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;accountId?:string;cashReasonOnly?:boolean;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
   accounts: () => apiClient.get<AccountingAccount[]>("/commerce/v1/accounting/accounts"),
   bankAccounts: (includeInactive=false) => apiClient.get<BankAccount[]>("/commerce/v1/accounting/bank-accounts", {includeInactive}),
   bankAccountOptions:(params:{page:number;pageSize:number;search?:string})=>apiClient.get<{items:BankAccountOption[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/bank-account-options",params),
@@ -211,7 +210,7 @@ export const accountingApi = {
   ensureDefaults: () => apiClient.put<AccountingDefaultsResult>("/commerce/v1/accounting/defaults", {}),
   createAccount: (request: CreateAccount) => apiClient.post<AccountingAccount>("/commerce/v1/accounting/accounts", request),
   accountPage: (params: {page:number;pageSize:number;search?:string}) => apiClient.get<AccountingAccountPage>("/commerce/v1/accounting/accounts", params),
-  updateAccount: (accountId:string, request:{name:string;requiresParty:boolean;rowVersion:string;semantics?:AccountProperties}) => apiClient.put<AccountingAccount>(`/commerce/v1/accounting/accounts/${accountId}`, request),
+  updateAccount: (accountId:string, request:{code?:string;name:string;requiresParty:boolean;rowVersion:string;semantics?:AccountProperties}) => apiClient.put<AccountingAccount>(`/commerce/v1/accounting/accounts/${accountId}`, request),
   createCostCenter: (request: CreateCostCenter) => apiClient.post<AccountingCostCenter>("/commerce/v1/accounting/cost-centers", request),
   updateCostCenter: (costCenterId:string, request:Omit<AccountingCostCenter,"costCenterId"|"tenantId">) => apiClient.put<AccountingCostCenter>(`/commerce/v1/accounting/cost-centers/${costCenterId}`,request),
   setCostCenterStatus: (costCenterId:string,isActive:boolean,rowVersion:string) => apiClient.put<AccountingCostCenter>(`/commerce/v1/accounting/cost-centers/${costCenterId}/status`,{isActive,rowVersion}),

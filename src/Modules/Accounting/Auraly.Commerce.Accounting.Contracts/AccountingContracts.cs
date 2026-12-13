@@ -93,7 +93,7 @@ public sealed record CreateAccountingAccountRequest(
     string AccountType,
     bool AllowsPosting,
     bool RequiresParty,
-    AccountingAccountSemantics? Semantics = null, bool ResolveParentByCode = false);
+    AccountingAccountSemantics? Semantics = null);
 
 public sealed record AccountingAccountView(
     Guid AccountId,
@@ -109,7 +109,7 @@ public sealed record AccountingAccountView(
     bool ConfigurationLocked = false);
 
 public sealed record UpdateAccountingAccountRequest(string Name, bool RequiresParty, string RowVersion,
-    AccountingAccountSemantics? Semantics = null);
+    AccountingAccountSemantics? Semantics = null, string? Code = null);
 
 public sealed record SaveBankAccountRequest(
     Guid BankAccountId,
@@ -540,7 +540,8 @@ public sealed record TrialBalanceRow(
     decimal Debit,
     decimal Credit,
     decimal ClosingDebit,
-    decimal ClosingCredit);
+    decimal ClosingCredit,
+    bool HasOwnAndDescendantMovements = false);
 
 public sealed record AccountMovementRow(
     Guid EntryId,
@@ -641,8 +642,8 @@ public sealed record AccountingPostingView(
         Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RetryQueued = false);
 
 public sealed record AccountingAccountOptionQuery(int Page, int PageSize, string? Search, bool ExpenseOnly = false, Guid? AccountId = null,
-    bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false, bool GroupingOnly = false,
-    bool CashReasonOnly = false, string? ParentOfCode = null, string? ParentOfType = null, bool ClosestPrefix = false, string? PaymentType = null, Guid? PaymentBankId = null);
+    bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false,
+    bool CashReasonOnly = false, string? PaymentType = null, Guid? PaymentBankId = null);
 public sealed record AccountingAccountOptionPage(IReadOnlyList<AccountingAccountView> Items, int Page, int PageSize, int TotalCount)
 {
     public int TotalPages => (int)Math.Ceiling(TotalCount / (decimal)PageSize);

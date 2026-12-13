@@ -424,8 +424,8 @@ function ReportsSection({contextKey,from,to,setFrom,setTo}:{contextKey:string;fr
 
 function StatementTable({rows}:{rows:Array<{section:string;accountCode:string;accountName:string;amount:number}>}){const types=useReferenceOptions("accounting-account-type"),labels=new Map((types.data??[]).map(item=>[item.code,item.label])),totals=rows.reduce((result,row)=>result.set(row.section,(result.get(row.section)??0)+row.amount),new Map<string,number>());return <table className="w-full text-sm"><thead className="bg-muted/50"><tr><th className="p-3 text-left">Sección</th><th className="text-left">Cuenta</th><th className="text-left">Nombre</th><th className="pr-3 text-right">Valor</th></tr></thead><tbody>{rows.map(row=><tr key={`${row.section}-${row.accountCode}`} className="border-t"><td className="p-3">{labels.get(row.section)??row.section}</td><td className="font-mono">{row.accountCode}</td><td>{row.accountName}</td><td className="pr-3 text-right font-semibold">{money.format(row.amount)}</td></tr>)}{[...totals].map(([section,total])=><tr key={`total-${section}`} className="border-t bg-muted/30 font-bold"><td className="p-3" colSpan={3}>Total {labels.get(section)??section}</td><td className="pr-3 text-right">{money.format(total)}</td></tr>)}</tbody></table>}
 
-function BalanceSection({contextKey,from,to,setFrom,setTo,rows,loading,refresh}:{contextKey:string;from:string;to:string;setFrom:(v:string)=>void;setTo:(v:string)=>void;rows:Array<{accountCode:string;accountName:string;level:"Class"|"Group"|"Account"|"Subaccount"|"Auxiliary";openingDebit:number;openingCredit:number;debit:number;credit:number;closingDebit:number;closingCredit:number}>;loading:boolean;refresh:()=>void}){
-  const [selected,setSelected]=useState<{title:string;accountFrom?:string;accountTo?:string;accountRootCode?:string}|null>(null);
+function BalanceSection({contextKey,from,to,setFrom,setTo,rows,loading,refresh}:{contextKey:string;from:string;to:string;setFrom:(v:string)=>void;setTo:(v:string)=>void;rows:Array<{hasOwnAndDescendantMovements?:boolean;accountCode:string;accountName:string;level:"Class"|"Group"|"Account"|"Subaccount"|"Auxiliary";openingDebit:number;openingCredit:number;debit:number;credit:number;closingDebit:number;closingCredit:number}>;loading:boolean;refresh:()=>void}){
+  const [selected,setSelected]=useState<{title:string;mixedCode?:string;accountFrom?:string;accountTo?:string;accountRootCode?:string}|null>(null);
   const [movementAccountFrom,setMovementAccountFrom]=useState("");
   const [movementAccountTo,setMovementAccountTo]=useState("");
   const [movementCenter,setMovementCenter]=useState("all");
@@ -441,7 +441,7 @@ function BalanceSection({contextKey,from,to,setFrom,setTo,rows,loading,refresh}:
   const singleAccount=Boolean(selectedCode&&movements.data?.accounts.length===1&&movements.data.accounts[0].accountCode===selectedCode);
   const pendingRange=movementAccountFrom.trim()!==(selected?.accountFrom??selected?.accountRootCode??"")||movementAccountTo.trim()!==(selected?.accountTo??selected?.accountRootCode??"");
   const selectedTotal=singleAccount?movements.data?.accounts[0]:undefined;
-  const openAccount=(row:(typeof rows)[number])=>{setMovementAccountFrom(row.accountCode);setMovementAccountTo(row.accountCode);setMovementPage(1);setSelected({title:`${row.accountCode} · ${row.accountName}`,accountRootCode:row.accountCode})};
+  const openAccount=(row:(typeof rows)[number])=>{setMovementAccountFrom(row.accountCode);setMovementAccountTo(row.accountCode);setMovementPage(1);setSelected({title:`${row.accountCode} · ${row.accountName}`,accountRootCode:row.accountCode,mixedCode:row.hasOwnAndDescendantMovements ? row.accountCode : undefined})};
   const openRange=()=>{setMovementAccountFrom("");setMovementAccountTo("");setMovementPage(1);setSelected({title:"Libro auxiliar por cuenta"})};
   const applyRange=(event:FormEvent)=>{event.preventDefault();setMovementPage(1);setSelected({title:"Libro auxiliar por cuenta",accountFrom:movementAccountFrom.trim()||undefined,accountTo:movementAccountTo.trim()||undefined})};
   const classRows=rows.filter(row=>row.level==="Class"),totals=classRows.reduce((value,row)=>({openingDebit:value.openingDebit+row.openingDebit,openingCredit:value.openingCredit+row.openingCredit,debit:value.debit+row.debit,credit:value.credit+row.credit,closingDebit:value.closingDebit+row.closingDebit,closingCredit:value.closingCredit+row.closingCredit}),{openingDebit:0,openingCredit:0,debit:0,credit:0,closingDebit:0,closingCredit:0});
@@ -454,7 +454,7 @@ function BalanceSection({contextKey,from,to,setFrom,setTo,rows,loading,refresh}:
         {report.data?<>
           <DialogHeader className="sr-only"><DialogTitle>Libro auxiliar para imprimir y exportar</DialogTitle><DialogDescription>Informe completo del rango seleccionado.</DialogDescription></DialogHeader>
           <ReportViewer onClose={()=>report.reset()} title="Libro auxiliar por cuenta" documentDownloads searchable={false}
-            description={`${report.data.filters.from} al ${report.data.filters.to} · ${report.data.data.totalCount} movimientos · ${report.data.data.accounts.length} cuentas${report.data.filters.partyId?" · Filtro de tercero aplicado":""}${report.data.filters.costCenterId?" · Filtro de centro aplicado":""}`}
+            description={`${report.data.filters.accountRootCode ? "Prefijo " + report.data.filters.accountRootCode + " · " : report.data.filters.accountFrom && report.data.filters.accountFrom === report.data.filters.accountTo ? "Cuenta exacta " + report.data.filters.accountFrom + " · " : ""}${report.data.filters.from} al ${report.data.filters.to} · ${report.data.data.totalCount} movimientos · ${report.data.data.accounts.length} cuentas${report.data.filters.partyId?" · Filtro de tercero aplicado":""}${report.data.filters.costCenterId?" · Filtro de centro aplicado":""}`}
             fileName={`libro-auxiliar-${report.data.filters.from}-${report.data.filters.to}`}
             rows={report.data.rows} columns={auxiliaryReportColumns}/>
         </>:<>
@@ -463,7 +463,18 @@ function BalanceSection({contextKey,from,to,setFrom,setTo,rows,loading,refresh}:
           <Field label="Cuenta desde"><Input aria-label="Cuenta desde" inputMode="numeric" pattern="[0-9]*" maxLength={32} value={movementAccountFrom} onChange={event=>setMovementAccountFrom(event.target.value)} placeholder="Sin límite inferior"/></Field>
           <Field label="Cuenta hasta"><Input aria-label="Cuenta hasta" inputMode="numeric" pattern="[0-9]*" maxLength={32} value={movementAccountTo} onChange={event=>setMovementAccountTo(event.target.value)} placeholder="Sin límite superior"/></Field>
           <Button type="submit" disabled={movements.isFetching||!pendingRange}>Aplicar rango de cuentas</Button>
-          {selected?.accountRootCode&&!pendingRange&&<p className="text-sm text-muted-foreground sm:col-span-3">Incluye los auxiliares de la cuenta seleccionada, según la jerarquía del balance.</p>}
+          {selected?.mixedCode && !pendingRange && <div className="flex flex-wrap gap-2 sm:col-span-3">
+            {(["Total del prefijo", "Solo esta cuenta"] as const).map((label, index) => <Button type="button" key={label}
+              variant={Boolean(selected.accountRootCode) === (index === 0) ? "default" : "outline"}
+              aria-pressed={Boolean(selected.accountRootCode) === (index === 0)}
+              onClick={() => {
+                setMovementPage(1);
+                setSelected({title:selected.title, mixedCode:selected.mixedCode, ...(index === 0
+                  ? {accountRootCode:selected.mixedCode}
+                  : {accountFrom:selected.mixedCode,accountTo:selected.mixedCode})});
+              }}>{label}</Button>)}
+          </div>}
+          {selected?.accountRootCode&&!pendingRange&&<p className="text-sm text-muted-foreground sm:col-span-3">Incluye los auxiliares de la cuenta seleccionada, según el prefijo del balance.</p>}
           {pendingRange&&<p className="text-sm text-muted-foreground sm:col-span-3">Aplica el rango para actualizar el libro.</p>}
         </form>
         <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">

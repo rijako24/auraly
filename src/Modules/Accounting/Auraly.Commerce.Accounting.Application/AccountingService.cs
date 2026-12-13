@@ -472,15 +472,9 @@ public sealed partial class AccountingService(
             throw new AccountingForbiddenException("No tienes permiso para consultar estas cuentas.");
         if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.Search?.Length > 160)
             throw new AccountingValidationException("La página o la búsqueda de cuentas no es válida.");
-        if (query.ClosestPrefix && query.ParentOfCode is null ||
-            query.PaymentType is not (null or "Cash" or "DebitCard" or "CreditCard" or "Transfer" or "Credit") ||
+        if (query.PaymentType is not (null or "Cash" or "DebitCard" or "CreditCard" or "Transfer" or "Credit") ||
             query.PaymentBankId.HasValue && query.PaymentType != "Transfer")
             throw new AccountingValidationException("El filtro de auxiliares contables no es válido.");
-        if ((query.ParentOfCode is not null || query.ParentOfType is not null) &&
-            (!query.GroupingOnly || !query.IncludeStructural || query.ParentOfCode is not { Length: >= 2 and <= 32 } ||
-             query.ParentOfCode.Any(character => character is < '0' or > '9') ||
-             query.ParentOfType is not { Length: > 0 and <= 32 }))
-            throw new AccountingValidationException("Indica el código y tipo de la cuenta para buscar su agrupación.");
         return store.AccountOptionsAsync(user, query with { Search = string.IsNullOrWhiteSpace(query.Search) ? null : query.Search.Trim() }, cancellationToken);
     }
 
@@ -594,37 +588,40 @@ public sealed partial class AccountingService(
             throw new AccountingForbiddenException("La cuenta pertenece a otra entidad legal o no tiene identificador.");
         ValidateText(request.Code, 32, "Código de cuenta");
         ValidateText(request.Name, 200, "Nombre de cuenta");
-        if (request.ResolveParentByCode && request.Semantics is null)
-            throw new AccountingValidationException("La creación por prefijo requiere las propiedades de la cuenta.");
         if (request.Semantics is { FinancialFunction: null } details)
             request = request with { Semantics = details with { FinancialFunction = "General" } };
         ValidateAccountSemantics(request.Semantics);
         var code = request.Code.Trim();
+        ValidatePucCode(code, request.AccountType, request.AllowsPosting);
+        return store.CreateAccountAsync(user, request with { Code = code, Name = request.Name.Trim() }, cancellationToken);
+    }
+
+    public static void ValidatePucCode(string code, string accountType, bool allowsPosting)
+    {
         if (code.Any(character => !char.IsAsciiDigit(character)) ||
-            code.Length is 3 or 5 || code.Length < 1)
+            code.Length is < 1 or 3 or 5 or > 32)
             throw new AccountingValidationException(
                 "El código PUC debe tener 1 dígito para clase, 2 para grupo, 4 para cuenta, 6 para subcuenta o más de 6 para auxiliar.");
-        if (request.AllowsPosting && code.Length < 6)
+        if (allowsPosting && code.Length < 6)
             throw new AccountingValidationException("Las clases, grupos y cuentas son niveles de agrupación y no permiten movimientos.");
-        if (request.AccountType is not ("Asset" or "Liability" or "Equity" or "Revenue" or "Expense" or "Cost" or "ContraRevenue" or "OrderDebit" or "OrderCredit"))
+        if (accountType is not ("Asset" or "Liability" or "Equity" or "Revenue" or "Expense" or "Cost" or "ContraRevenue" or "OrderDebit" or "OrderCredit"))
             throw new AccountingValidationException("El tipo de cuenta no es válido.");
         var compatibleType = code[0] switch
         {
-            '1' => request.AccountType == "Asset",
-            '2' => request.AccountType == "Liability",
-            '3' => request.AccountType == "Equity",
-            '4' => request.AccountType is "Revenue" or "ContraRevenue",
-            '5' => request.AccountType == "Expense",
+            '1' => accountType == "Asset",
+            '2' => accountType == "Liability",
+            '3' => accountType == "Equity",
+            '4' => accountType is "Revenue" or "ContraRevenue",
+            '5' => accountType == "Expense",
             // Expense remains valid for historical integrations and accounts.
-            '6' or '7' => request.AccountType is "Cost" or "Expense",
-            '8' => request.AccountType == "OrderDebit",
-            '9' => request.AccountType == "OrderCredit",
+            '6' or '7' => accountType is "Cost" or "Expense",
+            '8' => accountType == "OrderDebit",
+            '9' => accountType == "OrderCredit",
             _ => false
         };
         if (!compatibleType)
             throw new AccountingValidationException(
                 "La naturaleza no corresponde a la clase PUC indicada por el primer dígito.");
-        return store.CreateAccountAsync(user, request with { Code = code, Name = request.Name.Trim() }, cancellationToken);
     }
 
     public Task<AccountingAccountView> UpdateAccountAsync(AccountingUserIdentity user, Guid accountId,
@@ -635,7 +632,8 @@ public sealed partial class AccountingService(
             throw new AccountingValidationException("La cuenta es obligatoria.");
         ValidateText(request.Name, 200, "Nombre de cuenta");
         ValidateAccountSemantics(request.Semantics);
-        return store.UpdateAccountAsync(user, accountId, request with { Name = request.Name.Trim() }, cancellationToken);
+        if (request.Code is not null) ValidateText(request.Code, 32, "Código de cuenta");
+        return store.UpdateAccountAsync(user, accountId, request with { Name = request.Name.Trim(), Code = request.Code?.Trim() }, cancellationToken);
     }
 
     private static void ValidateAccountSemantics(AccountingAccountSemantics? value)
@@ -646,8 +644,7 @@ public sealed partial class AccountingService(
         if (value.FinancialFunction is not null)
             ValidateText(value.FinancialFunction, 64, "Uso del auxiliar");
         ValidateText(value.BalanceSide, 6, "Naturaleza del saldo");
-        if (value.ParentAccountId == Guid.Empty ||
-            value.BankAccountId == Guid.Empty || value.PaymentMethodOptionId == Guid.Empty)
+        if (value.BankAccountId == Guid.Empty || value.PaymentMethodOptionId == Guid.Empty)
             throw new AccountingValidationException("Las relaciones de la cuenta deben tener identificadores válidos.");
     }
 

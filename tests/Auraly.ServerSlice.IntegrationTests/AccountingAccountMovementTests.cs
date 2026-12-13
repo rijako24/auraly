@@ -24,9 +24,9 @@ public sealed class AccountingAccountMovementTests(ServerSliceFixture fixture, I
         var code = $"839{System.Security.Cryptography.RandomNumberGenerator.GetInt32(100,1000)}";
         var parent = await service.CreateAccountAsync(user,new(Guid.NewGuid(),fixture.TenantId,code,"Agrupación del auxiliar","OrderDebit",false,false));
         var first = await service.CreateAccountAsync(user,new(Guid.NewGuid(),fixture.TenantId,code+"01","Primer auxiliar","OrderDebit",true,true,
-            new(parent.AccountId,"General","Debit",null,null,null)));
+            new("General","Debit",null,null,null)));
         var second = await service.CreateAccountAsync(user,new(Guid.NewGuid(),fixture.TenantId,code+"02","Segundo auxiliar","OrderDebit",true,true,
-            new(parent.AccountId,"General","Debit",null,null,null)));
+            new("General","Debit",null,null,null)));
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         Guid otherParty;
