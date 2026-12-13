@@ -421,6 +421,8 @@ for (const order of ["pago primero", "factura primero", "manual"] as const) {
       await route.fallback();
     });
     await page.goto("/dashboard/" + (order === "manual" ? "financial-traceability" : "cash-receipts") + "?document=" + draft.documentId);
+    await expect(page.getByRole("combobox", { name: "Centro de costo de la partida 1" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Centro de costo del comprobante" })).toHaveCount(0);
     async function pay() {
       const panel = page.getByRole("region", {name:"Formas de pago del comprobante"});
       await panel.getByRole("button", {name:"Agregar forma de pago", exact:true}).click();

@@ -168,7 +168,7 @@ Pantalla amplia dentro de la misma ruta, con URL del comprobante para reabrirlo.
 
 | Zona | Campos / comportamiento |
 | --- | --- |
-| Encabezado | Operación, fecha contable, referencia externa, descripción, sede de origen, moneda funcional, tercero y centro predeterminados opcionales |
+| Encabezado | Operación, fecha contable, referencia externa, descripción, sede de origen, moneda funcional y tercero principal. El centro se registra en cada partida |
 | Identidad | Identificador del comprobante creado desde su primer guardado; número definitivo del documento al enviar; número ASI solo al contabilizar |
 | Grilla | Cuenta código/nombre, tercero, centro, descripción u observación, débito, crédito, acciones de línea |
 | Detalle de línea | En la captura libre actual, la referencia es texto informativo y no aplica saldo. Una eventual selección tipada de factura/obligación, saldo y aplicación exige extender el propietario de cartera; no forma parte de este slice. |
@@ -4813,9 +4813,10 @@ captura de referencia y vencimiento cuando corresponde.
 
 Al incorporar pagos o aplicaciones se aprovechan primero las partidas sin
 captura. El tercero heredado y los identificadores generados por el editor
-no cuentan como captura. Cada partida conserva su centro explícito o recibe
-el centro seleccionado en el encabezado al guardar. Con varios centros y sin
-selección el formulario exige completar la asignación.
+no cuentan como captura. En recibos y comprobantes se selecciona el centro de costo
+en cada partida, sin selector en el encabezado. Solo se precarga si hay un
+único centro activo. Con varios centros se exige completar cada partida por
+separado. Los ajustes sin partidas tienen su propio selector.
 
 En Documentos se prioriza el número de factura del proveedor o el fiscal de
 la venta. Se muestra el consecutivo interno una sola vez y la fecha. Un

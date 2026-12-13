@@ -177,13 +177,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       item.value.existingPosition && !item.value.existingPosition.reversesTransactionId));
   const supportCancellation = form.voucherTypeCode === "SupportDocumentCancellation";
   const fiscalDocument = form.voucherTypeCode === "SupportDocument" || supportCancellation;
-  const [chosenCenter, setChosenCenter] = useState<string | null>(() => {
-    const ids = new Set(initial?.lines.map(line => line.value.costCenterId).filter(Boolean));
-    return initial?.adjustment?.costCenterId ?? adjustment?.costCenterId ?? (ids.size === 1 ? [...ids][0] ?? null : null);
-  });
-  const centerOptions = useSingleActiveCostCenter(tenantId, !readOnly && !chosenCenter);
-  const commonCenter = chosenCenter ?? centerOptions.sole?.costCenterId ?? null;
-  const centers = useCostCenterLabels([chosenCenter, ...lines.map(line => line.value.costCenterId)]);
+  const adjustmentCenter = form.adjustment?.costCenterId;
+  const needsCenter = !readOnly && (form.adjustment ? !adjustmentCenter : lines.some(line => !line.value.costCenterId));
+  const centerOptions = useSingleActiveCostCenter(tenantId, needsCenter);
+  const soleCenter = centerOptions.sole?.costCenterId ?? null;
+  const centers = useCostCenterLabels([adjustmentCenter, ...lines.map(line => line.value.costCenterId)]);
   const effects = saved?.financialEffects;
   const canCancelPlainJournal = !!saved && saved.status === "Posted" && !saved.reversalDocumentId &&
     saved.voucherTypeCode === "Accounting" && saved.payloadVersion === 4 && !saved.fiscalCapture &&
@@ -244,16 +242,16 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     if (busy) return null;
     if (!form.description.trim() || !form.occurredAt || !form.conceptCode) { setError("Completa fecha y descripción."); return null; }
     if (form.adjustment && (!form.adjustment.subledgerId || !obligation.data)) { setError("Selecciona la factura u obligación que vas a ajustar."); return null; }
-    if (form.adjustment ? !commonCenter : !lines.length || lines.some(line => !line.value.costCenterId && !commonCenter)) {
-      setError("Selecciona el centro de costo antes de guardar."); return null;
+    if (form.adjustment ? !(adjustmentCenter ?? soleCenter) : !lines.length || lines.some(line => !line.value.costCenterId && !soleCenter)) {
+      setError(form.adjustment ? "Selecciona el centro de costo del ajuste." : "Selecciona el centro de costo de cada partida."); return null;
     }
     const missingDescription = lines.findIndex(line => !line.value.description.trim() || line.value.description.length > 500);
     if (missingDescription !== -1) { setError(`La descripción de la partida ${missingDescription + 1} es obligatoria y admite máximo 500 caracteres.`); return null; }
     setPhase("save"); setError(null);
     try {
       const result = await accountingApi.saveVoucherDraft({ ...form, workSessionId: null,
-        adjustment: form.adjustment ? { ...form.adjustment, costCenterId: commonCenter } : null,
-        lines: lines.map(({ value }) => ({ ...value, costCenterId: value.costCenterId ?? commonCenter })) });
+        adjustment: form.adjustment ? { ...form.adjustment, costCenterId: adjustmentCenter ?? soleCenter } : null,
+        lines: lines.map(({ value }) => ({ ...value, costCenterId: value.costCenterId ?? soleCenter })) });
       // The composed save/post action still owns this editor. Publishing this
       // intermediate result navigates to the saved URL and remounts it before
       // the posting response can apply its authoritative state.
@@ -557,18 +555,6 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
           }}/>
           {!form.mainPartyId && form.payloadVersion === 4 && !readOnly && <p className="text-xs text-muted-foreground">Obligatorio para contabilizar.</p>}
           {!readOnly && !supportCancellation && <Button type="button" size="sm" variant="ghost" disabled={!form.mainPartyId || busy} onClick={copyMainPartyToLines}>Copiar tercero a partidas sin vínculo</Button>}</div>}
-        {!readOnly && <div className="min-w-0 space-y-2"><Label>Centro de costo</Label>
-          <CostCenterSelect ariaLabel="Centro de costo del comprobante" value={commonCenter} disabled={busy}
-            selected={chosenCenter ? centers.data?.get(chosenCenter) : centerOptions.sole}
-            onChange={id => {
-              setChosenCenter(id);
-              setLines(current => current.map(line => line.value.costCenterId && line.value.costCenterId !== commonCenter
-                ? line : { ...line, value: { ...line.value, costCenterId: null }, costCenterName: null }));
-              markChanged();
-            }} />
-          {centerOptions.isError && !chosenCenter && <Button variant="link" onClick={() => void centerOptions.refetch()}>Reintentar centros</Button>}
-          {centerOptions.data?.totalCount === 0 && !chosenCenter && <p role="alert">Activa un centro de costo para poder guardar.</p>}
-        </div>}
         <div className="space-y-2"><Label htmlFor="voucher-occurred-at">{form.voucherTypeCode === "CashReceipt" || form.voucherTypeCode === "Disbursement" ? "Fecha de pago" : "Fecha contable"}</Label><DatePicker id="voucher-occurred-at" value={form.occurredAt.slice(0, 10)} onChange={date => {
           try { change({ occurredAt: date ? accountingDateAtNoon(date, timeZone) : "" }); }
           catch (value) { setError(value instanceof Error ? value.message : "No se pudo cambiar la fecha del pago."); }
@@ -614,7 +600,14 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
             receivableSelectionLimit={inlinePaymentVoucher && paymentLines.length > 1 ? 1 : undefined}
             onCross={crossCredit} onAdd={addPositionLines} />}
       </section>}
-      {form.adjustment ? <section className="grid gap-4 rounded-2xl border bg-card p-5 sm:grid-cols-3">
+      {needsCenter && centerOptions.isError && <Button type="button" variant="link" onClick={() => void centerOptions.refetch()}>Reintentar centros</Button>}
+      {needsCenter && centerOptions.data?.totalCount === 0 && <p role="alert">Activa un centro de costo para poder guardar.</p>}
+      {form.adjustment ? <section className="grid gap-4 rounded-2xl border bg-card p-5 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="space-y-2"><Label>Centro de costo</Label>
+          <CostCenterSelect ariaLabel="Centro de costo del ajuste" value={adjustmentCenter ?? soleCenter} disabled={busy || readOnly}
+            selected={adjustmentCenter ? centers.data?.get(adjustmentCenter) : centerOptions.sole}
+            onChange={costCenterId => change({ adjustment: { ...form.adjustment!, costCenterId } })} />
+        </div>
         <div className="space-y-2"><Label>Dirección del ajuste</Label><Select value={form.adjustment.direction} disabled={readOnly || busy} onValueChange={direction => change({ adjustment: { ...form.adjustment!, direction: direction as "Increase" | "Decrease" } })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{directions.data?.map(item => <SelectItem key={item.id} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select></div>
         <div className="space-y-2"><Label>Valor del ajuste</Label><FormattedNumberInput kind="currency" ariaLabel="Valor del ajuste" value={form.adjustment.amount} onValueChange={amount => change({ adjustment: { ...form.adjustment!, amount: amount ?? 0 } })} /></div>
         <div className="space-y-2"><Label>Cuenta de contrapartida</Label><AccountSelect value={form.adjustment.counterpartAccountId ?? ""} onChange={counterpartAccountId => change({ adjustment: { ...form.adjustment!, counterpartAccountId } })} /></div>
@@ -670,7 +663,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
                 {item.value.financialConceptId&&<p title={`${item.financialConceptCode} · ${item.financialConceptName}`} className="truncate px-2 text-xs text-muted-foreground">{item.financialConceptCode} · {item.financialConceptName}</p>}
               </td>
               <td className="p-1"><PartySelect value={item.value.partyId ?? ""} disabled={!!item.value.existingPosition} selectedOption={item.value.partyId && item.partyName ? { value: item.value.partyId, label: item.partyName, description: item.partyIdentification ?? undefined } : null} onChange={(partyId, party) => updateLine(index, { value: { ...item.value, partyId: partyId || null }, partyName: party?.displayName ?? null, partyIdentification: party?.identification ?? null })} /></td>
-              <td className="p-1"><CostCenterSelect value={item.value.costCenterId ?? commonCenter} onChange={value=>updateValue(index,{costCenterId:value})} selected={item.value.costCenterId ? centers.data?.get(item.value.costCenterId) : chosenCenter ? centers.data?.get(chosenCenter) : centerOptions.sole} selectedName={item.costCenterName} disabled={busy||readOnly} ariaLabel={`Centro de costo de la partida ${index+1}`}/></td>
+              <td className="p-1"><CostCenterSelect value={item.value.costCenterId ?? soleCenter} onChange={value=>updateValue(index,{costCenterId:value})} selected={item.value.costCenterId ? centers.data?.get(item.value.costCenterId) : centerOptions.sole} selectedName={item.costCenterName} disabled={busy||readOnly} ariaLabel={`Centro de costo de la partida ${index+1}`}/></td>
               <td className="p-1"><Input required maxLength={500} aria-label="Descripción de la partida" placeholder="Descripción u observación" value={item.value.description} onChange={event => updateValue(index, { description: event.target.value })} className="h-9" /></td>
               <td className="p-1"><FormattedNumberInput kind="currency" allowNegative ariaLabel="Base de la partida" placeholder="Sin registrar" className="text-right tabular-nums" value={item.value.baseAmount ?? ""} onValueChange={baseAmount => updateValue(index, { baseAmount })} /></td>
               {(["debit", "credit"] as const).map(side => {

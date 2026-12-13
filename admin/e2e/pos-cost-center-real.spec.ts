@@ -14,7 +14,6 @@ test("POS real: factura con centro seleccionado y recordado sin duplicar el asie
   const center = await scopedJson<AccountingCostCenter>("POST", "/api/commerce/v1/accounting/cost-centers", {
     costCenterId: randomUUID(), tenantId: process.env.AURALY_E2E_TENANT_ID,
     code: `QA-CAJA-${randomUUID().slice(0, 8)}`, name: "Caja de prueba de facturación con centro seleccionado",
-    parentCostCenterId: null, isDefault: false,
   });
   const productName = await createRealProduct(page, false);
   const workspace = (await scopedJson<SalesWorkspaceOption[]>("GET", "/api/commerce/v1/pos/workspace/options"))

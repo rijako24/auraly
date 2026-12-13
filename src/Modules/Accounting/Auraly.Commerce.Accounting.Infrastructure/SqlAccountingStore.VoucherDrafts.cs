@@ -225,6 +225,9 @@ public sealed partial class SqlAccountingStore
         AccountingUserIdentity user, Guid documentId, CancellationToken token)
     {
         await using var command = new SqlCommand("""
+            -- A pooled connection can retain SERIALIZABLE after confirming a voucher.
+            -- Standalone reads must not take range locks across the job and journal.
+            IF @@TRANCOUNT = 0 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
             SELECT d.DocumentType,d.OccurredAt,d.ConceptCode,d.Description,d.Reference,d.CurrencyCode,d.RowVersion,d.SentAt,
               d.SubledgerKind,d.SubledgerId,d.Direction,d.AdjustmentAmount,d.CounterpartAccountId,d.CostCenterId,
               COALESCE(j.Status,N'Created'),j.AttemptCount,j.LastErrorCode,j.LastErrorMessage,e.EntryId,e.EntryNumber,e.PostedAt,

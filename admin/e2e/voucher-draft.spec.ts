@@ -222,7 +222,13 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   await expect(page.getByRole("alert").filter({hasText:"Selecciona el centro de costo"})).toBeVisible();
   expect(writes).toBe(0);
-  await page.getByRole("combobox", {name:"Centro de costo del comprobante"}).click();
+  await expect(page.getByRole("combobox", { name: "Centro de costo del comprobante" })).toHaveCount(0);
+  await first.getByRole("combobox", { name: "Centro de costo de la partida 1" }).click();
+  await page.getByRole("option", { name: /Centro norte/ }).click();
+  await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Selecciona el centro de costo de cada partida" })).toBeVisible();
+  expect(writes).toBe(0);
+  await second.getByRole("combobox", { name: "Centro de costo de la partida 2" }).click();
   await page.getByRole("option", {name:/Centro sur/}).click();
   await page.getByRole("button", {name:"Guardar borrador", exact:true}).click();
   await expect(page.getByRole("alert").filter({ hasText: "La descripción de la partida 2" })).toContainText("es obligatoria");
@@ -231,7 +237,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toBeEnabled();
   expect(writes).toBe(1); expect(sends).toBe(0); expect(draftReads).toBe(0); expect(listReads).toBe(1);
-  expect(saved?.lines.map(line => line.value.costCenterId)).toEqual(Array(2).fill("cccccccc-cccc-4ccc-8ccc-000000000002"));
+  expect(saved?.lines.map(line => line.value.costCenterId)).toEqual(["cccccccc-cccc-4ccc-8ccc-000000000001", "cccccccc-cccc-4ccc-8ccc-000000000002"]);
   expect(saved?.mainPartyId).toBe(parties[1].partyId);
   expect(saved?.payloadVersion).toBe(4);
   expect(saved?.voucherTypeCode).toBe("Accounting");

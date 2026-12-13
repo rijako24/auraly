@@ -236,6 +236,9 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
         }
         await using (var legacy = new SqlCommand("""
             ALTER TABLE dbo.BusinessReasons ADD DefaultCostCenterId uniqueidentifier NULL;
+            UPDATE dbo.Businesses SET OrderCostCenterId=NULL;
+            INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website)
+              VALUES(NEWID(),'a0a10000-0000-0000-0000-000000000000',N'Sede sin asignación de prueba',N'',N'',N'',N'',N'');
             """, connection)) await legacy.ExecuteNonQueryAsync();
         async Task RemoveRulesAsync()
         {
@@ -243,12 +246,26 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
             await fixture.ApplyReleaseScriptAsync("0.1.1-rc89", "pre.sql", connection, transaction);
             await transaction.CommitAsync();
         }
+        var blocked = await Assert.ThrowsAsync<SqlException>(RemoveRulesAsync);
+        Assert.Equal(51322, blocked.Number);
+        // Supply explicit assignments for synthetic sites outside the five reviewed centers.
+        await using (var configure = new SqlCommand("""
+            DECLARE @Sites TABLE(BusinessId uniqueidentifier,TenantId uniqueidentifier,CenterId uniqueidentifier);
+            INSERT @Sites SELECT b.BusinessId,b.TenantId,NEWID() FROM dbo.Businesses b
+              WHERE b.IsActive=1 AND NOT EXISTS (SELECT 1 FROM dbo.AccountingCostCenterAssignments a
+                WHERE a.BusinessId=b.BusinessId AND a.TenantId=b.TenantId AND a.IsActive=1 AND a.OperationKind=N'All');
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,BusinessId,Code,Name,IsDefault,IsActive,CreatedAt)
+              SELECT CenterId,TenantId,BusinessId,REPLACE(CONVERT(nvarchar(36),BusinessId),N'-',N''),N'Centro de prueba',0,1,SYSUTCDATETIME()
+              FROM @Sites;
+            INSERT dbo.AccountingCostCenterAssignments(AssignmentId,TenantId,BusinessId,CostCenterId,OperationKind,IsActive,CreatedAt,UpdatedAt)
+              SELECT NEWID(),TenantId,BusinessId,CenterId,N'All',1,SYSUTCDATETIME(),SYSUTCDATETIME() FROM @Sites;
+            """, connection)) await configure.ExecuteNonQueryAsync();
         await RemoveRulesAsync();
         await RemoveRulesAsync();
         await using (var check = new SqlCommand("""
             SELECT COUNT(*) FROM dbo.Businesses b
             JOIN dbo.AccountingCostCenters c ON c.CostCenterId=b.OrderCostCenterId AND c.TenantId=b.TenantId
-            WHERE b.TenantId='a0a10000-0000-0000-0000-000000000000' AND c.BusinessId=b.BusinessId;
+            WHERE b.TenantId='a0a10000-0000-0000-0000-000000000000' AND c.BusinessId=b.BusinessId AND c.Name<>N'Centro de prueba';
             """, connection)) Assert.Equal(5, (int)(await check.ExecuteScalarAsync())!);
         await fixture.ReapplySchemaAsync();
         await AssertHistoryUnchangedAsync();
