@@ -696,13 +696,19 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
             "SELECT COUNT(*) FROM dbo.GoodsReceipts WHERE GoodsReceiptId=@Id", receipt.DocumentId));
     }
 
-    [Fact]
-    public async Task Bonus_units_with_invoice_VAT_increase_stock_without_repricing_or_replacing_supplier_cost()
+    [Theory]
+    [InlineData(PurchasingTaxTreatments.DeductibleInputVat, 500, 10000, 1000)]
+    [InlineData(PurchasingTaxTreatments.CapitalizedCost, 690, 13800, 1190)]
+    public async Task Bonus_units_with_invoice_VAT_increase_stock_without_repricing_or_replacing_supplier_cost(
+        string treatment, decimal average, decimal stockValue, decimal supplierCost)
     {
         var product = Guid.NewGuid();
-        await SeedIndependentReceiptProductsAsync([product]);
+        await SeedIndependentReceiptProductsAsync([product], treatment);
         var first = CreateRequest();
-        var line = first.Lines.Single() with { ProductId = product, UnitCost = 1000m, DiscountAmount = 0m };
+        var line = first.Lines.Single() with
+        {
+            ProductId = product, UnitCost = 1000m, DiscountAmount = 0m, TaxTreatment = treatment
+        };
         first = first with { Lines = [line] };
         var bonus = CreateRequest() with { Lines = [line with { UnitCost = 0m, SupplierTaxAmount = 1900m }] };
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.CreateGoodsReceipts,
@@ -717,11 +723,11 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
         }
         Assert.Equal(20m, await ScalarAsync<decimal>(
             "SELECT QuantityAfter FROM dbo.InventoryMovements WHERE DocumentId=@Id", bonus.DocumentId));
-        Assert.Equal(500m, await ScalarAsync<decimal>(
+        Assert.Equal(average, await ScalarAsync<decimal>(
             "SELECT AverageUnitCostAfter FROM dbo.InventoryMovements WHERE DocumentId=@Id", bonus.DocumentId));
-        Assert.Equal(10000m, await ScalarAsync<decimal>(
+        Assert.Equal(stockValue, await ScalarAsync<decimal>(
             "SELECT PoolInventoryValueAfter FROM dbo.InventoryMovements WHERE DocumentId=@Id", bonus.DocumentId));
-        Assert.Equal(1000m, await ScalarAsync<decimal>(
+        Assert.Equal(supplierCost, await ScalarAsync<decimal>(
             "SELECT LatestUnitCost FROM dbo.SupplierProductLatestCosts WHERE SourceDocumentId=@Id", first.DocumentId));
         Assert.Equal(0, await ScalarAsync<int>("""
             SELECT (SELECT COUNT(*) FROM dbo.PriceRevisionProposals WHERE SourceDocumentId=@Id)
@@ -2305,7 +2311,8 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
                 10_000m, "01", 19m, PurchasingTaxTreatments.DeductibleInputVat)]);
     }
 
-    private async Task SeedIndependentReceiptProductsAsync(IReadOnlyList<Guid> productIds)
+    private async Task SeedIndependentReceiptProductsAsync(IReadOnlyList<Guid> productIds,
+        string treatment = PurchasingTaxTreatments.DeductibleInputVat)
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
@@ -2316,11 +2323,11 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
             VALUES(@TaxId,@TenantId,LEFT(CONVERT(nvarchar(36),@TaxId),32),N'01',N'IVA prueba lote',19,1,SYSDATETIMEOFFSET());
             INSERT @Products SELECT ProductId FROM OPENJSON(@Json) WITH(ProductId uniqueidentifier '$');
             INSERT dbo.Products(ProductId,TenantId,ProductCode,Reference,Sku,Name,Description,BaseUnitCode,
-              TaxProfileId,PurchaseTaxProfileId,ManageStock,IsWeighable,IsActive,Source,Currency,CreatedAt)
+              TaxProfileId,PurchaseTaxProfileId,PurchaseTaxTreatment,ManageStock,IsWeighable,IsActive,Source,Currency,CreatedAt)
             SELECT input.ProductId,source.TenantId,CONVERT(nvarchar(36),input.ProductId),
               CONVERT(nvarchar(36),input.ProductId),CONVERT(nvarchar(36),input.ProductId),
               N'Lote recepción',source.Description,COALESCE(source.BaseUnitCode,N'EA'),COALESCE(source.TaxProfileId,@TaxId),source.PurchaseTaxProfileId,
-              1,source.IsWeighable,1,source.Source,source.Currency,SYSDATETIMEOFFSET()
+              @Treatment,1,source.IsWeighable,1,source.Source,source.Currency,SYSDATETIMEOFFSET()
             FROM @Products input CROSS JOIN dbo.Products source WHERE source.ProductId=@Parent;
             INSERT dbo.ProductPrices(ProductPriceId,BusinessId,ProductId,Amount,PreparedAmount,CurrencyCode,
               CostBasisType,CostBasisAmount,TargetMarginPercent,EffectiveMarginPercent,InputMode,
@@ -2333,6 +2340,7 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
             INSERT dbo.SupplierProducts(SupplierProductId,ProductId,SupplierId,TenantId,IsPrimary,IsActive,CreatedAt)
             SELECT NEWID(),ProductId,@SupplierId,@TenantId,1,1,SYSDATETIMEOFFSET() FROM @Products;
             """, connection);
+        seed.Parameters.AddWithValue("@Treatment", treatment);
         seed.Parameters.AddWithValue("@Json", JsonSerializer.Serialize(productIds));
         seed.Parameters.AddWithValue("@Parent", fixture.ProductId);
         seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
