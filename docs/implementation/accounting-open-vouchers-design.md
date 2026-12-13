@@ -4811,6 +4811,10 @@ ordinarias del recibo se gestionan en la grilla sin abrir un detalle de pago.
 Los conceptos conservan sus vínculos y los documentos nuevos mantienen la
 captura de referencia y vencimiento cuando corresponde.
 
+«Actualizar estado» consulta el documento enviado. Se oculta en la captura y en
+borradores, y al terminar la contabilización ordinaria. Sigue disponible para
+consultar anulaciones en curso y documentos con seguimiento fiscal.
+
 Al incorporar pagos o aplicaciones se aprovechan primero las partidas sin
 captura. El tercero heredado y los identificadores generados por el editor
 no cuentan como captura. En recibos y comprobantes se selecciona el centro de costo

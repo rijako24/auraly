@@ -123,6 +123,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     description: `${obligationPartyName} · Disponible ${money.format(obligation.data.availableAmount)}` };
   const readOnly = !!saved?.sentAt || !permissions.includes("accounting.manual.create");
   const postingQueued = !!saved?.row.accountingRetryQueued;
+  const canRefreshStatus = saved?.sentAt && !dirty && (saved.status !== "Posted" ||
+    (saved.reversalDocumentId && saved.reversalStatus !== "Posted") || !!saved.row.fiscalDocumentType);
   const statusLabel = accountingReversalStatusLabel(saved?.reversalDocumentId,saved?.reversalStatus)
     ?? (postingQueued ? "Reintento en cola" : saved ? statuses.data?.find(item => item.code === saved.status)?.label ?? accountingStatusLabel(saved.status) : "Nueva captura");
   const postedEntryButton = saved?.row.entryId && <Button variant="secondary" onClick={() => setEntryOpen(true)}><FileText className="mr-2 h-4 w-4" />Ver comprobante contabilizado</Button>;
@@ -694,7 +696,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         <p className="text-muted-foreground">{saved?.status === "Posted" ? "Comprobante contabilizado: contenido inmutable." : saved?.sentAt ? "Comprobante aceptado; consulta su estado contable. El contenido está congelado." : "Guarda un borrador para seguir editando, o guarda el comprobante definitivo para contabilizarlo."}</p></div>
       <div className="flex flex-wrap items-center justify-end gap-2">
       <Button variant="outline" disabled={busy} onClick={close}>{modal ? closeLabel : "Volver"}</Button>
-      {saved && !dirty && <Button variant="outline" disabled={busy} onClick={() => void refresh()}>{phase === "refresh" ? "Consultando estado…" : "Actualizar estado"}</Button>}
+      {canRefreshStatus && <Button variant="outline" disabled={busy} onClick={() => void refresh()}>{phase === "refresh" ? "Consultando estado…" : "Actualizar estado"}</Button>}
       {saved?.sentAt && !postingQueued && canRetryAccountingPosting(saved.status, saved.row.errorCode) &&
         permissions.includes("accounting.postings.retry") && <Button disabled={busy} onClick={() => void retry()}>{phase === "retry" ? "Solicitando reintento…" : "Reintentar contabilización"}</Button>}
       {saved?.status === "Posted" && saved.row.fiscalStatus === "AwaitingManualSubmission" && permissions.includes("fiscal.manual-support.send") &&

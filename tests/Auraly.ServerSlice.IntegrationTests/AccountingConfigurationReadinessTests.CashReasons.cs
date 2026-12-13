@@ -105,14 +105,21 @@ public sealed partial class AccountingConfigurationReadinessTests
             new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, OpeningCash: 5_000m, CostCenterId: fixture.BusinessId));
         Assert.True(open.IsSuccessStatusCode, await open.Content.ReadAsStringAsync());
         var session = (await open.Content.ReadFromJsonAsync<WorkSessionView>())!;
+        // Changing the workstation center does not replace the session opening center.
+        var movementCenter = Guid.NewGuid();
+        using var admin = fixture.CreateAdminClient(AccountingPermissionCodes.Configure, AccountingPermissionCodes.Read);
+        using var created = await admin.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
+            new CreateCostCenterRequest(movementCenter, fixture.TenantId, $"MC-{movementCenter:N}"[..16], "Centro de movimiento"));
+        created.EnsureSuccessStatusCode();
         var documentId = Guid.NewGuid();
         var request = new ConfirmCashMovementRequest(documentId, fixture.BusinessId, session.WorkSessionId,
-            reasonId, 1250.75m, DateTimeOffset.UtcNow, null, null, fixture.BusinessId, direction, account.AccountId);
+            reasonId, 1250.75m, DateTimeOffset.UtcNow, null, null, movementCenter, direction, account.AccountId);
 
         await SendAsync();
         var entry = (await client.GetFromJsonAsync<AccountingEntryView>(
             $"/api/commerce/v1/accounting/entries/by-document/{documentId:D}"))!;
         Assert.Equal(2, entry.Lines.Count);
+        Assert.All(entry.Lines, line => Assert.Equal(movementCenter, line.CostCenterId));
         var counterpart = Assert.Single(entry.Lines, line => line.AccountCode == code);
         Assert.Equal(debit, counterpart.Debit);
         Assert.Equal(credit, counterpart.Credit);

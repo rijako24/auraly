@@ -236,6 +236,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await second.getByLabel("Descripción de la partida", { exact: true }).fill("Crédito");
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Actualizar estado", exact: true })).toHaveCount(0);
   expect(writes).toBe(1); expect(sends).toBe(0); expect(draftReads).toBe(0); expect(listReads).toBe(1);
   expect(saved?.lines.map(line => line.value.costCenterId)).toEqual(["cccccccc-cccc-4ccc-8ccc-000000000001", "cccccccc-cccc-4ccc-8ccc-000000000002"]);
   expect(saved?.mainPartyId).toBe(parties[1].partyId);

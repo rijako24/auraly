@@ -422,6 +422,7 @@ for (const order of ["pago primero", "factura primero", "manual"] as const) {
     });
     await page.goto("/dashboard/" + (order === "manual" ? "financial-traceability" : "cash-receipts") + "?document=" + draft.documentId);
     await expect(page.getByRole("combobox", { name: "Centro de costo de la partida 1" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Actualizar estado", exact: true })).toHaveCount(0);
     await expect(page.getByRole("combobox", { name: "Centro de costo del comprobante" })).toHaveCount(0);
     async function pay() {
       const panel = page.getByRole("region", {name:"Formas de pago del comprobante"});

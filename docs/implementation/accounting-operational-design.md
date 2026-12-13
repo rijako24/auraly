@@ -1612,8 +1612,9 @@ lookup, timezone default or historical transaction rewrite is introduced.
 
 - La caja web conserva su selección por empresa, usuario, sede y bodega. La
   instalada conserva la configuración de enrolamiento. La sesión registra el
-  centro de apertura para sus diferencias, conciliaciones y propinas. La
-  entrega de propinas y la liquidación del despacho piden su centro propio.
+  centro de apertura para sus diferencias, conciliaciones y propinas. Cada
+  entrada y salida de dinero conserva el centro activo seleccionado en caja
+  al capturarla, incluso si cambió desde la apertura. La entrega de propinas y la liquidación del despacho piden su centro propio.
 - La sede guarda el centro para pedidos junto a la bodega. El procedimiento
   compartido de alta lo copia en el pedido. Al facturarlo en caja o por lote
   prevalece el del pedido, incluso si cambió la configuración de la sede.

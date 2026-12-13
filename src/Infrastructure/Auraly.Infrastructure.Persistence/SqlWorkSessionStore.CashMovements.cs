@@ -86,7 +86,7 @@ public sealed partial class SqlWorkSessionStore
               ON center.TenantId=b.TenantId AND center.CostCenterId=@Center AND center.IsActive=1
             WHERE ws.WorkSessionId=@WorkSessionId AND ws.BusinessId=@BusinessId
               AND ws.UserId=@UserId AND ws.Status=N'Open' AND ws.Kind=N'Normal'
-              AND b.TenantId=@TenantId AND ws.CostCenterId=@Center
+              AND b.TenantId=@TenantId AND ws.TenantId=@TenantId
               AND r.Code=@ReasonCode AND r.Direction=@Direction;
             """, connection, transaction);
         command.Parameters.AddWithValue("@Day", movement.OccurredAt.ToOffset(TimeSpan.FromHours(-5)).Date);
