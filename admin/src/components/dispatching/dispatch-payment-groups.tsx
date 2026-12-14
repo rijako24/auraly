@@ -134,6 +134,7 @@ export function CorrectionDialog({ dispatchId, payment, onClose, onSaved }: {
       <DialogDescription>Importe · {money.format(payment.amount)}</DialogDescription>
     </DialogHeader>
     <div className="min-h-0 space-y-3 overflow-y-auto px-5 py-2">
+      <p className="text-sm text-muted-foreground">Medio actual <strong className="text-foreground">{payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)}</strong></p>
       <PaymentMethodSelect tenantId={tenant} businessId={business ?? ""} usage="Receipts" excludeMethodCode="Credit"
         value={form?.paymentMethodId ?? ""} name={form?.name} ariaLabel="Nueva forma de pago del despacho" disabled={saving}
         contentClassName="[&_[cmdk-list]]:max-h-[min(17rem,calc(var(--radix-popover-content-available-height)_-_3rem))]"
@@ -143,7 +144,7 @@ export function CorrectionDialog({ dispatchId, payment, onClose, onSaved }: {
       {card && <><div className="space-y-2"><Label>Franquicia</Label><Select value={franchise} onValueChange={setFranchise}><SelectTrigger aria-label="Franquicia de la corrección"><SelectValue placeholder="Selecciona la franquicia"/></SelectTrigger><SelectContent>{franchises.data?.map(option => <SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select></div><div className="space-y-2"><Label htmlFor="dispatch-correction-approval">Número de aprobación</Label><Input ref={evidenceInput} data-payment-evidence id="dispatch-correction-approval" maxLength={80} value={approval} onChange={event => setApproval(event.target.value)}/></div></>}
     </div>
     <DialogFooter className="shrink-0 px-5 pb-5 pt-3">
-      <Button variant="outline" disabled={saving} onClick={onClose}>Cancelar</Button>
+      <Button variant="outline" disabled={saving} onClick={onClose}>Mantener forma de pago actual</Button>
       <Button disabled={saving || !valid} onClick={() => void save()}>{saving ? "Guardando…" : "Guardar corrección"}</Button>
     </DialogFooter>
   </DialogContent></Dialog>;

@@ -145,7 +145,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
   const [payments, setPayments] = useState<DeliveryPayment[]>([]);
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [correcting, setCorrecting] = useState<DeliveryPayment | null>(null);
-  const [deliveryToRegister, setDeliveryToRegister] = useState<{document:DeliveryDocument;paymentOnly:boolean} | null>(null);
+  const [deliveryToRegister, setDeliveryToRegister] = useState<{document:DeliveryDocument;paymentOnly:boolean;currentPaymentName?:string} | null>(null);
   const {formatDate, formatDateTime, timeZone} = useBusinessDates();
   const [verificationQuantities,setVerificationQuantities]=useState<Record<string,string>>({});
   const [documentPage,setDocumentPage]=useState(1),[documentPageSize,setDocumentPageSize]=useState(10);
@@ -188,19 +188,17 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
         const declared = execution.settlement?.status === "PendingReview";
         if (!delivery || (execution.settlement && !declared) || !["Released","InDelivery","PendingSettlement"].includes(execution.status))
           throw new Error("El despacho ya no permite registrar el medio de esta entrega.");
-        if (editDelivery) {
+        const currentPaymentName = document.paymentForms?.join(", ");
+        if (editDelivery || (!execution.settlement && delivery.deliveryStatus === "Pending")) {
           if (execution.settlement) throw new Error("La declaración ya fue guardada. Revisa los recaudos desde la liquidación.");
-          setDeliveryToRegister({document:delivery,paymentOnly:false});
+          setDeliveryToRegister({document:delivery,paymentOnly:false,currentPaymentName});
           return;
         }
         const recorded = delivery.payments.filter(payment=>payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance");
         if (!recorded.length) {
           if (delivery.deliveryStatus !== "Delivered" && delivery.deliveryStatus !== "PartiallyDelivered")
             throw new Error("Registra el resultado de la entrega antes de confirmar su recaudo.");
-          if ((delivery.creditCollectibleAmount ?? 0) <= (delivery.returnTotal ?? 0) &&
-              (delivery.uncollectedPaymentAmount ?? 0) <= 0)
-            throw new Error("Esta entrega no tiene saldo por recaudar en el despacho.");
-          setDeliveryToRegister({document:delivery,paymentOnly:true});
+          setDeliveryToRegister({document:delivery,paymentOnly:true,currentPaymentName});
           return;
         }
         updatePaymentForms(delivery.dispatchSourceDocumentId, recorded, execution.status, delivery);
@@ -366,6 +364,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
         updatePaymentForms(result.dispatchSourceDocumentId, updated);
       }}/>}
     {id && deliveryToRegister && <DeliveryDialog dispatchId={id} document={deliveryToRegister.document} administrative paymentOnly={deliveryToRegister.paymentOnly}
+      currentPaymentName={deliveryToRegister.currentPaymentName}
       onClose={()=>setDeliveryToRegister(null)}
       onSaved={execution=>{
         const saved=execution.documents.find(document=>document.dispatchSourceDocumentId===deliveryToRegister.document.dispatchSourceDocumentId);

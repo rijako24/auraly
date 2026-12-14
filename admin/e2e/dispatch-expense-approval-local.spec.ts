@@ -37,7 +37,8 @@ test("despacho real: reportar, cerrar a ciegas, aprobar, rechazar y recibir el e
         if(execution.documents.find(document=>document.sourceDocumentId===sale.documentId)!.deliveryStatus!=="Pending")continue;
         await driver.getByRole("button").filter({hasText:sale.documentNumber}).click();const delivery=driver.getByRole("dialog",{name:"Confirmar entrega",exact:true});
         const form=profile.Forms.find((item:{methodCode:string})=>item.methodCode==="Cash");
-        // This fixture has one cash form, which the shared selector chooses automatically.
+        await delivery.getByRole("button",{name:"Efectivo",exact:true}).click();
+        // The shared selector chooses the only configured cash form.
         await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toContainText(form.name);
         const result=driver.waitForResponse(response=>response.url().endsWith("/delivery-results")&&response.request().method()==="PUT");await delivery.getByRole("button",{name:"Confirmar entrega",exact:true}).click();const saved=await result;expect(saved.ok(),await saved.text()).toBe(true);execution=await saved.json();
       }

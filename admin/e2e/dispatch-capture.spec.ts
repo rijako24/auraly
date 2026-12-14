@@ -2,11 +2,15 @@ import { expect, test } from "@playwright/test";
 
 test.use({ timezoneId: "Asia/Tokyo" });
 
-for (const scenario of ["late-credit", "delivery-credit", "delivery-transfer"] as const) {
+for (const scenario of ["late-credit", "delivery-credit", "delivery-transfer", "keep-original", "keep-recorded-transfer"] as const) {
 const declared = scenario === "late-credit";
+const keepsOriginal = scenario === "keep-original";
+const keepsRecorded = scenario === "keep-recorded-transfer";
 const issuedOnCredit = scenario !== "delivery-transfer";
-const originalForm = issuedOnCredit ? "Cartera domicilio" : "Transferencia original";
+const originalForm = keepsRecorded ? "Transferencia registrada" : issuedOnCredit ? "Cartera domicilio" : "Transferencia original";
 test(declared ? "despacho completa un recaudo después de la declaración y conserva la devolución" :
+  keepsOriginal ? "despacho registra una devolución desde el lápiz sin exigir otro medio" :
+  keepsRecorded ? "despacho conserva el medio capturado al ajustar el neto de una devolución" :
   `despacho registra la devolución y cambia el medio original ${originalForm}`, async ({ page, baseURL }, info) => {
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
@@ -16,18 +20,22 @@ test(declared ? "despacho completa un recaudo después de la declaración y cons
     scheduledDate: "2026-11-17", status: declared ? "PendingSettlement" : "InDelivery", documentCount: 1, lineCount: 1, hasClosure: declared };
   const row = { dispatchSourceDocumentId: "source-1", sourceDocumentId: "sale-1", documentType: "SalesReceipt",
     documentNumber: "CVI-100", customerName: "Cliente", sellerName: "Vendedor", documentTotal: 100000,
-    status: declared ? "PartiallyDelivered" : "Delivered", hasRecordedPayment: false,
+    status: declared ? "PartiallyDelivered" : keepsOriginal ? "Pending" : "Delivered", hasRecordedPayment: keepsRecorded,
     paymentForms: [originalForm], returnTotal: declared ? 20000 : 0 };
   const returned = { returnLineId: "return-1", originalLineNumber: 1, productId: "product-1", productCode: "PRD-001",
     description: "Aceite de coco", quantity: 1, inventoryDisposition: "Sellable",
     reasonCode: "CUSTOMER_RETURN", reasonDescription: "Devolución del cliente" };
   const form = { paymentMethodId: "55555555-5555-5555-5555-555555555555", name: "Efectivo de reparto",
     code: "CASH-QA", methodCode: "Cash", version: 1, accountCode: "11050501", accountName: "Caja" };
+  const recorded = { applicationType: "CreditAdvance", paymentId: "payment-existing", amount: 100000,
+    paymentMethod: "Transfer", formName: originalForm, reference: "TRANSFERENCIA", evidenceUrl: null,
+    paymentMethodId: "77777777-7777-7777-7777-777777777777", paymentMethodVersion: 1 };
   const document = { ...row, deliveryStatus: row.status, creditAmount: issuedOnCredit ? 100000 : 0,
     creditCollectibleAmount: issuedOnCredit ? 100000 : 0, uncollectedPaymentAmount: issuedOnCredit ? 0 : 100000,
     returns: declared ? [returned] : [], collectionMode: issuedOnCredit ? "Session" : "Dispatch",
     lines: [{ ...returned, quantity: 5, lineTotal: 100000, unitPrice: 20000 }],
-    payments: issuedOnCredit ? [{ applicationType: "CreditDocument", amount: 0, evidenceUrl: "https://media.auraly.test/signed.png" }] : [] };
+    payments: [...(issuedOnCredit ? [{ applicationType: "CreditDocument", amount: 0, evidenceUrl: "https://media.auraly.test/signed.png" }] : []),
+      ...(keepsRecorded ? [recorded] : [])] };
   const settlement = { status: "PendingReview", expectedCash: 0, grossCash: 0, approvedCashExpenses: 0, returnTotal: 20000,
     remainingCreditTotal: 80000, balanceDifference: 0, dispatchTotal: 100000, difference: 0, depositTotal: 0 };
   let captureWasSaved = false;
@@ -61,14 +69,21 @@ test(declared ? "despacho completa un recaudo después de la declaración y cons
       const request = route.request().postDataJSON();
       expect(request.deliveryStatus).toBe("PartiallyDelivered");
       expect(request.returns).toEqual([expect.objectContaining({ originalLineNumber: 1, quantity: 1 })]);
-      expect(request.payments).toContainEqual(expect.objectContaining({
+      expect(request.payments).toContainEqual(expect.objectContaining(keepsOriginal ? {
+        applicationType: "KeepCurrent", paymentMethod: null, amount: 0,
+      } : {
         applicationType: issuedOnCredit ? "CreditAdvance" : "InvoicePayment",
-        paymentMethod: "Cash", paymentMethodId: form.paymentMethodId, amount: 80000,
+        paymentMethod: keepsRecorded ? recorded.paymentMethod : "Cash",
+        paymentMethodId: keepsRecorded ? recorded.paymentMethodId : form.paymentMethodId, amount: 80000,
       }));
+      if (keepsOriginal) expect(request.payments.filter((payment: { amount: number }) => payment.amount > 0)).toHaveLength(0);
+      if (keepsRecorded) expect(request.payments.filter((payment: { amount: number }) => payment.amount > 0)).toEqual([
+        expect.objectContaining({ amount: 80000, reference: recorded.reference, paymentMethodVersion: recorded.paymentMethodVersion }),
+      ]);
       captureWasSaved = true;
       body = { ...summary, expenses: [], settlement: declared ? { ...settlement, grossCash: 80000, expectedCash: 80000, remainingCreditTotal: 0 } : null,
-        documents: [{ ...document, returnTotal: 20000, returns: [returned], deliveryStatus: "PartiallyDelivered", payments: [...document.payments, {
-          ...request.payments[0], paymentId: "payment-1", formName: form.name,
+        documents: [{ ...document, returnTotal: 20000, returns: [returned], deliveryStatus: "PartiallyDelivered", payments: [...document.payments.filter(payment=>payment.applicationType!=="CreditAdvance"), {
+          ...request.payments[0], paymentId: "payment-1", formName: keepsOriginal || keepsRecorded ? originalForm : form.name,
         }] }] };
     }
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -85,8 +100,12 @@ test(declared ? "despacho completa un recaudo después de la declaración y cons
     await expect(documentRow.getByText(/Neto.*80\.000/)).toBeVisible();
     await workspace.getByRole("button", { name: "Registrar medio de pago de CVI-100", exact: true }).click();
     await expect(dialog.getByText(/devolución/i)).toHaveCount(0);
+    await dialog.getByRole("button",{name:"Mantener forma de pago actual",exact:true}).click();
+    await expect(dialog).toHaveCount(0);
+    expect(captureWasSaved).toBe(false);
+    await workspace.getByRole("button", { name: "Registrar medio de pago de CVI-100", exact: true }).click();
   } else {
-    await workspace.getByRole("button", { name: "Editar entrega de CVI-100", exact: true }).click();
+    await workspace.getByRole("button", { name: `${keepsOriginal?"Registrar medio de pago":"Editar entrega"} de CVI-100`, exact: true }).click();
     await expect(dialog.getByRole("checkbox",{name:/Recaudar saldo de crédito/})).toHaveCount(0);
     await dialog.getByRole("button",{name:"Agregar devolución"}).click();
     const returns = page.getByRole("dialog",{name:"Agregar productos devueltos"});
@@ -94,7 +113,6 @@ test(declared ? "despacho completa un recaudo después de la declaración y cons
     await returns.getByRole("button",{name:"Aplicar devolución"}).click();
   }
   if (declared) await expect(dialog.getByText(/Importe.*80\.000/)).toBeVisible();
-  else await expect(dialog.getByText("A recibir",{exact:true}).locator("..")).toContainText(/80\.000/);
   for (const width of [1366, 820, 390]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -105,15 +123,15 @@ test(declared ? "despacho completa un recaudo después de la declaración y cons
     await dialog.getByRole("combobox", { name: "Tipo de pago" }).click();
     for (const label of methods) await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
     await page.getByRole("option", { name: "Efectivo", exact: true }).click();
-  } else {
-    await dialog.getByRole("button",{name:"Mantener forma de pago actual",exact:true}).click();
+  } else if (!keepsOriginal && !keepsRecorded) {
     for (const label of methods) await expect(dialog.getByRole("button", { name: label, exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Efectivo", exact: true }).click();
+    await expect(dialog.getByText("A recibir",{exact:true}).locator("..")).toContainText(/80\.000/);
   }
   await dialog.getByRole("button", { name: declared ? "Guardar medio de pago" : "Confirmar entrega", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(captureWasSaved).toBe(true);
-  await expect(workspace.getByText(form.name, { exact: true })).toBeVisible();
+  await expect(workspace.getByText(keepsOriginal || keepsRecorded ? originalForm : form.name, { exact: true })).toBeVisible();
   await expect(documentRow.getByText(/Devolución.*20\.000/)).toBeVisible();
   await expect(documentRow.getByText(/Neto.*80\.000/)).toBeVisible();
 });

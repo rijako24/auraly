@@ -2514,6 +2514,9 @@ Antes de declarar el cierre, Despachos puede usar los mismos formularios y
 comandos de la app del transportador para registrar el resultado de entrega,
 los productos devueltos y los gastos del recorrido. El selector de medio de
 pago muestra las opciones de recaudo con independencia del medio de emisión.
+La app del transportador solicita el medio recibido o la confirmación de
+mantener el actual. Desde Despachos, editar la entrega conserva el medio
+actual a menos que el operador seleccione otro.
 La edición del medio por separado conserva el resultado de entrega. El registro del gasto
 crea un reporte pendiente en el flujo existente de aprobación.
 El cierre conserva los valores declarados y no contabiliza el reporte. Al

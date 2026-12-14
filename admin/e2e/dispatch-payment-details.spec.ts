@@ -66,8 +66,8 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
     await dispatchCard.click();
     await page.getByRole("button", { name: "Entregar", exact: true }).click();
     const delivery = page.getByRole("dialog", { name: "Confirmar entrega", exact: true });
-    await expect(delivery.getByRole("combobox", { name: "Forma de pago de la entrega" })).toContainText("Efectivo 1");
     const confirm = delivery.getByRole("button", { name: "Confirmar entrega", exact: true });
+    await expect(confirm).toBeDisabled();
     if(scenario==="PriorReturn"){
       await delivery.getByRole("button",{name:/Agregar devolución|Agregar productos/}).click();
       const returned=page.getByRole("dialog",{name:"Agregar productos devueltos",exact:true});
@@ -78,7 +78,12 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
       await quantity.fill("0.25");
       await returned.getByRole("button",{name:"Aplicar devolución",exact:true}).click();
     }
-    if (methodCode === "Cash") await page.screenshot({ path: test.info().outputPath("entrega-efectivo.png") });
+    if (methodCode === "Cash") {
+      await delivery.getByRole("button",{name:labels.Cash,exact:true}).click();
+      await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toContainText("Efectivo 1");
+      await expect(confirm).toBeEnabled();
+      await page.screenshot({ path: test.info().outputPath("entrega-efectivo.png") });
+    }
     if (methodCode !== "Cash") {
       await delivery.getByRole("button", { name: labels[methodCode], exact: true }).click();
       const card = methodCode !== "Transfer";
@@ -201,7 +206,7 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
       approvalNumber: methodCode === "DebitCard" || methodCode === "CreditCard" ? "APROB-100" : null })]);
     if(scenario==="PriorReturn")expect(submitted[0].returns).toEqual([expect.objectContaining({originalLineNumber:1,quantity:.25,reasonCode:"CUSTOMER_RETURN",reasonDescription:"Devolución solicitada por el cliente"})]);
     expect(executionReads).toBe(1);
-    expect(formReads).toEqual(methodCode === "Cash" ? ["Cash"] : ["Cash", methodCode]);
+    expect(formReads).toEqual([methodCode]);
     expect(franchiseReads).toBe(methodCode === "DebitCard" || methodCode === "CreditCard" ? 1 : 0);
     await expect(delivery).toHaveCount(0);
     await expect.poll(() => page.locator("body").evaluate(element => getComputedStyle(element).pointerEvents)).not.toBe("none");
