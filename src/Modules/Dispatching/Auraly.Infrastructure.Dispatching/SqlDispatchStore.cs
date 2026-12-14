@@ -42,7 +42,7 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
         const string source = """
           FROM dbo.Dispatches d
           WHERE d.TenantId=@TenantId AND d.BusinessId=@BusinessId
-            AND ((@Mine=1 AND (d.DriverUserId=@UserId OR d.CreatedBy=@UserId)) OR (@Mine=0 AND (@ReadAll=1 OR @Settle=1 OR d.DriverUserId=@UserId OR d.CreatedBy=@UserId)))
+            AND ((@ExecuteDeliveries=1 AND d.DriverUserId=@UserId) OR (@Mine=0 AND (@ReadAll=1 OR @Settle=1)))
             AND (@Status IS NULL OR d.Status=@Status)
             AND (@From IS NULL OR d.ScheduledDate>=@From) AND (@To IS NULL OR d.ScheduledDate<=@To)
             AND (@Search IS NULL OR d.DispatchNumber LIKE '%'+@Search+'%' OR d.DriverName LIKE '%'+@Search+'%' OR d.VehiclePlate LIKE '%'+@Search+'%'
@@ -153,41 +153,92 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
         return new(items, query.Page, query.PageSize, total, total == 0 ? 0 : (int)Math.Ceiling(total / (decimal)query.PageSize));
     }
 
+    private sealed record DispatchPaymentFormName(string Name);
+
     public async Task<DispatchDetail?> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, DispatchDetailQuery? query = null)
     {
         await using var connection=connections.Create(); await connection.OpenAsync(ct);
         query ??= new();
-        await using var header=new SqlCommand("""
+        const string documentFilter = """
+            (@DocumentSearch IS NULL OR source.DocumentNumberSnapshot LIKE N'%'+@DocumentSearch+N'%'
+              OR source.CustomerNameSnapshot LIKE N'%'+@DocumentSearch+N'%'
+              OR EXISTS(SELECT 1 FROM dbo.SalesDocuments sale WHERE sale.DocumentId=source.SourceDocumentId
+                AND sale.BusinessId=@BusinessId AND sale.FiscalNumber LIKE N'%'+@DocumentSearch+N'%'))
+            """;
+        await using var header=new SqlCommand($"""
           SELECT d.DispatchId,d.BusinessId,d.DispatchNumber,d.ScheduledDate,d.DriverName,d.VehiclePlate,d.RouteId,r.Name,d.Notes,d.Status,d.CreatedAt,d.UpdatedAt,d.RowVersion,
-            docs.Total,lines.Total,lines.Expected,lines.Verified,lines.Shortage,lines.Pending
+            docs.Total,lines.Total,lines.Expected,lines.Verified,lines.Shortage,lines.Pending,
+            CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dispatch.Closures closure WHERE closure.DispatchId=d.DispatchId) THEN 1 ELSE 0 END),
+            CASE WHEN @DocumentSearch IS NULL THEN docs.Total ELSE
+              (SELECT COUNT(*) FROM dbo.DispatchSourceDocuments source WHERE source.DispatchId=d.DispatchId AND {documentFilter}) END
           FROM dbo.Dispatches d LEFT JOIN dbo.SalesRoutes r ON r.RouteId=d.RouteId
           CROSS APPLY(SELECT COUNT(*) Total FROM dbo.DispatchSourceDocuments WHERE DispatchId=d.DispatchId) docs
           CROSS APPLY(SELECT COUNT(*) Total,COALESCE(SUM(AssignedQuantity),0) Expected,COALESCE(SUM(VerifiedQuantity),0) Verified,
             COALESCE(SUM(ShortageQuantity),0) Shortage,COUNT(CASE WHEN AssignedQuantity<>VerifiedQuantity+ShortageQuantity THEN 1 END) Pending
             FROM dbo.DispatchLines WHERE DispatchId=d.DispatchId) lines
-          WHERE d.DispatchId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId AND (@ReadAll=1 OR @Settle=1 OR d.DriverUserId=@UserId OR d.CreatedBy=@UserId)
+          WHERE d.DispatchId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId AND (@ReadAll=1 OR @Settle=1 OR (@ExecuteDeliveries=1 AND d.DriverUserId=@UserId))
         """,connection); Identity(header,actor,dispatchId);
+        header.Parameters.Add("@DocumentSearch", SqlDbType.NVarChar, 160).Value = (object?)query.DocumentSearch ?? DBNull.Value;
+        int documentMatchCount;
         DispatchMutationResult summary; Guid business; string number,driver,status,version; DateOnly date; string? plate,routeName,notes; Guid? routeId; DateTimeOffset created,updated;
         await using(var reader=await header.ExecuteReaderAsync(ct)) {
           if(!await reader.ReadAsync(ct)) return null;
           business=reader.GetGuid(1);number=reader.GetString(2);date=DateOnly.FromDateTime(reader.GetDateTime(3));
           driver=reader.GetString(4);plate=NullableString(reader,5);routeId=NullableGuid(reader,6);routeName=NullableString(reader,7);
           notes=NullableString(reader,8);status=reader.GetString(9);created=reader.GetDateTimeOffset(10);updated=reader.GetDateTimeOffset(11);version=Version(reader,12);
-          summary=new(dispatchId,number,status,reader.GetInt32(13),reader.GetInt32(14),reader.GetDecimal(15),reader.GetDecimal(16),reader.GetDecimal(17),version,PendingLineCount:reader.GetInt32(18));
+          documentMatchCount=reader.GetInt32(20);
+          summary=new(dispatchId,number,status,reader.GetInt32(13),reader.GetInt32(14),reader.GetDecimal(15),reader.GetDecimal(16),reader.GetDecimal(17),version,PendingLineCount:reader.GetInt32(18),HasClosure:reader.GetBoolean(19));
         }
         var documents=new List<DispatchDocumentDetail>();
-        await using(var command=new SqlCommand("""
+        await using(var command=new SqlCommand($"""
+            WITH Page AS (
+              SELECT source.DispatchSourceDocumentId,source.SourceDocumentId,source.SourceDocumentType,source.DocumentNumberSnapshot,
+                source.CustomerId,source.CustomerNameSnapshot,source.DeliveryAddressSnapshot,source.SellerNameSnapshot,source.DocumentTotalSnapshot,source.Status
+              FROM dbo.DispatchSourceDocuments source WHERE source.DispatchId=@Id AND {documentFilter}
+              ORDER BY source.DocumentNumberSnapshot,source.SourceDocumentId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY
+            ), Forms AS (
+              SELECT DISTINCT payment.DispatchSourceDocumentId,COALESCE(payment.FormName,
+                CASE payment.MethodCode WHEN N'Cash' THEN N'Efectivo' WHEN N'Transfer' THEN N'Transferencia'
+                  WHEN N'Deposit' THEN N'Consignación'
+                  WHEN N'DebitCard' THEN N'Tarjeta débito' WHEN N'CreditCard' THEN N'Tarjeta crédito' END) Name
+              FROM dispatch.EffectivePayments(@Id) payment JOIN Page page ON page.DispatchSourceDocumentId=payment.DispatchSourceDocumentId
+              WHERE payment.ApplicationType IN(N'InvoicePayment',N'CreditAdvance')
+            )
             SELECT source.DispatchSourceDocumentId,source.SourceDocumentId,source.SourceDocumentType,source.DocumentNumberSnapshot,
               source.CustomerId,source.CustomerNameSnapshot,source.DeliveryAddressSnapshot,source.SellerNameSnapshot,source.DocumentTotalSnapshot,source.Status,
-              sale.WarehouseId,warehouse.Name,sale.FiscalNumber
-            FROM dbo.DispatchSourceDocuments source
+              sale.WarehouseId,warehouse.Name,sale.FiscalNumber,sale.IssuedAt,
+              CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM Forms WHERE Forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId) THEN 1 ELSE 0 END),
+              (SELECT Name FROM Forms WHERE Forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND Name IS NOT NULL ORDER BY Name FOR JSON PATH),
+              (SELECT original.Name FROM (
+                SELECT COALESCE(NULLIF(payment.PaymentMethodName,N''),CASE payment.MethodCode
+                  WHEN N'Credit' THEN N'Crédito' WHEN N'Cash' THEN N'Efectivo' WHEN N'Transfer' THEN N'Transferencia'
+                  WHEN N'Deposit' THEN N'Consignación' WHEN N'Card' THEN N'Tarjeta' WHEN N'DebitCard' THEN N'Tarjeta débito'
+                  WHEN N'CreditCard' THEN N'Tarjeta crédito' ELSE payment.MethodCode END) Name
+                FROM dbo.SalesPayments payment WHERE payment.DocumentId=sale.DocumentId
+                UNION
+                SELECT COALESCE(NULLIF(sale.CreditPaymentMethodName,N''),N'Crédito') WHERE sale.CreditAmount>0
+              ) original ORDER BY original.Name FOR JSON PATH)
+            FROM Page source
             JOIN dbo.SalesDocuments sale ON sale.DocumentId=source.SourceDocumentId AND sale.BusinessId=@BusinessId
             JOIN dbo.Warehouses warehouse ON warehouse.WarehouseId=sale.WarehouseId AND warehouse.BusinessId=sale.BusinessId
-            WHERE source.DispatchId=@Id ORDER BY source.DocumentNumberSnapshot,source.SourceDocumentId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY
+            ORDER BY source.DocumentNumberSnapshot,source.SourceDocumentId
             """,connection))
         { command.Parameters.AddWithValue("@Id",dispatchId);command.Parameters.AddWithValue("@BusinessId",actor.BusinessId);command.Parameters.AddWithValue("@Skip",(query.DocumentPage-1)*query.DocumentPageSize);command.Parameters.AddWithValue("@Take",query.DocumentPageSize);
+          command.Parameters.Add("@DocumentSearch", SqlDbType.NVarChar, 160).Value = (object?)query.DocumentSearch ?? DBNull.Value;
           await using var reader=await command.ExecuteReaderAsync(ct);
-          while(await reader.ReadAsync(ct)) documents.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2),reader.GetString(3),NullableGuid(reader,4),reader.GetString(5),NullableString(reader,6),reader.GetString(7),reader.GetDecimal(8),reader.GetString(9),reader.GetGuid(10),reader.GetString(11)){FiscalNumber=NullableString(reader,12)});
+          while(await reader.ReadAsync(ct))
+          {
+              var hasRecordedPayment=reader.GetBoolean(14);
+              var paymentFormsColumn=hasRecordedPayment ? 15 : 16;
+              documents.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2),reader.GetString(3),
+                  NullableGuid(reader,4),reader.GetString(5),NullableString(reader,6),reader.GetString(7),reader.GetDecimal(8),
+                  reader.GetString(9),reader.GetGuid(10),reader.GetString(11)) {
+                  FiscalNumber=NullableString(reader,12), IssuedAt=reader.GetDateTimeOffset(13), HasRecordedPayment=hasRecordedPayment,
+                  PaymentForms=reader.IsDBNull(paymentFormsColumn) ? [] :
+                      System.Text.Json.JsonSerializer.Deserialize<DispatchPaymentFormName[]>(reader.GetString(paymentFormsColumn))!
+                          .Select(form=>form.Name).ToArray()
+              });
+          }
         }
         var lines=new List<DispatchLineDetail>();
         await using(var command=new SqlCommand("SELECT DispatchLineId,DispatchSourceDocumentId,SourceLineNumber,ProductId,ProductCodeSnapshot,DescriptionSnapshot,AssignedQuantity,VerifiedQuantity,ShortageQuantity,Status,RowVersion FROM dbo.DispatchLines WHERE DispatchId=@Id ORDER BY DescriptionSnapshot,SourceLineNumber,DispatchLineId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",connection))
@@ -195,7 +246,7 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
         var shortages=new List<DispatchShortageDetail>();
         await using(var command=new SqlCommand("SELECT sh.DispatchShortageId,sh.DispatchLineId,sh.ProductId,l.ProductCodeSnapshot,l.DescriptionSnapshot,sh.Quantity,sh.Reason,sh.Notes,sh.CreatedAt FROM dbo.DispatchShortages sh INNER JOIN dbo.DispatchLines l ON l.DispatchLineId=sh.DispatchLineId WHERE sh.DispatchId=@Id AND sh.DispatchLineId IN (SELECT DispatchLineId FROM dbo.DispatchLines WHERE DispatchId=@Id ORDER BY DescriptionSnapshot,SourceLineNumber,DispatchLineId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY) ORDER BY sh.CreatedAt",connection))
         { command.Parameters.AddWithValue("@Id",dispatchId);command.Parameters.AddWithValue("@Skip",(query.LinePage-1)*query.LinePageSize);command.Parameters.AddWithValue("@Take",query.LinePageSize); await using var reader=await command.ExecuteReaderAsync(ct); while(await reader.ReadAsync(ct)) shortages.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetGuid(2),reader.GetString(3),reader.GetString(4),reader.GetDecimal(5),reader.GetString(6),NullableString(reader,7),reader.GetDateTimeOffset(8))); }
-        return new(dispatchId,business,number,date,driver,plate,routeId,routeName,notes,status,documents,lines,shortages,created,updated,version,summary,query);
+        return new(dispatchId,business,number,date,driver,plate,routeId,routeName,notes,status,documents,lines,shortages,created,updated,version,summary,query,documentMatchCount);
     }
 
     public async Task<DispatchMutationResult> CreateAsync(DispatchActorIdentity actor, Guid dispatchId, CreateDispatchRequest request, string? vehiclePlate, string? notes, DateTimeOffset now, CancellationToken ct)
@@ -285,7 +336,7 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
         SELECT d.DispatchNumber,d.ScheduledDate,d.Status,d.DriverName,d.VehiclePlate,sd.SourceDocumentType,sd.DocumentNumberSnapshot,sd.CustomerNameSnapshot,sd.DeliveryAddressSnapshot,sd.SellerNameSnapshot,l.ProductCodeSnapshot,l.DescriptionSnapshot,l.AssignedQuantity,l.VerifiedQuantity,l.ShortageQuantity,l.UnitPriceSnapshot,l.LineTotalSnapshot,sale.FiscalNumber
         FROM dbo.Dispatches d INNER JOIN dbo.DispatchSourceDocuments sd ON sd.DispatchId=d.DispatchId INNER JOIN dbo.DispatchLines l ON l.DispatchSourceDocumentId=sd.DispatchSourceDocumentId
         JOIN dbo.SalesDocuments sale ON sale.DocumentId=sd.SourceDocumentId AND sale.BusinessId=d.BusinessId
-        WHERE d.DispatchId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId AND (@ReadAll=1 OR @Settle=1 OR d.DriverUserId=@UserId) ORDER BY sd.CustomerNameSnapshot,sd.DocumentNumberSnapshot,l.DescriptionSnapshot
+        WHERE d.DispatchId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId AND (@ReadAll=1 OR @Settle=1 OR (@ExecuteDeliveries=1 AND d.DriverUserId=@UserId)) ORDER BY sd.CustomerNameSnapshot,sd.DocumentNumberSnapshot,l.DescriptionSnapshot
       """,connection);Identity(command,actor,id);var rows=new List<DispatchReportRow>();await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct))rows.Add(new(reader.GetString(0),DateOnly.FromDateTime(reader.GetDateTime(1)),reader.GetString(2),reader.GetString(3),NullableString(reader,4),reader.GetString(5),reader.GetString(6),reader.GetString(7),NullableString(reader,8),reader.GetString(9),reader.GetString(10),reader.GetString(11),reader.GetDecimal(12),reader.GetDecimal(13),reader.GetDecimal(14),prices?reader.GetDecimal(15):null,prices?reader.GetDecimal(16):null){FiscalNumber=NullableString(reader,17)});if(rows.Count==0)throw new DispatchNotFoundException("El despacho no existe o no contiene documentos.");return new($"Manifiesto {rows[0].DispatchNumber}",DateTimeOffset.UtcNow,prices,rows);
     }
 
@@ -361,7 +412,7 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
             reader.GetGuid(3),reader.GetString(4),reader.GetString(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetString(9),Version(reader,10)) } : result;
     }
     private static void AddQuery(SqlCommand c,DispatchActorIdentity a,DispatchQuery q){Scope(c,a);c.Parameters.AddWithValue("@Mine",q.Mine);c.Parameters.AddWithValue("@Search",(object?)q.Search??DBNull.Value);c.Parameters.AddWithValue("@Status",(object?)q.Status??DBNull.Value);c.Parameters.AddWithValue("@From",q.From.HasValue?q.From.Value.ToDateTime(TimeOnly.MinValue):DBNull.Value);c.Parameters.AddWithValue("@To",q.To.HasValue?q.To.Value.ToDateTime(TimeOnly.MinValue):DBNull.Value);}
-    private static void Scope(SqlCommand c,DispatchActorIdentity a){c.Parameters.AddWithValue("@TenantId",a.TenantId);c.Parameters.AddWithValue("@BusinessId",a.BusinessId);c.Parameters.AddWithValue("@UserId",a.UserId);c.Parameters.AddWithValue("@ReadAll",a.Permissions.Contains(DispatchPermissionCodes.ReadAll));c.Parameters.AddWithValue("@Settle",a.Permissions.Contains(DispatchPermissionCodes.Settle));}
+    private static void Scope(SqlCommand c,DispatchActorIdentity a){c.Parameters.AddWithValue("@TenantId",a.TenantId);c.Parameters.AddWithValue("@BusinessId",a.BusinessId);c.Parameters.AddWithValue("@UserId",a.UserId);c.Parameters.AddWithValue("@ExecuteDeliveries",a.Permissions.Contains(DispatchPermissionCodes.ExecuteDeliveries));c.Parameters.AddWithValue("@ReadAll",a.Permissions.Contains(DispatchPermissionCodes.ReadAll));c.Parameters.AddWithValue("@Settle",a.Permissions.Contains(DispatchPermissionCodes.Settle));}
     private static void Identity(SqlCommand c,DispatchActorIdentity a,Guid id){Scope(c,a);c.Parameters.AddWithValue("@Id",id);}
     private static void Decimal(SqlCommand c,string name,decimal value){var p=c.Parameters.Add(name,SqlDbType.Decimal);p.Precision=19;p.Scale=6;p.Value=value;}
     private static string Version(SqlDataReader r,int i)=>Convert.ToBase64String((byte[])r.GetValue(i));

@@ -27,7 +27,8 @@ public sealed record DispatchCashDifferencePayload(
     decimal Difference,
     DateTimeOffset OccurredAt,
     string? Notes,
-    IReadOnlyList<DispatchCollectedPayment>? Collections = null, Guid? CashDifferencePaymentMethodId = null);
+    IReadOnlyList<DispatchCollectedPayment>? Collections = null, Guid? CashDifferencePaymentMethodId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DifferenceReportOnly = false);
 
 public sealed record DispatchCollectedPayment(Guid PaymentId, Guid SourceDocumentId,
     Guid PaymentMethodId, string MethodCode, decimal Amount);
@@ -106,31 +107,41 @@ public sealed record DispatchTransitionRequest(string RowVersion, string Idempot
 public sealed record DispatchVerificationRequest(Guid DispatchLineId, decimal QuantityDelta, string? Barcode, string IdempotencyKey, DateTimeOffset OccurredAt);
 public sealed record DeclareDispatchShortageRequest(Guid DispatchLineId, decimal Quantity, string Reason, string? Notes, string RowVersion, string IdempotencyKey);
 
-public sealed record DispatchMutationResult(Guid DispatchId, string DispatchNumber, string Status, int DocumentCount, int LineCount, decimal ExpectedQuantity, decimal VerifiedQuantity, decimal ShortageQuantity, string RowVersion, DispatchLineDetail? UpdatedLine = null, int PendingLineCount = 0);
-public sealed record DispatchDetailQuery(int DocumentPage = 1, int DocumentPageSize = 10, int LinePage = 1, int LinePageSize = 10);
+public sealed record DispatchMutationResult(Guid DispatchId, string DispatchNumber, string Status, int DocumentCount, int LineCount, decimal ExpectedQuantity, decimal VerifiedQuantity, decimal ShortageQuantity, string RowVersion, DispatchLineDetail? UpdatedLine = null, int PendingLineCount = 0, bool HasClosure = false);
+public sealed record DispatchDetailQuery(int DocumentPage = 1, int DocumentPageSize = 10, int LinePage = 1, int LinePageSize = 10, string? DocumentSearch = null);
 public sealed record DispatchDocumentDetail(Guid DispatchSourceDocumentId, Guid SourceDocumentId, string DocumentType, string DocumentNumber, Guid? CustomerId, string CustomerName, string? DeliveryAddress, string SellerName, decimal DocumentTotal, string Status, Guid WarehouseId, string WarehouseName)
 {
+    public bool HasRecordedPayment { get; init; }
     public string? FiscalNumber { get; init; }
+    public DateTimeOffset IssuedAt { get; init; }
+    public IReadOnlyList<string> PaymentForms { get; init; } = [];
 }
 public sealed record DispatchLineDetail(Guid DispatchLineId, Guid DispatchSourceDocumentId, int SourceLineNumber, Guid ProductId, string ProductCode, string Description, decimal AssignedQuantity, decimal VerifiedQuantity, decimal ShortageQuantity, string Status, string RowVersion);
 public sealed record DispatchShortageDetail(Guid DispatchShortageId, Guid DispatchLineId, Guid ProductId, string ProductCode, string Description, decimal Quantity, string Reason, string? Notes, DateTimeOffset CreatedAt);
-public sealed record DispatchDetail(Guid DispatchId, Guid BusinessId, string DispatchNumber, DateOnly ScheduledDate, string DriverName, string? VehiclePlate, Guid? RouteId, string? RouteName, string? Notes, string Status, IReadOnlyCollection<DispatchDocumentDetail> Documents, IReadOnlyCollection<DispatchLineDetail> Lines, IReadOnlyCollection<DispatchShortageDetail> Shortages, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string RowVersion, DispatchMutationResult? Summary = null, DispatchDetailQuery? Pagination = null);
+public sealed record DispatchDetail(Guid DispatchId, Guid BusinessId, string DispatchNumber, DateOnly ScheduledDate, string DriverName, string? VehiclePlate, Guid? RouteId, string? RouteName, string? Notes, string Status, IReadOnlyCollection<DispatchDocumentDetail> Documents, IReadOnlyCollection<DispatchLineDetail> Lines, IReadOnlyCollection<DispatchShortageDetail> Shortages, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string RowVersion, DispatchMutationResult? Summary = null, DispatchDetailQuery? Pagination = null, int? DocumentMatchCount = null);
 
 public sealed record DispatchDeliveryPaymentInput(string ApplicationType, string? PaymentMethod, decimal Amount, string? Reference, string? EvidenceUrl,
     Guid? PaymentMethodId = null, int? PaymentMethodVersion = null, string? CardFranchiseCode = null, string? ApprovalNumber = null);
 public sealed record VerifyDispatchPaymentRequest(bool IsVerified, DateTimeOffset? ExpectedCorrectedAt = null);
 public sealed record CorrectDispatchPaymentRequest(Guid PaymentMethodId, int PaymentMethodVersion,
-    string MethodCode, string? Reference, string? CardFranchiseCode, string? ApprovalNumber, string Reason,
+    string MethodCode, string? Reference, string? CardFranchiseCode, string? ApprovalNumber, string? Reason = null,
     DateTimeOffset? ExpectedCorrectedAt = null);
 public sealed record DispatchReasonOption(Guid DispatchReasonId, string ReasonType, string Code, string Name);
 public sealed record DispatchDeliveryReturnInput(int OriginalLineNumber, decimal Quantity, string InventoryDisposition, string ReasonCode, string ReasonDescription);
-public sealed record RecordDispatchDeliveryRequest(Guid DispatchSourceDocumentId, string DeliveryStatus, string? Reason, string? Notes, decimal? Latitude, decimal? Longitude, DateTimeOffset OccurredAt, string IdempotencyKey, IReadOnlyCollection<DispatchDeliveryPaymentInput> Payments, IReadOnlyCollection<DispatchDeliveryReturnInput> Returns);
+public sealed record RecordDispatchDeliveryRequest(Guid DispatchSourceDocumentId, string DeliveryStatus, string? Reason, string? Notes, decimal? Latitude, decimal? Longitude, DateTimeOffset OccurredAt, string IdempotencyKey, IReadOnlyCollection<DispatchDeliveryPaymentInput> Payments, IReadOnlyCollection<DispatchDeliveryReturnInput> Returns,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExpectedPaymentCorrectionAt = null);
 public sealed record ReorderDispatchDocumentsRequest(IReadOnlyCollection<Guid> OrderedDocumentIds, string RowVersion);
 public sealed record DispatchExpenseInput(string Category, decimal Amount, string? Description, string? EvidenceUrl, string IdempotencyKey, DateTimeOffset OccurredAt, Guid? ConceptId = null);
 public sealed record ReviewDispatchExpenseRequest(string Decision, decimal? ApprovedAmount, string? Notes, string IdempotencyKey);
 public sealed record CloseDispatchRouteRequest(decimal DeclaredCash, string? DifferenceReason, string IdempotencyKey,
     decimal? DeclaredCard = null, decimal? DeclaredTransfer = null);
-public sealed record DispatchClosureReceiptRequest(string? CompanyName = null, int PaperWidthMillimeters = 80);
+public sealed record DispatchClosureReceiptRequest(string? CompanyName = null, int PaperWidthMillimeters = 80,
+    string Format = "Receipt", bool FinalSettlement = false, bool Administrative = false);
+public sealed record DispatchClosureReceiptPayment(string DocumentNumber, string Customer, string Method, string? Form,
+    decimal Amount, Guid? PaymentMethodId = null);
+public sealed record DispatchDeclarationReport(decimal Cash, decimal Card, decimal Transfer, decimal RemainingCredit,
+    decimal PreviouslyCollected, decimal Returns, decimal Undelivered, decimal Total,
+    IReadOnlyCollection<DispatchClosureReceiptPayment> Payments);
 public sealed record DispatchClosureReceiptView(string Html);
 public sealed record SettleDispatchRequest(
     decimal CashReceived,
@@ -163,7 +174,10 @@ public sealed record DispatchSettlementSummary(decimal GrossCash, decimal Approv
     decimal? DeclaredCard = null, decimal? DeclaredTransfer = null, Guid? TransporterClosedBy = null, DateTimeOffset? TransporterClosedAt = null, decimal PreviouslyCollectedTotal = 0,
     int ReceiptTemplateVersion = 1)
 {
-    public const int CurrentReceiptTemplateVersion = 2;
+    public const int CurrentReceiptTemplateVersion = 3;
+    [JsonIgnore]
+    public DispatchDeclarationReport? DeclarationReport { get; init; }
+    public string? ReviewNotes { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProcessingError { get; init; }
 }

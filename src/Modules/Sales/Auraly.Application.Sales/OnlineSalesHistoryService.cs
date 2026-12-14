@@ -35,6 +35,14 @@ public interface IOnlineSalesHistoryStore
         Guid documentId,
         CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<StoredOnlineSalesReceipt>> GetDispatchReceiptsAsync(
+        OnlineSalesUserIdentity user, OnlineSalesHistoryContext context, Guid dispatchId,
+        Guid? documentId, CancellationToken cancellationToken);
+
+    Task<bool> RecordDispatchReprintsAsync(
+        OnlineSalesUserIdentity user, OnlineSalesHistoryContext context, Guid dispatchId,
+        IReadOnlyList<Guid> documentIds, CancellationToken cancellationToken);
+
     Task<bool> RecordReprintAsync(
         OnlineSalesUserIdentity user,
         OnlineSalesHistoryContext context,
@@ -128,6 +136,34 @@ public sealed class OnlineSalesHistoryService(IOnlineSalesHistoryStore history)
                 "El documento es obligatorio.");
         return await history.RecordReprintAsync(
             user, context, documentId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<OnlineSalesReceipt>> GetDispatchReceiptsAsync(
+        OnlineSalesUserIdentity user, OnlineSalesHistoryContext context, Guid dispatchId,
+        Guid? documentId, CancellationToken cancellationToken)
+    {
+        ValidateDispatchReprint(user, context, dispatchId, documentId);
+        var receipts = await history.GetDispatchReceiptsAsync(user, context, dispatchId, documentId, cancellationToken);
+        return receipts.Select(receipt => SalesInvoicePresentationMapper.From(receipt.Request, receipt.FiscalStatus)).ToArray();
+    }
+
+    public Task<bool> RecordDispatchReprintsAsync(OnlineSalesUserIdentity user, OnlineSalesHistoryContext context,
+        Guid dispatchId, IReadOnlyList<Guid> documentIds, CancellationToken cancellationToken)
+    {
+        ValidateDispatchReprint(user, context, dispatchId, null);
+        if (documentIds is null || documentIds.Count is < 1 or > 500 ||
+            documentIds.Any(id => id == Guid.Empty) || documentIds.Distinct().Count() != documentIds.Count)
+            throw new OnlineSalesDraftValidationException("El lote de documentos impresos no es válido.");
+        return history.RecordDispatchReprintsAsync(user, context, dispatchId, documentIds, cancellationToken);
+    }
+
+    private static void ValidateDispatchReprint(OnlineSalesUserIdentity user, OnlineSalesHistoryContext context,
+        Guid dispatchId, Guid? documentId)
+    {
+        DemandReprintPermission(user);
+        ValidateHistoryContext(context);
+        if (!user.Permissions.Contains("dispatches.read") || dispatchId == Guid.Empty || documentId == Guid.Empty)
+            throw new OnlineSalesDraftForbiddenException("No tienes acceso a los documentos de este despacho.");
     }
 
     private static void DemandCreatePermission(OnlineSalesUserIdentity user)

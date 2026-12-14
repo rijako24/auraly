@@ -44,7 +44,7 @@ public sealed class DispatchService(IDispatchStore store, IAuralyIdGenerator ids
     {
         Require(actor, DispatchPermissionCodes.Read); Required(dispatchId, "DispatchId");
         query ??= new(); Page(query.DocumentPage, query.DocumentPageSize); Page(query.LinePage, query.LinePageSize);
-        return await store.GetAsync(actor, dispatchId, ct, query) ?? throw new DispatchNotFoundException("El despacho no existe en la empresa autorizada.");
+        return await store.GetAsync(actor, dispatchId, ct, query with { DocumentSearch = Text(query.DocumentSearch, 160) }) ?? throw new DispatchNotFoundException("El despacho no existe en la empresa autorizada.");
     }
 
     public Task<DispatchMutationResult> CreateAsync(DispatchActorIdentity actor, CreateDispatchRequest request, CancellationToken ct)

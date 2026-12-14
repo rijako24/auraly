@@ -2,14 +2,14 @@ import { expect, test } from "@playwright/test";
 
 test.use({ timezoneId: "Asia/Tokyo" });
 
-for (const viewport of [{width:1366,height:768},{width:390,height:844}]) {
+for (const viewport of [{width:1366,height:768},{width:820,height:1180},{width:390,height:844}]) {
 test(`despacho ${viewport.width}: carga transportadores y documentos por sede y fechas, con varias bodegas y sin consultas ocultas`, async ({ page, baseURL }, testInfo) => {
   await page.setViewportSize(viewport);
   test.setTimeout(120_000);
   await page.clock.setFixedTime(new Date("2026-11-17T01:30:00Z"));
   const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-2222-2222-2222-222222222222";
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, tenantKey: "AURALY", username: "dispatch-test",
-    firstName: "Prueba", lastName: "Despachos", roles: [], permissions: ["dispatches.read", "dispatches.read-all", "dispatches.create", "dispatches.attach-documents", "dispatches.prepare", "dispatches.verify", "dispatches.release"] };
+    firstName: "Prueba", lastName: "Despachos", roles: [], permissions: ["dispatches.read", "dispatches.read-all", "dispatches.create", "dispatches.attach-documents", "dispatches.prepare", "dispatches.verify", "dispatches.release", "sales.reprint", "dispatches.view-prices"] };
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL!, httpOnly: true }]);
   await page.addInitScript(({ tenantId, businessId, user }) => {
     localStorage.setItem("selected_tenant_id", tenantId); localStorage.setItem("selected_business_id", businessId);
@@ -21,6 +21,7 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
     documentNumber: index === 1 ? "FV-200" : `CV-${100+index}`, issuedAt: "2026-11-16T15:00:00Z", warehouseId: `warehouse-${index}`,
     warehouseName: `Bodega ${index + 1}`, customerName: "Cliente del despacho", sellerName: "Vendedor", lineCount: 1, documentTotal: 1000 }));
   let detailReads=0,dispatchStatus="Draft";
+  const printLoads: string[][] = [], printRenders: string[][] = [], printAudits: string[][] = [];
   const verificationWrites:Array<{dispatchLineId:string;quantityDelta:number}>=[];
   const lines=[20.5,30,0.3].map((amount,index)=>({dispatchLineId:`line-${index}`,dispatchSourceDocumentId:`source-${index%2}`,
     sourceLineNumber:index===2?2:1,productId:`product-${index}`,productCode:`PRD-${index+1}`,description:`Producto ${index+1}`,
@@ -35,6 +36,21 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Prueba" }];
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede seleccionada", timeZone: "America/Bogota" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: [], permissions: user.permissions };
+    else if (path.endsWith("/tenants/branding/print")) body = {
+      tenantId, displayName:"Prueba", legalName:"Prueba Despacho", logoUrl:"https://media.auraly.test/brand.png"
+    };
+    else if (path.endsWith("/sales/dispatches/dispatch-created/receipts")) {
+      const ids = url.searchParams.has("documentId") ? [url.searchParams.get("documentId")!] : ["source-0","source-1"];
+      printLoads.push(ids);
+      body = ids.map(documentId => ({documentId, documentType:"SalesReceipt", templateVersion:1}));
+    } else if(path.endsWith("/sales/receipts/render")) {
+      const receipts = route.request().postDataJSON().receipts as Array<{documentId:string; companyLogoSource:string}>;
+      expect(receipts.every(receipt => receipt.companyLogoSource === "https://media.auraly.test/brand.png")).toBe(true);
+      printRenders.push(receipts.map(receipt => receipt.documentId));
+      body = {html:"<!doctype html><html><body>Impresión de prueba</body></html>"};
+    } else if(path.endsWith("/sales/dispatches/dispatch-created/reprint-audit")) {
+      printAudits.push(route.request().postDataJSON().documentIds);
+    }
     else if (path.endsWith("/dispatches/options")) { optionsReads++; body = { items: [{routeId:"route-1",name:"Ruta Centro",code:"CENTRO",sellerName:"Vendedor"}],page:1,pageSize:10,totalCount:1,totalPages:1 }; }
     else if (path.endsWith("/parties/role-options")) {
       driverQueries.push(url.searchParams);
@@ -53,7 +69,7 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
     } else if (path.endsWith("/dispatches/dispatch-created")) {
       detailReads++;
       expect(url.searchParams.get("documentPageSize")).toBe("10");expect(url.searchParams.get("linePageSize")).toBe("10");
-      body = { dispatchId: "dispatch-created", businessId, dispatchNumber: "DSP-TEST", scheduledDate: "2026-11-16", driverName: "Transportador habilitado",
+      body = { dispatchId: "dispatch-created", businessId, dispatchNumber: "DSP-TEST", scheduledDate: "2026-11-16", driverName: "Transportador habilitado", vehiclePlate:"ABC123", notes:"Entrega en jornada de la tarde",
         status: dispatchStatus, documents: documents.slice(0,2).map(row=>({...row,dispatchSourceDocumentId:row.documentId,sourceDocumentId:row.documentId})),
         lines, shortages: [], rowVersion: "AAAAAAAAAAA=",summary:summary(),pagination:{documentPage:1,documentPageSize:10,linePage:1,linePageSize:10} };
     } else if(path.endsWith("/dispatch-created/prepare")) {dispatchStatus="Prepared";body=summary();}
@@ -75,6 +91,7 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
   await expect(dialog.getByText("Cliente del despacho",{exact:true}).first()).toBeVisible();
   await expect(dialog.getByRole("button",{name:/Filtros/})).toHaveAttribute("aria-expanded","false");
   await expect(dialog.getByLabel("Documentos desde")).toHaveCount(0);
+  await expect(dialog.getByRole("combobox",{name:"Ruta de los clientes"})).toBeVisible();
   expect(optionsReads).toBe(0);
   expect(candidateQueries[0].get("from")).toBe("2026-11-16"); expect(candidateQueries[0].get("to")).toBe("2026-11-16");
   await expect(dialog.getByText("Bodega", { exact: true })).toHaveCount(0);
@@ -115,6 +132,22 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
   expect(listReads).toBe(1); expect(optionsReads).toBe(1); expect(driverQueries).toHaveLength(1);
   expect(candidateQueries).toHaveLength(3);
   const workspace=page.getByRole("dialog",{name:"DSP-TEST",exact:true});
+  await expect(workspace.getByRole("tab", {name: "Documentos"})).toHaveAttribute("aria-selected", "true");
+  await expect(workspace.getByText("ABC123")).toBeVisible();
+  await expect(workspace.getByText("Entrega en jornada de la tarde")).toBeVisible();
+  await expect(workspace.getByRole("spinbutton", {name:"Cantidad de PRD-1"})).toHaveCount(0);
+  await page.screenshot({path:testInfo.outputPath("despacho-documentos.png"),fullPage:true});
+  if (viewport.width === 1366) {
+    for (const action of ["Imprimir", "Reimprimir CV-100"]) {
+      await workspace.getByRole("button", {name:action, exact:true}).click();
+      const print = page.getByRole("dialog", {name:action==="Imprimir"?"Imprimir documentos del despacho":action});
+      await print.getByRole("button", {name:"Imprimir", exact:true}).click();
+      await expect(print).toHaveCount(0);
+    }
+    expect(printLoads).toEqual([["source-0","source-1"],["source-0"]]);
+    expect(printRenders).toEqual(printLoads);
+    expect(printAudits).toEqual(printLoads);
+  }
   await expect(workspace.getByRole("button",{name:"Cancelar despacho",exact:true})).toBeVisible();
   await workspace.getByRole("button",{name:"Preparar despacho",exact:true}).click();
   await expect(workspace.getByRole("button",{name:"Cancelar despacho",exact:true})).toBeVisible();

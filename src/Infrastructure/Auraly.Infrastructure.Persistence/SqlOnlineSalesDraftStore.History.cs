@@ -330,93 +330,106 @@ public sealed partial class SqlOnlineSalesDraftStore
             hasMore ? request.Skip + items.Count : null);
     }
 
-    public async Task<StoredOnlineSalesReceipt?> GetReceiptAsync(
-        OnlineSalesUserIdentity user,
-        OnlineSalesHistoryContext context,
-        Guid documentId,
-        CancellationToken cancellationToken)
+    public async Task<StoredOnlineSalesReceipt?> GetReceiptAsync(OnlineSalesUserIdentity user,
+        OnlineSalesHistoryContext context, Guid documentId, CancellationToken cancellationToken) =>
+        (await ReadHistoryReceiptsAsync(user, context, documentId, null, cancellationToken)).SingleOrDefault();
+
+    public Task<IReadOnlyList<StoredOnlineSalesReceipt>> GetDispatchReceiptsAsync(OnlineSalesUserIdentity user,
+        OnlineSalesHistoryContext context, Guid dispatchId, Guid? documentId, CancellationToken cancellationToken) =>
+        ReadHistoryReceiptsAsync(user, context, documentId, dispatchId, cancellationToken);
+
+    private async Task<IReadOnlyList<StoredOnlineSalesReceipt>> ReadHistoryReceiptsAsync(OnlineSalesUserIdentity user,
+        OnlineSalesHistoryContext context, Guid? documentId, Guid? dispatchId, CancellationToken cancellationToken)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
-        await using var transaction =
-            (SqlTransaction)await connection.BeginTransactionAsync(
-                IsolationLevel.ReadCommitted,
-                cancellationToken);
-        var businessId = await ResolveHistoryBusinessAsync(
-            connection,
-            transaction,
-            user,
-            context,
-            cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
-            SELECT payload.PayloadJson,document.FiscalStatus
-            FROM dbo.SalesDocuments document
-            JOIN dbo.DocumentProcessingPayloads payload
-              ON payload.DocumentId=document.DocumentId
-             AND payload.DocumentType=document.DocumentType
-             AND payload.BusinessId=document.BusinessId
-            WHERE document.DocumentId=@DocumentId
-              AND document.BusinessId=@BusinessId
-              AND ISNULL(JSON_VALUE(payload.PayloadJson,'$.fiscalHabilitationOnly'),N'false')<>N'true';
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken);
+        var businessId = await ResolveHistoryBusinessAsync(connection, transaction, user, context, cancellationToken);
+        await using var command = HistoryReceiptsCommand(connection, transaction, user, businessId, documentId, dispatchId);
+        command.CommandText += """
+            SELECT source.PayloadJson,source.FiscalStatus
+            FROM @Receipts source
+            WHERE NOT EXISTS(SELECT 1 FROM @Receipts WHERE PayloadJson IS NULL)
+            ORDER BY source.DocumentNumber,source.DocumentId;
             """;
-        command.Parameters.AddRange([
-            P("@DocumentId", documentId),
-            P("@BusinessId", businessId)
-        ]);
-        StoredOnlineSalesReceipt? result = null;
-        await using (var reader =
-                     await command.ExecuteReaderAsync(cancellationToken))
-        {
-            if (await reader.ReadAsync(cancellationToken))
-                result = new(
-                    PosSaleContractSerializer.Deserialize(reader.GetString(0)),
-                    reader.IsDBNull(1) ? null : reader.GetString(1));
-        }
+        var result = new List<StoredOnlineSalesReceipt>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken))
+                result.Add(new(PosSaleContractSerializer.Deserialize(reader.GetString(0)),
+                    reader.IsDBNull(1) ? null : reader.GetString(1)));
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
 
-    public async Task<bool> RecordReprintAsync(
-        OnlineSalesUserIdentity user,
-        OnlineSalesHistoryContext context,
-        Guid documentId,
-        CancellationToken cancellationToken)
+    public Task<bool> RecordReprintAsync(OnlineSalesUserIdentity user, OnlineSalesHistoryContext context,
+        Guid documentId, CancellationToken cancellationToken) =>
+        AuditHistoryReprintsAsync(user, context, documentId, null, cancellationToken);
+
+    public Task<bool> RecordDispatchReprintsAsync(OnlineSalesUserIdentity user, OnlineSalesHistoryContext context,
+        Guid dispatchId, IReadOnlyList<Guid> documentIds, CancellationToken cancellationToken) =>
+        AuditHistoryReprintsAsync(user, context, null, dispatchId, cancellationToken, documentIds);
+
+    private async Task<bool> AuditHistoryReprintsAsync(OnlineSalesUserIdentity user, OnlineSalesHistoryContext context,
+        Guid? documentId, Guid? dispatchId, CancellationToken cancellationToken, IReadOnlyList<Guid>? printedDocuments = null)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
-        await using var transaction =
-            (SqlTransaction)await connection.BeginTransactionAsync(
-                IsolationLevel.ReadCommitted,
-                cancellationToken);
-        var businessId = await ResolveHistoryBusinessAsync(
-            connection, transaction, user, context, cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken);
+        var businessId = await ResolveHistoryBusinessAsync(connection, transaction, user, context, cancellationToken);
+        await using var command = HistoryReceiptsCommand(connection, transaction, user, businessId, documentId, dispatchId, printedDocuments);
+        command.CommandText += """
             INSERT dbo.AuditLogs(
               AuditLogId,UserId,TenantId,BusinessId,Action,EntityType,EntityId,Timestamp)
             SELECT NEWID(),@UserId,@TenantId,@BusinessId,N'Sales.Reprinted',
-                   N'SalesDocument',CONVERT(nvarchar(100),document.DocumentId),SYSUTCDATETIME()
-            FROM dbo.SalesDocuments document
-            JOIN dbo.DocumentProcessingPayloads payload
-              ON payload.DocumentId=document.DocumentId
-             AND payload.DocumentType=document.DocumentType
-             AND payload.BusinessId=document.BusinessId
-            WHERE document.DocumentId=@DocumentId
-              AND document.BusinessId=@BusinessId
-              AND ISNULL(JSON_VALUE(payload.PayloadJson,'$.fiscalHabilitationOnly'),N'false')<>N'true';
+              N'SalesDocument',CONVERT(nvarchar(100),source.DocumentId),SYSUTCDATETIME()
+            FROM @Receipts source WHERE NOT EXISTS(SELECT 1 FROM @Receipts WHERE PayloadJson IS NULL)
+              AND (@Printed IS NULL OR (SELECT COUNT(*) FROM @Receipts)=(SELECT COUNT(*) FROM OPENJSON(@Printed)));
+            SELECT @@ROWCOUNT;
             """;
-        command.Parameters.AddRange([
-            P("@UserId", user.UserId),
-            P("@TenantId", user.TenantId),
-            P("@BusinessId", businessId),
-            P("@DocumentId", documentId)
-        ]);
-        var recorded = await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        var recorded = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) > 0;
         await transaction.CommitAsync(cancellationToken);
         return recorded;
+    }
+
+    private static SqlCommand HistoryReceiptsCommand(SqlConnection connection, SqlTransaction transaction,
+        OnlineSalesUserIdentity user, Guid businessId, Guid? documentId, Guid? dispatchId,
+        IReadOnlyList<Guid>? printedDocuments = null)
+    {
+        var command = new SqlCommand("""
+            DECLARE @Selected TABLE(DocumentId uniqueidentifier PRIMARY KEY);
+            IF @DispatchId IS NULL
+              INSERT @Selected VALUES(@DocumentId);
+            ELSE
+              INSERT @Selected
+              SELECT document.SourceDocumentId FROM dbo.DispatchSourceDocuments document
+              JOIN dbo.Dispatches dispatch ON dispatch.DispatchId=document.DispatchId
+              WHERE dispatch.DispatchId=@DispatchId AND dispatch.BusinessId=@BusinessId AND dispatch.TenantId=@TenantId
+                AND (@ReadAll=1 OR @ExecuteDeliveries=1 AND dispatch.DriverUserId=@UserId)
+                AND (@DocumentId IS NULL OR document.SourceDocumentId=@DocumentId)
+                AND (@Printed IS NULL OR EXISTS(SELECT 1 FROM OPENJSON(@Printed)
+                  WITH(DocumentId uniqueidentifier '$') printed WHERE printed.DocumentId=document.SourceDocumentId));
+
+            DECLARE @Receipts TABLE(DocumentId uniqueidentifier PRIMARY KEY,DocumentNumber nvarchar(100),
+              PayloadJson nvarchar(max),FiscalStatus nvarchar(40));
+            INSERT @Receipts
+            SELECT selection.DocumentId,document.DocumentNumber,payload.PayloadJson,document.FiscalStatus
+            FROM @Selected selection
+            LEFT JOIN dbo.SalesDocuments document ON document.DocumentId=selection.DocumentId AND document.BusinessId=@BusinessId
+            LEFT JOIN dbo.DocumentProcessingPayloads payload ON payload.DocumentId=document.DocumentId
+              AND payload.DocumentType=document.DocumentType AND payload.BusinessId=document.BusinessId
+              AND ISNULL(JSON_VALUE(payload.PayloadJson,'$.fiscalHabilitationOnly'),N'false')<>N'true';
+            """, connection, transaction);
+        command.Parameters.AddRange([
+            P("@UserId", user.UserId), P("@TenantId", user.TenantId), P("@BusinessId", businessId),
+            P("@DocumentId", (object?)documentId ?? DBNull.Value), P("@DispatchId", (object?)dispatchId ?? DBNull.Value),
+            P("@ReadAll", user.Permissions.Contains("dispatches.read-all") || user.Permissions.Contains("dispatches.settle")),
+            P("@ExecuteDeliveries", user.Permissions.Contains("dispatches.delivery.execute"))
+        ]);
+        command.Parameters.Add("@Printed", SqlDbType.NVarChar, -1).Value = printedDocuments is null
+            ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(printedDocuments);
+        return command;
     }
 
     private static async Task<Guid> ResolveHistoryBusinessAsync(SqlConnection connection,SqlTransaction transaction,

@@ -8,7 +8,8 @@ test("transportador declara sin valores esperados, imprime y conserva un único 
   const dispatch={dispatchId:"dispatch-id",dispatchNumber:"DSP-CIERRE",scheduledDate:"2026-11-17",driverName:"Conductor",status:"PendingSettlement",documentCount:1,rowVersion:"AAAAAAAAAAA="};
   const document={dispatchSourceDocumentId:"source-id",sourceDocumentId:"sale-id",documentType:"SalesReceipt",documentNumber:"CV-100",customerName:"Cliente",documentTotal:50000,creditAmount:0,deliveryStatus:"Delivered",payments:[],returns:[],lines:[]};
   let execution:Record<string,unknown>={...dispatch,documents:[document],expenses:[],settlement:null,isAssignedDriver:true};
-  let reads=0,closeWrites=0,prints=0;
+  let reads=0,closeWrites=0;
+  const formats: string[] = [];
   await page.route("**/api/**",async route=>{
     const path=new URL(route.request().url()).pathname;let body:unknown=[];
     if(path.endsWith("/auth/me"))body=user;
@@ -20,7 +21,7 @@ test("transportador declara sin valores esperados, imprime y conserva un único 
       closeWrites++;const input=route.request().postDataJSON();
       expect(input).toEqual({declaredCash:19000,declaredCard:3000,declaredTransfer:4000,idempotencyKey:expect.any(String)});
       execution={...execution,settlement:{declaredCash:19000,declaredCard:3000,declaredTransfer:4000,transporterClosedBy:user.userId,transporterClosedAt:"2026-11-17T15:00:00Z",status:"PendingReview"}};body=execution;
-    }else if(path.endsWith("/closure-receipt")){prints++;body={html:"<!doctype html><html><body>Cierre de despacho</body></html>"};}
+    }else if(path.endsWith("/closure-receipt")){formats.push(route.request().postDataJSON().format);body={html:"<!doctype html><html><body>Cierre de despacho</body></html>"};}
     else if(path.endsWith("/dispatches"))body={items:[dispatch],page:1,pageSize:50,totalCount:1,totalPages:1};
     await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(body)});
   });
@@ -46,7 +47,18 @@ test("transportador declara sin valores esperados, imprime y conserva un único 
   await expect(page.getByRole("button",{name:"Cerrar despacho",exact:true})).toHaveCount(0);
   await page.getByRole("button",{name:"Gastos",exact:true}).click();
   await expect(page.getByRole("button",{name:"Registrar gasto",exact:true})).toHaveCount(0);
-  await expect.poll(()=>prints).toBe(1);expect(closeWrites).toBe(1);expect(reads).toBe(1);
-  await page.getByRole("button",{name:"Imprimir cierre",exact:true}).click();
-  await expect.poll(()=>prints).toBe(2);expect(closeWrites).toBe(1);expect(reads).toBe(1);
+  expect(formats).toHaveLength(0);
+  for (const [label, format] of [["Tirilla", "Receipt"], ["Media carta", "HalfLetter"],
+    ["Medio oficio", "HalfLegal"], ["Carta", "Letter"]]) {
+    await page.getByRole("button", { name:"Imprimir cierre", exact:true }).click();
+    const print = page.getByRole("dialog", {name:"Imprimir documentos del despacho"});
+    await print.getByRole("combobox", {name:"Formato de impresión"}).click();
+    await page.getByRole("option", {name:label, exact:true}).click();
+    await print.getByRole("button", {name:"Imprimir", exact:true}).click();
+    await expect.poll(() => formats.at(-1)).toBe(format);
+    await expect(print).toHaveCount(0);
+  }
+  expect(formats).toEqual(["Receipt","HalfLetter","HalfLegal","Letter"]);
+  expect(closeWrites).toBe(1);
+  expect(reads).toBe(1);
 });

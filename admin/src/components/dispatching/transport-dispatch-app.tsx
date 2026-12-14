@@ -4,14 +4,13 @@ import { DocumentNumbers } from "@/components/documents/document-numbers";
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowLeft, ArrowUp, Banknote, Camera, Check, ChevronRight, CircleDollarSign, CreditCard, Map, MapPin, PackageCheck, PackageX, Plus, Printer, ReceiptText, RefreshCw, Route, Search, Trash2, XCircle } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Banknote, Camera, Check, ChevronRight, CircleDollarSign, CreditCard, Map, MapPin, PackageCheck, PackageX, Plus, ReceiptText, RefreshCw, Route, Search, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { calculateSalesReturnSelection, estimateSalesReturnTotal } from "@/components/returns/sales-return-calculation";
 import { PaymentMethodSelect } from "@/components/payments/payment-method-select";
 import { CardPaymentDetailsDialog, TransferPaymentDetailsDialog, type CardPaymentDetails, type TransferPaymentDetails } from "@/components/payments/payment-details-dialogs";
 import { useDispatchKey, useDispatchOutboxSynchronization, updateDispatchExecution } from "@/hooks/use-dispatches";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
-import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { paymentMethodsApi, type PaymentMethod } from "@/services/api/payment-methods";
@@ -21,7 +20,7 @@ import { DispatchExpenseApprovalDialog } from "@/components/dispatching/dispatch
 import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
 import { expensesApi, type ExpenseAcceptance, type ExpenseConceptOption } from "@/services/api/expenses";
 import { formatMoneyDraft, formatMoneyValue, parseMoneyDraft } from "@/lib/money-input";
-import { printPosHtmlDocument } from "@/services/pos/pos-browser-print";
+import { DispatchPrintButton } from "@/components/dispatching/dispatch-print-button";
 import { useBusinessDates } from "@/hooks/use-business-dates";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -65,10 +64,8 @@ export function DispatchExecutionWorkspace({dispatch,canExecute,onBack}:{dispatc
   const executionKey=[...prefix,"execution",dispatch.dispatchId] as const;
   const cache=useQueryClient();const query=useQuery({queryKey:executionKey,queryFn:()=>dispatchesApi.execution(dispatch.dispatchId),enabled:Boolean(tenant&&business&&user),networkMode:"always",refetchOnWindowFocus:false,refetchOnReconnect:false});
   const [reordering,setReordering]=useState(false);
-  const [tab,setTab]=useState<"list"|"map"|"expenses">("list"),[active,setActive]=useState<DeliveryDocument|null>(null),[expenseOpen,setExpenseOpen]=useState(false),[closing,setClosing]=useState(false),[printing,setPrinting]=useState(false);
+  const [tab,setTab]=useState<"list"|"map"|"expenses">("list"),[active,setActive]=useState<DeliveryDocument|null>(null),[expenseOpen,setExpenseOpen]=useState(false),[closing,setClosing]=useState(false);
   const dates=useBusinessDates();
-  const businessName=useBusinessContextStore(state=>state.businesses.find(item=>item.businessId===state.selectedBusinessId)?.name);
-  const printClosure=async()=>{setPrinting(true);try{const receipt=await dispatchesApi.closureReceipt(dispatch.dispatchId,businessName);await printPosHtmlDocument(receipt.html,"No fue posible abrir la impresión del cierre de despacho.")}catch(error){toast.error(errorMessage(error,"El cierre está guardado. Reintenta su impresión."))}finally{setPrinting(false)}};
   const data=query.isError?undefined:query.data;const completed=data?.documents.filter(x=>x.deliveryStatus!=="Pending").length??0;const total=data?.documents.length??0;
   const deliveryEnabled=canExecute&&!data?.settlement&&(data?.status==="Released"||data?.status==="InDelivery"||data?.status==="PendingSettlement");
   const awaitingRelease=!!data&&["Draft","Prepared","InVerification","Verified"].includes(data.status);
@@ -87,14 +84,14 @@ export function DispatchExecutionWorkspace({dispatch,canExecute,onBack}:{dispatc
     {data&&tab==="map"&&<DispatchMap data={data} onOpen={document=>deliveryEnabled&&setActive(document)}/>}
     {data&&tab==="expenses"&&<DispatchExpensesPanel data={data} onExpense={deliveryEnabled?()=>setExpenseOpen(true):undefined}/>}
     {data&&completed===total&&total>0&&!data.settlement&&<div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-950"><strong className="block">Recorrido completo</strong><p className="text-sm">El transportador asignado registra los valores que entrega. El administrativo verificará el cierre y sus soportes.</p>{canExecute&&data.isAssignedDriver&&<Button className="min-h-11 w-full" onClick={()=>setClosing(true)}>Cerrar despacho</Button>}</div>}
-    {data?.settlement&&<section aria-label="Declaración guardada" className="space-y-3 rounded-2xl border bg-card p-4"><h2 className="font-bold">Declaración guardada</h2><p className="text-sm text-muted-foreground">{data.settlement.transporterClosedAt?dates.formatDateTime(data.settlement.transporterClosedAt):"Cierre registrado"}</p><div className="grid gap-2 sm:grid-cols-3"><MiniMoney label="Efectivo declarado" value={data.settlement.declaredCash}/>{data.settlement.declaredCard!=null&&<MiniMoney label="Tarjetas declaradas" value={data.settlement.declaredCard}/>} {data.settlement.declaredTransfer!=null&&<MiniMoney label="Transferencias declaradas" value={data.settlement.declaredTransfer}/>}</div><Button variant="outline" className="min-h-11" disabled={printing} onClick={()=>void printClosure()}><Printer className="mr-2 h-4 w-4"/>{printing?"Preparando impresión…":"Imprimir cierre"}</Button></section>}
+    {data?.settlement&&<section aria-label="Declaración guardada" className="space-y-3 rounded-2xl border bg-card p-4"><h2 className="font-bold">Declaración guardada</h2><p className="text-sm text-muted-foreground">{data.settlement.transporterClosedAt?dates.formatDateTime(data.settlement.transporterClosedAt):"Cierre registrado"}</p><div className="grid gap-2 sm:grid-cols-3"><MiniMoney label="Efectivo declarado" value={data.settlement.declaredCash}/>{data.settlement.declaredCard!=null&&<MiniMoney label="Tarjetas declaradas" value={data.settlement.declaredCard}/>} {data.settlement.declaredTransfer!=null&&<MiniMoney label="Transferencias declaradas" value={data.settlement.declaredTransfer}/>}</div><DispatchPrintButton dispatchId={data.dispatchId}/></section>}
     {active&&data&&<DeliveryDialog dispatchId={data.dispatchId} document={active} onClose={()=>setActive(null)} onSaved={updated=>{setActive(null);applyUpdate(updated)}}/>}
     {expenseOpen&&data&&<ExpenseDialog dispatchId={data.dispatchId} onClose={()=>setExpenseOpen(false)} onSaved={updated=>{setExpenseOpen(false);applyUpdate(updated)}}/>}
-    {closing&&data&&<DispatchBlindCloseDialog dispatchId={data.dispatchId} onClose={()=>setClosing(false)} onSaved={updated=>{setClosing(false);applyUpdate(updated);void printClosure()}}/>}
+    {closing&&data&&<DispatchBlindCloseDialog dispatchId={data.dispatchId} onClose={()=>setClosing(false)} onSaved={updated=>{setClosing(false);applyUpdate(updated)}}/>}
   </div>;
 }
 
-function DispatchBlindCloseDialog({dispatchId,onClose,onSaved}:{dispatchId:string;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
+export function DispatchBlindCloseDialog({dispatchId,onClose,onSaved}:{dispatchId:string;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
   const [cash,setCash]=useState(""),[cards,setCards]=useState(""),[transfers,setTransfers]=useState("");
   const [key]=useState(()=>crypto.randomUUID());
   const [saving,setSaving]=useState(false),[error,setError]=useState<string|null>(null);
@@ -120,14 +117,15 @@ function estimateDeliveryReturn(document:DeliveryDocument,quantities:Record<numb
   return calculation?estimateSalesReturnTotal(calculation.originalUnrounded,calculation.originalRounding,
     calculation.unroundedOutstanding,calculation.remainingRounding,selection.estimatedTotal):selection.estimatedTotal;
 }
-function DeliveryDialog({dispatchId,document,onClose,onSaved}:{dispatchId:string;document:DeliveryDocument;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
+export function DeliveryDialog({dispatchId,document,administrative=false,onClose,onSaved}:{dispatchId:string;document:DeliveryDocument;administrative?:boolean;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
   const hasCredit=document.creditAmount>0;
   const previouslyCollected=document.collectionMode==="Session";
   const recordedPayments=document.payments.filter(payment=>payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance");
   const [keepCurrent,setKeepCurrent]=useState(document.payments.some(payment=>payment.applicationType==="KeepCurrent"));
   const multiplePaymentForms=new Set(recordedPayments.map(payment=>JSON.stringify([payment.paymentMethodId,payment.paymentMethod,payment.reference,payment.cardFranchiseCode,payment.approvalNumber]))).size>1;
   const recordedPayment=multiplePaymentForms?null:recordedPayments[0]??null;
-  const [collectCredit,setCollectCredit]=useState(recordedPayments.some(payment=>payment.applicationType==="CreditAdvance"));
+  const [collectCredit,setCollectCredit]=useState(recordedPayments.some(payment=>payment.applicationType==="CreditAdvance")||
+    administrative&&!keepCurrent&&(document.creditCollectibleAmount??0)>0);
   const isCredit=!collectCredit&&(document.creditAmount>=document.documentTotal||previouslyCollected&&hasCredit);
   const canCaptureMoney=!previouslyCollected||hasCredit&&collectCredit;
   const recordedReturns=new globalThis.Map(document.returns.map(line=>[line.originalLineNumber,line]));
@@ -206,8 +204,9 @@ function DeliveryDialog({dispatchId,document,onClose,onSaved}:{dispatchId:string
         reasonCode:code,reasonDescription:description}];
     });
     let depositUrl:string|null=depositEvidenceUrl,signedUrl:string|null=signedEvidenceUrl;
-    if(deliveryStatus!=="NotDelivered"&&depositProof)depositUrl=(await dispatchesApi.uploadEvidence(dispatchId,depositProof)).url;
-    if(deliveryStatus!=="NotDelivered"&&signedProof)signedUrl=(await dispatchesApi.uploadEvidence(dispatchId,signedProof)).url;
+    const upload=administrative?dispatchesApi.uploadReviewEvidence:dispatchesApi.uploadEvidence;
+    if(deliveryStatus!=="NotDelivered"&&depositProof)depositUrl=(await upload(dispatchId,depositProof)).url;
+    if(deliveryStatus!=="NotDelivered"&&signedProof)signedUrl=(await upload(dispatchId,signedProof)).url;
     const payments:DeliveryResultInput["payments"]=[];
     if(keepCurrent)payments.push({applicationType:"KeepCurrent",paymentMethod:null,amount:0,reference:null,evidenceUrl:null});
     if(deliveryStatus!=="NotDelivered"){
@@ -218,8 +217,11 @@ function DeliveryDialog({dispatchId,document,onClose,onSaved}:{dispatchId:string
       }
       if(document.creditAmount>0)payments.push({applicationType:"CreditDocument",paymentMethod:null,amount:0,reference:null,evidenceUrl:signedUrl});
     }
-    const position=await currentPosition();
-    return dispatchesApi.recordDelivery(dispatchId,{dispatchSourceDocumentId:document.dispatchSourceDocumentId,deliveryStatus,reason:deliveryStatus==="PartiallyDelivered"?"Devolución registrada durante la entrega":reason||null,notes:notes||null,latitude:position?.latitude??null,longitude:position?.longitude??null,occurredAt:new Date().toISOString(),idempotencyKey:crypto.randomUUID(),payments,returns:returnInputs});
+    const position=administrative?null:await currentPosition();
+    const expectedPaymentCorrectionAt = recordedPayments.reduce<string | undefined>((latest, payment) =>
+      payment.correctedAt && (!latest || latest < payment.correctedAt) ? payment.correctedAt : latest, undefined);
+    const record=administrative?dispatchesApi.recordReviewDelivery:dispatchesApi.recordDelivery;
+    return record(dispatchId,{dispatchSourceDocumentId:document.dispatchSourceDocumentId,expectedPaymentCorrectionAt,deliveryStatus,reason:deliveryStatus==="PartiallyDelivered"?"Devolución registrada durante la entrega":reason||null,notes:notes||null,latitude:position?.latitude??null,longitude:position?.longitude??null,occurredAt:new Date().toISOString(),idempotencyKey:crypto.randomUUID(),payments,returns:returnInputs});
   },onSuccess:updated=>{toast.success("Resultado de entrega guardado");onSaved(updated)},onError:error=>toast.error(errorMessage(error,"No fue posible guardar la entrega."))});
   const paymentRequired=!keepCurrent&&deliveryStatus!=="NotDelivered"&&immediateAmount>0;
   const invalid=multiplePaymentForms||status==="NotDelivered"&&!reason.trim()||paymentRequired&&(!paymentMethod||!form||card&&(!franchise||!approval.trim())||paymentMethod==="Transfer"&&!paymentReference.trim())||hasCredit&&deliveryStatus!=="NotDelivered"&&!signedProof&&!signedEvidenceUrl;
@@ -229,7 +231,7 @@ function DeliveryDialog({dispatchId,document,onClose,onSaved}:{dispatchId:string
     onChange={selected=>{if(selected.paymentMethodId!==captureForm?.paymentMethodId)setCapture(current=>current?{...current,form:selected,...(current.card?{card:{franchiseCode:"",approvalNumber:""}}:{transfer:{reference:"",notes:""}})}:null)}}/>}</div>;
   return <>
     <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[96dvh] max-w-3xl grid-cols-[minmax(0,1fr)] overflow-y-auto rounded-3xl">
-      <DialogHeader><DialogTitle>Confirmar entrega</DialogTitle><DialogDescription>{document.customerName} · <DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/></DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{administrative?"Registrar entrega y medio de pago":"Confirmar entrega"}</DialogTitle><DialogDescription>{document.customerName} · <DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/></DialogDescription></DialogHeader>
       {document.deliveryPhone && <a className="w-fit text-sm font-medium text-teal-700 underline" href={`tel:${document.deliveryPhone}`}>Llamar al {document.deliveryPhone}</a>}
       <div className="space-y-5">
         <section className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-950 p-4 text-center text-white"><MiniMoney label="Factura" value={document.documentTotal}/><MiniMoney label="Devolución" value={returnedTotal}/><MiniMoney label={keepCurrent?"A recibir":isCredit?"Venta a crédito":"A recibir"} value={keepCurrent?0:isCredit?Math.max(0,document.creditAmount-returnedTotal):immediateAmount}/></section>
@@ -291,32 +293,25 @@ function DispatchExpensesPanel({data,onExpense}:{data:DispatchExecution;onExpens
   return <div className="space-y-3"><div className="flex items-center justify-between gap-3"><span><h2 className="font-black">Gastos del recorrido</h2><p className="text-xs text-muted-foreground">{onExpense?"Regístralos en el momento en que ocurren.":"Consulta los gastos reportados por el transportador."}</p></span>{onExpense&&<Button onClick={onExpense}><Plus className="mr-2 h-4 w-4"/>Registrar gasto</Button>}</div>{data.expenses.length===0?<div className="rounded-3xl border border-dashed p-8 text-center"><ReceiptText className="mx-auto h-9 w-9 text-teal-600"/><strong className="mt-3 block">Sin gastos registrados</strong><p className="mt-1 text-sm text-muted-foreground">Peajes, parqueaderos y otros gastos aparecerán aquí.</p></div>:data.expenses.map(expense=><div key={expense.expenseId} className="flex items-center justify-between gap-3 rounded-2xl border bg-card p-4"><span><strong className="block">{expense.category} · {money.format(expense.amount)}</strong>{expense.description&&<small className="text-muted-foreground">{expense.description}</small>}</span><Badge variant={expense.approvalStatus==="Approved"?"default":expense.approvalStatus==="Rejected"?"destructive":"secondary"}>{expense.approvalStatus==="Pending"?"Pendiente":expense.approvalStatus==="Approved"?"Aprobado":"Rechazado"}</Badge></div>)}</div>;
 }
 
-export function DispatchSettlementPanel({data,onChanged,onPaymentReview,readOnly=false}:{data:DispatchExecution;onChanged:(updated:DispatchExecution)=>void;onPaymentReview:(updated:DispatchPaymentReviewResult)=>void;readOnly?:boolean}){
+export function DispatchSettlementPanel({data,onChanged,onPaymentReview}:{data:DispatchExecution;onChanged:(updated:DispatchExecution)=>void;onPaymentReview:(updated:DispatchPaymentReviewResult)=>void}){
   const summary=data.settlement;
   const cashCollected=data.documents.flatMap(item=>item.payments).filter(item=>item.paymentMethod==="Cash").reduce((sum,item)=>sum+item.amount,0);
   const returnsTotal=data.documents.reduce((sum,document)=>sum+(document.returnTotal??0),0);
   const expectedCash=summary?.expectedCash??cashCollected;
   const [cash,setCash]=useState(()=>formatMoneyValue(summary?.cashReceived??summary?.declaredCash??expectedCash,4));
-  const [notes,setNotes]=useState("");
-  const [differenceForm,setDifferenceForm]=useState<PaymentMethod|null>(null);
+  const [notes,setNotes]=useState(summary?.reviewNotes??"");
   const [returnSelections,setReturnSelections]=useState<DispatchReturnSelections>(()=>{
     const selected:DispatchReturnSelections={};
     for(const item of data.linkedReturns??[])(selected[item.originalDocumentId]??=[]).push({value:item.returnId,label:item.documentNumber,
       description:`${item.economicResolution==="Refund"?"Reembolso":"Aplicación a cartera"} · ${money.format(item.totalAmount)}`});
     return selected;
   });
-  const tenantId=useTenantContextStore(state=>state.selectedTenantId);
-  const businessId=useBusinessContextStore(state=>state.selectedBusinessId);
-  const cashFormIds=new Set(data.documents.flatMap(item=>item.payments).filter(item=>item.paymentMethod==="Cash"&&item.paymentMethodId).map(item=>item.paymentMethodId));
   const [approving,setApproving]=useState<DispatchExpense|null>(null),[rejecting,setRejecting]=useState<DispatchExpense|null>(null);
   const [action,setAction]=useState<"settle"|null>(null);
-  const [center,setCenter]=useState<string|null>(null);
-  const {sole}=useSingleActiveCostCenter(tenantId,!readOnly&&summary?.status==="PendingReview");
-  const costCenterId=center??sole?.costCenterId;
   const [settleKey]=useState(()=>crypto.randomUUID());
   const [actionError,setActionError]=useState<string|null>(null);
   const difference=parseMoneyDraft(cash)-expectedCash;
-  const settle=async()=>{if(action||!costCenterId)return;setAction("settle");setActionError(null);try{const updated=await dispatchesApi.settle(data.dispatchId,parseMoneyDraft(cash),difference===0?notes||null:notes,settleKey,costCenterId,difference!==0&&cashFormIds.size!==1?differenceForm?.paymentMethodId:undefined,Object.values(returnSelections).flatMap(items=>items.map(item=>item.value)));toast.success("Liquidación enviada. Usa Actualizar para consultar el resultado.");onChanged(updated)}catch(error){const message=errorMessage(error,"No fue posible aceptar la liquidación.");setActionError(message);toast.error(message)}finally{setAction(null)}};
+  const settle=async()=>{if(action)return;setAction("settle");setActionError(null);try{const updated=await dispatchesApi.settle(data.dispatchId,parseMoneyDraft(cash),notes||null,settleKey,Object.values(returnSelections).flatMap(items=>items.map(item=>item.value)));toast.success("Liquidación enviada. Usa Actualizar para consultar el resultado.");onChanged(updated)}catch(error){const message=errorMessage(error,"No fue posible aceptar la liquidación.");setActionError(message);toast.error(message)}finally{setAction(null)}};
   const approve=(accepted:ExpenseAcceptance)=>{
     const result=accepted.dispatchApproval;
     if(!result||result.dispatchId!==data.dispatchId||result.dispatchExpenseId!==approving?.expenseId)throw new Error("El gasto fue aceptado, pero falta el resultado de aprobación del despacho. Actualiza para comprobarlo.");
@@ -326,7 +321,7 @@ export function DispatchSettlementPanel({data,onChanged,onPaymentReview,readOnly
   };
   const pending=data.documents.filter(item=>item.deliveryStatus==="Pending").length;
   const processing=summary?.status==="Processing"||data.status==="SettlementProcessing";
-  const cashLocked=readOnly||processing||data.status==="SettlementAttention"||data.status==="Closed";
+  const cashLocked=processing||data.status==="SettlementAttention"||data.status==="Closed";
   const cashContent=(
     <Card className="overflow-hidden rounded-3xl"><CardContent className="space-y-5 p-5">
       {summary&&summary.balanceDifference!==0&&<p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">El despacho tiene una diferencia comercial de {money.format(summary.balanceDifference)}. Revisa entregas, devoluciones y recaudos antes de aceptar.</p>}
@@ -344,8 +339,6 @@ export function DispatchSettlementPanel({data,onChanged,onPaymentReview,readOnly
           </div>
         </div>
       </div>
-      {!readOnly&&summary?.status==="PendingReview"&&<Field label="Centro de costo"><CostCenterSelect value={costCenterId??null} onChange={setCenter} selected={center?undefined:sole} ariaLabel="Centro de costo de la liquidación"/></Field>}
-      {difference!==0&&cashFormIds.size!==1&&<Field label="Efectivo que asume la diferencia"><PaymentMethodSelect tenantId={tenantId} businessId={businessId??""} usage="Receipts" methodCode="Cash" value={differenceForm?.paymentMethodId??""} name={differenceForm?.name} disabled={cashLocked} ariaLabel="Forma de efectivo para la diferencia" onChange={setDifferenceForm} autoSelectSingle wrapLabels/></Field>}
       {difference!==0&&<Field label="Explicación obligatoria"><Input disabled={cashLocked} value={notes} onChange={event=>setNotes(event.target.value)} placeholder={difference>0?"¿Por qué sobró efectivo?":"¿Por qué faltó efectivo?"}/></Field>}
 
       {actionError&&<p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-800">{actionError}</p>}
@@ -360,12 +353,12 @@ export function DispatchSettlementPanel({data,onChanged,onPaymentReview,readOnly
     </div>
     {(summary?.previouslyCollectedTotal??0)>0&&<p className="rounded-2xl border bg-muted/30 p-4 text-sm">Pagos conservados o recaudados fuera del despacho: <strong>{money.format(summary!.previouslyCollectedTotal!)}</strong>. Este valor no se vuelve a recaudar en el cierre.</p>}
     {summary?.status==="Attention"&&summary.processingError&&<p role="alert" className="rounded-xl border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">{summary.processingError}</p>}
-    <DispatchPaymentGroups data={data} editable={!readOnly&&summary?.status==="PendingReview"} cashContent={cashContent} onChanged={onPaymentReview}/>
-    <DispatchReturnLinks data={data} selections={returnSelections} onChange={setReturnSelections} disabled={readOnly||summary?.status!=="PendingReview"||action!==null}/>
-    <section className="space-y-2"><h3 className="font-bold">Gastos presentados</h3>{data.expenses.length===0&&<div className="flex items-center gap-3 rounded-2xl border border-dashed bg-muted/20 p-4"><span className="rounded-2xl bg-teal-50 p-3 text-teal-700"><ReceiptText className="h-5 w-5"/></span><span><strong className="block text-sm">Sin gastos registrados</strong><small className="text-muted-foreground">El transportador no reportó gastos para este recorrido.</small></span></div>}{data.expenses.map(expense=><div key={expense.expenseId} className="flex flex-col gap-3 rounded-2xl border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"><span><strong>{expense.category} · {money.format(expense.amount)}</strong>{expense.description&&<small className="block text-muted-foreground">{expense.description}</small>}{expense.evidenceUrl&&<a href={expense.evidenceReadUrl??expense.evidenceUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold text-teal-700">Ver soporte</a>}{expense.approvalStatus==="Approved"&&<small className="block text-muted-foreground">{!expense.acceptedExpenseId?"Falta conciliar su documento de gasto":expense.acceptedExpenseStatus==="Processed"?"Gasto registrado":"Gasto aceptado, pendiente de procesamiento. Usa Actualizar para comprobarlo."}</small>}</span><div className="flex flex-wrap items-center gap-2"><Badge variant={expense.approvalStatus==="Approved"?"default":expense.approvalStatus==="Rejected"?"destructive":"secondary"}>{expense.approvalStatus==="Pending"?"Pendiente":expense.approvalStatus==="Approved"?"Aprobado":"Rechazado"}</Badge>{!readOnly&&summary?.status==="PendingReview"&&expense.approvalStatus==="Pending"&&<><Button size="sm" variant="outline" onClick={()=>setRejecting(expense)}>Rechazar</Button><Button size="sm" onClick={()=>setApproving(expense)}>Aprobar</Button></>}</div></div>)}</section>
+    <DispatchPaymentGroups data={data} editable={summary?.status==="PendingReview"} canCorrectBeforeClose={!summary&&["InDelivery","PendingSettlement"].includes(data.status)} cashContent={cashContent} onChanged={onPaymentReview}/>
+    <DispatchReturnLinks data={data} selections={returnSelections} onChange={setReturnSelections} disabled={summary?.status!=="PendingReview"||action!==null}/>
+    <section className="space-y-2"><h3 className="font-bold">Gastos presentados</h3>{data.expenses.length===0&&<div className="flex items-center gap-3 rounded-2xl border border-dashed bg-muted/20 p-4"><span className="rounded-2xl bg-teal-50 p-3 text-teal-700"><ReceiptText className="h-5 w-5"/></span><span><strong className="block text-sm">Sin gastos registrados</strong><small className="text-muted-foreground">El transportador no reportó gastos para este recorrido.</small></span></div>}{data.expenses.map(expense=><div key={expense.expenseId} className="flex flex-col gap-3 rounded-2xl border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"><span><strong>{expense.category} · {money.format(expense.amount)}</strong>{expense.description&&<small className="block text-muted-foreground">{expense.description}</small>}{expense.evidenceUrl&&<a href={expense.evidenceReadUrl??expense.evidenceUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold text-teal-700">Ver soporte</a>}{expense.approvalStatus==="Approved"&&<small className="block text-muted-foreground">{!expense.acceptedExpenseId?"Falta conciliar su documento de gasto":expense.acceptedExpenseStatus==="Processed"?"Gasto registrado":"Gasto aceptado, pendiente de procesamiento. Usa Actualizar para comprobarlo."}</small>}</span><div className="flex flex-wrap items-center gap-2"><Badge variant={expense.approvalStatus==="Approved"?"default":expense.approvalStatus==="Rejected"?"destructive":"secondary"}>{expense.approvalStatus==="Pending"?"Pendiente":expense.approvalStatus==="Approved"?"Aprobado":"Rechazado"}</Badge>{summary?.status==="PendingReview"&&expense.approvalStatus==="Pending"&&<><Button size="sm" variant="outline" onClick={()=>setRejecting(expense)}>Rechazar</Button><Button size="sm" onClick={()=>setApproving(expense)}>Aprobar</Button></>}</div></div>)}</section>
     {approving&&<DispatchExpenseApprovalDialog dispatchId={data.dispatchId} expense={approving} onClose={()=>setApproving(null)} onSaved={approve}/>}
     {rejecting&&<RejectDispatchExpenseDialog dispatchId={data.dispatchId} expense={rejecting} onClose={()=>setRejecting(null)} onSaved={updated=>{setRejecting(null);onChanged(updated)}}/>}
-    {!readOnly&&summary?.status==="PendingReview"&&<Button className="h-12 w-full bg-teal-600 hover:bg-teal-700" disabled={!costCenterId||action!==null||summary.balanceDifference!==0||data.expenses.some(item=>item.approvalStatus==="Pending"||item.approvalStatus==="Approved"&&(!item.acceptedExpenseId||item.acceptedExpenseStatus!=="Processed"))||data.documents.some(document=>document.payments.some(payment=>(payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance")&&payment.paymentMethod!=="Cash"&&!payment.verifiedAt))||difference!==0&&(!notes.trim()||cashFormIds.size!==1&&!differenceForm)} onClick={settle}>{action==="settle"?"Procesando…":"Aceptar liquidación"}</Button>}
+    {summary?.status==="PendingReview"&&<Button className="h-12 w-full bg-teal-600 hover:bg-teal-700" disabled={action!==null||summary.balanceDifference!==0||data.expenses.some(item=>item.approvalStatus==="Pending"||item.approvalStatus==="Approved"&&(!item.acceptedExpenseId||item.acceptedExpenseStatus!=="Processed"))||data.documents.some(document=>document.payments.some(payment=>(payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance")&&payment.paymentMethod!=="Cash"&&!payment.verifiedAt))||difference!==0&&!notes.trim()} onClick={settle}>{action==="settle"?"Procesando…":"Aceptar liquidación"}</Button>}
 
   </div>;
 }

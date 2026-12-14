@@ -851,12 +851,13 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
     }
 
     [Fact]
-    public async Task Dispatch_cash_shortage_posts_once_to_the_configured_account()
+    public async Task Dispatch_cash_shortage_is_retained_without_posting_and_is_idempotent()
     {
         using var accounting = fixture.CreateAdminClient(
             AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
             AccountingPermissionCodes.Activate, DispatchPermissionCodes.Settle,
-            DispatchPermissionCodes.ReadAll, CatalogPermissionCodes.Read, CatalogPermissionCodes.Update);
+            DispatchPermissionCodes.Read, DispatchPermissionCodes.ReadAll, CatalogPermissionCodes.Read, CatalogPermissionCodes.Update,
+            Auraly.Contracts.Authorization.CommercePermissionCodes.SalesReprint);
         using (var defaults = await accounting.PutAsync(
                    "/api/commerce/v1/accounting/defaults", null))
             defaults.EnsureSuccessStatusCode();
@@ -893,19 +894,9 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         await settlementWorker.StartAsync(CancellationToken.None);
         try
         {
-            var cashAccount=await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture,accounting);
-            var types=(await accounting.GetFromJsonAsync<ReferenceOption[]>(
-                "/api/commerce/v1/reference-options/payment-method"))!;
-            var cashRequest=new SavePaymentMethodRequest(Guid.NewGuid(),$"DSP-SHORT-{Guid.NewGuid():N}",
-                "Caja del faltante de prueba",types.Single(type=>type.Code=="Cash").Id,cashAccount.AccountId,
-                true,true,false,false,true,10);
-            using var savedCash=await accounting.PutAsJsonAsync($"/api/commerce/v1/payment-methods/{cashRequest.PaymentMethodId}",cashRequest);
-            Assert.True(savedCash.IsSuccessStatusCode,await savedCash.Content.ReadAsStringAsync());
-            var cashForm=(await savedCash.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!.Method;
             var request = new SettleDispatchRequest(
                 invoice.CommercialSnapshot.PayableAmount - 1_000m,
-                "Faltante entregado por el transportador", $"settle-{dispatchId:N}",
-                CashDifferencePaymentMethodId:cashForm.PaymentMethodId,CostCenterId:fixture.BusinessId);
+                "Faltante entregado por el transportador", $"settle-{dispatchId:N}");
             using var settle = await accounting.PostAsJsonAsync(
                 $"/api/commerce/v1/dispatches/{dispatchId:D}/settle", request);
             Assert.True(settle.IsSuccessStatusCode,
@@ -913,19 +904,35 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
 
             await WaitForDispatchAccountingAsync(settlementId, dispatchId);
 
-            await AssertBalancedAsync(settlementId);
-            Assert.Equal(1_000m, await AccountAmountAsync(
-                settlementId, "539595", debit: true));
-            Assert.Equal(1_000m, await AccountAmountAsync(
-                settlementId, cashAccount.Code, debit: false));
+            Assert.Equal(-1_000m, await ScalarAsync<decimal>(
+                "SELECT CashDifference FROM dispatch.Closures WHERE DispatchSettlementId=@Id", settlementId));
+            Assert.Equal(0, await CountAsync("AccountingEntries", "SourceDocumentId", settlementId));
             Assert.Equal("Closed", await ScalarAsync<string>(
                 "SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id", dispatchId));
+
+            using var report = await accounting.PostAsJsonAsync(
+                $"/api/commerce/v1/dispatches/{dispatchId:D}/closure-receipt",
+                new DispatchClosureReceiptRequest(Format: "Letter", FinalSettlement: true));
+            Assert.True(report.IsSuccessStatusCode, await report.Content.ReadAsStringAsync());
+            var rendered = (await report.Content.ReadFromJsonAsync<DispatchClosureReceiptView>())!.Html;
+            Assert.Contains("Faltante", rendered);
+            Assert.Contains("1.000", rendered);
+
+            var history = $"/api/commerce/v1/pos/drafts/sales/dispatches/{dispatchId:D}";
+            using var receipts = await accounting.PostAsJsonAsync($"{history}/receipts", new { fixture.BusinessId });
+            Assert.True(receipts.IsSuccessStatusCode, await receipts.Content.ReadAsStringAsync());
+            using var audit = await accounting.PostAsJsonAsync($"{history}/reprint-audit",
+                new { fixture.BusinessId, DocumentIds = new[] { invoice.DocumentId } });
+            Assert.True(audit.IsSuccessStatusCode, await audit.Content.ReadAsStringAsync());
+            using var invalidAudit = await accounting.PostAsJsonAsync($"{history}/reprint-audit",
+                new { fixture.BusinessId, DocumentIds = new[] { invoice.DocumentId, Guid.NewGuid() } });
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, invalidAudit.StatusCode);
 
             using var replay = await accounting.PostAsJsonAsync(
                 $"/api/commerce/v1/dispatches/{dispatchId:D}/settle", request);
             Assert.True(replay.IsSuccessStatusCode,
                 await replay.Content.ReadAsStringAsync());
-            Assert.Equal(1, await CountAsync(
+            Assert.Equal(0, await CountAsync(
                 "AccountingEntries", "SourceDocumentId", settlementId));
         }
         finally
@@ -4051,8 +4058,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         while (DateTimeOffset.UtcNow < deadline)
         {
             if (await PostingStatusAsync(settlementId,
-                    DispatchAccountingDocumentTypes.CashDifference) ==
-                AccountingPostingStatuses.Posted &&
+                    DispatchAccountingDocumentTypes.CashDifference) is
+                (AccountingPostingStatuses.Posted or AccountingPostingStatuses.CommercialEffectsApplied) &&
                 await ScalarAsync<string>(
                     "SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id",
                     dispatchId) == "Closed") return;

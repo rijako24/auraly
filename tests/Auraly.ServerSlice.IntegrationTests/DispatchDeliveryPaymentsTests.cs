@@ -195,13 +195,26 @@ public sealed partial class DispatchDeliveryPaymentsTests(ServerSliceFixture fix
         var closeUrl = $"/api/commerce/v1/dispatches/{dispatch}/close-route";
         var declaration = new CloseDispatchRouteRequest(19_000m, null, Guid.NewGuid().ToString("N"), 3_000m, 4_000m);
         using var settleOnly = fixture.CreateUserClient(fixture.UserId, DispatchPermissionCodes.Settle);
-        using (var deniedClose = await settleOnly.PostAsJsonAsync(closeUrl, declaration))
+        using var reviewer=fixture.CreateAdminClient(DispatchPermissionCodes.Settle,DispatchPermissionCodes.Read,DispatchPermissionCodes.ReadAll,Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
+        var correction=new CorrectDispatchPaymentRequest(form.PaymentMethodId,form.Version,method,
+            method=="Transfer"?"TRF-CORRECTED":null,franchise,card?"APPROVAL-CORRECTED":null,"Corrección verificada del soporte",null);
+        if (method == "Cash")
+        {
+            using var reviewedBeforeClosing = await reviewer.PutAsJsonAsync(
+                $"/api/commerce/v1/dispatches/{dispatch}/payments/{payment.PaymentId}/correction", correction);
+            Assert.True(reviewedBeforeClosing.IsSuccessStatusCode, await reviewedBeforeClosing.Content.ReadAsStringAsync());
+            using var outdated = await driver.PutAsJsonAsync(url, request with { IdempotencyKey = Guid.NewGuid().ToString("N") });
+            Assert.Equal(HttpStatusCode.Conflict, outdated.StatusCode);
+            Assert.Contains("forma de pago cambió", await outdated.Content.ReadAsStringAsync());
+        }
+        using (var deniedClose = await noPermission.PostAsJsonAsync(closeUrl, declaration))
             Assert.Equal(HttpStatusCode.Forbidden, deniedClose.StatusCode);
         using (var incomplete = await driver.PostAsJsonAsync(closeUrl, declaration with { DeclaredCard = null }))
             Assert.Equal(HttpStatusCode.BadRequest, incomplete.StatusCode);
         // A blind declaration accepts real counted values even when they differ
         // from the expected collection. Double click keeps the same actor and row.
-        var closedResponses = await Task.WhenAll(driver.PostAsJsonAsync(closeUrl, declaration), driver.PostAsJsonAsync(closeUrl, declaration));
+        var closer = method == "Cash" ? settleOnly : driver;
+        var closedResponses = await Task.WhenAll(closer.PostAsJsonAsync(closeUrl, declaration), closer.PostAsJsonAsync(closeUrl, declaration));
         foreach (var closedResponse in closedResponses)
         {
             using (closedResponse)
@@ -226,13 +239,14 @@ public sealed partial class DispatchDeliveryPaymentsTests(ServerSliceFixture fix
         Assert.True(receipt.IsSuccessStatusCode, await receipt.Content.ReadAsStringAsync());
         var html = (await receipt.Content.ReadFromJsonAsync<DispatchClosureReceiptView>())!.Html;
         Assert.Contains("data-auraly-report=\"dispatch-closure\"", html);
-        Assert.Contains("data-auraly-report-version=\"2\"", html);
-        Assert.Contains("Placa:", html); Assert.Contains("Fecha del despacho:", html);
-        Assert.Contains("Documentos: 1", html); Assert.DoesNotContain("Usuario:", html);
+        Assert.Contains("data-auraly-report-version=\"3\"", html);
+        Assert.Contains("Placa", html);
+        Assert.Contains("1 documentos", html);
         Assert.DoesNotContain(fixture.UserId.ToString(), html);
-        Assert.Contains("Valores declarados", html); Assert.DoesNotContain("Faltante", html);
-        Assert.DoesNotContain("Efectivo esperado", html); Assert.Contains("America/Bogota", html);
-        using var reviewer=fixture.CreateAdminClient(DispatchPermissionCodes.Settle,DispatchPermissionCodes.Read,DispatchPermissionCodes.ReadAll,Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
+        Assert.Contains("Conciliación del cierre", html);
+        Assert.Contains("<th>Cliente</th>", html);
+        Assert.Contains("Faltante", html);
+        Assert.Contains("Sobrante", html);
         var filtered=(await reviewer.GetFromJsonAsync<DispatchPage>($"/api/commerce/v1/dispatches?page=1&pageSize=25&status=PendingSettlement&search={dispatch}"))!;
         Assert.Equal(dispatch,Assert.Single(filtered.Items).DispatchId);
         var correctionContextUrl=$"/api/commerce/v1/dispatches/{dispatch}/documents/{sale}/payment-corrections";
@@ -241,8 +255,6 @@ public sealed partial class DispatchDeliveryPaymentsTests(ServerSliceFixture fix
         Assert.Equal(payment.PaymentId,Assert.Single(correctionContext).PaymentId);
         using(var foreignContext=await reviewer.GetAsync($"/api/commerce/v1/dispatches/{dispatch}/documents/{Guid.NewGuid()}/payment-corrections"))
             Assert.Equal(HttpStatusCode.Conflict,foreignContext.StatusCode);
-        var correction=new CorrectDispatchPaymentRequest(form.PaymentMethodId,form.Version,method,
-            method=="Transfer"?"TRF-CORRECTED":null,franchise,card?"APPROVAL-CORRECTED":null,"Corrección verificada del soporte",null);
         using var corrected=await reviewer.PutAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/payments/{payment.PaymentId}/correction",correction);
         Assert.True(corrected.IsSuccessStatusCode,await corrected.Content.ReadAsStringAsync());
         var correctedPayment=(await corrected.Content.ReadFromJsonAsync<DispatchPaymentReviewResult>())!.Payment;

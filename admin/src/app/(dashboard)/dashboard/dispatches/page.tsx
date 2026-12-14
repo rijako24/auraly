@@ -2,11 +2,16 @@
 
 import { DocumentNumbers } from "@/components/documents/document-numbers";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { ArrowRight, ArrowUpDown, ClipboardCheck, Download, PackageCheck, Plus, RotateCcw, Truck, XCircle, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { ArrowRight, ArrowUpDown, ClipboardCheck, Download, PackageCheck, Pencil, Plus, RotateCcw, Truck, XCircle, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { ReportViewer } from "@/components/reports/report-viewer";
 import { DispatchSettlementDialog } from "@/components/dispatching/dispatch-settlement-dialog";
+import { DispatchPrintButton } from "@/components/dispatching/dispatch-print-button";
+import { DeliveryDialog } from "@/components/dispatching/transport-dispatch-app";
+import { CorrectionDialog, dispatchPaymentMethodName } from "@/components/dispatching/dispatch-payment-groups";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DispatchDriverSelect } from "@/components/dispatching/dispatch-driver-select";
 import { DataTablePagination } from "@/components/tables/data-table-pagination";
 import { ServerSearchInput } from "@/components/tables/server-search-input";
@@ -22,8 +27,8 @@ import { Input } from "@/components/ui/input";
 import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useCreateDispatch, useDeclareDispatchShortage, useDispatchCandidates, useDispatchDetail, useDispatches, useDispatchTransition, useVerifyDispatch } from "@/hooks/use-dispatches";
-import { dispatchesApi, type DispatchStatus, type DispatchCandidate } from "@/services/api/dispatches";
+import { useCreateDispatch, useDeclareDispatchShortage, useDispatchCandidates, useDispatchDetail, useDispatches, useDispatchKey, useDispatchTransition, useVerifyDispatch } from "@/hooks/use-dispatches";
+import { dispatchesApi, type DispatchStatus, type DispatchCandidate, type DispatchDocument, type DeliveryDocument, type DeliveryPayment, type DispatchDetail } from "@/services/api/dispatches";
 import { useBusinessDates } from "@/hooks/use-business-dates";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
@@ -101,18 +106,18 @@ function CreateDispatch({businessId,onClose,onCreated}:{businessId:string;onClos
         <div className="md:col-span-3"><Field label="Notas" htmlFor="dispatch-notes"><Input id="dispatch-notes" value={notes} onChange={event=>setNotes(event.target.value)}/></Field></div>
       </div>
       <Collapsible open={filtersOpen} onOpenChange={setFiltersOpen} className="space-y-3">
-        <div className="flex flex-col gap-2 sm:flex-row"><ServerSearchInput className="min-w-0 flex-1" value={search} onSearch={value=>{setSearch(value);setPage(1)}} isSearching={candidates.isFetching} placeholder="Buscar factura o cliente"/>
-          <CollapsibleTrigger asChild><Button variant="outline"><SlidersHorizontal className="mr-2 h-4 w-4"/>Filtros{(routeId!=="none"||type!=="all"||from!==today()||to!==today())&&<Badge className="ml-2" variant="secondary">{[routeId!=="none",type!=="all",from!==today()||to!==today()].filter(Boolean).length}</Badge>}<ChevronDown className={`ml-2 h-4 w-4 ${filtersOpen?"rotate-180":""}`}/></Button></CollapsibleTrigger>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end"><ServerSearchInput className="min-w-0 flex-1" value={search} onSearch={value=>{setSearch(value);setPage(1)}} isSearching={candidates.isFetching} placeholder="Buscar factura o cliente"/>
+          <div className="min-w-0 sm:w-56"><Field label="Ruta"><PagedEntitySelect queryKey={["sales-routes",tenantId,businessId,"dispatch-filter"]} value={routeId}
+              selectedOption={routeId!=="none"?{value:routeId,label:routeName}:null} leadingOptions={[{value:"none",label:"Todas las rutas"}]}
+              loadPage={(search,page,pageSize)=>dispatchesApi.routeOptions({page,pageSize,search:search||undefined})}
+              getOption={item=>({value:item.routeId,label:item.name,description:item.code})}
+              onChange={(value,option)=>{setRouteId(value);setRouteName(option.label);setPage(1)}} ariaLabel="Ruta de los clientes"/></Field></div>
+          <CollapsibleTrigger asChild><Button variant="outline"><SlidersHorizontal className="mr-2 h-4 w-4"/>Filtros{(type!=="all"||from!==today()||to!==today())&&<Badge className="ml-2" variant="secondary">{[type!=="all",from!==today()||to!==today()].filter(Boolean).length}</Badge>}<ChevronDown className={`ml-2 h-4 w-4 ${filtersOpen?"rotate-180":""}`}/></Button></CollapsibleTrigger>
         </div>
         <CollapsibleContent aria-label="Filtros de documentos del despacho" className="space-y-2 rounded-xl border bg-muted/20 p-3">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Documentos desde" htmlFor="dispatch-documents-from"><DatePicker id="dispatch-documents-from" value={from} today={today()} onChange={value=>changeRange(value,false)}/></Field>
             <Field label="Documentos hasta" htmlFor="dispatch-documents-to"><DatePicker id="dispatch-documents-to" value={to} today={today()} onChange={value=>changeRange(value,true)}/></Field>
-            <Field label="Ruta"><PagedEntitySelect queryKey={["sales-routes",tenantId,businessId,"dispatch-filter"]} value={routeId}
-              selectedOption={routeId!=="none"?{value:routeId,label:routeName}:null} leadingOptions={[{value:"none",label:"Todas las rutas"}]}
-              loadPage={(search,page,pageSize)=>dispatchesApi.routeOptions({page,pageSize,search:search||undefined})}
-              getOption={item=>({value:item.routeId,label:item.name,description:item.code})}
-              onChange={(value,option)=>{setRouteId(value);setRouteName(option.label);setPage(1)}} ariaLabel="Ruta de los clientes"/></Field>
             <Field label="Tipo de documento"><Select value={type} onValueChange={value=>{setType(value);setPage(1)}}><SelectTrigger aria-label="Tipo de documento del despacho"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="all">Facturas y comprobantes</SelectItem><SelectItem value="SalesInvoice">Facturas</SelectItem><SelectItem value="SalesReceipt">Comprobantes de venta</SelectItem></SelectContent></Select></Field>
           </div>
         </CollapsibleContent>
@@ -133,33 +138,154 @@ function CreateDispatch({businessId,onClose,onCreated}:{businessId:string;onClos
 
 function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<string>;onClose:()=>void}){
   const [settlementOpen,setSettlementOpen]=useState(false);
+  const [tab, setTab] = useState("documents");
+  const queryClient = useQueryClient();
+  const scope = useDispatchKey();
+  const [paymentDocument, setPaymentDocument] = useState<DispatchDocument | null>(null);
+  const [payments, setPayments] = useState<DeliveryPayment[]>([]);
+  const [paymentLoading, setPaymentLoading] = useState(false);
+  const [correcting, setCorrecting] = useState<DeliveryPayment | null>(null);
+  const [deliveryToRegister, setDeliveryToRegister] = useState<DeliveryDocument | null>(null);
+  const {formatDate, formatDateTime, timeZone} = useBusinessDates();
   const [verificationQuantities,setVerificationQuantities]=useState<Record<string,string>>({});
   const [documentPage,setDocumentPage]=useState(1),[documentPageSize,setDocumentPageSize]=useState(10);
+  const [documentSearch, setDocumentSearch] = useState("");
   const [linePage,setLinePage]=useState(1),[linePageSize,setLinePageSize]=useState(10);
-  const detail=useDispatchDetail(id,!settlementOpen,{documentPage,documentPageSize,linePage,linePageSize}),transition=useDispatchTransition(),verify=useVerifyDispatch(),shortage=useDeclareDispatchShortage();
+  const detail=useDispatchDetail(id,!settlementOpen,{documentPage,documentPageSize,linePage,linePageSize,documentSearch:documentSearch||undefined}),transition=useDispatchTransition(),verify=useVerifyDispatch(),shortage=useDeclareDispatchShortage();
   const value=detail.data;
   const [viewer,setViewer]=useState<{title:string;description:string;fileName:string;rows:ReturnType<typeof buildDispatchReportRows>;columns:ReturnType<typeof dispatchReportColumns>}|null>(null);
   const [reportOpen,setReportOpen]=useState(false);
-  const act=async(action:string)=>{if(!id||!value)return;try{await transition.mutateAsync({id,action,rowVersion:value.rowVersion})}catch(error){toast.error(message(error,"No fue posible cambiar el estado."))}};
+  const act=async(action:string)=>{if(!id||!value)return false;try{await transition.mutateAsync({id,action,rowVersion:value.rowVersion});return true}catch(error){toast.error(message(error,"No fue posible cambiar el estado."));return false}};
   const closeAndRelease=async()=>{if(!id||!value)return;try{const verified=await transition.mutateAsync({id,action:"complete-verification",rowVersion:value.rowVersion});await transition.mutateAsync({id,action:"release",rowVersion:verified.rowVersion});toast.success("Despacho verificado y liberado para el transportador")}catch(error){await detail.refetch();toast.error(message(error,"No fue posible cerrar y liberar el despacho."))}};
   const report=async(group:DispatchReportGroup)=>{if(!id||!permissions.has("dispatches.reports.view"))return;try{const prices=permissions.has("dispatches.view-prices");const data=await dispatchesApi.report(id,prices);setReportOpen(false);setViewer({title:data.title,description:`${data.rows.length} líneas · ${group==="detail"?"Detalle agrupado por factura":group==="product"?"Consolidado por producto":group==="customer"?"Consolidado por cliente":"Consolidado por vendedor"}`,fileName:`${value?.dispatchNumber??"despacho"}-${group}`,rows:buildDispatchReportRows(data.rows,group),columns:dispatchReportColumns(prices)})}catch(error){toast.error(message(error,"No fue posible generar el reporte."))}};
   const allAccountedFor=value?.summary?.pendingLineCount===0;
+  const canReprint = permissions.has("sales.reprint");
+  const canManagePayments = permissions.has("dispatches.settle") && permissions.has("sales.payments.correct");
+  const canCorrect = Boolean(canManagePayments && value && ["InDelivery", "PendingSettlement"].includes(value.status));
+  const canRegister = Boolean(canManagePayments && value && !value.summary?.hasClosure &&
+    ["Released", "InDelivery", "PendingSettlement"].includes(value.status));
+  const updatePaymentForms = (sourceId: string, recorded: DeliveryPayment[], status?: DispatchStatus) => {
+    const forms = [...new Set(recorded.map(payment => payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)))].sort();
+    queryClient.setQueriesData<DispatchDetail>({queryKey: [...scope, "detail", id]}, current => current && ({
+      ...current, status: status ?? current.status,
+      documents: current.documents.map(document => document.dispatchSourceDocumentId === sourceId
+        ? {...document, hasRecordedPayment: forms.length > 0, paymentForms: forms.length ? forms : document.paymentForms}
+        : document),
+    }));
+    void queryClient.invalidateQueries({queryKey: [...scope, "execution", id], refetchType: "none"});
+  };
+  const openPayments = async (document: DispatchDocument) => {
+    if (!id || paymentLoading) return;
+    setPaymentLoading(true);
+    try {
+      if (!document.hasRecordedPayment) {
+        const execution = await dispatchesApi.reviewExecution(id);
+        const delivery = execution.documents.find(item=>item.dispatchSourceDocumentId===document.dispatchSourceDocumentId);
+        if (!delivery || execution.settlement || !["Released","InDelivery","PendingSettlement"].includes(execution.status))
+          throw new Error("El despacho ya no permite registrar el medio de esta entrega.");
+        const recorded = delivery.payments.filter(payment=>payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance");
+        if (!recorded.length) {
+          setDeliveryToRegister(delivery);
+          return;
+        }
+        updatePaymentForms(delivery.dispatchSourceDocumentId, recorded, execution.status);
+      }
+      const options = await dispatchesApi.paymentCorrections(id, document.sourceDocumentId);
+      if (!options.length) {
+        toast.error("Este documento todavía no tiene un recaudo registrado para corregir.");
+        return;
+      }
+      setPaymentDocument(document);
+      setPayments(options);
+      if (options.length === 1) setCorrecting(options[0]);
+    } catch (error) {
+      toast.error(message(error, "No fue posible cargar los recaudos del documento."));
+    } finally {
+      setPaymentLoading(false);
+    }
+  };
+  const canPrintClosure = permissions.has("dispatches.settle") && Boolean(value?.summary?.hasClosure);
   const busy=transition.isPending;
   const canSettle=!!value&&permissions.has("dispatches.settle")&&(["Released","InDelivery","PendingSettlement","SettlementProcessing","SettlementAttention","Closed"] as DispatchStatus[]).includes(value.status);
   return <>
     <Dialog open={!!id&&!settlementOpen&&!reportOpen&&!viewer} onOpenChange={open=>!open&&!settlementOpen&&!reportOpen&&!viewer&&onClose()}><DialogContent className="flex h-[95dvh] max-h-[95dvh] w-[calc(100%-1rem)] max-w-6xl flex-col overflow-clip rounded-3xl p-0 sm:p-6">
-      <div className="shrink-0 px-4 pt-5 sm:px-0 sm:pt-0"><DialogHeader><DialogTitle className="break-words text-lg">{value?.dispatchNumber??"Cargando despacho…"}</DialogTitle><DialogDescription>{value?`${value.driverName}${value.vehiclePlate?` · ${value.vehiclePlate}`:""}`:"Consulta el manifiesto completo."}</DialogDescription></DialogHeader></div>
-      {value&&<><div className="flex shrink-0 flex-wrap items-center gap-2 px-4 sm:px-0"><Status value={value.status}/><Button size="sm" variant="outline" disabled={detail.isFetching||busy} onClick={()=>void detail.refetch()} aria-label="Actualizar despacho"><RotateCcw className="mr-2 h-4 w-4"/>Actualizar</Button><Badge variant="outline">{value.summary?.documentCount??0} documentos</Badge><Badge variant="outline">{value.summary?.lineCount??0} líneas</Badge><Badge variant="outline">{quantity.format(value.summary?.verifiedQuantity??0)} verificado</Badge>{(value.summary?.shortageQuantity??0)>0&&<Badge variant="destructive">{quantity.format(value.summary.shortageQuantity)} faltante</Badge>}{canSettle&&<Button size="sm" onClick={()=>setSettlementOpen(true)}>Revisar y liquidar</Button>}</div>
-      <div className="shrink-0 px-4 pb-1 sm:px-0">{permissions.has("dispatches.reports.view")&&<Button size="sm" variant="outline" onClick={()=>setReportOpen(true)}><Download className="mr-2 h-4 w-4"/>Reportes</Button>}</div>
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pb-2 sm:px-0">
-        <section aria-label="Documentos del despacho" className="rounded-xl border">
-          <h3 className="border-b bg-muted/40 px-4 py-3 font-semibold">Documentos</h3>
-          {value.documents.map(document=><div key={document.dispatchSourceDocumentId} className="flex items-start justify-between gap-3 border-b px-4 py-4 text-sm">
-            <span className="min-w-0"><DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/><strong className="block">{document.customerName}</strong><small className="mt-1 block text-muted-foreground">{document.deliveryAddress??"Sin dirección"} · {document.sellerName}</small></span>
-            <span className="shrink-0 font-semibold tabular-nums">{permissions.has("dispatches.view-prices")?money.format(document.documentTotal):"Valor restringido"}</span>
-          </div>)}
-          <DataTablePagination pageIndex={documentPage-1} pageSize={documentPageSize} pageCount={Math.ceil((value.summary?.documentCount??0)/documentPageSize)} totalItems={value.summary?.documentCount??0} onPageChange={index=>setDocumentPage(index+1)} onPageSizeChange={size=>{setDocumentPageSize(size);setDocumentPage(1)}}/>
+      <DialogHeader className="shrink-0 gap-4 space-y-0 border-b bg-background px-4 pb-4 pt-4 text-left sm:px-0 sm:pt-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 pr-8">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <DialogTitle className="break-words text-xl">{value?.dispatchNumber ?? "Despacho"}</DialogTitle>
+            {value && <Status value={value.status}/>}
+          </div>
+          {value && <div className="flex basis-full flex-wrap items-center gap-2.5 sm:basis-auto">
+            <Button size="sm" variant="ghost" disabled={detail.isFetching || busy} onClick={() => void detail.refetch()}
+              aria-label="Actualizar despacho"><RotateCcw className="size-4"/></Button>
+            {permissions.has("dispatches.reports.view") && <Button size="sm" variant="outline" onClick={() => setReportOpen(true)}>
+              <Download className="mr-2 size-4"/>Informes
+            </Button>}
+            {(canPrintClosure || canReprint && Boolean(value.summary?.documentCount)) &&
+              <DispatchPrintButton dispatchId={value.dispatchId} administrative
+                closureAvailable={canPrintClosure} finalAvailable={canPrintClosure && value.status === "Closed"}
+                salesAvailable={canReprint && Boolean(value.summary?.documentCount)}/>}
+          </div>}
+        </div>
+        <DialogDescription className="sr-only">Datos, documentos y verificación del despacho.</DialogDescription>
+        {value && <>
+          <dl className="grid grid-cols-2 gap-x-5 gap-y-3 text-sm sm:grid-cols-[2fr_1fr_1fr_1fr]">
+            <div><dt className="text-muted-foreground">Transportador</dt><dd className="break-words font-semibold">{value.driverName}</dd></div>
+            <div><dt className="text-muted-foreground">Placa</dt><dd className="font-semibold">{value.vehiclePlate || "Sin placa"}</dd></div>
+            <div><dt className="text-muted-foreground">Fecha del despacho</dt><dd className="font-semibold">{timeZone ? formatDate(value.scheduledDate) : value.scheduledDate}</dd></div>
+            <div><dt className="text-muted-foreground">Documentos</dt><dd className="font-semibold tabular-nums">{value.summary?.documentCount ?? 0}</dd></div>
+          </dl>
+          {value.notes && <p className="line-clamp-2 break-words text-sm text-muted-foreground" title={value.notes}>{value.notes}</p>}
+        </>}
+      </DialogHeader>
+      {detail.isError && <p role="alert" className="px-4 text-sm text-destructive">No fue posible abrir el despacho. <Button variant="outline" onClick={() => void detail.refetch()}>Reintentar</Button></p>}
+      {value && <>
+      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-2 px-4 pb-2 sm:px-0">
+        <TabsList aria-label="Secciones del despacho" className="h-auto w-full shrink-0 justify-start sm:w-fit">
+          <TabsTrigger value="documents">Documentos</TabsTrigger>
+          <TabsTrigger value="verification">Verificación <span className="ml-2 tabular-nums">{quantity.format(value.summary?.verifiedQuantity ?? 0)}/{quantity.format(value.summary?.expectedQuantity ?? 0)}</span></TabsTrigger>
+        </TabsList>
+        <TabsContent value="documents" className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+          <ServerSearchInput className="max-w-sm" value={documentSearch}
+            onSearch={search => {setDocumentSearch(search);setDocumentPage(1);}}
+            isSearching={detail.isFetching} placeholder="Buscar factura o cliente"/>
+          <section aria-label="Documentos del despacho" className="rounded-xl border">
+          <table className="block w-full text-sm md:table">
+            <thead className="hidden border-b bg-muted/50 text-muted-foreground md:table-header-group">
+              <tr>{["Documento", "Cliente", "Vendedor", "Medio de pago", "Total"].map((label, index) =>
+                <th key={label} scope="col" className={index === 4 ? "px-3 py-2 text-right" : "px-3 py-2 text-left"}>{label}</th>)}</tr>
+            </thead>
+            <tbody className="block md:table-row-group">
+              {value.documents.map(document => <tr key={document.dispatchSourceDocumentId}
+                className="grid grid-cols-2 gap-x-3 gap-y-2 border-b p-3 last:border-b-0 md:table-row md:p-0">
+                <td className="min-w-0 break-words md:p-3"><DocumentNumbers internalNumber={document.documentNumber}/>
+                  {document.issuedAt && timeZone && <small className="block text-muted-foreground">{formatDateTime(document.issuedAt)}</small>}
+                  {document.fiscalNumber && <small className="block text-muted-foreground">DIAN {document.fiscalNumber}</small>}
+                </td>
+                <td className="min-w-0 break-words font-semibold md:p-3">{document.customerName}</td>
+                <td className="min-w-0 break-words md:p-3"><small className="block text-muted-foreground md:hidden">Vendedor</small>{document.sellerName || "—"}</td>
+                <td className="min-w-0 break-words md:p-3"><small className="block text-muted-foreground md:hidden">Medio de pago</small><div className="flex items-center gap-1">
+                  <span>{document.paymentForms?.join(", ") || "Sin forma registrada"}</span>
+                  {(document.hasRecordedPayment ? canCorrect : canRegister) &&
+                    <Button size="icon" variant="ghost" disabled={paymentLoading}
+                      aria-label={`${document.hasRecordedPayment ? "Corregir forma de pago de" : "Registrar medio de pago de"} ${document.documentNumber}`}
+                      onClick={() => void openPayments(document)}><Pencil className="size-4"/></Button>}
+                </div></td>
+                <td className="col-span-2 text-right font-semibold tabular-nums md:p-3">
+                  <div className="flex items-center justify-end gap-1">
+                    {permissions.has("dispatches.view-prices") ? money.format(document.documentTotal) : "Valor restringido"}
+                    {canReprint && <DispatchPrintButton dispatchId={value.dispatchId} closureAvailable={false}
+                      sale={{id: document.sourceDocumentId, number: document.fiscalNumber || document.documentNumber}}/>}
+                  </div>
+                </td>
+              </tr>)}
+            </tbody>
+          </table>
+          {!value.documents.length && <p className="p-3 text-sm text-muted-foreground">No hay documentos para mostrar.</p>}
+          <DataTablePagination pageIndex={documentPage-1} pageSize={documentPageSize} pageCount={Math.ceil((value.documentMatchCount??value.summary?.documentCount??0)/documentPageSize)} totalItems={value.documentMatchCount??value.summary?.documentCount??0} onPageChange={index=>setDocumentPage(index+1)} onPageSizeChange={size=>{setDocumentPageSize(size);setDocumentPage(1)}}/>
         </section>
+        </TabsContent>
+        <TabsContent value="verification" className="min-h-0 flex-1 overflow-y-auto">
         <section aria-label="Verificación de mercancía" className="rounded-xl border">
           <h3 className="border-b bg-muted/40 px-4 py-3 font-semibold">Verificación de mercancía</h3>
           <table className="block w-full text-sm lg:table"><thead className="hidden bg-muted/50 text-xs text-muted-foreground lg:table-header-group"><tr>{["Producto","Asignado","Verificado","Faltante","Acciones"].map(text=><th key={text} className="px-4 py-3 text-left font-semibold">{text}</th>)}</tr></thead>
@@ -185,12 +311,45 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
           </table>
           <DataTablePagination pageIndex={linePage-1} pageSize={linePageSize} pageCount={Math.ceil((value.summary?.lineCount??0)/linePageSize)} totalItems={value.summary?.lineCount??0} onPageChange={index=>setLinePage(index+1)} onPageSizeChange={size=>{setLinePageSize(size);setLinePage(1)}}/>
         </section>
-      </div>
-      <div className="shrink-0 border-t bg-background px-4 py-4 shadow-[0_-12px_30px_rgba(15,23,42,.06)] sm:px-0 sm:pb-0"><div className="grid gap-2 sm:grid-cols-[auto_1fr_auto]">{(value.status==="Draft"||value.status==="Prepared")&&<Button className="order-2 sm:order-1" variant="outline" disabled={!permissions.has("dispatches.cancel")||busy} onClick={()=>act("cancel")}><XCircle className="mr-2 h-4 w-4"/>Cancelar despacho</Button>}<Button className="order-3 sm:order-2" variant="ghost" onClick={onClose}>Cerrar ventana</Button><div className="order-1 flex gap-2 sm:order-3">{value.status==="Draft"&&<Button className="w-full" disabled={!permissions.has("dispatches.prepare")||busy} onClick={()=>act("prepare")}>Preparar despacho</Button>}{value.status==="Prepared"&&<><Button variant="outline" disabled={!permissions.has("dispatches.verify")||busy} onClick={()=>act("start-verification")}>Verificar mercancía</Button><Button disabled={!permissions.has("dispatches.release")||busy} onClick={()=>act("release")}>Liberar sin verificar</Button></>}{value.status==="InVerification"&&<Button className="w-full" disabled={!permissions.has("dispatches.verify")||!permissions.has("dispatches.release")||!allAccountedFor||busy} onClick={closeAndRelease}>{busy?"Liberando…":"Cerrar verificación y liberar"}</Button>}{value.status==="Verified"&&<Button className="w-full" disabled={!permissions.has("dispatches.release")||busy} onClick={()=>act("release")}>Liberar despacho</Button>}{value.status==="Cancelled"&&<Button className="w-full" disabled={!permissions.has("dispatches.reopen")||busy} onClick={()=>act("reopen")}>Reabrir verificación</Button>}</div></div>{value.status==="InVerification"&&!allAccountedFor&&<p className="mt-2 text-center text-xs text-amber-700">Verifica o registra como faltante toda la mercancía antes de liberar.</p>}</div></>}
+        </TabsContent>
+      </Tabs>
+      <div className="shrink-0 border-t bg-background px-4 py-3 sm:px-0 sm:pb-0"><div className="grid gap-2 sm:grid-cols-[auto_1fr_auto]">{(value.status==="Draft"||value.status==="Prepared")&&<Button className="order-2 sm:order-1" variant="outline" disabled={!permissions.has("dispatches.cancel")||busy} onClick={()=>act("cancel")}><XCircle className="mr-2 h-4 w-4"/>Cancelar despacho</Button>}<Button className="order-3 sm:order-2" variant="ghost" onClick={onClose}>Cerrar ventana</Button><div className="order-1 flex flex-wrap justify-end gap-2 sm:order-3">{canSettle&&<Button onClick={()=>setSettlementOpen(true)}>{value.status==="Closed"?"Consultar liquidación":"Revisar y liquidar"}</Button>}{value.status==="Draft"&&<Button className="w-full" disabled={!permissions.has("dispatches.prepare")||busy} onClick={()=>act("prepare")}>Preparar despacho</Button>}{value.status==="Prepared"&&<><Button variant="outline" disabled={!permissions.has("dispatches.verify")||busy} onClick={async()=>{if(await act("start-verification"))setTab("verification")}}>Verificar mercancía</Button><Button disabled={!permissions.has("dispatches.release")||busy} onClick={()=>act("release")}>Liberar sin verificar</Button></>}{value.status==="InVerification"&&<Button className="w-full" disabled={!permissions.has("dispatches.verify")||!permissions.has("dispatches.release")||!allAccountedFor||busy} onClick={closeAndRelease}>{busy?"Liberando…":"Cerrar verificación y liberar"}</Button>}{value.status==="Verified"&&<Button className="w-full" disabled={!permissions.has("dispatches.release")||busy} onClick={()=>act("release")}>Liberar despacho</Button>}{value.status==="Cancelled"&&<Button className="w-full" disabled={!permissions.has("dispatches.reopen")||busy} onClick={()=>act("reopen")}>Reabrir verificación</Button>}</div></div>{value.status==="InVerification"&&!allAccountedFor&&<p className="mt-2 text-center text-xs text-amber-700">Verifica o registra como faltante toda la mercancía antes de liberar.</p>}</div></>}
     </DialogContent></Dialog>
     <Dialog open={reportOpen} onOpenChange={setReportOpen}><DialogContent className="max-w-2xl"><DialogHeader><DialogTitle>Reportes del despacho</DialogTitle><DialogDescription>Elige una presentación. Se abrirá en el visor con impresión y exportación.</DialogDescription></DialogHeader><div className="grid gap-3 sm:grid-cols-2"><ReportChoice title="Detalle por factura" description="Cada factura conserva sus productos y totales." onClick={()=>void report("detail")}/><ReportChoice title="Consolidado por producto" description="Agrupa cantidades del mismo producto." onClick={()=>void report("product")}/><ReportChoice title="Por cliente" description="Agrupa el despacho por cliente y factura." onClick={()=>void report("customer")}/><ReportChoice title="Por vendedor" description="Resume la operación de cada vendedor." onClick={()=>void report("seller")}/></div><DialogFooter><Button variant="outline" onClick={()=>setReportOpen(false)}>Cancelar</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={Boolean(viewer)} onOpenChange={open=>!open&&setViewer(null)}><DialogContent showClose={false} className="h-[96dvh] max-h-[96dvh] w-[98vw] max-w-[1500px] overflow-hidden p-2 sm:p-4">{viewer&&<ReportViewer onClose={()=>setViewer(null)} title={viewer.title} description={viewer.description} fileName={viewer.fileName} rows={viewer.rows} columns={viewer.columns}/>}</DialogContent></Dialog>
-    {settlementOpen&&id&&<DispatchSettlementDialog id={id} mode="progress" onClose={()=>setSettlementOpen(false)} onChanged={updated=>{if(shouldCloseDispatchAfterSettlement(updated.status)){setSettlementOpen(false);onClose()}}}/>}
+    {paymentDocument && !correcting && <Dialog open onOpenChange={open => !open && setPaymentDocument(null)}>
+      <DialogContent className="w-[calc(100%-1rem)] max-w-md">
+        <DialogHeader><DialogTitle>Pagos de {paymentDocument.documentNumber}</DialogTitle>
+          <DialogDescription>Selecciona el recaudo que vas a corregir.</DialogDescription>
+        </DialogHeader>
+        <div className="max-h-[60dvh] space-y-2 overflow-auto">
+          {payments.map(payment => <Button key={payment.paymentId} variant="outline"
+            className="flex h-auto min-h-10 w-full justify-between gap-3 whitespace-normal" onClick={() => setCorrecting(payment)}>
+            <span>{payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)}</span>
+            <strong>{money.format(payment.amount)}</strong>
+          </Button>)}
+        </div>
+      </DialogContent>
+    </Dialog>}
+    {id && correcting && <CorrectionDialog dispatchId={id} payment={correcting}
+      onClose={() => { setCorrecting(null); if (payments.length === 1) setPaymentDocument(null); }}
+      onSaved={result => {
+        const updated = payments.map(payment => payment.paymentId === result.payment.paymentId ? result.payment : payment);
+        setPayments(updated);
+        setCorrecting(null);
+        if (updated.length === 1) setPaymentDocument(null);
+        updatePaymentForms(result.dispatchSourceDocumentId, updated);
+      }}/>}
+    {id && deliveryToRegister && <DeliveryDialog dispatchId={id} document={deliveryToRegister} administrative
+      onClose={()=>setDeliveryToRegister(null)}
+      onSaved={execution=>{
+        const saved=execution.documents.find(document=>document.dispatchSourceDocumentId===deliveryToRegister.dispatchSourceDocumentId);
+        if(saved) updatePaymentForms(saved.dispatchSourceDocumentId,saved.payments.filter(payment=>
+          payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance"),execution.status);
+        queryClient.setQueryData([...scope,"execution",id],execution);
+        setDeliveryToRegister(null);
+      }}/>}
+    {settlementOpen&&id&&<DispatchSettlementDialog id={id} onClose={()=>setSettlementOpen(false)} onChanged={updated=>{if(shouldCloseDispatchAfterSettlement(updated.status)){setSettlementOpen(false);onClose()}}}/>}
   </>;
 }
 

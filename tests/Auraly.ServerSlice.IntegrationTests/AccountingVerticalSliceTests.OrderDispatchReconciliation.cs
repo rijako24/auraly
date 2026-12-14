@@ -86,6 +86,9 @@ public sealed partial class AccountingVerticalSliceTests
         foreach (var transition in new[] { "prepare", "start-verification" })
             dispatch = await PostAsync<DispatchMutationResult>($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/{transition}", new DispatchTransitionRequest(dispatch.RowVersion, Guid.NewGuid().ToString("N")));
         var detail = (await admin.GetFromJsonAsync<DispatchDetail>($"/api/commerce/v1/dispatches/{dispatch.DispatchId}"))!;
+        var documentBeforeCollection = Assert.Single(detail.Documents);
+        Assert.False(documentBeforeCollection.HasRecordedPayment);
+        Assert.Equal(new[] { "Cartera domicilio" }, documentBeforeCollection.PaymentForms);
         var line = Assert.Single(detail.Lines);
         dispatch = await PostAsync<DispatchMutationResult>($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/verification-events",
             new DispatchVerificationRequest(line.DispatchLineId, line.AssignedQuantity, null, Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow));
@@ -94,8 +97,11 @@ public sealed partial class AccountingVerticalSliceTests
         using var driver = fixture.CreateUserClient(driverId, DispatchPermissionCodes.ExecuteDeliveries);
         var execution = (await driver.GetFromJsonAsync<DispatchExecutionDetail>($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/execution"))!;
         Assert.True(execution.IsAssignedDriver);
-        var creatorExecution = (await admin.GetFromJsonAsync<DispatchExecutionDetail>($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/execution"))!;
-        Assert.False(creatorExecution.IsAssignedDriver);
+        using (var creatorExecution = await admin.GetAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/execution"))
+            Assert.Equal(HttpStatusCode.NotFound, creatorExecution.StatusCode);
+        var administrativeReview = (await admin.GetFromJsonAsync<DispatchExecutionDetail>(
+            $"/api/commerce/v1/dispatches/{dispatch.DispatchId}/execution?review=true"))!;
+        Assert.False(administrativeReview.IsAssignedDriver);
         var source = Assert.Single(execution.Documents);
         var card = driverMethod is "DebitCard" or "CreditCard";
         var deliveryCommand = new RecordDispatchDeliveryRequest(source.DispatchSourceDocumentId, "Delivered", null, null, null, null,
@@ -103,10 +109,18 @@ public sealed partial class AccountingVerticalSliceTests
                 driverMethod == "Transfer" ? "TRF-DRIVER" : null, null, initialForm.PaymentMethodId, initialForm.Version,
                 card ? franchise : null, card ? "APR-DRIVER" : null),
                 new("CreditDocument", null, 0, null, "https://qa.invalid/factura-firmada.png")], []);
-        using (var delivered = await driver.PutAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/delivery-results", deliveryCommand))
+        var registerUrl = $"/api/commerce/v1/dispatches/{dispatch.DispatchId}/delivery-results";
+        using (var unauthorized = await driver.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand))
+            Assert.Equal(HttpStatusCode.Forbidden, unauthorized.StatusCode);
+        var capture = driverMethod == "Cash" ? admin : driver;
+        var captureUrl = driverMethod == "Cash" ? registerUrl + "?review=true" : registerUrl;
+        using (var delivered = await capture.PutAsJsonAsync(captureUrl, deliveryCommand))
         { Assert.True(delivered.IsSuccessStatusCode, await delivered.Content.ReadAsStringAsync()); execution = (await delivered.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!; }
+        using (var overwrite = await admin.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand with { IdempotencyKey = Guid.NewGuid().ToString("N") }))
+            Assert.Equal(HttpStatusCode.Conflict, overwrite.StatusCode);
         Assert.Equal(before, await BeforeApprovalAsync());
-        using (var deniedClose = await admin.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
+        using var readOnly = fixture.CreateUserClient(fixture.UserId, DispatchPermissionCodes.Read);
+        using (var deniedClose = await readOnly.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
             new CloseDispatchRouteRequest(0, null, Guid.NewGuid().ToString("N"), 0, 0)))
             Assert.Equal(HttpStatusCode.Forbidden, deniedClose.StatusCode);
         using (var closed = await driver.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
@@ -117,10 +131,13 @@ public sealed partial class AccountingVerticalSliceTests
         var payment = Assert.Single(Assert.Single(execution.Documents).Payments, item => item.ApplicationType == "CreditAdvance");
         var finalCard = finalMethod is "DebitCard" or "CreditCard";
         var change = new CorrectDispatchPaymentRequest(finalForm.PaymentMethodId, finalForm.Version, finalMethod,
-            finalMethod == "Transfer" ? "TRF-ADMIN" : null, finalCard ? franchise : null, finalCard ? "APR-ADMIN" : null, "Medio real verificado por administración");
+            finalMethod == "Transfer" ? "TRF-ADMIN" : null, finalCard ? franchise : null, finalCard ? "APR-ADMIN" : null);
         using (var denied = await driver.PutAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/payments/{payment.PaymentId}/correction", change)) Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         using (var corrected = await admin.PutAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/payments/{payment.PaymentId}/correction", change))
         { Assert.True(corrected.IsSuccessStatusCode, await corrected.Content.ReadAsStringAsync()); payment = (await corrected.Content.ReadFromJsonAsync<DispatchPaymentReviewResult>())!.Payment; }
+        Assert.Null(payment.CorrectionReason);
+        Assert.NotNull(payment.CorrectedAt);
+        Assert.Equal(driverMethod, payment.OriginalPaymentMethod);
         Assert.Equal(before, await BeforeApprovalAsync());
         if (finalMethod != "Cash")
         {
@@ -143,6 +160,9 @@ public sealed partial class AccountingVerticalSliceTests
             var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
             while (await ScalarAsync<string>("SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id", dispatch.DispatchId) != "Closed" && DateTimeOffset.UtcNow < deadline) await Task.Delay(100);
             Assert.Equal("Closed", await ScalarAsync<string>("SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id", dispatch.DispatchId));
+            using (var locked = await admin.PutAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/payments/{payment.PaymentId}/correction",
+                change with { ExpectedCorrectedAt = payment.CorrectedAt }))
+                Assert.Equal(HttpStatusCode.Conflict, locked.StatusCode);
             Assert.Equal(0m, await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id", sale));
             Assert.Equal(20000m, await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id", otherSale));
             var settlement = await ScalarAsync<Guid>("SELECT DispatchSettlementId FROM dispatch.Closures WHERE DispatchId=@Id", dispatch.DispatchId);

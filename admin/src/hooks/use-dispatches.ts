@@ -43,7 +43,16 @@ export function useDispatchCandidates(params: {page:number;pageSize:number;searc
 }
 export function useDispatchDetail(id: string|undefined, enabled: boolean, params:DispatchDetailQuery) {
   const key = useDispatchKey();
-  return useQuery({ queryKey: [...key, "detail", id, params], queryFn: () => dispatchesApi.detail(id!,params), enabled: enabled && Boolean(id && key[1] && key[2] && key[3]) });
+  const scope = [...key, "detail", id] as const;
+  return useQuery({
+    queryKey: [...scope, params],
+    queryFn: () => dispatchesApi.detail(id!,params),
+    enabled: enabled && Boolean(id && key[1] && key[2] && key[3]),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    placeholderData: (current, previous) =>
+      scope.every((value, index) => previous?.queryKey[index] === value) ? current : undefined,
+  });
 }
 export function useCreateDispatch() {
   const cache = useQueryClient(), key = useDispatchKey();

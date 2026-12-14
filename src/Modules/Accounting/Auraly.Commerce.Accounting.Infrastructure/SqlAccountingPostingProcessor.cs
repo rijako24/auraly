@@ -452,7 +452,7 @@ public sealed partial class SqlAccountingPostingProcessor(
                 AccountingCategories.DispatchCashOverageIncome, AccountingCategories.DispatchCashShortageExpense);
         }
         var lines = new List<CategoryLineSpec>(source.DispatchCollectionLines ?? []);
-        if (payload.Difference != 0)
+        if (!payload.DifferenceReportOnly && payload.Difference != 0)
         {
             var surplus = payload.Difference > 0;
             var amount = Math.Abs(payload.Difference);
@@ -461,9 +461,10 @@ public sealed partial class SqlAccountingPostingProcessor(
             lines.Add(new(surplus ? AccountingCategories.DispatchCashOverageIncome : AccountingCategories.DispatchCashShortageExpense,
                 surplus ? 0 : amount, surplus ? amount : 0, null, description));
         }
-        var net = lines.GroupBy(line => line.Category, StringComparer.Ordinal).Select(group => {
+        var net = lines.GroupBy(line => (line.Category, line.CostCenterId)).Select(group => {
             var balance = group.Sum(line => line.Debit - line.Credit);
-            return new CategoryLineSpec(group.Key, Math.Max(balance, 0), Math.Max(-balance, 0), null, description);
+            return new CategoryLineSpec(group.Key.Category, Math.Max(balance, 0), Math.Max(-balance, 0), null,
+                description, CostCenterId: group.Key.CostCenterId);
         }).Where(line => line.Debit != 0 || line.Credit != 0).ToArray();
         return new FinancialFacts(description, null, 0, 0, 0, 0, [], false, false, false, false, DirectCategoryLines: net);
     }

@@ -6,6 +6,7 @@ CREATE TABLE [dbo].[DispatchSettlementOperations] (
     [CashReceived] DECIMAL(19,4) NOT NULL,
     [Notes] NVARCHAR(500) NULL,
     [CashDifferencePaymentMethodId] UNIQUEIDENTIFIER NULL,
+    [DifferenceReportOnly] BIT NOT NULL CONSTRAINT [DF_DispatchSettlementOperations_DifferenceReportOnly] DEFAULT (0),
     [ReturnIdsJson] NVARCHAR(MAX) NULL,
     [RequestedBy] UNIQUEIDENTIFIER NOT NULL,
     [RequestedAt] DATETIMEOFFSET(7) NOT NULL,

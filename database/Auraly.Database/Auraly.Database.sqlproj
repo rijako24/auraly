@@ -31,6 +31,7 @@
     <Build Include="Tables\PayrollProfiles.sql" />
     <Build Include="Schemas\WorkSessions.sql" />
     <Build Include="StoredProcedures\WorkSessionClosureAccept.sql" />
+    <Build Include="StoredProcedures\DispatchRoleEnsure.sql" />
     <Build Include="StoredProcedures\WorkSessionDispatchEnsure.sql" />
     <Build Include="StoredProcedures\ProductChannelTiersSave.sql" />
     <Build Include="StoredProcedures\PriceChannelHeadersCreate.sql" />

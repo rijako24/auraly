@@ -5,16 +5,16 @@ import { focusPaymentEvidence } from "./use-payment-evidence-focus";
 import { paymentMethodsApi, type PaymentMethod, type PaymentMethodQuery } from "@/services/api/payment-methods";
 
 export function PaymentMethodSelect({ tenantId, businessId, usage, value, name, accountLabel,
-  disabled, ariaLabel, onChange, methodCode, excludeMethodCode, autoSelectSingle = false, className, wrapLabels = false }: {
+  disabled, ariaLabel, onChange, methodCode, excludeMethodCode, autoSelectSingle = false, className, contentClassName, wrapLabels = false }: {
   tenantId: string | null; businessId: string; usage: NonNullable<PaymentMethodQuery["usage"]>;
   value: string; name?: string | null; accountLabel?: string | null;
   methodCode?: string; excludeMethodCode?: string;
   autoSelectSingle?: boolean;
-  className?: string; wrapLabels?: boolean;
+  className?: string; contentClassName?: string; wrapLabels?: boolean;
   disabled?: boolean; ariaLabel: string; onChange: (method: PaymentMethod) => void;
 }) {
   return <PagedEntitySelect<PaymentMethod> value={value}
-    className={className} wrapLabels={wrapLabels}
+    className={className} contentClassName={contentClassName} wrapLabels={wrapLabels}
     queryKey={["payment-method-choices", tenantId, businessId, usage, methodCode, excludeMethodCode]} disabled={disabled}
     preload={autoSelectSingle} autoSelectSingle={autoSelectSingle}
     ariaLabel={ariaLabel} placeholder="Selecciona una forma de pago" searchPlaceholder="Buscar código o nombre…"

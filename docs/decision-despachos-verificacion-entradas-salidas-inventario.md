@@ -2482,3 +2482,64 @@ aprobaciones o versiones distintas para esa misma forma se rechazan en la revisi
 antes de aceptar la liquidación; no se pierde evidencia ni se difiere ese error al
 worker. La consolidación ocurre dentro del comando existente, sin lecturas por
 detalle ni otro pago o motor.
+
+### Revisión del despacho e impresión de cierre
+
+El modal abre en Documentos y conserva una pestaña de Verificación. La ruta
+filtra candidatos al crear y permanece fuera del encabezado de nuevos
+despachos. El listado del modal filtra consecutivo, número fiscal o cliente
+antes de paginar. El encabezado conserva la cantidad de documentos del
+despacho aunque se filtre la grilla. La corrección usa el mismo comando
+desde la grilla y la liquidación. Se acepta un recaudo registrado antes de
+liquidar, incluyendo el recorrido en curso. El formulario pide la forma real
+y los datos de soporte que exige ese medio. El motivo se admite para clientes
+que ya lo envían y no se exige. La corrección conserva la forma original, el
+usuario y la fecha. El bloqueo transaccional impide cambios una vez aceptada
+la liquidación. La liquidación lista los recaudos por medio y solo vuelve a
+mostrar documentos con novedades de entrega que requieren consulta.
+
+Antes de capturar un recaudo, la grilla conserva las formas originales de la
+factura, incluida Cartera domicilio. La captura administrativa de la primera
+entrega y su medio real usa el mismo formulario y comando del transportador,
+con los permisos de liquidación y corrección. Si la entrega ya tiene un
+recaudo, el lápiz abre la corrección existente. Las devoluciones marcadas en la
+entrega se muestran abiertas al inicio de la revisión y se tramitan al
+liquidar, mediante el motor existente de devoluciones de venta.
+
+El rol Despacho combina permisos de pedidos, despachos y liquidación.
+La lectura administrativa de todos los despachos exige el permiso de alcance
+o liquidación dentro de la sede autorizada. Mis entregas exige asignación y
+permiso de entregas. Ser el creador deja de conceder acceso. El responsable de
+liquidación puede registrar el cierre usando el mismo comando que el
+transportador. La sesión conserva al transportador y el cierre conserva la
+identidad de quien lo confirmó.
+
+El cierre congela el detalle por medio en el snapshot y la impresión definitiva
+usa los recaudos conciliados. Ambos admiten tirilla de 58 u 80 mm, media carta,
+medio oficio y carta. Débito y crédito se distinguen en el detalle de pagos.
+La declaración de tarjetas sigue siendo conjunta. Efectivo, tarjetas y
+transferencias muestran diferencias independientes. Los pagos mixtos muestran
+el importe aplicado a cada medio. Ventas prepara los originales para
+reimpresión individual o en lote y registra la auditoría con el flujo de
+impresión existente. Los impresos históricos conservan sus versiones.
+
+Para las nuevas liquidaciones, los faltantes y sobrantes quedan como evidencia
+del reporte. La misma conciliación conserva los centros de costo de las ventas
+originales. Los gastos, las devoluciones y la cartera conservan los suyos.
+El cierre prescinde del centro general y de la forma de pago de la diferencia.
+Su tratamiento posterior corresponde a Contabilidad. El descuadre comercial
+entre documentos, devoluciones y recaudos sigue bloqueando la aceptación.
+
+Se mantiene un presupuesto de cuatro comandos SQL para el detalle de un despacho
+de 500 documentos, con páginas independientes de diez y menos de dos segundos
+por página. La reimpresión hace una lectura de documentos, una solicitud al
+renderer existente y una auditoría por lote, con un máximo de 500 documentos.
+El cierre serializa el detalle una vez en su transacción. La impresión es de
+solo lectura respecto de la operación comercial.
+
+El DACPAC incorpora la política de diferencias a la aceptación durable.
+Publicar esquema antes de binarios y actualizar los consumidores antes de
+aceptar cierres con la política nueva. Las operaciones aceptadas anteriormente
+conservan su tratamiento. Después de una aceptación nueva, un rollback de la
+API o la interfaz debe conservar consumidores que interpreten la nueva política.
+Los asientos y cierres históricos se preservan.

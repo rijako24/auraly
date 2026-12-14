@@ -63,9 +63,10 @@ public sealed partial class SqlAccountingPostingProcessor
         }
         if(payload.Collections is null) return source;
         var collections=payload.Collections;
-        if(collections.Count==0 && payload.Difference==0) return source;
-        var differenceForm=payload.CashDifferencePaymentMethodId;
-        if(payload.Difference!=0 && differenceForm is null)
+        var postsCashDifference = !payload.DifferenceReportOnly && payload.Difference != 0;
+        if (collections.Count == 0 && !postsCashDifference) return source;
+        var differenceForm = payload.CashDifferencePaymentMethodId;
+        if (postsCashDifference && differenceForm is null)
         {
             var cashForms=collections.Where(item=>item.MethodCode=="Cash").Select(item=>item.PaymentMethodId).Distinct().ToArray();
             if(cashForms.Length!=1) throw new InvalidOperationException("La diferencia no conserva una forma de efectivo inequívoca.");
@@ -119,7 +120,7 @@ public sealed partial class SqlAccountingPostingProcessor
 
             SELECT original.DocumentId,original.PaymentNumber,original.Amount,
               original.AccountingEntryRequired,original.PostingStatus,original.AccountId,
-              original.ReversedUncollectedAmount
+              original.ReversedUncollectedAmount,sale.CostCenterId
             FROM (SELECT DISTINCT SourceDocumentId FROM @Requested) requested
             JOIN dbo.SalesDocuments sale ON sale.DocumentId=requested.SourceDocumentId AND sale.BusinessId=@Business
               AND sale.CollectionMode=N'Dispatch'
@@ -130,7 +131,7 @@ public sealed partial class SqlAccountingPostingProcessor
         command.Parameters.AddWithValue("@Business", source.BusinessId);
         command.Parameters.AddWithValue("@Dispatch", payload.DispatchId);
         command.Parameters.AddWithValue("@Now", processedAt);
-        command.Parameters.AddWithValue("@DifferenceForm",payload.Difference==0?DBNull.Value:(object?)differenceForm??DBNull.Value);
+        command.Parameters.AddWithValue("@DifferenceForm",postsCashDifference ? (object?)differenceForm ?? DBNull.Value : DBNull.Value);
         command.Parameters.Add("@Rows", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(collections);
         var actual = new List<(Guid Document, decimal Amount, Guid Account)>();
         var bindings = new List<VoucherAppliedPaymentMethod>();
@@ -144,7 +145,7 @@ public sealed partial class SqlAccountingPostingProcessor
         }
         if (bindings.Count != collections.Count) return null;
         await reader.NextResultAsync(token);
-        var originals = new List<(Guid Document, decimal Amount, Guid? Account, bool Required)>();
+        var originals = new List<(Guid Document, decimal Amount, Guid? Account, bool Required, Guid? CostCenter)>();
         var keys = new HashSet<(Guid, int)>();
         while (await reader.ReadAsync(token))
         {
@@ -154,21 +155,26 @@ public sealed partial class SqlAccountingPostingProcessor
             if (required && reader.IsDBNull(5)) return null;
             var amount = reader.GetDecimal(2) - reader.GetDecimal(6);
             if (amount < 0) throw new InvalidOperationException("Las devoluciones superan el pago original del pedido.");
-            originals.Add((reader.GetGuid(0), amount, reader.IsDBNull(5) ? null : reader.GetGuid(5), required));
+            originals.Add((reader.GetGuid(0), amount, reader.IsDBNull(5) ? null : reader.GetGuid(5), required,
+                payload.DifferenceReportOnly && !reader.IsDBNull(7) ? reader.GetGuid(7) : null));
         }
         await reader.NextResultAsync(token);
         Guid? differenceAccount=await reader.ReadAsync(token) && !reader.IsDBNull(0)?reader.GetGuid(0):null;
-        if(payload.Difference!=0 && differenceAccount is null) return null;
+        if (postsCashDifference && differenceAccount is null) return null;
         var originalTotals = originals.GroupBy(item => item.Document).ToDictionary(group => group.Key, group => group.Sum(item => item.Amount));
         var actualTotals = actual.GroupBy(item => item.Document).ToDictionary(group => group.Key, group => group.Sum(item => item.Amount));
         if (actualTotals.Any(item => !originalTotals.TryGetValue(item.Key, out var originalTotal) || originalTotal != item.Value))
             return null;
         var lines = new List<CategoryLineSpec>();
         foreach (var original in originals.Where(item => item.Required && item.Amount > 0))
-            lines.Add(new($"PostedAccount:{original.Account:D}", 0, original.Amount, null, "Reclasificación del recaudo del pedido"));
-        var accountedDocuments = originals.Where(item => item.Required).Select(item => item.Document).ToHashSet();
-        foreach (var payment in actual.Where(item => accountedDocuments.Contains(item.Document)))
-            lines.Add(new($"PostedAccount:{payment.Account:D}", payment.Amount, 0, null, "Recaudo confirmado del pedido"));
+            lines.Add(new($"PostedAccount:{original.Account:D}", 0, original.Amount, null,
+                "Reclasificación del recaudo del pedido", CostCenterId: original.CostCenter));
+        var accountedDocuments = originals.Where(item => item.Required).GroupBy(item => item.Document)
+            .ToDictionary(group => group.Key, group => group.First().CostCenter);
+        foreach (var payment in actual)
+            if (accountedDocuments.TryGetValue(payment.Document, out var center))
+                lines.Add(new($"PostedAccount:{payment.Account:D}", payment.Amount, 0, null,
+                    "Recaudo confirmado del pedido", CostCenterId: center));
         return source with { DispatchCollectionLines = lines, AppliedPaymentMethods = bindings, DispatchCashDifferenceAccountId=differenceAccount };
     }
 }

@@ -2,21 +2,22 @@
 
 import { DocumentNumbers } from "@/components/documents/document-numbers";
 
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
-import { DispatchSettlementPanel } from "@/components/dispatching/transport-dispatch-app";
+import { DispatchPrintButton } from "@/components/dispatching/dispatch-print-button";
+import { DispatchBlindCloseDialog, DispatchSettlementPanel } from "@/components/dispatching/transport-dispatch-app";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useBusinessDates } from "@/hooks/use-business-dates";
+import { formatCurrency } from "@/lib/utils";
 import { dispatchesApi, type DispatchExecution, type DispatchPaymentReviewResult } from "@/services/api/dispatches";
 import { useAuthStore } from "@/stores/auth-store";
 import { useDispatchKey, useDispatchOutboxSynchronization } from "@/hooks/use-dispatches";
 
-const money = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
-
 // Both entry points use this detail and the existing settlement commands.
-export function DispatchSettlementDialog({ id, onClose, onChanged, mode = "review" }: {
-  id: string; mode?: "progress" | "review"; onClose: () => void; onChanged?: (updated: DispatchExecution) => void;
+export function DispatchSettlementDialog({ id, onClose, onChanged }: {
+  id: string; onClose: () => void; onChanged?: (updated: DispatchExecution) => void;
 }) {
   useDispatchOutboxSynchronization();
   const prefix = useDispatchKey();
@@ -45,11 +46,17 @@ export function DispatchSettlementDialog({ id, onClose, onChanged, mode = "revie
     void cache.invalidateQueries({queryKey:["work-session-closures","inbox",tenant,business],refetchType:"none"});
   };
   const data = execution.isError ? undefined : execution.data;
+  const deliveryExceptions = data?.documents.filter(document =>
+    document.deliveryStatus !== "Delivered" || document.reason || document.notes || document.returns.length > 0) ?? [];
+  const [closing, setClosing] = useState(false);
+  const canClose = data && !data.settlement &&
+    ["InDelivery", "PendingSettlement"].includes(data.status) &&
+    data.documents.length > 0 && data.documents.every(document => document.deliveryStatus !== "Pending");
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className="flex max-h-[94dvh] w-[calc(100%-1rem)] max-w-6xl flex-col overflow-hidden p-0 [&>button]:text-white">
-      <DialogHeader className="shrink-0 border-b bg-gradient-to-r from-slate-950 to-teal-900 p-5 text-left text-white sm:p-6">
-        <DialogTitle className="text-xl text-white">Recepción y liquidación del despacho</DialogTitle>
-        <DialogDescription className="break-all text-slate-200">{data ? `${data.dispatchNumber} · ${data.driverName}${data.vehiclePlate ? ` · ${data.vehiclePlate}` : ""}` : "Entregas, recaudos, devoluciones y gastos del despacho."}</DialogDescription>
+    <DialogContent className="flex max-h-[94dvh] w-[calc(100%-1rem)] max-w-6xl flex-col overflow-hidden p-0">
+      <DialogHeader className="shrink-0 border-b bg-background p-5 pr-12 text-left sm:p-6 sm:pr-12">
+        <DialogTitle className="text-xl">Recepción y liquidación del despacho</DialogTitle>
+        <DialogDescription className="break-words">{data ? `${data.dispatchNumber} · ${data.driverName}${data.vehiclePlate ? ` · ${data.vehiclePlate}` : ""}` : "Entregas, recaudos, devoluciones y gastos del despacho."}</DialogDescription>
       </DialogHeader>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pb-5 sm:px-6">
       {!canSettle ? <p role="alert">No tienes permiso para revisar liquidaciones de despacho.</p> :
@@ -59,20 +66,32 @@ export function DispatchSettlementDialog({ id, onClose, onChanged, mode = "revie
             <p className="text-sm"><strong>{data.settlement ? "Cierre de despacho" : "Despacho sin cerrar"}</strong><span className="block text-muted-foreground">{dates.timeZone ? dates.formatDate(data.scheduledDate) : data.scheduledDate}</span></p>
             <Button size="sm" variant="outline" disabled={execution.isFetching} onClick={() => void execution.refetch()}><RotateCcw className="mr-2 h-4 w-4"/>Actualizar</Button>
           </div>
-          <DispatchSettlementPanel key={id} data={data} onChanged={apply} onPaymentReview={applyPaymentReview} readOnly={mode === "progress"}/>
-          <section aria-label="Entregas del despacho" className="space-y-3">
-            <h3 className="font-bold">Entregas y recaudos · {data.documents.length} {data.documents.length === 1 ? "documento" : "documentos"}</h3>
-            {data.documents.map(document => <details key={document.dispatchSourceDocumentId} className="rounded-2xl border p-3">
-              <summary className="cursor-pointer text-sm"><DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/><strong className="block">{document.customerName}</strong><span className="mt-1 block text-muted-foreground">{document.deliveryStatus === "Pending" ? "Pendiente" : document.deliveryStatus === "NotDelivered" ? "No entregado" : document.deliveryStatus === "PartiallyDelivered" ? "Entrega parcial" : "Entregado"} · {money.format(document.documentTotal)}</span></summary>
+          <div className="flex flex-wrap gap-2">
+            {data.settlement && <DispatchPrintButton dispatchId={id} administrative finalAvailable={data.status === "Closed"}/>}
+            {canClose && <Button onClick={() => setClosing(true)}>Registrar cierre</Button>}
+          </div>
+          {closing && <DispatchBlindCloseDialog dispatchId={id} onClose={() => setClosing(false)}
+            onSaved={updated => { setClosing(false); apply(updated); }}/>}
+          {deliveryExceptions.length > 0 && <section aria-label="Novedades de entrega" className="space-y-2">
+            <h3 className="font-bold">Devoluciones y novedades de entrega</h3>
+            {deliveryExceptions.map(document => <details key={document.dispatchSourceDocumentId} open={document.returns.length > 0} className="rounded-xl border p-3">
+              <summary className="cursor-pointer text-sm">
+                <DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/>
+                <span className="block text-muted-foreground">
+                  {document.customerName} · {document.deliveryStatus === "Pending" ? "Pendiente" : document.deliveryStatus === "NotDelivered" ? "No entregado" : document.deliveryStatus === "PartiallyDelivered" ? "Entrega parcial" : "Entregado con novedad"}
+                </span>
+                {document.returnTotal != null && document.returnTotal > 0 &&
+                  <span className="block font-semibold">Total devuelto {formatCurrency(document.returnTotal, "COP", 4)}</span>}
+              </summary>
               <div className="mt-3 space-y-2 text-sm">
                 {document.deliveryAddress && <p>{document.deliveryAddress}</p>}
                 {document.reason && <p>Motivo: {document.reason}</p>}
                 {document.notes && <p>{document.notes}</p>}
-
                 {document.returns.map(item => <p key={item.returnLineId}>Devolución: {item.productCode} · {item.description} · {item.quantity} · {item.reasonDescription}</p>)}
               </div>
             </details>)}
-          </section>
+          </section>}
+          <DispatchSettlementPanel key={id} data={data} onChanged={apply} onPaymentReview={applyPaymentReview}/>
         </>}
       </div>
       <footer className="flex shrink-0 justify-end border-t bg-slate-50 p-4 sm:p-5"><Button variant="outline" onClick={onClose}>Cerrar</Button></footer>
