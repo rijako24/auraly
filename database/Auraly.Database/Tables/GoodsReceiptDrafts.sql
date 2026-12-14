@@ -5,7 +5,7 @@ CREATE TABLE [dbo].[GoodsReceiptDrafts]
     [CostEditOfReceiptId] UNIQUEIDENTIFIER NULL,
     [BaseCostRevisionNumber] INT NULL,
     [WarehouseId] UNIQUEIDENTIFIER NULL,
-    [CostCenterId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
+    [CostCenterId] UNIQUEIDENTIFIER NULL CONSTRAINT [FK_GoodsReceiptDrafts_CostCenter] REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
     [SupplierId] UNIQUEIDENTIFIER NULL,
     [PartySiteId] UNIQUEIDENTIFIER NULL,
     [PurchaseOrderId] UNIQUEIDENTIFIER NULL,

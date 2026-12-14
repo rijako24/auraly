@@ -4,7 +4,7 @@ CREATE TABLE [dbo].[CashMovementDocuments]
     [BusinessId] UNIQUEIDENTIFIER NOT NULL,
     [WorkSessionId] UNIQUEIDENTIFIER NOT NULL,
     [ReasonId] UNIQUEIDENTIFIER NOT NULL,
-    [CounterpartAccountId] UNIQUEIDENTIFIER NOT NULL REFERENCES dbo.AccountingAccounts(AccountId),
+    [CounterpartAccountId] UNIQUEIDENTIFIER NOT NULL CONSTRAINT [FK_CashMovementDocuments_CounterpartAccount] REFERENCES dbo.AccountingAccounts(AccountId),
     [ConceptName] NVARCHAR(160) NOT NULL,
     [DocumentSeriesId] UNIQUEIDENTIFIER NOT NULL,
     [DocumentType] NVARCHAR(64) NOT NULL,

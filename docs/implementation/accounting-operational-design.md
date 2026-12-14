@@ -1646,8 +1646,12 @@ borradores y contratos sin asignación. Resolverlos o registrar las decisiones
 explícitas antes de habilitar el nuevo flujo. Conservar identificadores y comparar
 saldos de diario por empresa, cuenta y centro antes y después.
 
-El publicador ejecuta `Scripts/Releases/0.1.1-rc89/pre.sql` en su transacción
+El publicador ejecuta `Scripts/Releases/0.1.1-rc90/pre.sql` en su transacción
 antes de generar el plan del DACPAC. Guarda las reglas anteriores en auditoría.
+Las claves nuevas se nombran para que DacFx compruebe cada relación agregada
+sin revalidar toda la tabla. En particular, la excepción histórica de sesiones
+cerradas de plataforma se conserva según la decisión de sesiones de trabajo.
+La relación de usuario y empresa sigue siendo obligatoria para nuevas sesiones.
 Para el corte se conserva la asignación explícita vigente de la sede o el único
 centro activo de la empresa. Solo se inicializan la configuración de pedidos,
 las sesiones abiertas, las rondas de mesas abiertas y los pedidos aún sin facturar que estén abiertos
