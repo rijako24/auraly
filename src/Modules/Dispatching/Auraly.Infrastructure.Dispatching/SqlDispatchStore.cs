@@ -203,6 +203,18 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
                   WHEN N'DebitCard' THEN N'Tarjeta débito' WHEN N'CreditCard' THEN N'Tarjeta crédito' END) Name
               FROM dispatch.EffectivePayments(@Id) payment JOIN Page page ON page.DispatchSourceDocumentId=payment.DispatchSourceDocumentId
               WHERE payment.ApplicationType IN(N'InvoicePayment',N'CreditAdvance')
+            ), BilledForms AS (
+              SELECT sale.DocumentId,CONVERT(bit,CASE WHEN sale.CollectionMode=N'Session' THEN 1 ELSE 0 END) CashSession,
+                COALESCE(NULLIF(effective.EffectiveFormName,N''),NULLIF(payment.PaymentMethodName,N''),
+                  CASE COALESCE(effective.EffectiveMethodCode,payment.MethodCode)
+                    WHEN N'Credit' THEN N'Crédito' WHEN N'Cash' THEN N'Efectivo' WHEN N'Transfer' THEN N'Transferencia'
+                    WHEN N'Deposit' THEN N'Consignación' WHEN N'Card' THEN N'Tarjeta' WHEN N'DebitCard' THEN N'Tarjeta débito'
+                    WHEN N'CreditCard' THEN N'Tarjeta crédito' ELSE payment.MethodCode END) Name
+              FROM Page page JOIN dbo.SalesDocuments sale ON sale.DocumentId=page.SourceDocumentId AND sale.BusinessId=@BusinessId
+              JOIN dbo.SalesPayments payment ON payment.DocumentId=sale.DocumentId
+              OUTER APPLY(SELECT facts.EffectiveFormName,facts.EffectiveMethodCode
+                FROM accounting.SalePaymentPostingFacts(@TenantId,@BusinessId,sale.DocumentId) facts
+                WHERE sale.CollectionMode=N'Session' AND facts.PaymentNumber=payment.PaymentNumber AND facts.EffectivePaymentRecorded=1) effective
             )
             SELECT source.DispatchSourceDocumentId,source.SourceDocumentId,source.SourceDocumentType,source.DocumentNumberSnapshot,
               source.CustomerId,source.CustomerNameSnapshot,source.DeliveryAddressSnapshot,source.SellerNameSnapshot,source.DocumentTotalSnapshot,source.Status,
@@ -210,33 +222,35 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
               CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM Forms WHERE Forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId) THEN 1 ELSE 0 END),
               (SELECT Name FROM Forms WHERE Forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND Name IS NOT NULL ORDER BY Name FOR JSON PATH),
               (SELECT original.Name FROM (
-                SELECT COALESCE(NULLIF(payment.PaymentMethodName,N''),CASE payment.MethodCode
-                  WHEN N'Credit' THEN N'Crédito' WHEN N'Cash' THEN N'Efectivo' WHEN N'Transfer' THEN N'Transferencia'
-                  WHEN N'Deposit' THEN N'Consignación' WHEN N'Card' THEN N'Tarjeta' WHEN N'DebitCard' THEN N'Tarjeta débito'
-                  WHEN N'CreditCard' THEN N'Tarjeta crédito' ELSE payment.MethodCode END) Name
-                FROM dbo.SalesPayments payment WHERE payment.DocumentId=sale.DocumentId
+                SELECT billed.Name FROM BilledForms billed WHERE billed.DocumentId=sale.DocumentId
                 UNION
                 SELECT COALESCE(NULLIF(sale.CreditPaymentMethodName,N''),N'Crédito') WHERE sale.CreditAmount>0
-              ) original ORDER BY original.Name FOR JSON PATH)
+              ) original ORDER BY original.Name FOR JSON PATH),
+              (SELECT DISTINCT billed.Name FROM BilledForms billed
+                WHERE billed.DocumentId=sale.DocumentId AND billed.CashSession=1 ORDER BY billed.Name FOR JSON PATH),
+              COALESCE(delivery.ReturnTotal,0)
             FROM Page source
             JOIN dbo.SalesDocuments sale ON sale.DocumentId=source.SourceDocumentId AND sale.BusinessId=@BusinessId
             JOIN dbo.Warehouses warehouse ON warehouse.WarehouseId=sale.WarehouseId AND warehouse.BusinessId=sale.BusinessId
+            LEFT JOIN dbo.DispatchDeliveryEvents delivery ON delivery.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND delivery.IsCurrent=1
             ORDER BY source.DocumentNumberSnapshot,source.SourceDocumentId
             """,connection))
         { command.Parameters.AddWithValue("@Id",dispatchId);command.Parameters.AddWithValue("@BusinessId",actor.BusinessId);command.Parameters.AddWithValue("@Skip",(query.DocumentPage-1)*query.DocumentPageSize);command.Parameters.AddWithValue("@Take",query.DocumentPageSize);
+          command.Parameters.AddWithValue("@TenantId",actor.TenantId);
           command.Parameters.Add("@DocumentSearch", SqlDbType.NVarChar, 160).Value = (object?)query.DocumentSearch ?? DBNull.Value;
           await using var reader=await command.ExecuteReaderAsync(ct);
           while(await reader.ReadAsync(ct))
           {
               var hasRecordedPayment=reader.GetBoolean(14);
-              var paymentFormsColumn=hasRecordedPayment ? 15 : 16;
+              var cashForms=ReadPaymentForms(reader,17);
+              var paymentForms=hasRecordedPayment
+                  ? ReadPaymentForms(reader,15).Union(cashForms).Order().ToArray()
+                  : ReadPaymentForms(reader,16);
               documents.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2),reader.GetString(3),
                   NullableGuid(reader,4),reader.GetString(5),NullableString(reader,6),reader.GetString(7),reader.GetDecimal(8),
                   reader.GetString(9),reader.GetGuid(10),reader.GetString(11)) {
                   FiscalNumber=NullableString(reader,12), IssuedAt=reader.GetDateTimeOffset(13), HasRecordedPayment=hasRecordedPayment,
-                  PaymentForms=reader.IsDBNull(paymentFormsColumn) ? [] :
-                      System.Text.Json.JsonSerializer.Deserialize<DispatchPaymentFormName[]>(reader.GetString(paymentFormsColumn))!
-                          .Select(form=>form.Name).ToArray()
+                  PaymentForms=paymentForms, CashSessionPaymentForms=cashForms, ReturnTotal=reader.GetDecimal(18)
               });
           }
         }
@@ -248,6 +262,11 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
         { command.Parameters.AddWithValue("@Id",dispatchId);command.Parameters.AddWithValue("@Skip",(query.LinePage-1)*query.LinePageSize);command.Parameters.AddWithValue("@Take",query.LinePageSize); await using var reader=await command.ExecuteReaderAsync(ct); while(await reader.ReadAsync(ct)) shortages.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetGuid(2),reader.GetString(3),reader.GetString(4),reader.GetDecimal(5),reader.GetString(6),NullableString(reader,7),reader.GetDateTimeOffset(8))); }
         return new(dispatchId,business,number,date,driver,plate,routeId,routeName,notes,status,documents,lines,shortages,created,updated,version,summary,query,documentMatchCount);
     }
+
+    private static string[] ReadPaymentForms(SqlDataReader reader,int ordinal) =>
+        reader.IsDBNull(ordinal) ? [] :
+            System.Text.Json.JsonSerializer.Deserialize<DispatchPaymentFormName[]>(reader.GetString(ordinal))!
+                .Select(form=>form.Name).ToArray();
 
     public async Task<DispatchMutationResult> CreateAsync(DispatchActorIdentity actor, Guid dispatchId, CreateDispatchRequest request, string? vehiclePlate, string? notes, DateTimeOffset now, CancellationToken ct)
     {

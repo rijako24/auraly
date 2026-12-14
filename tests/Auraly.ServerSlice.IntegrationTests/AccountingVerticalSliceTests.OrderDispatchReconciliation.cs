@@ -113,13 +113,19 @@ public sealed partial class AccountingVerticalSliceTests
         using (var unauthorized = await driver.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand))
             Assert.Equal(HttpStatusCode.Forbidden, unauthorized.StatusCode);
         var afterDeclaration = driverMethod == "Transfer";
+        var administrativeCapture = driverMethod == "Cash" || afterDeclaration;
         string? originalDeclaration = null;
-        if (afterDeclaration)
+        if (administrativeCapture)
         {
+            using (var withoutDelivery = await admin.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand))
+                Assert.Equal(HttpStatusCode.Conflict, withoutDelivery.StatusCode);
             using var recorded = await driver.PutAsJsonAsync(registerUrl, deliveryCommand with {
                 IdempotencyKey = Guid.NewGuid().ToString("N"), Payments = [deliveryCommand.Payments.Last()], Notes = "Entregado en ruta"
             });
             Assert.True(recorded.IsSuccessStatusCode, await recorded.Content.ReadAsStringAsync());
+        }
+        if (afterDeclaration)
+        {
             using var declared = await driver.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
                 new CloseDispatchRouteRequest(0, null, Guid.NewGuid().ToString("N"), 0, 0));
             Assert.True(declared.IsSuccessStatusCode, await declared.Content.ReadAsStringAsync());
@@ -127,12 +133,19 @@ public sealed partial class AccountingVerticalSliceTests
                 $"/api/commerce/v1/dispatches/{dispatch.DispatchId}/closure-receipt", new DispatchClosureReceiptRequest(Administrative: true));
             originalDeclaration = receipt.Html;
         }
-        var capture = driverMethod == "Cash" || afterDeclaration ? admin : driver;
+        var capture = administrativeCapture ? admin : driver;
         var captureUrl = capture == admin ? registerUrl + "?review=true" : registerUrl;
         using (var delivered = await capture.PutAsJsonAsync(captureUrl, deliveryCommand))
         { Assert.True(delivered.IsSuccessStatusCode, await delivered.Content.ReadAsStringAsync()); execution = (await delivered.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!; }
         using (var overwrite = await admin.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand with { IdempotencyKey = Guid.NewGuid().ToString("N") }))
             Assert.Equal(HttpStatusCode.Conflict, overwrite.StatusCode);
+        if (driverMethod == "Cash")
+        {
+            using var staleDelivery = await driver.PutAsJsonAsync(registerUrl, deliveryCommand with {
+                IdempotencyKey = Guid.NewGuid().ToString("N"), Payments = [deliveryCommand.Payments.Last()]
+            });
+            Assert.Equal(HttpStatusCode.Conflict, staleDelivery.StatusCode);
+        }
         if (afterDeclaration)
         {
             Assert.Equal("Entregado en ruta", Assert.Single(execution.Documents).Notes);

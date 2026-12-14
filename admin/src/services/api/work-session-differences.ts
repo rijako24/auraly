@@ -26,10 +26,12 @@ export interface WorkSessionCashDifference {
 }
 
 export const workSessionDifferencesApi = {
-  salePaymentCorrection: (documentId: string) =>
-    apiClient.get<SalePaymentCorrectionContext>(`/commerce/v1/work-sessions/sales/${documentId}/payment-correction`),
-  correctSalePayment: (documentId: string, correctionId: string, correction: ClosurePaymentCorrection) =>
-    apiClient.post<SalePaymentCorrectionAcceptance>(`/commerce/v1/work-sessions/sales/${documentId}/payment-correction`, { correctionId, correction }),
+  salePaymentCorrection: (documentId: string, dispatchId?: string) =>
+    apiClient.get<SalePaymentCorrectionContext>(`/commerce/v1/work-sessions/sales/${documentId}/payment-correction`, { dispatchId }),
+  correctSalePayment: (documentId: string, correctionId: string, correction: ClosurePaymentCorrection, dispatchId?: string) =>
+    apiClient.post<SalePaymentCorrectionAcceptance>(
+      `/commerce/v1/work-sessions/sales/${documentId}/payment-correction${dispatchId ? `?dispatchId=${encodeURIComponent(dispatchId)}` : ""}`,
+      { correctionId, correction }),
   invoiceCharges: (closureId: string, page = 1, paymentMethodCode?: string) =>
     apiClient.get<ClosureInvoiceChargePage>(`/commerce/v1/work-sessions/closures/${closureId}/invoice-charges/page`,
       { page, pageSize: 50, paymentMethodCode }),

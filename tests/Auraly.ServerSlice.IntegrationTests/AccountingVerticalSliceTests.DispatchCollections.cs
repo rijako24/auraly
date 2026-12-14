@@ -221,7 +221,16 @@ public sealed partial class AccountingVerticalSliceTests
             await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.RecordAsync(actor,draft.DispatchId,
                 deliveryRequest with{Returns=[new(1,.5m,"Sellable","MISSING-CAPTURE-REASON","Motivo no configurado")]},default));
         var result=await deliveries.RecordAsync(actor,draft.DispatchId,deliveryRequest,default);
-        var invoicePayments=Assert.Single(result.Documents).Payments.Where(item=>item.ApplicationType=="InvoicePayment").ToArray();
+        var recordedDocument=Assert.Single(result.Documents);
+        if (returnCase == "Partial")
+        {
+            var detail=(await logistics.GetAsync(actor,draft.DispatchId,default))!;
+            var row=Assert.Single(detail.Documents);
+            Assert.True(row.ReturnTotal > 0);
+            Assert.Equal(recordedDocument.ReturnTotal,row.ReturnTotal);
+            Assert.Equal(recordedDocument.DocumentTotal,row.DocumentTotal);
+        }
+        var invoicePayments=recordedDocument.Payments.Where(item=>item.ApplicationType=="InvoicePayment").ToArray();
         Assert.Equal(notDelivered||collected==0?0:splitCash?2:1,invoicePayments.Length);
         var payment=invoicePayments.FirstOrDefault();
         if(!keepCurrent)await deliveries.CloseRouteAsync(actor, draft.DispatchId,

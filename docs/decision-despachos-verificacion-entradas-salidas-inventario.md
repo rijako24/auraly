@@ -2498,14 +2498,25 @@ usuario y la fecha. El bloqueo transaccional impide cambios una vez aceptada
 la liquidación. La liquidación lista los recaudos por medio y solo vuelve a
 mostrar documentos con novedades de entrega que requieren consulta.
 
-Antes de capturar un recaudo, la grilla conserva las formas originales de la
-factura, incluida Cartera domicilio. La captura administrativa de la primera
-entrega y su medio real usa el mismo formulario y comando del transportador,
-con los permisos de liquidación y corrección. Si la entrega ya tiene un
-recaudo, el lápiz abre la corrección existente. Con la declaración del
-transportador guardada y la liquidación pendiente, el mismo comando permite
-completar el recaudo y actualiza los totales de revisión. Conserva los datos
-de la entrega, sus devoluciones y el reporte original de la declaración.
+Antes de capturar un recaudo, la grilla conserva las formas originales de
+la factura y admite documentos emitidos con cualquier forma. La fila
+presenta el total original, el importe de la devolución registrada en esa
+entrega y el neto cuando hay devolución. La captura administrativa completa
+el medio real de una entrega ya registrada por el transportador mediante el
+mismo comando, con los permisos de liquidación y corrección. El selector
+administra el recaudo y conserva los datos y devoluciones de la entrega.
+Si la entrega ya tiene un recaudo del despacho, el lápiz abre su corrección.
+Con la declaración del transportador guardada y la liquidación pendiente, se
+puede completar el recaudo y actualizar los totales de revisión. El reporte
+original de la declaración queda congelado.
+
+Un recaudo registrado en caja se corrige mediante la conciliación nativa de
+la sesión de origen. Desde el despacho solo se permite sobre un comprobante
+del despacho cuya caja cerró y está por conciliar. El medio efectivo se
+muestra en la grilla tras aplicar la corrección contable. La corrección no
+agrega un recaudo al despacho ni modifica el documento emitido. La liquidación
+espera a que se aplique una corrección de caja pendiente de ese documento.
+
 Las devoluciones marcadas se muestran abiertas al inicio de la revisión y se
 tramitan al liquidar, mediante el motor existente de devoluciones de venta.
 

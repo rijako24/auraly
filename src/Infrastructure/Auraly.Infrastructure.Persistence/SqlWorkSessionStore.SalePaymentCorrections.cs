@@ -12,12 +12,13 @@ namespace Auraly.Infrastructure.Persistence;
 public sealed partial class SqlWorkSessionStore
 {
     public async Task<SalePaymentCorrectionContext> GetSalePaymentCorrectionAsync(
-        WorkSessionIdentity identity, Guid documentId, CancellationToken token)
+        WorkSessionIdentity identity, Guid documentId, CancellationToken token, Guid? dispatchId = null)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(token);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(token);
-        var scope = await ReadSaleCorrectionScopeAsync(connection, transaction, identity, documentId, token);
+        var scope = await ReadSaleCorrectionScopeAsync(connection, transaction, identity, documentId, token, dispatchId);
+        if (!scope.DispatchOperable) throw new WorkSessionConflictException("El despacho ya no permite corregir este recaudo.");
         if (!scope.Pending) throw new WorkSessionValidationException("El cierre ya fue conciliado; su evidencia aceptada se conserva.");
         await using var command = new SqlCommand("""
             SELECT CONCAT(N'Sale:',CONVERT(nvarchar(36),sale.DocumentId),N':',payment.PaymentNumber),
@@ -43,7 +44,7 @@ public sealed partial class SqlWorkSessionStore
             LEFT JOIN accounting.SalePaymentCorrections direct ON direct.TenantId=@Tenant AND direct.BusinessId=@Business
               AND direct.DocumentId=sale.DocumentId
               AND direct.VerificationKey=CONCAT(N'CreditSale:',CONVERT(nvarchar(36),sale.DocumentId))
-            WHERE sale.DocumentId=@Document AND sale.BusinessId=@Business AND sale.CreditAmount>0;
+            WHERE @DispatchId IS NULL AND sale.DocumentId=@Document AND sale.BusinessId=@Business AND sale.CreditAmount>0;
             SELECT total.PaymentMethodCode FROM dbo.WorkSessionClosurePaymentTotals total
             JOIN reference.Options optionValue ON optionValue.CatalogCode=N'cash-closure-method'
               AND optionValue.Code=total.PaymentMethodCode AND optionValue.IsActive=1
@@ -53,6 +54,7 @@ public sealed partial class SqlWorkSessionStore
         command.Parameters.AddWithValue("@Business", scope.BusinessId);
         command.Parameters.AddWithValue("@Document", documentId);
         command.Parameters.AddWithValue("@Closure", scope.ClosureId);
+        command.Parameters.Add("@DispatchId", SqlDbType.UniqueIdentifier).Value = (object?)dispatchId ?? DBNull.Value;
         var items = new List<WorkSessionPaymentVerificationItem>();
         var methods = new List<string>();
         await using (var reader = await command.ExecuteReaderAsync(token))
@@ -76,7 +78,7 @@ public sealed partial class SqlWorkSessionStore
     }
 
     public async Task<SalePaymentCorrectionAcceptance> CorrectSalePaymentAsync(WorkSessionIdentity identity,
-        Guid documentId, CorrectSalePaymentRequest request, CancellationToken token)
+        Guid documentId, CorrectSalePaymentRequest request, CancellationToken token, Guid? dispatchId = null)
     {
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             JsonSerializer.Serialize(new { documentId, identity.UserId, request }, Json))));
@@ -85,7 +87,7 @@ public sealed partial class SqlWorkSessionStore
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, token);
         try
         {
-            var scope = await ReadSaleCorrectionScopeAsync(connection, transaction, identity, documentId, token);
+            var scope = await ReadSaleCorrectionScopeAsync(connection, transaction, identity, documentId, token, dispatchId);
             await using (var replay = new SqlCommand("""
                 DECLARE @Payload nvarchar(max),@Status nvarchar(32);
                 SELECT @Payload=source.PayloadJson,@Status=job.Status FROM dbo.AccountingSourceDocuments source
@@ -125,12 +127,14 @@ public sealed partial class SqlWorkSessionStore
                     return new(request.CorrectionId, documentId, scope.BusinessId, status, true);
                 }
             }
+            if (!scope.DispatchOperable) throw new WorkSessionConflictException("El despacho ya no permite corregir este recaudo.");
             if (!scope.Pending) throw new WorkSessionConflictException("El cierre ya fue conciliado; su evidencia aceptada se conserva.");
             var verification = await ValidatePaymentVerificationsAsync(connection, transaction, scope.ClosureId,
                 scope.BusinessId, [new(request.Correction.VerificationKey, "Verified")],
                 [request.Correction], true, token, lockPaymentTypes: true);
             var correction = verification.Corrections.Single();
             if (correction.SourceId != documentId || correction.MovementType is not ("Sale" or "CreditSale")
+                || (dispatchId.HasValue && correction.MovementType != "Sale")
                 || correction.SourceDocumentType != "SalesReceipt")
                 throw new WorkSessionValidationException("La corrección debe pertenecer al comprobante seleccionado.");
             var delta = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
@@ -203,12 +207,20 @@ public sealed partial class SqlWorkSessionStore
     }
 
     private sealed record SaleCorrectionScope(Guid ClosureId, string Number, string? Customer,
-        DateTimeOffset IssuedAt, bool Pending, Guid BusinessId);
+        DateTimeOffset IssuedAt, bool Pending, Guid BusinessId, bool DispatchOperable);
 
     private static async Task<SaleCorrectionScope> ReadSaleCorrectionScopeAsync(SqlConnection connection,
-        SqlTransaction transaction, WorkSessionIdentity identity, Guid documentId, CancellationToken token)
+        SqlTransaction transaction, WorkSessionIdentity identity, Guid documentId, CancellationToken token, Guid? dispatchId)
     {
         await using var command = new SqlCommand("""
+            DECLARE @DispatchStatus nvarchar(32);
+            IF @DispatchId IS NOT NULL
+              SELECT @DispatchStatus=dispatch.Status
+              FROM dbo.Dispatches dispatch WITH(UPDLOCK,HOLDLOCK)
+              WHERE dispatch.DispatchId=@DispatchId AND dispatch.TenantId=@Tenant AND dispatch.BusinessId=@Business
+                AND EXISTS(SELECT 1 FROM dbo.DispatchSourceDocuments source
+                  WHERE source.DispatchId=dispatch.DispatchId AND source.SourceDocumentId=@Document);
+            SELECT @DispatchStatus;
             DECLARE @Closure uniqueidentifier=(SELECT closure.WorkSessionClosureId
               FROM dbo.SalesDocuments sale
               JOIN dbo.WorkSessionClosures closure ON closure.WorkSessionId=sale.WorkSessionId
@@ -228,15 +240,22 @@ public sealed partial class SqlWorkSessionStore
               AND session.BusinessId=sale.BusinessId AND session.TenantId=@Tenant
             JOIN dbo.WorkSessionClosures closure WITH(UPDLOCK,HOLDLOCK) ON closure.WorkSessionId=session.WorkSessionId
             WHERE sale.DocumentId=@Document AND sale.DocumentType=N'SalesReceipt'
-              AND sale.CollectionMode=N'Session';
+              AND sale.CollectionMode=N'Session' AND (@DispatchId IS NULL OR sale.BusinessId=@Business);
             """, connection, transaction);
         command.Parameters.AddWithValue("@Tenant", identity.TenantId);
         command.Parameters.AddWithValue("@Document", documentId);
+        command.Parameters.Add("@DispatchId", SqlDbType.UniqueIdentifier).Value = (object?)dispatchId ?? DBNull.Value;
+        command.Parameters.Add("@Business", SqlDbType.UniqueIdentifier).Value = (object?)identity.BusinessId ?? DBNull.Value;
         await using var reader = await command.ExecuteReaderAsync(token);
+        string? dispatchStatus = await reader.ReadAsync(token) && !reader.IsDBNull(0) ? reader.GetString(0) : null;
+        if (dispatchId.HasValue && dispatchStatus is null)
+            throw new WorkSessionNotFoundException("El comprobante no pertenece a un despacho de esta sede.");
+        await reader.NextResultAsync(token);
         await reader.NextResultAsync(token);
         if (!await reader.ReadAsync(token)) throw new WorkSessionValidationException(
             "Selecciona un comprobante de esta sede cuya sesión de caja esté cerrada y pendiente de conciliación.");
         return new(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
-            reader.GetFieldValue<DateTimeOffset>(3), reader.GetBoolean(4), reader.GetGuid(5));
+            reader.GetFieldValue<DateTimeOffset>(3), reader.GetBoolean(4), reader.GetGuid(5),
+            !dispatchId.HasValue || dispatchStatus is "Released" or "InDelivery" or "PendingSettlement");
     }
 }

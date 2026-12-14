@@ -79,9 +79,9 @@ public interface IWorkSessionStore
     Task ValidatePaymentCorrectionsAsync(WorkSessionIdentity identity, Guid closureId,
         IReadOnlyList<WorkSessionPaymentCorrection> corrections, CancellationToken cancellationToken);
     Task<SalePaymentCorrectionContext> GetSalePaymentCorrectionAsync(WorkSessionIdentity identity,
-        Guid documentId, CancellationToken cancellationToken);
+        Guid documentId, CancellationToken cancellationToken, Guid? dispatchId = null);
     Task<SalePaymentCorrectionAcceptance> CorrectSalePaymentAsync(WorkSessionIdentity identity,
-        Guid documentId, CorrectSalePaymentRequest request, CancellationToken cancellationToken);
+        Guid documentId, CorrectSalePaymentRequest request, CancellationToken cancellationToken, Guid? dispatchId = null);
     Task<IReadOnlyList<CashMovementReasonView>> ListCashReasonsAsync(
         WorkSessionIdentity identity,
         Guid businessId,
@@ -453,23 +453,25 @@ public sealed class WorkSessionService(
     }
 
     public Task<SalePaymentCorrectionContext> GetSalePaymentCorrectionAsync(WorkSessionIdentity identity,
-        Guid documentId, CancellationToken cancellationToken = default)
+        Guid documentId, CancellationToken cancellationToken = default, Guid? dispatchId = null)
     {
         Demand(identity, CommercePermissionCodes.SalesCorrectPaymentMethods);
+        if (dispatchId.HasValue) Demand(identity, DispatchPermissionCodes.Settle);
         if (documentId == Guid.Empty)
             throw new WorkSessionValidationException("Selecciona el comprobante y su sede para corregir el recaudo.");
-        return store.GetSalePaymentCorrectionAsync(identity, documentId, cancellationToken);
+        return store.GetSalePaymentCorrectionAsync(identity, documentId, cancellationToken, dispatchId);
     }
 
     public async Task<SalePaymentCorrectionAcceptance> CorrectSalePaymentAsync(WorkSessionIdentity identity,
-        Guid documentId, CorrectSalePaymentRequest request, CancellationToken cancellationToken = default)
+        Guid documentId, CorrectSalePaymentRequest request, CancellationToken cancellationToken = default, Guid? dispatchId = null)
     {
         Demand(identity, CommercePermissionCodes.SalesCorrectPaymentMethods);
+        if (dispatchId.HasValue) Demand(identity, DispatchPermissionCodes.Settle);
         if (documentId == Guid.Empty || request.CorrectionId == Guid.Empty || request.CorrectionId == documentId
             || request.Correction is null || request.Correction.PaymentMethodId is null)
             throw new WorkSessionValidationException("Selecciona el comprobante, su sede y una forma de pago configurada.");
         ValidatePaymentCorrections([request.Correction]);
-        var result = await store.CorrectSalePaymentAsync(identity, documentId, request, cancellationToken);
+        var result = await store.CorrectSalePaymentAsync(identity, documentId, request, cancellationToken, dispatchId);
         if (!result.IdempotentReplay && result.AccountingStatus == "Pending")
             await accountingProcessing.RequestPostingAsync(result.BusinessId, result.CorrectionId,
                 WorkSessionAccountingDocumentTypes.ClosureReconciliation, cancellationToken);
