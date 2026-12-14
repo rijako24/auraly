@@ -366,10 +366,7 @@ public sealed partial class AccountingVerticalSliceTests
                 await scope.ServiceProvider.GetRequiredService<SqlAccountingPostingProcessor>().ProcessAsync(
                     closure, DispatchAccountingDocumentTypes.CashDifference, fixture.BusinessId, default);
             }
-            for (var attempt = 0; attempt < 100 && await ScalarAsync<string>("SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id", draft.DispatchId) != "Closed"; attempt++)
-                await Task.Delay(50);
-            Assert.True(await ScalarAsync<string>("SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id", draft.DispatchId) == "Closed",
-                await ScalarAsync<string>("SELECT CONCAT(Status,N': ',LastErrorCode,N' ',LastErrorMessage) FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id", closure));
+            await WaitForDispatchAccountingAsync(closure, draft.DispatchId);
             if (cashDifference != 0 && method == "Cash" && sameForm)
             {
                 using var printing = fixture.CreateAdminClient(DispatchPermissionCodes.Settle);
