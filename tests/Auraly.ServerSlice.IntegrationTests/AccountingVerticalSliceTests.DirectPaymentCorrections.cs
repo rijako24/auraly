@@ -5,7 +5,6 @@ using Auraly.Commerce.Accounting.Contracts;
 using Auraly.Commerce.Accounting.Infrastructure;
 using Auraly.Contracts.Authorization;
 using Auraly.Contracts.Catalog;
-using Auraly.Contracts.Dispatching;
 using Auraly.Contracts.Sales;
 using Auraly.Contracts.WorkSessions;
 using Microsoft.Data.SqlClient;
@@ -37,10 +36,8 @@ public sealed partial class AccountingVerticalSliceTests
     [InlineData("Transfer", true, true)]
     [InlineData("Transfer", false, false, false)]
     [InlineData("DebitCard", true, true, false)]
-    [InlineData("Transfer", false, false, true, false, false, false, true)]
     public async Task Invoice_payment_correction_reuses_financial_engine_and_is_not_reapplied_at_closure(
-        string method, bool countedRealMethod, bool credit, bool accounting = true, bool sameForm = false, bool verifyReporting = false,
-        bool correctionFirst = false, bool dispatchReview = false)
+        string method, bool countedRealMethod, bool credit, bool accounting = true, bool sameForm = false, bool verifyReporting = false, bool correctionFirst = false)
     {
         using var admin = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
             AccountingPermissionCodes.Activate, CatalogPermissionCodes.Update);
@@ -94,36 +91,7 @@ public sealed partial class AccountingVerticalSliceTests
                 new("Transfer", countedRealMethod && group == "Transfer" ? 11900 : 0),
                 new("Card", countedRealMethod && group == "Card" ? 11900 : 0)]));
         var path = $"/api/commerce/v1/work-sessions/sales/{sale.DocumentId}/payment-correction";
-        using var reviewer = dispatchReview
-            ? fixture.CreateUserClient(userId, CommercePermissionCodes.SalesCorrectPaymentMethods,
-                DispatchPermissionCodes.Create, DispatchPermissionCodes.Read, DispatchPermissionCodes.Prepare,
-                DispatchPermissionCodes.Release, DispatchPermissionCodes.Settle)
-            : fixture.CreateUserClient(userId, CommercePermissionCodes.SalesCorrectPaymentMethods);
-        string? dispatchPath = null;
-        if (dispatchReview)
-        {
-            using var denied = fixture.CreateUserClient(userId, CommercePermissionCodes.SalesCorrectPaymentMethods);
-            using (var noPermission = await denied.GetAsync($"{path}?dispatchId={Guid.NewGuid()}"))
-                Assert.Equal(HttpStatusCode.Forbidden, noPermission.StatusCode);
-            using (var missing = await reviewer.GetAsync($"{path}?dispatchId={Guid.NewGuid()}"))
-                Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
-            var carrier = await fixture.SeedDispatchCarrierAsync(Guid.NewGuid());
-            using var created = await reviewer.PostAsJsonAsync("/api/commerce/v1/dispatches",
-                new CreateDispatchRequest(fixture.BusinessId, new(2026, 11, 26), "Transportador", null, carrier, null, [sale.DocumentId]));
-            Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
-            var dispatch = (await created.Content.ReadFromJsonAsync<DispatchMutationResult>())!;
-            dispatchPath = $"/api/commerce/v1/dispatches/{dispatch.DispatchId}";
-            path += $"?dispatchId={dispatch.DispatchId}";
-            using (var draft = await reviewer.GetAsync(path))
-                Assert.Equal(HttpStatusCode.Conflict, draft.StatusCode);
-            foreach (var action in new[] { "prepare", "release" })
-            {
-                using var transitioned = await reviewer.PostAsJsonAsync($"{dispatchPath}/{action}",
-                    new DispatchTransitionRequest(dispatch.RowVersion, Guid.NewGuid().ToString("N")));
-                Assert.True(transitioned.IsSuccessStatusCode, await transitioned.Content.ReadAsStringAsync());
-                dispatch = (await transitioned.Content.ReadFromJsonAsync<DispatchMutationResult>())!;
-            }
-        }
+        using var reviewer = fixture.CreateUserClient(userId, CommercePermissionCodes.SalesCorrectPaymentMethods);
         using var cashier = fixture.CreateUserClient(userId, WorkSessionPermissionCodes.ReadCashDifferences);
         using (var forbidden = await cashier.GetAsync(path)) Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         var context = (await reviewer.GetFromJsonAsync<SalePaymentCorrectionContext>(path))!;
@@ -183,14 +151,6 @@ public sealed partial class AccountingVerticalSliceTests
         Assert.Equal(method,correctedContext.CorrectedTenderMethodCode);
         Assert.Equal(11900m,correctedContext.CorrectedAmount);
         Assert.Equal(target.Name,correctedContext.CorrectedPaymentMethodName);
-        if (dispatchPath is not null)
-        {
-            var dispatch = (await reviewer.GetFromJsonAsync<DispatchDetail>(dispatchPath))!;
-            var receipt = Assert.Single(dispatch.Documents);
-            Assert.False(receipt.HasRecordedPayment);
-            Assert.Equal(new[] { target.Name }, receipt.PaymentForms);
-            Assert.Equal(0m, receipt.ReturnTotal);
-        }
         if (verifyReporting)
         {
             for (var attempt = 0; attempt < 2; attempt++)

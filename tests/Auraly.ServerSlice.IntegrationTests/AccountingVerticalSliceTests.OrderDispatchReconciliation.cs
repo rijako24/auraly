@@ -116,19 +116,18 @@ public sealed partial class AccountingVerticalSliceTests
             returns = [new(soldLine.OriginalLineNumber, soldLine.Quantity / 5, "Sellable", reason.Code, reason.Name)];
         }
         var card = driverMethod is "DebitCard" or "CreditCard";
-        var deliveryCommand = new RecordDispatchDeliveryRequest(source.DispatchSourceDocumentId, partialReturn ? "PartiallyDelivered" : "Delivered",
-            partialReturn ? "Devolución de mercancía" : null, null, null, null,
-            DateTimeOffset.UtcNow, Guid.NewGuid().ToString("N"), [new("CreditAdvance", driverMethod, collected,
+        var deliveryCommand = new RecordDispatchDeliveryRequest(source.DispatchSourceDocumentId, "Delivered", null, null, null, null,
+            DateTimeOffset.UtcNow, Guid.NewGuid().ToString("N"), [new("CreditAdvance", driverMethod, invoiceTotal,
                 driverMethod == "Transfer" ? "TRF-DRIVER" : null, null, initialForm.PaymentMethodId, initialForm.Version,
                 card ? franchise : null, card ? "APR-DRIVER" : null),
-                new("CreditDocument", null, 0, null, "https://qa.invalid/factura-firmada.png")], returns);
+                new("CreditDocument", null, 0, null, "https://qa.invalid/factura-firmada.png")], []);
         var registerUrl = $"/api/commerce/v1/dispatches/{dispatch.DispatchId}/delivery-results";
         using (var unauthorized = await driver.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand))
             Assert.Equal(HttpStatusCode.Forbidden, unauthorized.StatusCode);
-        var afterDeclaration = driverMethod == "Transfer";
-        var administrativeCapture = driverMethod == "Cash" || afterDeclaration;
+        var afterDeclaration = driverMethod == "Transfer" && !partialReturn;
+        var administrativeCapture = partialReturn || driverMethod == "Cash" || afterDeclaration;
         string? originalDeclaration = null;
-        if (administrativeCapture)
+        if (administrativeCapture && !partialReturn)
         {
             using (var withoutDelivery = await admin.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand))
                 Assert.Equal(HttpStatusCode.Conflict, withoutDelivery.StatusCode);
@@ -147,7 +146,8 @@ public sealed partial class AccountingVerticalSliceTests
             originalDeclaration = receipt.Html;
         }
         var capture = administrativeCapture ? admin : driver;
-        var captureUrl = capture == admin ? registerUrl + "?review=true" : registerUrl;
+        var captureUrl = partialReturn ? registerUrl + "?review=true&delivery=true" :
+            capture == admin ? registerUrl + "?review=true" : registerUrl;
         using (var delivered = await capture.PutAsJsonAsync(captureUrl, deliveryCommand))
         { Assert.True(delivered.IsSuccessStatusCode, await delivered.Content.ReadAsStringAsync()); execution = (await delivered.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!; }
         using (var overwrite = await admin.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand with { IdempotencyKey = Guid.NewGuid().ToString("N") }))
@@ -174,7 +174,7 @@ public sealed partial class AccountingVerticalSliceTests
         using (var deniedClose = await readOnly.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
             new CloseDispatchRouteRequest(0, null, Guid.NewGuid().ToString("N"), 0, 0)))
             Assert.Equal(HttpStatusCode.Forbidden, deniedClose.StatusCode);
-        if (!afterDeclaration)
+        if (!afterDeclaration && !partialReturn)
         {
             using var closed = await driver.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
                 new CloseDispatchRouteRequest(driverMethod == "Cash" ? collected : 0, null, Guid.NewGuid().ToString("N"),
@@ -182,7 +182,7 @@ public sealed partial class AccountingVerticalSliceTests
             Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
             execution = (await closed.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!;
         }
-        Assert.Equal("PendingReview", execution.Settlement!.Status);
+        if (!partialReturn) Assert.Equal("PendingReview", execution.Settlement!.Status);
         Assert.Equal(before, await BeforeApprovalAsync());
         var payment = Assert.Single(Assert.Single(execution.Documents).Payments, item => item.ApplicationType == "CreditAdvance");
         var finalCard = finalMethod is "DebitCard" or "CreditCard";
@@ -194,7 +194,33 @@ public sealed partial class AccountingVerticalSliceTests
         Assert.Null(payment.CorrectionReason);
         Assert.NotNull(payment.CorrectedAt);
         Assert.Equal(driverMethod, payment.OriginalPaymentMethod);
-        Assert.Equal(collected, payment.Amount);
+        Assert.Equal(invoiceTotal, payment.Amount);
+        if (partialReturn)
+        {
+            using var registeredReturn = await admin.PutAsJsonAsync(captureUrl, deliveryCommand with
+            {
+                DeliveryStatus = "PartiallyDelivered", Reason = "Devolución de mercancía",
+                ExpectedPaymentCorrectionAt = payment.CorrectedAt, IdempotencyKey = Guid.NewGuid().ToString("N"),
+                Returns = returns,
+                Payments = [new("CreditAdvance", finalMethod, collected, null, null, finalForm.PaymentMethodId, finalForm.Version),
+                    deliveryCommand.Payments.Last()],
+            });
+            Assert.True(registeredReturn.IsSuccessStatusCode, await registeredReturn.Content.ReadAsStringAsync());
+            var adjusted = Assert.Single((await registeredReturn.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!.Documents);
+            Assert.Equal(returnTotal, adjusted.ReturnTotal);
+            var netPayment = Assert.Single(adjusted.Payments, item => item.ApplicationType == "CreditAdvance");
+            Assert.Equal(payment.PaymentId,netPayment.PaymentId);
+            Assert.Equal(payment.CorrectedAt,netPayment.CorrectedAt);
+            Assert.Equal(collected,netPayment.Amount);
+            using var closed = await driver.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
+                new CloseDispatchRouteRequest(collected, null, Guid.NewGuid().ToString("N"), 0, 0));
+            Assert.True(closed.IsSuccessStatusCode,await closed.Content.ReadAsStringAsync());
+            var declaration = (await closed.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!.Settlement!;
+            Assert.Equal(collected,declaration.ExpectedCash);
+            Assert.Equal(0m,declaration.BalanceDifference);
+        }
+        var declaredId = await ScalarAsync<Guid>("SELECT DispatchSettlementId FROM dispatch.Closures WHERE DispatchId=@Id", dispatch.DispatchId);
+        Assert.Equal(0, await CountAsync("AccountingPostingJobs","SourceDocumentId",declaredId));
         Assert.Equal(before, await BeforeApprovalAsync());
         if (finalMethod != "Cash")
         {

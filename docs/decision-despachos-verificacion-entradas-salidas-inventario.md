@@ -2510,12 +2510,11 @@ Con la declaración del transportador guardada y la liquidación pendiente, se
 puede completar el recaudo y actualizar los totales de revisión. El reporte
 original de la declaración queda congelado.
 
-Un recaudo registrado en caja se corrige mediante la conciliación nativa de
-la sesión de origen. Desde el despacho solo se permite sobre un comprobante
-del despacho cuya caja cerró y está por conciliar. El medio efectivo se
-muestra en la grilla tras aplicar la corrección contable. La corrección no
-agrega un recaudo al despacho ni modifica el documento emitido. La liquidación
-espera a que se aplique una corrección de caja pendiente de ese documento.
+Antes de declarar el cierre, Despachos puede usar los mismos formularios y
+comandos de la app del transportador para registrar el resultado de entrega,
+los productos devueltos y los gastos del recorrido. El selector de medio de
+pago por separado conserva el resultado de entrega. El registro del gasto
+crea un reporte pendiente en el flujo existente de aprobación.
 
 Las devoluciones marcadas se muestran abiertas al inicio de la revisión y se
 tramitan al liquidar, mediante el motor existente de devoluciones de venta.

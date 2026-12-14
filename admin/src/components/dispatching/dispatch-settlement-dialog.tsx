@@ -6,7 +6,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
 import { DispatchPrintButton } from "@/components/dispatching/dispatch-print-button";
-import { DispatchBlindCloseDialog, DispatchSettlementPanel } from "@/components/dispatching/transport-dispatch-app";
+import { DispatchBlindCloseDialog, DispatchSettlementPanel, ExpenseDialog } from "@/components/dispatching/transport-dispatch-app";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useBusinessDates } from "@/hooks/use-business-dates";
@@ -49,6 +49,9 @@ export function DispatchSettlementDialog({ id, onClose, onChanged }: {
   const deliveryExceptions = data?.documents.filter(document =>
     document.deliveryStatus !== "Delivered" || document.reason || document.notes || document.returns.length > 0) ?? [];
   const [closing, setClosing] = useState(false);
+  const [expenseOpen, setExpenseOpen] = useState(false);
+  const canReportExpense = data && !data.settlement &&
+    ["Released", "InDelivery", "PendingSettlement"].includes(data.status);
   const canClose = data && !data.settlement &&
     ["InDelivery", "PendingSettlement"].includes(data.status) &&
     data.documents.length > 0 && data.documents.every(document => document.deliveryStatus !== "Pending");
@@ -69,9 +72,12 @@ export function DispatchSettlementDialog({ id, onClose, onChanged }: {
           <div className="flex flex-wrap gap-2">
             {data.settlement && <DispatchPrintButton dispatchId={id} administrative finalAvailable={data.status === "Closed"}/>}
             {canClose && <Button onClick={() => setClosing(true)}>Registrar cierre</Button>}
+            {canReportExpense && <Button variant="outline" onClick={() => setExpenseOpen(true)}>Registrar gasto</Button>}
           </div>
           {closing && <DispatchBlindCloseDialog dispatchId={id} onClose={() => setClosing(false)}
             onSaved={updated => { setClosing(false); apply(updated); }}/>}
+          {expenseOpen && <ExpenseDialog dispatchId={id} administrative onClose={() => setExpenseOpen(false)}
+            onSaved={updated => {setExpenseOpen(false);apply(updated);}}/>}
           {deliveryExceptions.length > 0 && <section aria-label="Novedades de entrega" className="space-y-2">
             <h3 className="font-bold">Devoluciones y novedades de entrega</h3>
             {deliveryExceptions.map(document => <details key={document.dispatchSourceDocumentId} open={document.returns.length > 0} className="rounded-xl border p-3">

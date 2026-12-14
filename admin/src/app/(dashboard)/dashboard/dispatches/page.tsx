@@ -11,7 +11,6 @@ import { DispatchSettlementDialog } from "@/components/dispatching/dispatch-sett
 import { DispatchPrintButton } from "@/components/dispatching/dispatch-print-button";
 import { DeliveryDialog } from "@/components/dispatching/transport-dispatch-app";
 import { CorrectionDialog, dispatchPaymentMethodName } from "@/components/dispatching/dispatch-payment-groups";
-import { SalePaymentCorrectionDialog } from "@/components/payments/sale-payment-correction-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DispatchDriverSelect } from "@/components/dispatching/dispatch-driver-select";
 import { DataTablePagination } from "@/components/tables/data-table-pagination";
@@ -146,8 +145,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
   const [payments, setPayments] = useState<DeliveryPayment[]>([]);
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [correcting, setCorrecting] = useState<DeliveryPayment | null>(null);
-  const [cashCorrection, setCashCorrection] = useState<DispatchDocument | null>(null);
-  const [deliveryToRegister, setDeliveryToRegister] = useState<DeliveryDocument | null>(null);
+  const [deliveryToRegister, setDeliveryToRegister] = useState<{document:DeliveryDocument;paymentOnly:boolean} | null>(null);
   const {formatDate, formatDateTime, timeZone} = useBusinessDates();
   const [verificationQuantities,setVerificationQuantities]=useState<Record<string,string>>({});
   const [documentPage,setDocumentPage]=useState(1),[documentPageSize,setDocumentPageSize]=useState(10);
@@ -166,31 +164,35 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
   const canCorrect = Boolean(canManagePayments && value && ["InDelivery", "PendingSettlement"].includes(value.status));
   const canRegister = Boolean(canManagePayments && value &&
     ["Released", "InDelivery", "PendingSettlement"].includes(value.status));
-  const updatePaymentForms = (sourceId: string, recorded: DeliveryPayment[], status?: DispatchStatus, returnTotal?: number) => {
+  const canEditDelivery = canRegister && !value?.summary?.hasClosure;
+  const executionKey = [...scope, "execution", id] as const;
+  const updatePaymentForms = (sourceId: string, recorded: DeliveryPayment[], status?: DispatchStatus, delivery?: DeliveryDocument) => {
     const forms = [...new Set(recorded.map(payment => payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)))].sort();
     queryClient.setQueriesData<DispatchDetail>({queryKey: [...scope, "detail", id]}, current => current && ({
       ...current, status: status ?? current.status,
       documents: current.documents.map(document => document.dispatchSourceDocumentId === sourceId
-        ? {...document, returnTotal: returnTotal ?? document.returnTotal, hasRecordedPayment: forms.length > 0,
-            paymentForms: forms.length ? [...new Set([...forms, ...(document.cashSessionPaymentForms ?? [])])].sort() : document.paymentForms}
+        ? {...document, status: delivery?.deliveryStatus ?? document.status,
+            returnTotal: delivery?.returnTotal ?? document.returnTotal, hasRecordedPayment: forms.length > 0,
+            paymentForms: forms.length ? [...new Set([...forms, ...(document.cashSessionPaymentForms ?? [])])].sort() : document.issuedPaymentForms ?? document.paymentForms}
         : document),
     }));
-    void queryClient.invalidateQueries({queryKey: [...scope, "execution", id], refetchType: "none"});
+    if (!delivery) void queryClient.invalidateQueries({queryKey: executionKey, refetchType: "none"});
   };
-  const openPayments = async (document: DispatchDocument) => {
+  const openPayments = async (document: DispatchDocument, editDelivery = false) => {
     if (!id || paymentLoading) return;
-    if (!document.hasRecordedPayment && document.cashSessionPaymentForms?.length) {
-      setCashCorrection(document);
-      return;
-    }
     setPaymentLoading(true);
     try {
-      if (!document.hasRecordedPayment) {
-        const execution = await dispatchesApi.reviewExecution(id);
+      if (editDelivery || !document.hasRecordedPayment) {
+        const execution = await queryClient.fetchQuery({queryKey:executionKey,queryFn:()=>dispatchesApi.reviewExecution(id)});
         const delivery = execution.documents.find(item=>item.dispatchSourceDocumentId===document.dispatchSourceDocumentId);
         const declared = execution.settlement?.status === "PendingReview";
         if (!delivery || (execution.settlement && !declared) || !["Released","InDelivery","PendingSettlement"].includes(execution.status))
           throw new Error("El despacho ya no permite registrar el medio de esta entrega.");
+        if (editDelivery) {
+          if (execution.settlement) throw new Error("La declaración ya fue guardada. Revisa los recaudos desde la liquidación.");
+          setDeliveryToRegister({document:delivery,paymentOnly:false});
+          return;
+        }
         const recorded = delivery.payments.filter(payment=>payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance");
         if (!recorded.length) {
           if (delivery.deliveryStatus !== "Delivered" && delivery.deliveryStatus !== "PartiallyDelivered")
@@ -198,10 +200,10 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
           if ((delivery.creditCollectibleAmount ?? 0) <= (delivery.returnTotal ?? 0) &&
               (delivery.uncollectedPaymentAmount ?? 0) <= 0)
             throw new Error("Esta entrega no tiene saldo por recaudar en el despacho.");
-          setDeliveryToRegister(delivery);
+          setDeliveryToRegister({document:delivery,paymentOnly:true});
           return;
         }
-        updatePaymentForms(delivery.dispatchSourceDocumentId, recorded, execution.status, delivery.returnTotal);
+        updatePaymentForms(delivery.dispatchSourceDocumentId, recorded, execution.status, delivery);
       }
       const options = await dispatchesApi.paymentCorrections(id, document.sourceDocumentId);
       if (!options.length) {
@@ -210,7 +212,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
       }
       setPaymentDocument(document);
       setPayments(options);
-      if (options.length === 1 && !document.cashSessionPaymentForms?.length) setCorrecting(options[0]);
+      if (options.length === 1) setCorrecting(options[0]);
     } catch (error) {
       toast.error(message(error, "No fue posible cargar los recaudos del documento."));
     } finally {
@@ -274,6 +276,11 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
                 <td className="min-w-0 break-words md:p-3"><DocumentNumbers internalNumber={document.documentNumber}/>
                   {document.issuedAt && timeZone && <small className="block text-muted-foreground">{formatDateTime(document.issuedAt)}</small>}
                   {document.fiscalNumber && <small className="block text-muted-foreground">DIAN {document.fiscalNumber}</small>}
+                  {canEditDelivery && <Button variant="link" className="h-auto p-0" disabled={paymentLoading}
+                    aria-label={`${["Delivered","PartiallyDelivered","NotDelivered"].includes(document.status) ? "Editar" : "Registrar"} entrega de ${document.documentNumber}`}
+                    onClick={() => void openPayments(document,true)}>
+                    {["Delivered","PartiallyDelivered","NotDelivered"].includes(document.status) ? "Editar entrega" : "Registrar entrega"}
+                  </Button>}
                 </td>
                 <td className="min-w-0 break-words font-semibold md:p-3">{document.customerName}</td>
                 <td className="min-w-0 break-words md:p-3"><small className="block text-muted-foreground md:hidden">Vendedor</small>{document.sellerName || "—"}</td>
@@ -281,7 +288,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
                   <span>{document.paymentForms?.join(", ") || "Sin forma registrada"}</span>
                   {(document.hasRecordedPayment ? canCorrect : canRegister && document.status !== "NotDelivered") &&
                     <Button size="icon" variant="ghost" disabled={paymentLoading}
-                      aria-label={`${document.hasRecordedPayment || document.cashSessionPaymentForms?.length ? "Corregir forma de pago de" : "Registrar medio de pago de"} ${document.documentNumber}`}
+                      aria-label={`${document.hasRecordedPayment ? "Corregir forma de pago de" : "Registrar medio de pago de"} ${document.documentNumber}`}
                       onClick={() => void openPayments(document)}><Pencil className="size-4"/></Button>}
                 </div></td>
                 <td className="col-span-2 text-right font-semibold tabular-nums md:p-3">
@@ -341,11 +348,6 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
           <DialogDescription>Selecciona el recaudo que vas a corregir.</DialogDescription>
         </DialogHeader>
         <div className="max-h-[60dvh] space-y-2 overflow-auto">
-          {Boolean(paymentDocument.cashSessionPaymentForms?.length) && <Button variant="outline"
-            className="h-auto min-h-10 w-full justify-start whitespace-normal"
-            onClick={() => {setCashCorrection(paymentDocument);setPaymentDocument(null);}}>
-            Recaudo registrado en caja
-          </Button>}
           {payments.map(payment => <Button key={payment.paymentId} variant="outline"
             className="flex h-auto min-h-10 w-full justify-between gap-3 whitespace-normal" onClick={() => setCorrecting(payment)}>
             <span>{payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)}</span>
@@ -355,27 +357,23 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
       </DialogContent>
     </Dialog>}
     {id && correcting && <CorrectionDialog dispatchId={id} payment={correcting}
-      onClose={() => { setCorrecting(null); if (payments.length === 1 && !paymentDocument?.cashSessionPaymentForms?.length) setPaymentDocument(null); }}
+      onClose={() => { setCorrecting(null); if (payments.length === 1) setPaymentDocument(null); }}
       onSaved={result => {
         const updated = payments.map(payment => payment.paymentId === result.payment.paymentId ? result.payment : payment);
         setPayments(updated);
         setCorrecting(null);
-        if (updated.length === 1 && !paymentDocument?.cashSessionPaymentForms?.length) setPaymentDocument(null);
+        if (updated.length === 1) setPaymentDocument(null);
         updatePaymentForms(result.dispatchSourceDocumentId, updated);
       }}/>}
-    {id && deliveryToRegister && <DeliveryDialog dispatchId={id} document={deliveryToRegister} administrative
+    {id && deliveryToRegister && <DeliveryDialog dispatchId={id} document={deliveryToRegister.document} administrative paymentOnly={deliveryToRegister.paymentOnly}
       onClose={()=>setDeliveryToRegister(null)}
       onSaved={execution=>{
-        const saved=execution.documents.find(document=>document.dispatchSourceDocumentId===deliveryToRegister.dispatchSourceDocumentId);
+        const saved=execution.documents.find(document=>document.dispatchSourceDocumentId===deliveryToRegister.document.dispatchSourceDocumentId);
         if(saved) updatePaymentForms(saved.dispatchSourceDocumentId,saved.payments.filter(payment=>
-          payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance"),execution.status,saved.returnTotal);
-        queryClient.setQueryData([...scope,"execution",id],execution);
+          payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance"),execution.status,saved);
+        queryClient.setQueryData(executionKey,execution);
         setDeliveryToRegister(null);
       }}/>}
-    {id && value && cashCorrection && <SalePaymentCorrectionDialog
-      documentId={cashCorrection.sourceDocumentId}
-      documentNumber={cashCorrection.fiscalNumber || cashCorrection.documentNumber}
-      businessId={value.businessId} cashDispatchId={id} onClose={() => setCashCorrection(null)}/>}
     {settlementOpen&&id&&<DispatchSettlementDialog id={id} onClose={()=>setSettlementOpen(false)} onChanged={updated=>{if(shouldCloseDispatchAfterSettlement(updated.status)){setSettlementOpen(false);onClose()}}}/>}
   </>;
 }

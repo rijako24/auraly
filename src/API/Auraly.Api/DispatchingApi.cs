@@ -82,9 +82,9 @@ public static class DispatchingApi
             await ExecuteAsync(() => service.GetAsync(principal.ToDispatchIdentity(), dispatchId, ct, review ?? false), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
-        group.MapPut("/{dispatchId:guid}/delivery-results", async (ClaimsPrincipal principal, Guid dispatchId, bool? review,
+        group.MapPut("/{dispatchId:guid}/delivery-results", async (ClaimsPrincipal principal, Guid dispatchId, bool? review, bool? delivery,
             RecordDispatchDeliveryRequest request, DispatchDeliveryService service, IMediaUrlResolver media, CancellationToken ct) =>
-            await ExecuteAsync(() => service.RecordAsync(principal.ToDispatchIdentity(), dispatchId, request, ct, review == true), Results.Ok,
+            await ExecuteAsync(() => service.RecordAsync(principal.ToDispatchIdentity(), dispatchId, request, ct, review == true, delivery != true), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
         group.MapPut("/{dispatchId:guid}/delivery-order", async (ClaimsPrincipal principal, Guid dispatchId,
@@ -92,9 +92,9 @@ public static class DispatchingApi
             await ExecuteAsync(() => service.ReorderAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
-        group.MapPost("/{dispatchId:guid}/expenses", async (ClaimsPrincipal principal, Guid dispatchId,
+        group.MapPost("/{dispatchId:guid}/expenses", async (ClaimsPrincipal principal, Guid dispatchId, bool? review,
             DispatchExpenseInput request, DispatchDeliveryService service, IMediaUrlResolver media, CancellationToken ct) =>
-            await ExecuteAsync(() => service.RecordExpenseAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok,
+            await ExecuteAsync(() => service.RecordExpenseAsync(principal.ToDispatchIdentity(), dispatchId, request, ct, review == true), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
         group.MapPut("/{dispatchId:guid}/expenses/{expenseId:guid}/review", async (ClaimsPrincipal principal, Guid dispatchId,
@@ -106,7 +106,7 @@ public static class DispatchingApi
             await ExecuteAsync(async () =>
         {
             var actor = principal.ToDispatchIdentity();
-            DispatchDeliveryService.RequireDeliveryCapture(actor, review == true);
+            if (review != true) DispatchDeliveryService.RequireDeliveryCapture(actor, false);
             var execution = await service.GetAsync(actor, dispatchId, ct, administrative: review == true);
             if (review == true && (execution.Settlement is { Status: not "PendingReview" } ||
                 execution.Status is not (DispatchStatuses.Released or DispatchStatuses.InDelivery or DispatchStatuses.PendingSettlement)))

@@ -117,19 +117,19 @@ function estimateDeliveryReturn(document:DeliveryDocument,quantities:Record<numb
   return calculation?estimateSalesReturnTotal(calculation.originalUnrounded,calculation.originalRounding,
     calculation.unroundedOutstanding,calculation.remainingRounding,selection.estimatedTotal):selection.estimatedTotal;
 }
-export function DeliveryDialog({dispatchId,document,administrative=false,onClose,onSaved}:{dispatchId:string;document:DeliveryDocument;administrative?:boolean;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
+export function DeliveryDialog({dispatchId,document,administrative=false,paymentOnly=administrative,onClose,onSaved}:{dispatchId:string;document:DeliveryDocument;administrative?:boolean;paymentOnly?:boolean;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
   const hasCredit=document.creditAmount>0;
   const previouslyCollected=document.collectionMode==="Session";
   const recordedPayments=document.payments.filter(payment=>payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance");
-  const [keepCurrent,setKeepCurrent]=useState(!administrative&&document.payments.some(payment=>payment.applicationType==="KeepCurrent"));
+  const [keepCurrent,setKeepCurrent]=useState(!paymentOnly&&document.payments.some(payment=>payment.applicationType==="KeepCurrent"));
   const multiplePaymentForms=new Set(recordedPayments.map(payment=>JSON.stringify([payment.paymentMethodId,payment.paymentMethod,payment.reference,payment.cardFranchiseCode,payment.approvalNumber]))).size>1;
   const recordedPayment=multiplePaymentForms?null:recordedPayments[0]??null;
   const [collectCredit,setCollectCredit]=useState(recordedPayments.some(payment=>payment.applicationType==="CreditAdvance")||
-    administrative&&!keepCurrent&&(document.creditCollectibleAmount??0)>0);
+    paymentOnly&&!keepCurrent&&(document.creditCollectibleAmount??0)>0);
   const isCredit=!collectCredit&&(document.creditAmount>=document.documentTotal||previouslyCollected&&hasCredit);
   const canCaptureMoney=!previouslyCollected||hasCredit&&collectCredit;
   const recordedReturns=new globalThis.Map(document.returns.map(line=>[line.originalLineNumber,line]));
-  const initialMethod=administrative||keepCurrent?null:recordedPayment?.paymentMethod==="Deposit"?"Transfer":recordedPayment?.paymentMethod??(isCredit?null:"Cash");
+  const initialMethod=paymentOnly||keepCurrent?null:recordedPayment?.paymentMethod==="Deposit"?"Transfer":recordedPayment?.paymentMethod??(isCredit?null:"Cash");
   const [status,setStatus]=useState<"Delivered"|"NotDelivered">(document.deliveryStatus==="NotDelivered"?"NotDelivered":"Delivered");
   const [paymentMethod,setPaymentMethod]=useState<"Cash"|"Transfer"|"DebitCard"|"CreditCard"|null>(initialMethod);
   const tenant=useTenantContextStore(state=>state.selectedTenantId);
@@ -181,8 +181,8 @@ export function DeliveryDialog({dispatchId,document,administrative=false,onClose
   const [returnReason,setReturnReason]=useState<DispatchReasonOption|null>(null);
   const returnReasons=useQuery({queryKey:["dispatches",tenant,business,"reasons","DeliveryReturn"],
     queryFn:()=>dispatchesApi.reasons("DeliveryReturn"),enabled:returnsOpen,staleTime:5*60*1000,refetchOnWindowFocus:false,refetchOnReconnect:false});
-  const reasons=useQuery({queryKey:["dispatches",tenant,business,"reasons","NotDelivered"],queryFn:()=>dispatchesApi.reasons("NotDelivered"),enabled:!administrative});
-  const returnedTotal=administrative ? document.returnTotal ?? 0 : estimateDeliveryReturn(document,returns);
+  const reasons=useQuery({queryKey:["dispatches",tenant,business,"reasons","NotDelivered"],queryFn:()=>dispatchesApi.reasons("NotDelivered"),enabled:!paymentOnly});
+  const returnedTotal=paymentOnly ? document.returnTotal ?? 0 : estimateDeliveryReturn(document,returns);
   const net=Math.max(0,Math.round((document.documentTotal-returnedTotal)*10000)/10000);
   const creditAvailable=Math.max(0,document.creditCollectibleAmount??0);
   const creditToCollect=Math.max(0,creditAvailable-returnedTotal);
@@ -220,27 +220,30 @@ export function DeliveryDialog({dispatchId,document,administrative=false,onClose
     const position=administrative?null:await currentPosition();
     const expectedPaymentCorrectionAt = recordedPayments.reduce<string | undefined>((latest, payment) =>
       payment.correctedAt && (!latest || latest < payment.correctedAt) ? payment.correctedAt : latest, undefined);
-    const record=administrative?dispatchesApi.recordReviewDelivery:dispatchesApi.recordDelivery;
-    return record(dispatchId,{dispatchSourceDocumentId:document.dispatchSourceDocumentId,expectedPaymentCorrectionAt,deliveryStatus,reason:deliveryStatus==="PartiallyDelivered"?"Devolución registrada durante la entrega":reason||null,notes:notes||null,latitude:position?.latitude??null,longitude:position?.longitude??null,occurredAt:new Date().toISOString(),idempotencyKey:crypto.randomUUID(),payments,returns:returnInputs});
-  },onSuccess:updated=>{toast.success(administrative?"Medio de pago guardado":"Resultado de entrega guardado");onSaved(updated)},
-    onError:error=>toast.error(errorMessage(error,administrative?"No fue posible guardar el medio de pago.":"No fue posible guardar la entrega."))});
+    const request:DeliveryResultInput={dispatchSourceDocumentId:document.dispatchSourceDocumentId,expectedPaymentCorrectionAt,deliveryStatus,
+      reason:deliveryStatus==="PartiallyDelivered"?"Devolución registrada durante la entrega":reason||null,notes:notes||null,
+      latitude:position?.latitude??null,longitude:position?.longitude??null,occurredAt:new Date().toISOString(),
+      idempotencyKey:crypto.randomUUID(),payments,returns:returnInputs};
+    return administrative?dispatchesApi.recordReviewDelivery(dispatchId,request,paymentOnly):dispatchesApi.recordDelivery(dispatchId,request);
+  },onSuccess:updated=>{toast.success(paymentOnly?"Medio de pago guardado":"Resultado de entrega guardado");onSaved(updated)},
+    onError:error=>toast.error(errorMessage(error,paymentOnly?"No fue posible guardar el medio de pago.":"No fue posible guardar la entrega."))});
   const paymentRequired=!keepCurrent&&deliveryStatus!=="NotDelivered"&&immediateAmount>0;
-  const invalid=multiplePaymentForms||administrative&&immediateAmount<=0||status==="NotDelivered"&&!reason.trim()||paymentRequired&&(!paymentMethod||!form||card&&(!franchise||!approval.trim())||paymentMethod==="Transfer"&&!paymentReference.trim())||hasCredit&&deliveryStatus!=="NotDelivered"&&!signedProof&&!signedEvidenceUrl;
+  const invalid=multiplePaymentForms||paymentOnly&&immediateAmount<=0||status==="NotDelivered"&&!reason.trim()||paymentRequired&&(!paymentMethod||!form||card&&(!franchise||!approval.trim())||paymentMethod==="Transfer"&&!paymentReference.trim())||hasCredit&&deliveryStatus!=="NotDelivered"&&!signedProof&&!signedEvidenceUrl;
   const paymentMethodField=<div className="space-y-2"><Label>{card?"Tarjeta o datáfono":"Forma de transferencia"}</Label>{resolvingOriginal&&capture?.form===undefined?<p role="status" className="text-sm text-muted-foreground">Cargando la forma registrada…</p>:<PaymentMethodSelect tenantId={tenant} businessId={business??""} usage="Receipts" methodCode={paymentMethod??undefined}
     className="min-h-11" wrapLabels autoSelectSingle={!recordedPayment?.paymentMethodId||selectedForm!==undefined||capture?.form!==undefined}
     value={captureForm?.paymentMethodId??""} name={captureForm?.name} ariaLabel="Forma de pago de la entrega"
     onChange={selected=>{if(selected.paymentMethodId!==captureForm?.paymentMethodId)setCapture(current=>current?{...current,form:selected,...(current.card?{card:{franchiseCode:"",approvalNumber:""}}:{transfer:{reference:"",notes:""}})}:null)}}/>}</div>;
   return <>
     <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[96dvh] max-w-3xl grid-cols-[minmax(0,1fr)] overflow-y-auto rounded-3xl">
-      <DialogHeader><DialogTitle>{administrative?"Cambiar medio de pago":"Confirmar entrega"}</DialogTitle><DialogDescription>{document.customerName} · <DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/></DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{paymentOnly?"Cambiar medio de pago":"Confirmar entrega"}</DialogTitle><DialogDescription>{document.customerName} · <DocumentNumbers internalNumber={document.documentNumber} fiscalNumber={document.fiscalNumber}/></DialogDescription></DialogHeader>
       {document.deliveryPhone && <a className="w-fit text-sm font-medium text-teal-700 underline" href={`tel:${document.deliveryPhone}`}>Llamar al {document.deliveryPhone}</a>}
       <div className="space-y-5">
-        {!administrative&&<section className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-950 p-4 text-center text-white"><MiniMoney label="Factura" value={document.documentTotal}/><MiniMoney label="Devolución" value={returnedTotal}/><MiniMoney label={keepCurrent?"A recibir":isCredit?"Venta a crédito":"A recibir"} value={keepCurrent?0:isCredit?Math.max(0,document.creditAmount-returnedTotal):immediateAmount}/></section>}
-        {!administrative&&<Field label="¿Cómo terminó la visita?"><div className="grid grid-cols-2 gap-3"><DeliveryResultButton active={status==="Delivered"} icon={PackageCheck} title="Entregado" onClick={()=>{setStatus("Delivered");setReason("")}}/><DeliveryResultButton active={status==="NotDelivered"} icon={XCircle} title="No se entregó" onClick={()=>setStatus("NotDelivered")}/></div></Field>}
+        {!paymentOnly&&<section className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-950 p-4 text-center text-white"><MiniMoney label="Factura" value={document.documentTotal}/><MiniMoney label="Devolución" value={returnedTotal}/><MiniMoney label={keepCurrent?"A recibir":isCredit?"Venta a crédito":"A recibir"} value={keepCurrent?0:isCredit?Math.max(0,document.creditAmount-returnedTotal):immediateAmount}/></section>}
+        {!paymentOnly&&<Field label="¿Cómo terminó la visita?"><div className="grid grid-cols-2 gap-3"><DeliveryResultButton active={status==="Delivered"} icon={PackageCheck} title="Entregado" onClick={()=>{setStatus("Delivered");setReason("")}}/><DeliveryResultButton active={status==="NotDelivered"} icon={XCircle} title="No se entregó" onClick={()=>setStatus("NotDelivered")}/></div></Field>}
         {status==="NotDelivered"&&<Field label="Motivo"><Select value={reason} onValueChange={setReason}><SelectTrigger className="h-12 rounded-xl"><SelectValue placeholder={reasons.isLoading?"Cargando motivos…":"Selecciona el motivo"}/></SelectTrigger><SelectContent>{reasons.data?.map(item=><SelectItem key={item.dispatchReasonId} value={item.name}>{item.name}</SelectItem>)}</SelectContent></Select>{reasons.isError&&<p className="text-xs text-red-700">No fue posible cargar los motivos de no entrega.</p>}</Field>}
         {deliveryStatus!=="NotDelivered"&&<>
-          {!administrative&&<section className="flex flex-col items-stretch gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><strong className="block">Devolución de productos</strong><small className="text-muted-foreground">{selectedReturns?`${selectedReturns} producto(s) · ${money.format(returnedTotal)}`:"La entrega no tiene devoluciones"}</small></span><Button type="button" className="min-h-11 shrink-0" variant={selectedReturns?"secondary":"outline"} onClick={()=>setReturnsOpen(true)}>{selectedReturns?<><PackageX className="mr-2 h-4 w-4"/>Editar</>:<><Plus className="mr-2 h-4 w-4"/>Agregar devolución</>}</Button></section>}
-          {!administrative&&hasCredit&&creditAvailable>0&&<Label className="flex items-start gap-3 rounded-xl border p-4"><Checkbox checked={collectCredit} onCheckedChange={value=>{setKeepCurrent(false);setCollectCredit(value===true);setPaymentMethod(value===true?"Cash":invoiceToCollect>0?"Cash":null);setForm(null);setCapture(null);}}/><span>Recaudar saldo de crédito<strong className="mt-1 block">{money.format(creditToCollect)}</strong><small className="mt-1 block font-normal text-muted-foreground">Se aplica al saldo de cartera al validar el cierre. Los abonos anteriores se conservan.</small></span></Label>}
+          {!paymentOnly&&<section className="flex flex-col items-stretch gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><strong className="block">Devolución de productos</strong><small className="text-muted-foreground">{selectedReturns?`${selectedReturns} producto(s) · ${money.format(returnedTotal)}`:"La entrega no tiene devoluciones"}</small></span><Button type="button" className="min-h-11 shrink-0" variant={selectedReturns?"secondary":"outline"} onClick={()=>setReturnsOpen(true)}>{selectedReturns?<><PackageX className="mr-2 h-4 w-4"/>Editar</>:<><Plus className="mr-2 h-4 w-4"/>Agregar devolución</>}</Button></section>}
+          {!paymentOnly&&hasCredit&&creditAvailable>0&&<Label className="flex items-start gap-3 rounded-xl border p-4"><Checkbox checked={collectCredit} onCheckedChange={value=>{setKeepCurrent(false);setCollectCredit(value===true);setPaymentMethod(value===true?"Cash":invoiceToCollect>0?"Cash":null);setForm(null);setCapture(null);}}/><span>Recaudar saldo de crédito<strong className="mt-1 block">{money.format(creditToCollect)}</strong><small className="mt-1 block font-normal text-muted-foreground">Se aplica al saldo de cartera al validar el cierre. Los abonos anteriores se conservan.</small></span></Label>}
           {immediateAmount>0?<>
             {administrative ? <>
               <p className="text-sm text-muted-foreground">Importe por conciliar <strong className="text-foreground">{money.format(immediateAmount)}</strong></p>
@@ -261,14 +264,14 @@ export function DeliveryDialog({dispatchId,document,administrative=false,onClose
             {paymentMethod&&paymentMethod!=="Cash"&&<PhotoInput label={card?"Foto del comprobante de tarjeta (opcional)":"Foto de la transferencia (opcional)"} file={depositProof} onChange={setDepositProof}/>}
             {depositEvidenceUrl&&!depositProof&&<a className="block text-sm font-semibold text-teal-700" href={depositReadUrl??undefined} target="_blank" rel="noreferrer">Ver soporte guardado</a>}
           </>:isCredit?<div className="space-y-2 rounded-2xl border bg-muted/30 p-4 text-sm"><Button type="button" variant="secondary" className="min-h-11 w-full" disabled><CreditCard className="mr-2 h-4 w-4"/>Crédito</Button><p>Se conserva el saldo de cartera hasta confirmar su recaudo.</p></div>:<p className="rounded-2xl border p-4 text-sm">{previouslyCollected?"Pago ya registrado en la sesión original. Confirma únicamente la entrega.":"Sin importe por recaudar después de la devolución."}</p>}
-          {!administrative&&document.creditAmount>0&&<><PhotoInput label="Factura firmada por el cliente" file={signedProof} onChange={setSignedProof}/>
+          {!paymentOnly&&document.creditAmount>0&&<><PhotoInput label="Factura firmada por el cliente" file={signedProof} onChange={setSignedProof}/>
             {signedReadUrl&&!signedProof&&<a className="block text-sm font-semibold text-teal-700" href={signedReadUrl} target="_blank" rel="noreferrer">Ver factura firmada guardada</a>}</>}
         </>}
-        {!administrative&&<Button type="button" aria-pressed={keepCurrent} variant={keepCurrent?"secondary":"outline"} className="min-h-14 w-full whitespace-normal rounded-xl px-4 py-3 text-left" onClick={()=>{setKeepCurrent(true);setCollectCredit(false);setPaymentMethod(null);setForm(null);setCapture(null);}}>Mantener forma de pago actual</Button>}
+        {!paymentOnly&&<Button type="button" aria-pressed={keepCurrent} variant={keepCurrent?"secondary":"outline"} className="min-h-14 w-full whitespace-normal rounded-xl px-4 py-3 text-left" onClick={()=>{setKeepCurrent(true);setCollectCredit(false);setPaymentMethod(null);setForm(null);setCapture(null);}}>Mantener forma de pago actual</Button>}
         {keepCurrent&&<p className="rounded-xl bg-muted/30 p-3 text-sm">Se conserva el pago registrado. No se recauda dinero, no se cambia la cartera y no se mueve tu sesión de dinero.</p>}
-        {!administrative&&<Field label="Observaciones"><Textarea rows={2} className="min-h-20 resize-y" value={notes} onChange={event=>setNotes(event.target.value)} placeholder="Novedades de la entrega (opcional)" maxLength={500}/></Field>}
+        {!paymentOnly&&<Field label="Observaciones"><Textarea rows={2} className="min-h-20 resize-y" value={notes} onChange={event=>setNotes(event.target.value)} placeholder="Novedades de la entrega (opcional)" maxLength={500}/></Field>}
       </div>
-      <DialogFooter className="sticky -bottom-6 -mx-6 -mb-6 border-t bg-background px-6 py-4"><Button className="min-h-11" variant="outline" onClick={onClose}>Cancelar</Button><Button className="min-h-11 bg-teal-600 hover:bg-teal-700" disabled={mutation.isPending||invalid} onClick={()=>mutation.mutate()}>{mutation.isPending?"Guardando…":administrative?"Guardar medio de pago":"Confirmar entrega"}</Button></DialogFooter>
+      <DialogFooter className="sticky -bottom-6 -mx-6 -mb-6 border-t bg-background px-6 py-4"><Button className="min-h-11" variant="outline" onClick={onClose}>Cancelar</Button><Button className="min-h-11 bg-teal-600 hover:bg-teal-700" disabled={mutation.isPending||invalid} onClick={()=>mutation.mutate()}>{mutation.isPending?"Guardando…":paymentOnly?"Guardar medio de pago":"Confirmar entrega"}</Button></DialogFooter>
     </DialogContent></Dialog>
     {capture?.card&&<CardPaymentDetailsDialog value={capture.card} franchises={franchises.data??[]} catalogFailed={franchises.isError}
       canSave={Boolean(captureForm&&captureForm.methodCode===paymentMethod)}
@@ -374,12 +377,26 @@ export function DispatchSettlementPanel({data,onChanged,onPaymentReview}:{data:D
   </div>;
 }
 
-function ExpenseDialog({dispatchId,onClose,onSaved}:{dispatchId:string;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
+export function ExpenseDialog({dispatchId,administrative=false,onClose,onSaved}:{dispatchId:string;administrative?:boolean;onClose:()=>void;onSaved:(updated:DispatchExecution)=>void}){
   const tenant=useTenantContextStore(state=>state.selectedTenantId),business=useBusinessContextStore(state=>state.selectedBusinessId);
   const [concept,setConcept]=useState<ExpenseConceptOption|null>(null),[amount,setAmount]=useState(""),[description,setDescription]=useState("");
   const [proof,setProof]=useState<File|null>(null),[evidence,setEvidence]=useState<string|null>(null),[saving,setSaving]=useState(false);
   const [key]=useState(()=>crypto.randomUUID()),[occurredAt]=useState(()=>new Date().toISOString());
-  const save=async()=>{if((!concept&&!description.trim())||saving)return;setSaving(true);try{let url=evidence;if(proof&&!url){url=(await dispatchesApi.uploadEvidence(dispatchId,proof)).url;setEvidence(url)}const updated=await dispatchesApi.addExpense(dispatchId,{category:concept?.name??description.trim(),conceptId:concept?.conceptId??null,amount:parseMoneyDraft(amount),description:description.trim()||null,evidenceUrl:url,idempotencyKey:key,occurredAt});toast.success("Gasto enviado para aprobación");onSaved(updated)}catch(error){toast.error(errorMessage(error,"No fue posible guardar el gasto."))}finally{setSaving(false)}};
+  const save=async()=>{
+    if((!concept&&!description.trim())||saving)return;
+    setSaving(true);
+    try {
+      const upload=administrative?dispatchesApi.uploadReviewEvidence:dispatchesApi.uploadEvidence;
+      const record=administrative?dispatchesApi.addReviewExpense:dispatchesApi.addExpense;
+      let url=evidence;
+      if(proof&&!url){url=(await upload(dispatchId,proof)).url;setEvidence(url)}
+      const updated=await record(dispatchId,{category:concept?.name??description.trim(),conceptId:concept?.conceptId??null,
+        amount:parseMoneyDraft(amount),description:description.trim()||null,evidenceUrl:url,idempotencyKey:key,occurredAt});
+      toast.success("Gasto enviado para aprobación");
+      onSaved(updated);
+    }catch(error){toast.error(errorMessage(error,"No fue posible guardar el gasto."))}
+    finally{setSaving(false)}
+  };
   return <Dialog open onOpenChange={open=>!open&&!saving&&onClose()}><DialogContent showClose={!saving} className="max-h-[92dvh] w-[calc(100%-1rem)] overflow-y-auto rounded-3xl"><DialogHeader><DialogTitle>Otro gasto del despacho</DialogTitle><DialogDescription>El reporte no crea todavía un gasto financiero. El administrativo debe aprobarlo y completar su soporte.</DialogDescription></DialogHeader><fieldset disabled={saving} className="space-y-4">
     <Field label="Concepto de gasto"><PagedEntitySelect<ExpenseConceptOption> queryKey={["expense-concept-options",tenant,business]} value={concept?.conceptId??""}
       disabled={typeof navigator!=="undefined"&&!navigator.onLine} ariaLabel="Concepto de gasto del despacho" placeholder="Selecciona un concepto (opcional)" searchPlaceholder="Buscar concepto…" className="min-h-11" wrapLabels

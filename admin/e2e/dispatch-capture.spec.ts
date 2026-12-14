@@ -2,23 +2,26 @@ import { expect, test } from "@playwright/test";
 
 test.use({ timezoneId: "Asia/Tokyo" });
 
-test("despacho completa un recaudo después de la declaración y conserva la devolución", async ({ page, baseURL }, info) => {
+for (const declared of [true, false]) {
+test(declared ? "despacho completa un recaudo después de la declaración y conserva la devolución" :
+  "despacho registra el producto devuelto mediante la captura del transportador", async ({ page, baseURL }, info) => {
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, username: "dispatch-review",
     roles: [], permissions: ["dispatches.read", "dispatches.read-all", "dispatches.settle", "sales.payments.correct", "dispatches.view-prices"] };
   const summary = { dispatchId: "dispatch-review", dispatchNumber: "DSP-REVIEW", driverName: "Transportador",
-    scheduledDate: "2026-11-17", status: "PendingSettlement", documentCount: 1, lineCount: 1, hasClosure: true };
+    scheduledDate: "2026-11-17", status: declared ? "PendingSettlement" : "InDelivery", documentCount: 1, lineCount: 1, hasClosure: declared };
   const row = { dispatchSourceDocumentId: "source-1", sourceDocumentId: "sale-1", documentType: "SalesReceipt",
     documentNumber: "CVI-100", customerName: "Cliente", sellerName: "Vendedor", documentTotal: 100000,
-    status: "PartiallyDelivered", hasRecordedPayment: false, paymentForms: ["Cartera domicilio"], returnTotal: 20000 };
+    status: declared ? "PartiallyDelivered" : "Delivered", hasRecordedPayment: false,
+    paymentForms: ["Cartera domicilio"], returnTotal: declared ? 20000 : 0 };
   const returned = { returnLineId: "return-1", originalLineNumber: 1, productId: "product-1", productCode: "PRD-001",
     description: "Aceite de coco", quantity: 1, inventoryDisposition: "Sellable",
     reasonCode: "CUSTOMER_RETURN", reasonDescription: "Devolución del cliente" };
   const form = { paymentMethodId: "55555555-5555-5555-5555-555555555555", name: "Efectivo de reparto",
     code: "CASH-QA", methodCode: "Cash", version: 1, accountCode: "11050501", accountName: "Caja" };
-  const document = { ...row, deliveryStatus: "PartiallyDelivered", creditAmount: 100000, creditCollectibleAmount: 100000,
-    uncollectedPaymentAmount: 0, returnTotal: 20000, returns: [returned], collectionMode: "Session",
+  const document = { ...row, deliveryStatus: row.status, creditAmount: 100000, creditCollectibleAmount: 100000,
+    uncollectedPaymentAmount: 0, returns: declared ? [returned] : [], collectionMode: "Session",
     lines: [{ ...returned, quantity: 5, lineTotal: 100000, unitPrice: 20000 }],
     payments: [{ applicationType: "CreditDocument", amount: 0, evidenceUrl: "https://media.auraly.test/signed.png" }] };
   const settlement = { status: "PendingReview", expectedCash: 0, grossCash: 0, approvedCashExpenses: 0, returnTotal: 20000,
@@ -45,9 +48,12 @@ test("despacho completa un recaudo después de la declaración y conserva la dev
       { code: "DebitCard", label: "Tarjeta débito" }, { code: "CreditCard", label: "Tarjeta crédito" },
     ];
     else if (path.endsWith("/payment-methods")) body = { items: [form], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 };
-    else if (path.endsWith("/execution")) body = { ...summary, documents: [document], expenses: [], settlement };
+    else if (path.endsWith("/delivery-reasons") && url.searchParams.get("type") === "DeliveryReturn")
+      body = [{ dispatchReasonId: "return", reasonType: "DeliveryReturn", code: returned.reasonCode, name: returned.reasonDescription }];
+    else if (path.endsWith("/execution")) body = { ...summary, documents: [document], expenses: [], settlement: declared ? settlement : null };
     else if (path.endsWith("/delivery-results")) {
       expect(url.searchParams.get("review")).toBe("true");
+      expect(url.searchParams.get("delivery")).toBe(declared ? null : "true");
       const request = route.request().postDataJSON();
       expect(request.deliveryStatus).toBe("PartiallyDelivered");
       expect(request.returns).toEqual([expect.objectContaining({ originalLineNumber: 1, quantity: 1 })]);
@@ -55,8 +61,8 @@ test("despacho completa un recaudo después de la declaración y conserva la dev
         applicationType: "CreditAdvance", paymentMethod: "Cash", paymentMethodId: form.paymentMethodId, amount: 80000,
       }));
       captureWasSaved = true;
-      body = { ...summary, expenses: [], settlement: { ...settlement, grossCash: 80000, expectedCash: 80000, remainingCreditTotal: 0 },
-        documents: [{ ...document, payments: [...document.payments, {
+      body = { ...summary, expenses: [], settlement: declared ? { ...settlement, grossCash: 80000, expectedCash: 80000, remainingCreditTotal: 0 } : null,
+        documents: [{ ...document, returnTotal: 20000, returns: [returned], deliveryStatus: "PartiallyDelivered", payments: [...document.payments, {
           ...request.payments[0], paymentId: "payment-1", formName: form.name,
         }] }] };
     }
@@ -67,12 +73,22 @@ test("despacho completa un recaudo después de la declaración y conserva la dev
   const workspace = page.getByRole("dialog", { name: summary.dispatchNumber, exact: true });
   await expect(workspace.getByText("Cartera domicilio", { exact: true })).toBeVisible();
   const documentRow = workspace.getByRole("row").filter({ hasText: row.documentNumber });
-  for (const value of [/\$\s*100\.000/, /Devolución.*20\.000/, /Neto.*80\.000/])
-    await expect(documentRow.getByText(value)).toBeVisible();
-  await workspace.getByRole("button", { name: "Registrar medio de pago de CVI-100", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Cambiar medio de pago", exact: true });
+  await expect(documentRow.getByText(/\$\s*100\.000/)).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: declared ? "Cambiar medio de pago" : "Confirmar entrega", exact: true });
+  if (declared) {
+    await expect(documentRow.getByText(/Devolución.*20\.000/)).toBeVisible();
+    await expect(documentRow.getByText(/Neto.*80\.000/)).toBeVisible();
+    await workspace.getByRole("button", { name: "Registrar medio de pago de CVI-100", exact: true }).click();
+    await expect(dialog.getByText(/devolución/i)).toHaveCount(0);
+  } else {
+    await workspace.getByRole("button", { name: "Editar entrega de CVI-100", exact: true }).click();
+    await dialog.getByRole("checkbox", {name:/Recaudar saldo de crédito/}).check();
+    await dialog.getByRole("button",{name:"Agregar devolución"}).click();
+    const returns = page.getByRole("dialog",{name:"Agregar productos devueltos"});
+    await returns.getByRole("spinbutton",{name:"Cantidad devuelta de Aceite de coco"}).fill("1");
+    await returns.getByRole("button",{name:"Aplicar devolución"}).click();
+  }
   await expect(dialog.getByText(/Importe.*80\.000/)).toBeVisible();
-  await expect(dialog.getByText(/devolución/i)).toHaveCount(0);
   for (const width of [1366, 820, 390]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -82,12 +98,14 @@ test("despacho completa un recaudo después de la declaración y conserva la dev
   for (const label of ["Efectivo", "Transferencia", "Tarjeta débito", "Tarjeta crédito"])
     await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
   await page.getByRole("option", { name: "Efectivo", exact: true }).click();
-  await dialog.getByRole("button", { name: "Guardar medio de pago", exact: true }).click();
+  await dialog.getByRole("button", { name: declared ? "Guardar medio de pago" : "Confirmar entrega", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(captureWasSaved).toBe(true);
   await expect(workspace.getByText(form.name, { exact: true })).toBeVisible();
   await expect(documentRow.getByText(/Devolución.*20\.000/)).toBeVisible();
+  await expect(documentRow.getByText(/Neto.*80\.000/)).toBeVisible();
 });
+}
 
 for (const viewport of [{width:1366,height:768},{width:820,height:1180},{width:390,height:844}]) {
 test(`despacho ${viewport.width}: carga transportadores y documentos por sede y fechas, con varias bodegas y sin consultas ocultas`, async ({ page, baseURL }, testInfo) => {

@@ -116,6 +116,7 @@ public sealed record DispatchDocumentDetail(Guid DispatchSourceDocumentId, Guid 
     public DateTimeOffset IssuedAt { get; init; }
     public IReadOnlyList<string> PaymentForms { get; init; } = [];
     public IReadOnlyList<string> CashSessionPaymentForms { get; init; } = [];
+    public IReadOnlyList<string> IssuedPaymentForms { get; init; } = [];
     public decimal ReturnTotal { get; init; }
 }
 public sealed record DispatchLineDetail(Guid DispatchLineId, Guid DispatchSourceDocumentId, int SourceLineNumber, Guid ProductId, string ProductCode, string Description, decimal AssignedQuantity, decimal VerifiedQuantity, decimal ShortageQuantity, string Status, string RowVersion);

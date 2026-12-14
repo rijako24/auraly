@@ -7,7 +7,7 @@ export interface DispatchListItem { dispatchId:string;dispatchNumber:string;sche
 export interface DispatchPage { items:DispatchListItem[];page:number;pageSize:number;totalCount:number;totalPages:number; }
 export interface DispatchCandidate { fiscalNumber?:string|null; documentId:string;documentType:"SalesInvoice"|"SalesReceipt";documentNumber:string;issuedAt:string;warehouseId:string;warehouseName:string;customerId:string|null;customerName:string;deliveryAddress:string|null;sellerName:string;lineCount:number;pendingQuantity:number;documentTotal:number; }
 export interface DispatchCandidatePage { items:DispatchCandidate[];page:number;pageSize:number;totalCount:number;totalPages:number; }
-export interface DispatchDocument { issuedAt?:string; paymentForms?:string[]; cashSessionPaymentForms?:string[]; hasRecordedPayment?:boolean; returnTotal?:number; fiscalNumber?:string|null; dispatchSourceDocumentId:string;sourceDocumentId:string;documentType:string;documentNumber:string;customerId:string|null;customerName:string;deliveryAddress:string|null;sellerName:string;documentTotal:number;status:string;warehouseId:string;warehouseName:string; }
+export interface DispatchDocument { issuedAt?:string; paymentForms?:string[]; issuedPaymentForms?:string[]; cashSessionPaymentForms?:string[]; hasRecordedPayment?:boolean; returnTotal?:number; fiscalNumber?:string|null; dispatchSourceDocumentId:string;sourceDocumentId:string;documentType:string;documentNumber:string;customerId:string|null;customerName:string;deliveryAddress:string|null;sellerName:string;documentTotal:number;status:string;warehouseId:string;warehouseName:string; }
 export interface DispatchLine { dispatchLineId:string;dispatchSourceDocumentId:string;sourceLineNumber:number;productId:string;productCode:string;description:string;assignedQuantity:number;verifiedQuantity:number;shortageQuantity:number;status:string;rowVersion:string; }
 export interface DispatchDetailQuery { documentSearch?:string; documentPage:number;documentPageSize:number;linePage:number;linePageSize:number; }
 export interface DispatchDetail { documentMatchCount?:number; dispatchId:string;businessId:string;dispatchNumber:string;scheduledDate:string;driverName:string;vehiclePlate:string|null;routeId:string|null;routeName:string|null;notes:string|null;status:DispatchStatus;documents:DispatchDocument[];lines:DispatchLine[];summary:DispatchMutation;pagination:DispatchDetailQuery;shortages:Array<{dispatchShortageId:string;dispatchLineId:string;productId:string;productCode:string;description:string;quantity:number;reason:string;notes:string|null;createdAt:string}>;createdAt:string;updatedAt:string;rowVersion:string; }
@@ -87,9 +87,12 @@ export const dispatchesApi = {
   uploadEvidence: (id:string,file:File) => typeof navigator!=="undefined"&&!navigator.onLine ? offlineEvidence(file) : sendDispatchEvidence(id,file),
   uploadReviewEvidence: (id:string,file:File) => sendDispatchEvidence(id,file,true),
   recordDelivery: offlineDelivery,
-  recordReviewDelivery: (id:string,request:DeliveryResultInput) => apiClient.put<DispatchExecution>(`/commerce/v1/dispatches/${id}/delivery-results?review=true`,request),
+  recordReviewDelivery: (id:string,request:DeliveryResultInput,paymentOnly=true) => apiClient.put<DispatchExecution>(
+    `/commerce/v1/dispatches/${id}/delivery-results?review=true${paymentOnly?"":"&delivery=true"}`,request),
   reorder: (id:string,orderedDocumentIds:string[],rowVersion:string) => rememberedExecution(apiClient.put<DispatchExecution>(`/commerce/v1/dispatches/${id}/delivery-order`,{orderedDocumentIds,rowVersion})),
   addExpense: offlineExpense,
+  addReviewExpense: (id:string,request:DispatchExpenseInput) =>
+    apiClient.post<DispatchExecution>(`/commerce/v1/dispatches/${id}/expenses?review=true`,request),
   reviewExpense: (id:string,expenseId:string,request:{decision:"Approved"|"Rejected";approvedAmount:number|null;notes:string|null;idempotencyKey:string}) => rememberedExecution(apiClient.put<DispatchExecution>(`/commerce/v1/dispatches/${id}/expenses/${expenseId}/review`,request)),
   verifyPayment: (id:string,paymentId:string,isVerified:boolean,expectedCorrectedAt:string|null) => apiClient.put<DispatchPaymentReviewResult>(`/commerce/v1/dispatches/${id}/payments/${paymentId}/verification`,{isVerified,expectedCorrectedAt}),
   correctPayment: (id:string,paymentId:string,request:DispatchPaymentCorrection) => apiClient.put<DispatchPaymentReviewResult>(`/commerce/v1/dispatches/${id}/payments/${paymentId}/correction`,request),

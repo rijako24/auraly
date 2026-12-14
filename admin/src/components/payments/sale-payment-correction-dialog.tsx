@@ -19,18 +19,17 @@ type CorrectionContext = Omit<SalePaymentCorrectionContext, "items"> & {
   items: Array<ClosurePaymentVerification & { paymentMethodName?: string | null }>; dispatchPayments?: DeliveryPayment[];
 };
 
-export function SalePaymentCorrectionDialog({ documentId, documentNumber, businessId, dispatchId, cashDispatchId, paymentNames, onClose }: {
-  documentId: string; documentNumber: string; businessId: string; dispatchId?: string | null; cashDispatchId?: string;
-  paymentNames?: Readonly<Record<number, string>>; onClose: () => void;
+export function SalePaymentCorrectionDialog({ documentId, documentNumber, businessId, dispatchId, paymentNames, onClose }: {
+  documentId: string; documentNumber: string; businessId: string; dispatchId?: string | null; paymentNames?: Readonly<Record<number, string>>; onClose: () => void;
 }) {
   const tenant = useTenantContextStore(state => state.selectedTenantId);
   const client = useQueryClient();
   const dispatchMethods = useReferenceOptions("cash-closure-method", Boolean(dispatchId));
   const dispatchCatalogError = Boolean(dispatchId) && dispatchMethods.isError;
-  const key = ["sale-payment-correction", tenant, businessId, documentId, dispatchId, cashDispatchId];
+  const key = ["sale-payment-correction", tenant, businessId, documentId, dispatchId];
   const context = useQuery<CorrectionContext>({ queryKey: key, queryFn: async () => {
     if (!dispatchId) {
-      const result = await workSessionDifferencesApi.salePaymentCorrection(documentId, cashDispatchId);
+      const result = await workSessionDifferencesApi.salePaymentCorrection(documentId);
       return { ...result, items: result.items.map(item => ({ ...item, paymentMethodName: paymentNames?.[item.sourceNumber] })) };
     }
     const payments = await dispatchesApi.paymentCorrections(dispatchId, documentId);
@@ -75,7 +74,7 @@ export function SalePaymentCorrectionDialog({ documentId, documentNumber, busine
         toast.success("Corrección guardada en la revisión del despacho. Se aplicará al confirmar su liquidación.");
         return;
       }
-      const result = await workSessionDifferencesApi.correctSalePayment(documentId, operation, correction, cashDispatchId);
+      const result = await workSessionDifferencesApi.correctSalePayment(documentId, operation, correction);
       client.setQueryData<CorrectionContext>(key, value => value ? { ...value,
         items: value.items.map(item => item.verificationKey === correction.verificationKey
           ? { ...item, appliedCorrectionId: result.correctionId, correctionAccountingStatus: result.accountingStatus,

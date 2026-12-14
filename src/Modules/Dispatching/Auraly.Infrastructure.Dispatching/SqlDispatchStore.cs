@@ -243,14 +243,15 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
           {
               var hasRecordedPayment=reader.GetBoolean(14);
               var cashForms=ReadPaymentForms(reader,17);
+              var issuedForms=ReadPaymentForms(reader,16);
               var paymentForms=hasRecordedPayment
                   ? ReadPaymentForms(reader,15).Union(cashForms).Order().ToArray()
-                  : ReadPaymentForms(reader,16);
+                  : issuedForms;
               documents.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2),reader.GetString(3),
                   NullableGuid(reader,4),reader.GetString(5),NullableString(reader,6),reader.GetString(7),reader.GetDecimal(8),
                   reader.GetString(9),reader.GetGuid(10),reader.GetString(11)) {
                   FiscalNumber=NullableString(reader,12), IssuedAt=reader.GetDateTimeOffset(13), HasRecordedPayment=hasRecordedPayment,
-                  PaymentForms=paymentForms, CashSessionPaymentForms=cashForms, ReturnTotal=reader.GetDecimal(18)
+                  PaymentForms=paymentForms, IssuedPaymentForms=issuedForms, CashSessionPaymentForms=cashForms, ReturnTotal=reader.GetDecimal(18)
               });
           }
         }

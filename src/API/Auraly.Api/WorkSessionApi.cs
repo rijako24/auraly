@@ -176,15 +176,15 @@ public static class WorkSessionApi
                 page ?? 1, pageSize ?? 50, cancellationToken))));
 
         group.MapGet("/sales/{documentId:guid}/payment-correction", async (
-            HttpContext context, Guid documentId, Guid? dispatchId, WorkSessionService service, CancellationToken cancellationToken) =>
+            HttpContext context, Guid documentId, WorkSessionService service, CancellationToken cancellationToken) =>
             await Handle(async () => Results.Ok(await service.GetSalePaymentCorrectionAsync(
-                context.User.ToWorkSessionIdentity(), documentId, cancellationToken, dispatchId))));
+                context.User.ToWorkSessionIdentity(), documentId, cancellationToken))));
 
         group.MapPost("/sales/{documentId:guid}/payment-correction", async (
-            HttpContext context, Guid documentId, Guid? dispatchId, CorrectSalePaymentRequest request,
+            HttpContext context, Guid documentId, CorrectSalePaymentRequest request,
             WorkSessionService service, CancellationToken cancellationToken) =>
             await Handle(async () => Results.Ok(await service.CorrectSalePaymentAsync(
-                context.User.ToWorkSessionIdentity(), documentId, request, cancellationToken, dispatchId))));
+                context.User.ToWorkSessionIdentity(), documentId, request, cancellationToken))));
 
         group.MapPost("/closures/{closureId:guid}/payment-corrections/validate", async (
             HttpContext context, Guid closureId, WorkSessionPaymentCorrection[] corrections,

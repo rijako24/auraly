@@ -53,14 +53,16 @@ public sealed partial class DispatchDeliveryPaymentsTests
             Assert.True(delivered.IsSuccessStatusCode,await delivered.Content.ReadAsStringAsync());
         var report=new DispatchExpenseInput("Nombre que no sustituye al catálogo",1000,"Gasto de recorrido con soporte",null,Guid.NewGuid().ToString("N"),at,conceptRequest.ConceptId);
         var reportUrl=$"/api/commerce/v1/dispatches/{dispatch}/expenses";
-        using var reported=await driver.PostAsJsonAsync(reportUrl,report);
+        using (var forbidden=await driver.PostAsJsonAsync(reportUrl+"?review=true",report))
+            Assert.Equal(HttpStatusCode.Forbidden,forbidden.StatusCode);
+        using var reported=await receiver.PostAsJsonAsync(reportUrl+"?review=true",report);
         Assert.True(reported.IsSuccessStatusCode,await reported.Content.ReadAsStringAsync());
         var expense=Assert.Single((await reported.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!.Expenses);
         Assert.Equal(conceptRequest.Name,expense.Category);Assert.Equal(conceptRequest.ConceptId,expense.ConceptId);
         Assert.Null(expense.AcceptedExpenseId);Assert.Equal("Pending",expense.ApprovalStatus);
-        using(var replay=await driver.PostAsJsonAsync(reportUrl,report))
+        using(var replay=await receiver.PostAsJsonAsync(reportUrl+"?review=true",report))
             Assert.Equal(expense.ExpenseId,Assert.Single((await replay.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!.Expenses).ExpenseId);
-        using(var changed=await driver.PostAsJsonAsync(reportUrl,report with{Amount=2000}))Assert.Equal(HttpStatusCode.Conflict,changed.StatusCode);
+        using(var changed=await receiver.PostAsJsonAsync(reportUrl+"?review=true",report with{Amount=2000}))Assert.Equal(HttpStatusCode.Conflict,changed.StatusCode);
         using var freeText=await driver.PostAsJsonAsync(reportUrl,report with{Category="Gasto descrito sin conexión",ConceptId=null,Amount=500,IdempotencyKey=Guid.NewGuid().ToString("N")});
         Assert.True(freeText.IsSuccessStatusCode,await freeText.Content.ReadAsStringAsync());
         var rejectedId=(await freeText.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!.Expenses.Single(item=>item.ExpenseId!=expense.ExpenseId).ExpenseId;

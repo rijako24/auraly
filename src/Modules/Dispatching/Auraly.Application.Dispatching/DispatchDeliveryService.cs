@@ -8,9 +8,9 @@ public interface IDispatchDeliveryStore
 {
     Task<IReadOnlyList<DispatchReasonOption>> ReasonsAsync(DispatchActorIdentity actor, string reasonType, CancellationToken ct);
     Task<DispatchExecutionDetail?> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, bool administrative = false, bool includeDeclarationReport = false);
-    Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct, bool administrative = false);
+    Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct, bool administrative = false, bool paymentOnly = true);
     Task<DispatchExecutionDetail> ReorderAsync(DispatchActorIdentity actor, Guid dispatchId, ReorderDispatchDocumentsRequest request, byte[] rowVersion, CancellationToken ct);
-    Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct);
+    Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct, bool administrative = false);
     Task<DispatchExecutionDetail> ReviewExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, Guid expenseId, ReviewDispatchExpenseRequest request, CancellationToken ct);
     Task<DispatchExecutionDetail> CloseRouteAsync(DispatchActorIdentity actor, Guid dispatchId, CloseDispatchRouteRequest request, CancellationToken ct);
     Task<DispatchExecutionDetail> SettleAsync(DispatchActorIdentity actor, Guid dispatchId, SettleDispatchRequest request, CancellationToken ct);
@@ -47,7 +47,7 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
         }
     }
 
-    public Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct, bool administrative = false)
+    public Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct, bool administrative = false, bool paymentOnly = true)
     {
         RequireDeliveryCapture(actor, administrative);
         Required(dispatchId, "DispatchId"); Required(request.DispatchSourceDocumentId, "DispatchSourceDocumentId");
@@ -98,7 +98,7 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
             if (string.IsNullOrWhiteSpace(value.ReasonCode) || string.IsNullOrWhiteSpace(value.ReasonDescription) || value.ReasonDescription.Trim().Length > 300)
                 throw new DispatchValidationException("Cada producto devuelto requiere un motivo.");
         }
-        return store.RecordAsync(actor, dispatchId, request with { Payments = payments, Reason = reason, Notes = Text(request.Notes, 500), IdempotencyKey = request.IdempotencyKey.Trim() }, ct, administrative);
+        return store.RecordAsync(actor, dispatchId, request with { Payments = payments, Reason = reason, Notes = Text(request.Notes, 500), IdempotencyKey = request.IdempotencyKey.Trim() }, ct, administrative, paymentOnly);
     }
 
     public Task<DispatchExecutionDetail> ReorderAsync(DispatchActorIdentity actor, Guid dispatchId, ReorderDispatchDocumentsRequest request, CancellationToken ct)
@@ -118,15 +118,16 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
         return store.CloseRouteAsync(actor, dispatchId, request with { DifferenceReason = null, IdempotencyKey = request.IdempotencyKey.Trim() }, ct);
     }
 
-    public Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct)
+    public Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct, bool administrative = false)
     {
-        Require(actor, DispatchPermissionCodes.ExecuteDeliveries); Required(dispatchId, "DispatchId"); Idempotency(request.IdempotencyKey);
+        Require(actor, administrative ? DispatchPermissionCodes.Settle : DispatchPermissionCodes.ExecuteDeliveries);
+        Required(dispatchId, "DispatchId"); Idempotency(request.IdempotencyKey);
         if (request.Amount <= 0) throw new DispatchValidationException("El valor del gasto debe ser mayor que cero.");
         if (request.OccurredAt == default) throw new DispatchValidationException("Se requiere la fecha de la operación.");
         var category = Text(request.Category, 120) ?? throw new DispatchValidationException("Selecciona un concepto para el gasto.");
         var description = Text(request.Description, 300);
         var evidence = Text(request.EvidenceUrl, 1000);
-        return store.RecordExpenseAsync(actor, dispatchId, request with { Category = category, Description = description, EvidenceUrl = evidence, IdempotencyKey = request.IdempotencyKey.Trim() }, ct);
+        return store.RecordExpenseAsync(actor, dispatchId, request with { Category = category, Description = description, EvidenceUrl = evidence, IdempotencyKey = request.IdempotencyKey.Trim() }, ct, administrative);
     }
 
     public Task<DispatchExecutionDetail> ReviewExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, Guid expenseId, ReviewDispatchExpenseRequest request, CancellationToken ct)
