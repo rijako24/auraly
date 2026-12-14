@@ -241,8 +241,14 @@ public sealed partial class SqlAccountingStore
             LEFT JOIN dbo.Parties mainParty ON mainParty.PartyId=d.MainPartyId AND mainParty.TenantId=d.TenantId
             LEFT JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=d.DocumentId
               AND source.SourceDocumentType=d.DocumentType AND source.BusinessId=d.BusinessId AND source.TenantId=d.TenantId
-            LEFT JOIN dbo.AccountingPostingJobs j ON j.SourceDocumentId=d.DocumentId AND j.SourceDocumentType=d.DocumentType AND j.BusinessId=d.BusinessId
-            LEFT JOIN dbo.AccountingEntries e ON e.SourceDocumentId=d.DocumentId AND e.SourceDocumentType=d.DocumentType AND e.TenantId=d.TenantId
+            -- Seek the unique source keys even on small ledgers. A concurrent send
+            -- must not scan journal rows while posting is still updating the job.
+            LEFT JOIN dbo.AccountingPostingJobs j WITH (FORCESEEK)
+              ON j.SourceDocumentId=d.DocumentId AND j.SourceDocumentType=d.DocumentType
+              AND j.BusinessId=d.BusinessId AND j.TenantId=d.TenantId
+            LEFT JOIN dbo.AccountingEntries e WITH (FORCESEEK)
+              ON j.Status=N'Posted' AND e.SourceDocumentId=j.SourceDocumentId AND e.SourceDocumentType=j.SourceDocumentType
+              AND e.TenantId=j.TenantId AND e.BusinessId=j.BusinessId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=d.DocumentId
               AND fiscal.BusinessId=d.BusinessId AND fiscal.SourceDocumentType=d.DocumentType
             LEFT JOIN dbo.AccountingSourceDocuments reversal ON reversal.ReversesDocumentId=d.DocumentId

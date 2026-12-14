@@ -53,9 +53,19 @@ public sealed partial class AccountingVoucherDraftTests
         }
         var path = $"/api/commerce/v1/accounting/manual/drafts/{documentId}";
         var sends = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(saved.RowVersion))));
-        foreach (var response in sends) { Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync()); response.Dispose(); }
         var posted = (await client.GetFromJsonAsync<VoucherDraftView>(path))!;
         Assert.Equal("Posted", posted.Status);
+        Assert.NotNull(posted.Row.EntryId);
+        foreach (var response in sends)
+        {
+            using (response)
+            {
+                Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+                var observed = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+                if (observed.Status == "Posted") Assert.Equal(posted.Row.EntryId, observed.Row.EntryId);
+                else Assert.Null(observed.Row.EntryId);
+            }
+        }
         Assert.All(posted.Lines, line => Assert.Equal(documentId, line.Value.FinancialGroupId));
         if (generalJournal)
         {
