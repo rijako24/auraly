@@ -60,7 +60,7 @@ test("despacho completa un recaudo después de la declaración y conserva la dev
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
   await page.goto("/dashboard/dispatches");
-  await page.getByText(summary.dispatchNumber, { exact: true }).first().click();
+  await page.getByRole("cell", { name: summary.dispatchNumber, exact: true }).click();
   const workspace = page.getByRole("dialog", { name: summary.dispatchNumber, exact: true });
   await expect(workspace.getByText("Cartera domicilio", { exact: true })).toBeVisible();
   await workspace.getByRole("button", { name: "Registrar medio de pago de CVI-100", exact: true }).click();
