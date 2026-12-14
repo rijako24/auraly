@@ -2502,9 +2502,12 @@ Antes de capturar un recaudo, la grilla conserva las formas originales de la
 factura, incluida Cartera domicilio. La captura administrativa de la primera
 entrega y su medio real usa el mismo formulario y comando del transportador,
 con los permisos de liquidación y corrección. Si la entrega ya tiene un
-recaudo, el lápiz abre la corrección existente. Las devoluciones marcadas en la
-entrega se muestran abiertas al inicio de la revisión y se tramitan al
-liquidar, mediante el motor existente de devoluciones de venta.
+recaudo, el lápiz abre la corrección existente. Con la declaración del
+transportador guardada y la liquidación pendiente, el mismo comando permite
+completar el recaudo y actualiza los totales de revisión. Conserva los datos
+de la entrega, sus devoluciones y el reporte original de la declaración.
+Las devoluciones marcadas se muestran abiertas al inicio de la revisión y se
+tramitan al liquidar, mediante el motor existente de devoluciones de venta.
 
 El rol Despacho combina permisos de pedidos, despachos y liquidación.
 La lectura administrativa de todos los despachos exige el permiso de alcance

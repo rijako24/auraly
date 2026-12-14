@@ -2,6 +2,82 @@ import { expect, test } from "@playwright/test";
 
 test.use({ timezoneId: "Asia/Tokyo" });
 
+test("despacho completa un recaudo después de la declaración y conserva la devolución", async ({ page, baseURL }, info) => {
+  const tenantId = "11111111-1111-1111-1111-111111111111";
+  const businessId = "22222222-2222-2222-2222-222222222222";
+  const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, username: "dispatch-review",
+    roles: [], permissions: ["dispatches.read", "dispatches.read-all", "dispatches.settle", "sales.payments.correct"] };
+  const summary = { dispatchId: "dispatch-review", dispatchNumber: "DSP-REVIEW", driverName: "Transportador",
+    scheduledDate: "2026-11-17", status: "PendingSettlement", documentCount: 1, lineCount: 1, hasClosure: true };
+  const row = { dispatchSourceDocumentId: "source-1", sourceDocumentId: "sale-1", documentType: "SalesReceipt",
+    documentNumber: "CVI-100", customerName: "Cliente", sellerName: "Vendedor", documentTotal: 100000,
+    status: "PartiallyDelivered", hasRecordedPayment: false, paymentForms: ["Cartera domicilio"] };
+  const returned = { returnLineId: "return-1", originalLineNumber: 1, productId: "product-1", productCode: "PRD-001",
+    description: "Aceite de coco", quantity: 1, inventoryDisposition: "Sellable",
+    reasonCode: "CUSTOMER_RETURN", reasonDescription: "Devolución del cliente" };
+  const form = { paymentMethodId: "55555555-5555-5555-5555-555555555555", name: "Efectivo de reparto",
+    code: "CASH-QA", methodCode: "Cash", version: 1, accountCode: "11050501", accountName: "Caja" };
+  const document = { ...row, deliveryStatus: "PartiallyDelivered", creditAmount: 100000, creditCollectibleAmount: 100000,
+    uncollectedPaymentAmount: 0, returnTotal: 20000, returns: [returned], collectionMode: "Session",
+    lines: [{ ...returned, quantity: 5, lineTotal: 100000, unitPrice: 20000 }],
+    payments: [{ applicationType: "CreditDocument", amount: 0, evidenceUrl: "https://media.auraly.test/signed.png" }] };
+  const settlement = { status: "PendingReview", expectedCash: 0, grossCash: 0, approvedCashExpenses: 0, returnTotal: 20000,
+    remainingCreditTotal: 80000, balanceDifference: 0, dispatchTotal: 100000, difference: 0, depositTotal: 0 };
+  let captureWasSaved = false;
+  await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL!, httpOnly: true }]);
+  await page.addInitScript(({ tenantId, businessId, user }) => {
+    localStorage.setItem("selected_tenant_id", tenantId);
+    localStorage.setItem("selected_business_id", businessId);
+    localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
+  }, { tenantId, businessId, user });
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/\/$/, "");
+    let body: unknown = [];
+    if (path.endsWith("/auth/me")) body = user;
+    else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Prueba" }];
+    else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede", timeZone: "America/Bogota" }];
+    else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: [], permissions: user.permissions };
+    else if (path.endsWith("/dispatches")) body = { items: [summary], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 };
+    else if (path.endsWith("/dispatches/dispatch-review")) body = { ...summary, summary, lines: [], shortages: [], documents: [row] };
+    else if (path.endsWith("/reference-options/payment-method")) body = [{ code: "Cash", label: "Efectivo" }];
+    else if (path.endsWith("/payment-methods")) body = { items: [form], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 };
+    else if (path.endsWith("/execution")) body = { ...summary, documents: [document], expenses: [], settlement };
+    else if (path.endsWith("/delivery-results")) {
+      expect(url.searchParams.get("review")).toBe("true");
+      const request = route.request().postDataJSON();
+      expect(request.deliveryStatus).toBe("PartiallyDelivered");
+      expect(request.returns).toEqual([expect.objectContaining({ originalLineNumber: 1, quantity: 1 })]);
+      expect(request.payments).toContainEqual(expect.objectContaining({
+        applicationType: "CreditAdvance", paymentMethod: "Cash", paymentMethodId: form.paymentMethodId, amount: 80000,
+      }));
+      captureWasSaved = true;
+      body = { ...summary, expenses: [], settlement: { ...settlement, grossCash: 80000, expectedCash: 80000, remainingCreditTotal: 0 },
+        documents: [{ ...document, payments: [...document.payments, {
+          ...request.payments[0], paymentId: "payment-1", formName: form.name,
+        }] }] };
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  });
+  await page.goto("/dashboard/dispatches");
+  await page.getByText(summary.dispatchNumber, { exact: true }).first().click();
+  const workspace = page.getByRole("dialog", { name: summary.dispatchNumber, exact: true });
+  await expect(workspace.getByText("Cartera domicilio", { exact: true })).toBeVisible();
+  await workspace.getByRole("button", { name: "Registrar medio de pago de CVI-100", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Registrar medio de pago", exact: true });
+  await expect(dialog.getByText(/Pago recibido.*80\.000/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Agregar devolución" })).toHaveCount(0);
+  for (const width of [1366, 820, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await dialog.screenshot({ path: info.outputPath(`completar-recaudo-${width}.png`) });
+  }
+  await dialog.getByRole("button", { name: "Guardar medio de pago", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(captureWasSaved).toBe(true);
+  await expect(workspace.getByText(form.name, { exact: true })).toBeVisible();
+});
+
 for (const viewport of [{width:1366,height:768},{width:820,height:1180},{width:390,height:844}]) {
 test(`despacho ${viewport.width}: carga transportadores y documentos por sede y fechas, con varias bodegas y sin consultas ocultas`, async ({ page, baseURL }, testInfo) => {
   await page.setViewportSize(viewport);

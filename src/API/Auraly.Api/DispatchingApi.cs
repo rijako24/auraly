@@ -107,7 +107,10 @@ public static class DispatchingApi
         {
             var actor = principal.ToDispatchIdentity();
             DispatchDeliveryService.RequireDeliveryCapture(actor, review == true);
-            await service.GetAsync(actor, dispatchId, ct, administrative: review == true);
+            var execution = await service.GetAsync(actor, dispatchId, ct, administrative: review == true);
+            if (review == true && (execution.Settlement is { Status: not "PendingReview" } ||
+                execution.Status is not (DispatchStatuses.Released or DispatchStatuses.InDelivery or DispatchStatuses.PendingSettlement)))
+                throw new DispatchConflictException("El despacho ya no admite soportes de recaudo.");
             if (file.Length is <= 0 or > 8_388_608 || !file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
                 throw new DispatchValidationException("El soporte debe ser una imagen de máximo 8 MB.");
             var extension = Path.GetExtension(file.FileName);

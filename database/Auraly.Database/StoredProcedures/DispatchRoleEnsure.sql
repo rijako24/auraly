@@ -3,8 +3,7 @@ CREATE PROCEDURE dbo.DispatchRoleEnsure
 AS
 BEGIN
     SET NOCOUNT ON;
-    SET XACT_ABORT ON;
-    BEGIN TRANSACTION;
+    IF @@TRANCOUNT=0 THROW 51000,N'La configuración del rol de despacho requiere la transacción del llamador.',1;
 
     DECLARE @Created TABLE (RoleId UNIQUEIDENTIFIER PRIMARY KEY);
     INSERT dbo.AppRoles (RoleId,TenantId,Name,NormalizedName,Description,IsActive,IsSystemRole,CreatedAt)
@@ -27,6 +26,4 @@ BEGIN
         N'sales.create',N'sales.reprint',N'sales.payments.correct',N'work-sessions.read',
         N'pos.inventory.availability.read',N'expenses.read',N'expenses.create',
         N'sales.returns.read',N'sales.returns.create',N'sales.returns.confirm');
-
-    COMMIT TRANSACTION;
 END;

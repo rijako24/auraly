@@ -145,7 +145,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
   const [payments, setPayments] = useState<DeliveryPayment[]>([]);
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [correcting, setCorrecting] = useState<DeliveryPayment | null>(null);
-  const [deliveryToRegister, setDeliveryToRegister] = useState<DeliveryDocument | null>(null);
+  const [deliveryToRegister, setDeliveryToRegister] = useState<{ document: DeliveryDocument; declared: boolean } | null>(null);
   const {formatDate, formatDateTime, timeZone} = useBusinessDates();
   const [verificationQuantities,setVerificationQuantities]=useState<Record<string,string>>({});
   const [documentPage,setDocumentPage]=useState(1),[documentPageSize,setDocumentPageSize]=useState(10);
@@ -162,7 +162,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
   const canReprint = permissions.has("sales.reprint");
   const canManagePayments = permissions.has("dispatches.settle") && permissions.has("sales.payments.correct");
   const canCorrect = Boolean(canManagePayments && value && ["InDelivery", "PendingSettlement"].includes(value.status));
-  const canRegister = Boolean(canManagePayments && value && !value.summary?.hasClosure &&
+  const canRegister = Boolean(canManagePayments && value &&
     ["Released", "InDelivery", "PendingSettlement"].includes(value.status));
   const updatePaymentForms = (sourceId: string, recorded: DeliveryPayment[], status?: DispatchStatus) => {
     const forms = [...new Set(recorded.map(payment => payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)))].sort();
@@ -181,11 +181,15 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
       if (!document.hasRecordedPayment) {
         const execution = await dispatchesApi.reviewExecution(id);
         const delivery = execution.documents.find(item=>item.dispatchSourceDocumentId===document.dispatchSourceDocumentId);
-        if (!delivery || execution.settlement || !["Released","InDelivery","PendingSettlement"].includes(execution.status))
+        const declared = execution.settlement?.status === "PendingReview";
+        if (!delivery || (execution.settlement && !declared) || !["Released","InDelivery","PendingSettlement"].includes(execution.status))
           throw new Error("El despacho ya no permite registrar el medio de esta entrega.");
         const recorded = delivery.payments.filter(payment=>payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance");
         if (!recorded.length) {
-          setDeliveryToRegister(delivery);
+          if (declared && ((delivery.creditCollectibleAmount ?? 0) <= (delivery.returnTotal ?? 0) &&
+              (delivery.uncollectedPaymentAmount ?? 0) <= 0 || delivery.deliveryStatus === "NotDelivered"))
+            throw new Error("Esta entrega no tiene saldo por recaudar en el despacho.");
+          setDeliveryToRegister({ document: delivery, declared });
           return;
         }
         updatePaymentForms(delivery.dispatchSourceDocumentId, recorded, execution.status);
@@ -266,7 +270,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
                 <td className="min-w-0 break-words md:p-3"><small className="block text-muted-foreground md:hidden">Vendedor</small>{document.sellerName || "—"}</td>
                 <td className="min-w-0 break-words md:p-3"><small className="block text-muted-foreground md:hidden">Medio de pago</small><div className="flex items-center gap-1">
                   <span>{document.paymentForms?.join(", ") || "Sin forma registrada"}</span>
-                  {(document.hasRecordedPayment ? canCorrect : canRegister) &&
+                  {(document.hasRecordedPayment ? canCorrect : canRegister && document.status !== "NotDelivered") &&
                     <Button size="icon" variant="ghost" disabled={paymentLoading}
                       aria-label={`${document.hasRecordedPayment ? "Corregir forma de pago de" : "Registrar medio de pago de"} ${document.documentNumber}`}
                       onClick={() => void openPayments(document)}><Pencil className="size-4"/></Button>}
@@ -340,10 +344,10 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
         if (updated.length === 1) setPaymentDocument(null);
         updatePaymentForms(result.dispatchSourceDocumentId, updated);
       }}/>}
-    {id && deliveryToRegister && <DeliveryDialog dispatchId={id} document={deliveryToRegister} administrative
+    {id && deliveryToRegister && <DeliveryDialog dispatchId={id} document={deliveryToRegister.document} administrative declared={deliveryToRegister.declared}
       onClose={()=>setDeliveryToRegister(null)}
       onSaved={execution=>{
-        const saved=execution.documents.find(document=>document.dispatchSourceDocumentId===deliveryToRegister.dispatchSourceDocumentId);
+        const saved=execution.documents.find(document=>document.dispatchSourceDocumentId===deliveryToRegister.document.dispatchSourceDocumentId);
         if(saved) updatePaymentForms(saved.dispatchSourceDocumentId,saved.payments.filter(payment=>
           payment.applicationType==="InvoicePayment"||payment.applicationType==="CreditAdvance"),execution.status);
         queryClient.setQueryData([...scope,"execution",id],execution);
