@@ -505,14 +505,14 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             DECLARE @DeclarationReport nvarchar(max)=(
               SELECT @Cash cash,@Cards card,@Deposit transfer,@RemainingCredit remainingCredit,
                 @PreviouslyCollected previouslyCollected,@Returns returns,@Undelivered undelivered,@DispatchTotal total,
-                JSON_QUERY((SELECT COALESCE(NULLIF(sale.FiscalNumber,N''),source.DocumentNumberSnapshot) documentNumber,
+                JSON_QUERY(COALESCE((SELECT COALESCE(NULLIF(sale.FiscalNumber,N''),source.DocumentNumberSnapshot) documentNumber,
                     source.CustomerNameSnapshot customer,payment.MethodCode method,payment.FormName form,
                     payment.Amount amount,payment.PaymentMethodId paymentMethodId
                   FROM dispatch.EffectivePayments(@Id) payment
                   JOIN dbo.DispatchSourceDocuments source ON source.DispatchSourceDocumentId=payment.DispatchSourceDocumentId AND source.DispatchId=@Id
                   JOIN dbo.SalesDocuments sale ON sale.DocumentId=source.SourceDocumentId AND sale.BusinessId=@BusinessId
                   WHERE payment.ApplicationType IN(N'InvoicePayment',N'CreditAdvance')
-                  ORDER BY source.DocumentNumberSnapshot,payment.PaymentId FOR JSON PATH)) payments
+                  ORDER BY source.DocumentNumberSnapshot,payment.PaymentId FOR JSON PATH),N'[]')) payments
               FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
             DECLARE @Snapshot nvarchar(max)=(SELECT @Closure workSessionClosureId,@Session workSessionId,
               @Id dispatchId,@UserId closedByUserId,@ClosedAt closedAt,@Declared declaredCash,
