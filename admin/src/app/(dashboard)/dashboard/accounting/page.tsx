@@ -13,7 +13,7 @@ import {OpeningInvoiceFields,OpeningAdvanceFields} from "@/components/accounting
 import {FormattedNumberInput} from "@/components/ui/formatted-number-input";
 import {PagedEntitySelect} from "@/components/forms/paged-entity-select";
 import {CostCentersSection} from "@/components/accounting/cost-centers-section";
-import {CostCenterSelect,useCostCenterLabels} from "@/components/accounting/cost-center-select";
+import {CostCenterSelect,useCostCenterLabels,useSingleActiveCostCenter} from "@/components/accounting/cost-center-select";
 import {PartySelect} from "@/components/parties/party-role-select";
 import {AccountsSection} from "@/components/accounting/accounts-section";
 import {AccountSelect as PostingAccountSelect} from "@/components/accounting/account-select";
@@ -71,7 +71,7 @@ function AccountingConfigurationWorkspace(){
   const accounts=useQuery({queryKey:[...key,"accounts"],queryFn:accountingApi.accounts,enabled:enabled&&(section==="opening"||section==="compliance")});
   const accountCount=useQuery({queryKey:[...key,"account-count"],queryFn:()=>accountingApi.accountPage({page:1,pageSize:1}),enabled:enabled&&setup,select:page=>page.totalCount});
   const banks=useQuery({queryKey:[...key,"bank-accounts"],queryFn:()=>accountingApi.bankAccounts(true),enabled:enabled&&(section==="banks"||section==="reconciliation")});
-  const centers=useQuery({queryKey:["accounting-default-cost-center",tenantId],queryFn:()=>accountingApi.costCenterPage({isDefault:true,isActive:true,pageSize:1}),enabled:enabled&&section==="setup"});
+  const centers=useQuery({queryKey:["accounting-cost-center-options",tenantId,"sole-active"],queryFn:()=>accountingApi.costCenterPage({isActive:true,pageSize:1}),enabled:enabled&&section==="setup"});
   const periods=useQuery({queryKey:[...key,"periods"],queryFn:accountingApi.periods,enabled:enabled&&(setup||section==="periods")});
   const mappingsKey=[...key,"mappings"],readinessKey=[...key,"readiness"];
   const mappings=useQuery({queryKey:mappingsKey,queryFn:accountingApi.mappings,enabled:enabled&&setup});
@@ -98,7 +98,7 @@ function AccountingConfigurationWorkspace(){
   });
   const postingAccounts=useMemo(()=>(accounts.data??[]).filter(item=>item.isActive&&item.allowsPosting),[accounts.data]);
   const activeMappings=useMemo(()=>{const result=new Map<string,AccountingMapping>();for(const item of [...(mappings.data??[])].sort((a,b)=>Number(Boolean(a.businessId))-Number(Boolean(b.businessId))))result.set(item.category,item);return result},[mappings.data]);
-  const categoryRows=definitions.data??[],requiredCategories=categoryRows.filter(item=>item.isRequired),today=new Date().toISOString().slice(0,10),mappedCount=requiredCategories.filter(item=>activeMappings.has(item.category)).length,hasCenter=(centers.data?.items??[]).some(item=>item.isActive&&item.isDefault),hasPeriod=(periods.data??[]).some(item=>item.status==="Open"&&item.startsOn<=today&&item.endsOn>=today);
+  const categoryRows=definitions.data??[],requiredCategories=categoryRows.filter(item=>item.isRequired),today=new Date().toISOString().slice(0,10),mappedCount=requiredCategories.filter(item=>activeMappings.has(item.category)).length,hasCenter=(centers.data?.items??[]).some(item=>item.isActive),hasPeriod=(periods.data??[]).some(item=>item.status==="Open"&&item.startsOn<=today&&item.endsOn>=today);
   const configurationReady=categoryRows.length>0&&mappedCount===requiredCategories.length&&hasCenter&&hasPeriod;
   const accountingReady=readiness.data?.status==="Ready";
   const canEditOpeningBalances=readiness.data?.canEditOpeningBalances;
@@ -130,7 +130,7 @@ function AccountingConfigurationWorkspace(){
     )}
     {section==="reconciliation"&&<BankReconciliationSection key={`${tenantId}:${businessId}`} contextKey={`${tenantId}:${businessId}`} banks={banks.data??[]}/>}
     {section==="centers"&&(
-      <CostCentersSection key={`${tenantId}:${businessId}`} tenantId={tenantId} businessId={businessId}/>
+      <CostCentersSection key={`${tenantId}:${businessId}`} tenantId={tenantId}/>
     )}
     {section==="periods"&&(
       <PeriodsSection tenantId={tenantId} rows={periods.data??[]} refresh={refresh}/>
@@ -165,7 +165,10 @@ function OpeningBalancesSection({recovery,businessId,effectiveOn,setEffectiveOn,
   const queryKey=["accounting-opening-balance",businessId,effectiveOn];
   const opening=useQuery({queryKey,queryFn:()=>accountingApi.openingBalance(effectiveOn),enabled:Boolean(businessId&&effectiveOn&&canEditOpeningBalances!==undefined)});
   const local=useOpeningBalanceRecovery(recovery,effectiveOn,opening.data,canConfigure?canEditOpeningBalances:false);
-  const {batchId,rowVersion,description,setDescription,lines,setLines}=local;
+  const {batchId,rowVersion,description,setDescription,lines:capturedLines,setLines}=local;
+  const centerTenant=useTenantContextStore(state=>state.selectedTenantId);
+  const {sole}=useSingleActiveCostCenter(centerTenant,canConfigure && !!canEditOpeningBalances);
+  const lines=useMemo(()=>sole ? capturedLines.map(line=>line.costCenterId ? line : {...line,costCenterId:sole.costCenterId}) : capturedLines,[sole,capturedLines]);
   const scrollRef=useRef<HTMLDivElement>(null),pendingScroll=useRef<number|null>(null);
   const [focusedLine,setFocusedLine]=useState<string|null>(null);
   const focusedIndex=lines.findIndex(line=>line.lineId===focusedLine);
@@ -196,7 +199,7 @@ function OpeningBalancesSection({recovery,businessId,effectiveOn,setEffectiveOn,
   const valid=Boolean(description.trim())&&normalized.length>0&&normalized.length<=500&&normalized.every(line=>{
     const account=accounts.find(item=>item.accountId===line.accountId),invoice=line.newInvoice,advance=line.newAdvance;
     const kind=account?.semantics?.financialFunction;
-    return Boolean(account&&line.description.trim()&&(line.debit>0)!==(line.credit>0)&&(!account.requiresParty||line.partyId)&&
+    return Boolean(account&&line.costCenterId&&line.description.trim()&&(line.debit>0)!==(line.credit>0)&&(!account.requiresParty||line.partyId)&&
       (!(kind==="Payable"||kind==="Receivable")||line.existingPosition||invoice)&&
       (!(kind==="SupplierAdvance"||kind==="CustomerAdvance")||line.existingPosition||advance)&&
       (!invoice||(line.partyId&&invoice.documentNumber&&invoice.partySiteId&&invoice.issuedOn&&invoice.dueOn&&invoice.issuedOn<effectiveOn&&invoice.dueOn>=invoice.issuedOn&&

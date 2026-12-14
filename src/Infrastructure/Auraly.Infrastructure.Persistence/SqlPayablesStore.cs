@@ -591,6 +591,9 @@ public sealed partial class SqlPayablesStore(
         CancellationToken cancellationToken)
     {
         var requestHash = HashRequest(request, settlement, tenders);
+        // A replay without a center keeps the pre-cutover fingerprint. New payments require one at acceptance.
+        if (request.CostCenterId is { } centerId)
+            requestHash = SHA256.HashData(requestHash.Concat(centerId.ToByteArray()).ToArray());
         if(request.PaidOn is {} selectedDay)
             requestHash=SHA256.HashData(requestHash.Concat(Encoding.UTF8.GetBytes(selectedDay.ToString("O",System.Globalization.CultureInfo.InvariantCulture))).ToArray());
         for (var attempt = 1; ; attempt++)
@@ -668,7 +671,7 @@ public sealed partial class SqlPayablesStore(
                 settlement.Allocations.Select((item, index) =>
                     new SupplierPaymentAllocationSnapshot(index + 1, item.PayableId, item.Amount,
                         discountDecisions[item.PayableId]))
-                    .ToArray(), paymentSnapshots, request.WorkSessionId);
+                    .ToArray(), paymentSnapshots, request.WorkSessionId, request.CostCenterId);
             var payloadJson = SupplierPaymentContractSerializer.Serialize(payload);
             await AcceptPaymentRecordAsync(connection, transaction, user, payloadJson,
                 idempotencyKey, requestHash, now, cancellationToken);

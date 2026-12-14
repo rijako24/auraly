@@ -41,7 +41,7 @@ public sealed partial class SqlRestaurantAccountStore
                    CAST(CASE WHEN recipe.VersionId IS NULL THEN 0 ELSE 1 END AS bit),
                    CASE WHEN item.RemovedAt IS NOT NULL THEN 0
                         WHEN recipe.VersionId IS NOT NULL AND frozen.VersionId IS NULL THEN 0
-                        WHEN reserved.Quantity>@Quantity THEN @Quantity ELSE reserved.Quantity END
+                        WHEN reserved.Quantity>@Quantity THEN @Quantity ELSE reserved.Quantity END,orders.CostCenterId
             FROM dbo.Orders orders
             JOIN dbo.Businesses business ON business.BusinessId=orders.BusinessId AND business.TenantId=@TenantId
             JOIN dbo.OrderItems item ON item.OrderId=orders.OrderId AND item.BusinessId=orders.BusinessId
@@ -79,7 +79,8 @@ public sealed partial class SqlRestaurantAccountStore
         var managesOwnStock = reader.GetBoolean(7);
         var usesRecipe = reader.GetBoolean(8);
         var items = new List<OrderCancellationStockItem>();
-        var stock = new OrderCancellationStock(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), managesOwnStock, items);
+        var stock = new OrderCancellationStock(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2),
+            reader.IsDBNull(10) ? null : reader.GetGuid(10), managesOwnStock, items);
         do
         {
             if (usesRecipe && reader.GetGuid(3) == reader.GetGuid(4))
@@ -120,9 +121,9 @@ public sealed partial class SqlRestaurantAccountStore
                         "WAREHOUSE_TRANSFER", $"Devolución por anulación del pedido {stock.OrderNumber}", returned), connection, transaction, ct);
             }
             var reservedDocument = await RegisterCancellationLossAsync(connection, transaction, actor,
-                cancellation with { ConsumedComponents = reservedLoss }, stock.OrdersWarehouseId, now, ct, allowOrdersWarehouse: true);
+                cancellation with { ConsumedComponents = reservedLoss }, stock.OrdersWarehouseId, stock.CostCenterId, now, ct, allowOrdersWarehouse: true);
             var originDocument = await RegisterCancellationLossAsync(connection, transaction, actor,
-                cancellation with { ConsumedComponents = originLoss }, stock.SourceWarehouseId, now, ct);
+                cancellation with { ConsumedComponents = originLoss }, stock.SourceWarehouseId, stock.CostCenterId, now, ct);
             return reservedDocument ?? originDocument;
         }
         catch (Exception error) when (error is InventoryValidationException or InventoryConflictException)
@@ -147,7 +148,7 @@ public sealed partial class SqlRestaurantAccountStore
     }
 
     private sealed record OrderCancellationStock(Guid SourceWarehouseId, Guid OrdersWarehouseId, string OrderNumber,
-        bool ManagesOwnStock, IReadOnlyList<OrderCancellationStockItem> Items);
+        Guid? CostCenterId, bool ManagesOwnStock, IReadOnlyList<OrderCancellationStockItem> Items);
 
     private sealed record OrderCancellationStockItem(RestaurantCancellationComponentOption Expected, decimal Reserved);
 }

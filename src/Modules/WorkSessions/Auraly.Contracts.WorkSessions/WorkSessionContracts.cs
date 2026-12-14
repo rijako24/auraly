@@ -11,7 +11,6 @@ public static class WorkSessionPermissionCodes
     public const string CloseWithPausedSales = "work-sessions.close-with-paused-sales";
     public const string ManageCash = "work-sessions.cash.manage";
     public const string OpenCashDrawer = "work-sessions.cash.drawer.open";
-    public const string ConfigureCashReasons = "work-sessions.cash-reasons.configure";
     public const string ReadCashDifferences = "work-sessions.differences.read";
     public const string ReconcileClosures = "work-sessions.closures.reconcile";
 }
@@ -32,13 +31,13 @@ public sealed record OpenWorkSessionRequest(
     Guid BusinessId,
     Guid? WarehouseId = null,
     Guid? DeviceId = null,
-    decimal OpeningCash = 0);
+    decimal OpeningCash = 0, Guid? CostCenterId = null);
 
 public sealed record RegisterDeviceWorkSessionRequest(
     Guid UserId,
     Guid WorkSessionId,
     Guid BusinessId,
-    DateTimeOffset OpenedAt);
+    DateTimeOffset OpenedAt, Guid? CostCenterId = null);
 
 public sealed record DeviceWorkSessionSnapshot(Guid WorkSessionId, Guid UserId, DateTimeOffset OpenedAt);
 
@@ -491,8 +490,6 @@ public sealed record CashMovementReasonView(
     string Name,
     string Direction,
     string? CounterpartAccountingCategory,
-    Guid? DefaultCostCenterId,
-    string? DefaultCostCenterName,
     string? AccountCode,
     string? AccountName,
     bool IsAccountingConfigured,
@@ -501,18 +498,6 @@ public sealed record CashMovementReasonView(
     Guid? CounterpartAccountId = null,
     Guid? EffectiveAccountId = null,
     bool IsAccountingRequired = false);
-
-public sealed record UpsertCashMovementReasonRequest(
-    Guid ReasonId,
-    Guid BusinessId,
-    string Code,
-    string Name,
-    string Direction,
-    string? CounterpartAccountingCategory,
-    Guid? DefaultCostCenterId,
-    bool RequiresReference,
-    bool IsActive,
-    Guid? CounterpartAccountId = null);
 
 public sealed record ConfirmCashMovementRequest(
     Guid DocumentId,
@@ -523,7 +508,7 @@ public sealed record ConfirmCashMovementRequest(
     DateTimeOffset OccurredAt,
     string? Reference,
     string? Notes,
-    Guid? CostCenterId);
+    Guid? CostCenterId, string? ExpectedDirection = null, Guid? ExpectedAccountId = null);
 
 public sealed record CashMovementDocumentPayload(
     Guid TenantId,
@@ -548,7 +533,7 @@ public sealed record CashMovementDocumentPayload(
     string? Notes);
 public sealed record DeviceCashMovementRequest(
     Guid UserId,
-    ConfirmCashMovementRequest Movement);
+    ConfirmCashMovementRequest Movement, string? ConceptDirection = null, string? ConceptName = null);
 
 
 public sealed record CashMovementAcceptance(

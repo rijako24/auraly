@@ -316,9 +316,10 @@ public sealed class SqlInventoryQueryStore(SqlServerConnectionFactory connection
     {
         const string sql = """
             SELECT ReasonId,ReasonType,Code,Name,IsSystem,IsActive,DisplayOrder,
-                   CounterpartAccountingCategory,DefaultCostCenterId,RequiresReference
+                   CounterpartAccountingCategory,RequiresReference
             FROM dbo.BusinessReasons
             WHERE BusinessId=@BusinessId AND (@OperationType IS NULL OR ReasonType=@OperationType)
+              AND ReasonType NOT IN (N'CashIn',N'CashOut')
               AND (@IncludeInactive=1 OR IsActive=1)
               AND (@Search IS NULL OR Name LIKE @Pattern OR Code LIKE @Pattern)
             ORDER BY ReasonType,DisplayOrder,Name;
@@ -326,7 +327,7 @@ public sealed class SqlInventoryQueryStore(SqlServerConnectionFactory connection
         await using var connection=connections.Create(); await connection.OpenAsync(token); await using var command=new SqlCommand(sql,connection);
         command.Parameters.AddWithValue("@BusinessId",user.BusinessId); command.Parameters.AddWithValue("@OperationType",(object?)operationType??DBNull.Value); command.Parameters.AddWithValue("@IncludeInactive",includeInactive); command.Parameters.AddWithValue("@Search",(object?)search??DBNull.Value); command.Parameters.AddWithValue("@Pattern",search is null?DBNull.Value:$"%{search}%");
         await using var reader=await command.ExecuteReaderAsync(token); var items=new List<InventoryReasonItem>();
-        while(await reader.ReadAsync(token)) items.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetBoolean(4),reader.GetBoolean(5),reader.GetInt32(6),reader.IsDBNull(7)?null:reader.GetString(7),reader.IsDBNull(8)?null:reader.GetGuid(8),reader.GetBoolean(9)));
+        while(await reader.ReadAsync(token)) items.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetBoolean(4),reader.GetBoolean(5),reader.GetInt32(6),reader.IsDBNull(7)?null:reader.GetString(7),reader.GetBoolean(8)));
         return items;
     }
 
@@ -334,8 +335,18 @@ public sealed class SqlInventoryQueryStore(SqlServerConnectionFactory connection
     {
         var id=inventoryReasonId??ids.NewId(); var code=$"MOT-{id.ToString("N")[^12..].ToUpperInvariant()}";
         const string sql="""
-            IF NOT EXISTS(SELECT 1 FROM dbo.ReasonTemplates WHERE ReasonType=@OperationType AND IsActive=1)
+            IF @OperationType IN (N'CashIn',N'CashOut') OR NOT EXISTS(
+              SELECT 1 FROM dbo.ReasonTemplates WHERE ReasonType=@OperationType AND IsActive=1)
               THROW 51220,N'El tipo de motivo no está configurado en el catálogo activo.',1;
+            IF @CounterpartCategory IS NULL AND @IsNew=1
+              SELECT @CounterpartCategory=CASE WHEN COUNT(*)=COUNT(t.CounterpartAccountingCategory)
+                  AND MIN(t.CounterpartAccountingCategory)=MAX(t.CounterpartAccountingCategory)
+                  THEN MIN(t.CounterpartAccountingCategory) END
+              FROM dbo.ReasonTemplates t JOIN dbo.AccountingConfigurationProfiles p ON p.ProfileCode=t.ProfileCode
+              WHERE t.ReasonType=@OperationType AND t.IsActive=1 AND p.IsDefault=1 AND p.IsActive=1;
+            IF @IsNew=1 AND @OperationType IN(N'StockCount',N'InventoryAdjustment',N'Damage',N'ProductConversion')
+               AND @CounterpartCategory IS NULL
+              THROW 51220,N'Falta configurar la contrapartida de la operación en el perfil contable.',1;
             IF @CounterpartCategory IS NOT NULL AND NOT EXISTS
             (
               SELECT 1 FROM dbo.AccountingConfigurationProfileAccounts accountCategory
@@ -343,31 +354,25 @@ public sealed class SqlInventoryQueryStore(SqlServerConnectionFactory connection
               WHERE accountCategory.Category=@CounterpartCategory AND profile.IsDefault=1 AND profile.IsActive=1
             )
               THROW 51220,N'La categoría contable de contrapartida no está configurada en el perfil activo.',1;
-            IF @DefaultCostCenterId IS NOT NULL AND NOT EXISTS
-            (
-              SELECT 1 FROM dbo.AccountingCostCenters
-              WHERE CostCenterId=@DefaultCostCenterId AND TenantId=@TenantId AND IsActive=1
-            )
-              THROW 51220,N'El centro de costo no está activo en la empresa autorizada.',1;
             IF @IsNew=1
-              INSERT dbo.BusinessReasons(ReasonId,BusinessId,ReasonType,Code,Name,Direction,CounterpartAccountingCategory,DefaultCostCenterId,RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
-              VALUES(@Id,@BusinessId,@OperationType,@Code,@Name,NULL,@CounterpartCategory,@DefaultCostCenterId,@RequiresReference,0,@IsActive,@DisplayOrder,SYSUTCDATETIME(),SYSUTCDATETIME());
+              INSERT dbo.BusinessReasons(ReasonId,BusinessId,ReasonType,Code,Name,Direction,CounterpartAccountingCategory,RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
+              VALUES(@Id,@BusinessId,@OperationType,@Code,@Name,NULL,@CounterpartCategory,@RequiresReference,0,@IsActive,@DisplayOrder,SYSUTCDATETIME(),SYSUTCDATETIME());
             ELSE
             BEGIN
-              UPDATE dbo.BusinessReasons SET ReasonType=@OperationType,Name=@Name,
-                CounterpartAccountingCategory=@CounterpartCategory,DefaultCostCenterId=@DefaultCostCenterId,
+              UPDATE dbo.BusinessReasons SET Name=@Name,
+                CounterpartAccountingCategory=COALESCE(@CounterpartCategory,CounterpartAccountingCategory),
                 RequiresReference=@RequiresReference,IsActive=@IsActive,DisplayOrder=@DisplayOrder,UpdatedAt=SYSUTCDATETIME()
-              WHERE ReasonId=@Id AND BusinessId=@BusinessId;
+              WHERE ReasonId=@Id AND BusinessId=@BusinessId AND ReasonType=@OperationType;
               IF @@ROWCOUNT=0 THROW 51220,N'El motivo de inventario no existe en la sede autorizada.',1;
             END;
             SELECT ReasonId,ReasonType,Code,Name,IsSystem,IsActive,DisplayOrder,
-                   CounterpartAccountingCategory,DefaultCostCenterId,RequiresReference
+                   CounterpartAccountingCategory,RequiresReference
             FROM dbo.BusinessReasons WHERE ReasonId=@Id;
             """;
         await using var connection=connections.Create(); await connection.OpenAsync(token); await using var command=new SqlCommand(sql,connection);
-        command.Parameters.AddWithValue("@Id",id); command.Parameters.AddWithValue("@BusinessId",user.BusinessId); command.Parameters.AddWithValue("@OperationType",request.OperationType); command.Parameters.AddWithValue("@Code",code); command.Parameters.AddWithValue("@Name",request.Name); command.Parameters.AddWithValue("@IsActive",request.IsActive); command.Parameters.AddWithValue("@DisplayOrder",request.DisplayOrder); command.Parameters.AddWithValue("@CounterpartCategory",(object?)request.CounterpartAccountingCategory??DBNull.Value); command.Parameters.AddWithValue("@DefaultCostCenterId",(object?)request.DefaultCostCenterId??DBNull.Value); command.Parameters.AddWithValue("@RequiresReference",request.RequiresReference); command.Parameters.AddWithValue("@IsNew",inventoryReasonId is null);
+        command.Parameters.AddWithValue("@Id",id); command.Parameters.AddWithValue("@BusinessId",user.BusinessId); command.Parameters.AddWithValue("@OperationType",request.OperationType); command.Parameters.AddWithValue("@Code",code); command.Parameters.AddWithValue("@Name",request.Name); command.Parameters.AddWithValue("@IsActive",request.IsActive); command.Parameters.AddWithValue("@DisplayOrder",request.DisplayOrder); command.Parameters.Add("@CounterpartCategory",SqlDbType.NVarChar,64).Value=(object?)request.CounterpartAccountingCategory??DBNull.Value; command.Parameters.AddWithValue("@RequiresReference",request.RequiresReference); command.Parameters.AddWithValue("@IsNew",inventoryReasonId is null);
         command.Parameters.AddWithValue("@TenantId",user.TenantId);
-        try { await using var reader=await command.ExecuteReaderAsync(token); await reader.ReadAsync(token); return new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetBoolean(4),reader.GetBoolean(5),reader.GetInt32(6),reader.IsDBNull(7)?null:reader.GetString(7),reader.IsDBNull(8)?null:reader.GetGuid(8),reader.GetBoolean(9)); }
+        try { await using var reader=await command.ExecuteReaderAsync(token); await reader.ReadAsync(token); return new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetBoolean(4),reader.GetBoolean(5),reader.GetInt32(6),reader.IsDBNull(7)?null:reader.GetString(7),reader.GetBoolean(8)); }
         catch(SqlException exception) when(exception.Number==51220) { throw new InventoryValidationException(exception.Message); }
         catch(SqlException exception) when(exception.Number is 2601 or 2627) { throw new InventoryConflictException("Ya existe un motivo de inventario con ese nombre para esta operación."); }
     }

@@ -8,8 +8,8 @@ import { InventoryReasonMaster } from "@/components/inventory/inventory-reason-m
 import { VatMaster } from "@/components/products/vat-master";
 import { ProductCategoriesMaster } from "@/components/products/product-categories-master";
 import { PaymentMethodsMaster } from "@/components/masters/payment-methods-master";
-import { CashMovementReasonMaster } from "@/components/masters/cash-movement-reason-master";
-import { Button } from "@/components/ui/button";
+import { useReferenceOptions } from "@/hooks/use-reference-options";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
@@ -27,10 +27,10 @@ const sections = [
 export default function MastersPage() {
   const permissions = useAuthStore((state) => new Set(state.user?.permissions ?? []));
   const [section, setSection] = useState<Section>("geography");
-  const [reasonGroup, setReasonGroup] = useState<"inventory" | "cash">("inventory");
+
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const businessId = useBusinessContextStore(state => state.selectedBusinessId);
-  const canManageCashReasons = permissions.has("work-sessions.cash-reasons.configure");
+
   return <div className="mx-auto max-w-7xl space-y-6">
     <header className="rounded-3xl bg-gradient-to-r from-slate-950 to-teal-950 p-7 text-white"><p className="text-sm font-bold uppercase tracking-[.15em] text-teal-300">Configuración central</p><h1 className="mt-2 text-3xl font-black">Maestros de Auraly</h1><p className="mt-2 max-w-3xl text-sm text-slate-300">Configura catálogos compartidos. La facturación electrónica tiene su propio módulo por su vigencia y asignación a equipos.</p></header>
     <nav className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{sections.map((item) => <button key={item.id} onClick={() => setSection(item.id)} className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition ${section === item.id ? "border-primary bg-primary/5 shadow-sm" : "bg-card hover:bg-muted/40"}`}><span className="rounded-xl bg-primary/10 p-2 text-primary"><item.icon className="h-5 w-5" /></span><span><b className="block">{item.label}</b><small className="text-muted-foreground">{item.detail}</small></span></button>)}</nav>
@@ -38,15 +38,36 @@ export default function MastersPage() {
     {section === "geography" && <GeographyMaster canManage={permissions.has("masters.geography.manage")} />}
     {section === "products" && <ProductCategoriesMaster canManage={permissions.has("products.update")} />}
     {section === "warehouses" && <WarehouseMaster canManage={permissions.has("inventory.warehouses.manage")} />}
-    {section === "reasons" && <div className="space-y-4">
-      {canManageCashReasons && <div className="flex gap-2" aria-label="Tipo de motivo">
-        <Button variant={reasonGroup === "inventory" ? "default" : "outline"} aria-pressed={reasonGroup === "inventory"} onClick={() => setReasonGroup("inventory")}>Inventario</Button>
-        <Button variant={reasonGroup === "cash" ? "default" : "outline"} aria-pressed={reasonGroup === "cash"} onClick={() => setReasonGroup("cash")}>Caja</Button>
-      </div>}
-      {canManageCashReasons && reasonGroup === "cash"
-        ? tenantId && businessId && <CashMovementReasonMaster key={`${tenantId}/${businessId}`} tenantId={tenantId} businessId={businessId} />
-        : <InventoryReasonMaster canManage={permissions.has("inventory.reasons.manage")} />}
-    </div>}
+    {section === "reasons" && tenantId && businessId &&
+      <Reasons key={tenantId + "/" + businessId} tenantId={tenantId} businessId={businessId}
+        canManageInventory={permissions.has("inventory.reasons.manage")} />}
     {section === "taxes" && <VatMaster canManage={permissions.has("catalog.update") || permissions.has("products.update")} />}
+  </div>;
+}
+
+function Reasons({ tenantId, businessId, canManageInventory }: {
+  tenantId: string; businessId: string; canManageInventory: boolean;
+}) {
+  const inventory = useReferenceOptions("inventory-operation-type");
+  const other = useReferenceOptions("business-reason-operation");
+  const [operation, setOperation] = useState("");
+  const [saving, setSaving] = useState(false);
+  if (inventory.isError || other.isError) return <p role="alert">No se pudieron cargar las operaciones de los motivos.</p>;
+  if (inventory.isPending || other.isPending) return <p role="status">Cargando operaciones…</p>;
+  const options = [
+    ...inventory.data.filter(item => item.code !== "GoodsReceipt"),
+    ...other.data.filter(item => item.code !== "CashIn" && item.code !== "CashOut"),
+  ];
+  const selected = options.find(item => item.code === operation) ?? options[0];
+  if (!selected) return <p role="status">No hay operaciones disponibles.</p>;
+  return <div className="space-y-4">
+    <div className="max-w-md space-y-1">
+      <label htmlFor="reason-operation" className="text-sm font-medium">Operación</label>
+      <Select value={selected.code} onValueChange={setOperation} disabled={saving}>
+        <SelectTrigger id="reason-operation" className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>{options.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
+      </Select>
+    </div>
+    <InventoryReasonMaster key={selected.code} businessId={businessId} tenantId={tenantId} operationType={selected.code} canManage={canManageInventory} onSaving={setSaving} />
   </div>;
 }

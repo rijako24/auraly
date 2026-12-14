@@ -30,12 +30,11 @@ public static class AccountingApi
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/account-options", async (HttpContext context,
             int? page, int? pageSize, string? search, bool? expenseOnly, Guid? accountId, bool? liabilityOnly,
-            bool? cashReasonOnly, string? paymentType, Guid? paymentBankId,
+            string? paymentType, Guid? paymentBankId,
             AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.AccountOptionsAsync(context.User.ToAccountingIdentity(),
                 new(page ?? 1, pageSize ?? 10, search, expenseOnly == true, accountId,
                     LiabilityOnly: liabilityOnly == true,
-                    CashReasonOnly: cashReasonOnly == true,
                     PaymentType: paymentType, PaymentBankId: paymentBankId), token), Results.Ok))
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/readiness", async (HttpContext context, DateOnly? effectiveFrom, string? openingBalanceMode, AccountingService service, CancellationToken token) =>
@@ -140,12 +139,12 @@ public static class AccountingApi
         endpoints.MapPost("/api/commerce/v1/accounting/bank-reconciliations/{reconciliationId:guid}/reopen", async (HttpContext context, Guid reconciliationId, ChangeBankReconciliationStatusRequest request, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.ReopenBankReconciliationAsync(context.User.ToAccountingIdentity(), reconciliationId, request, token), Results.Ok)).RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/cost-centers", async (HttpContext context,
-            string? search, bool? isActive, bool? isDefault, Guid? costCenterId, int? page, int? pageSize,
+            string? search, bool? isActive, Guid? costCenterId, int? page, int? pageSize,
             string? sortBy, string? sortDirection, Guid[]? ids, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.ListCostCentersAsync(context.User.ToAccountingIdentity(),
-                new(search,isActive,isDefault,costCenterId,page ?? 1,pageSize ?? 50,sortBy ?? "code",sortDirection ?? "asc",ids is { Length: > 0 } ? ids : null),token), Results.Ok)).RequireAuthorization("accounting.user");
+                new(search,isActive,costCenterId,page ?? 1,pageSize ?? 50,sortBy ?? "code",sortDirection ?? "asc",ids is { Length: > 0 } ? ids : null),token), Results.Ok)).RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/pos/v1/accounting/cost-centers", async (HttpContext context,
-            string? search, bool? isActive, bool? isDefault, Guid? costCenterId, int? page, int? pageSize,
+            string? search, bool? isActive, Guid? costCenterId, int? page, int? pageSize,
             string? sortBy, string? sortDirection, Guid[]? ids,
             AccountingService service, WorkSessionService sessions, IUserService users, CancellationToken token) =>
             await ExecuteAsync(async () =>
@@ -155,12 +154,8 @@ public static class AccountingApi
                     throw new AccountingForbiddenException("No tienes permiso para configurar el centro de costo de facturación.");
                 return Results.Ok(await service.ListCostCentersAsync(
                     new(actor.UserId,actor.TenantId,actor.BusinessId,actor.Permissions),
-                    new(search,isActive,isDefault,costCenterId,page??1,pageSize??50,sortBy??"code",sortDirection??"asc",ids is {Length:>0}?ids:null),token));
+                    new(search,isActive,costCenterId,page??1,pageSize??50,sortBy??"code",sortDirection??"asc",ids is {Length:>0}?ids:null),token));
             })).RequireAuthorization("pos.enrolled");
-        endpoints.MapGet("/api/commerce/v1/accounting/cost-center-assignments", async (HttpContext context, AccountingService service, CancellationToken token) =>
-            await ExecuteAsync(() => service.ListCostCenterAssignmentsAsync(context.User.ToAccountingIdentity(), token), Results.Ok)).RequireAuthorization("accounting.user");
-        endpoints.MapPut("/api/commerce/v1/accounting/cost-center-assignments", async (HttpContext context, SaveAccountingCostCenterAssignmentRequest request, AccountingService service, CancellationToken token) =>
-            await ExecuteAsync(() => service.SaveCostCenterAssignmentAsync(context.User.ToAccountingIdentity(), request, token), Results.Ok)).RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/periods", async (HttpContext context, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.ListPeriodsAsync(context.User.ToAccountingIdentity(), token), Results.Ok)).RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/account-mappings", async (HttpContext context, AccountingService service, CancellationToken token) =>

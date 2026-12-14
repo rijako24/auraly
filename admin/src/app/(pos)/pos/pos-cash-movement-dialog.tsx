@@ -17,12 +17,16 @@ import { PAYMENT_PRINT_SHORTCUTS } from "./pos-payment-keyboard";
 export function PosCashMovementDialog({
   client,
   initialDirection,
+  costCenterId,
+  costCenterName,
   responsibleName,
   onClose,
   onCompleted,
 }: {
   client: PosClient;
   initialDirection: PosCashMovementDirection;
+  costCenterId: string | null;
+  costCenterName: string | null;
   responsibleName: string;
   onClose: () => void;
   onCompleted: (message: string) => void;
@@ -41,8 +45,8 @@ export function PosCashMovementDialog({
   const reasonTriggerRef = useRef<HTMLButtonElement>(null);
   const amountRef = useRef<HTMLInputElement>(null);
   const reason = useMemo(
-    () => reasons.find((candidate) => candidate.reasonId === reasonId),
-    [reasons, reasonId],
+    () => reasons.find((candidate) => candidate.reasonId === reasonId && candidate.direction === direction),
+    [reasons, reasonId, direction],
   );
   usePosModalBehavior({
     modalRef: formRef,
@@ -56,10 +60,11 @@ export function PosCashMovementDialog({
     setLoading(true);
     setError(null);
     setReasonId("");
+    setReasons([]);
     client.cashMovementReasons(direction)
-      .then((items) => active && setReasons(items))
+      .then((items) => active && setReasons(items.filter(item => item.direction === direction && item.isActive && item.isAccountingConfigured)))
       .catch((caught) => active && setError(
-        caught instanceof Error ? caught.message : "No fue posible cargar los motivos.",
+        caught instanceof Error ? caught.message : "No fue posible cargar los conceptos.",
       ))
       .finally(() => {
         if (!active) return;
@@ -72,11 +77,11 @@ export function PosCashMovementDialog({
   async function confirm() {
     const numericAmount = parseMoneyDraft(amount);
     if (!reason || !Number.isFinite(numericAmount) || numericAmount <= 0) {
-      setError("Selecciona un motivo e ingresa un valor mayor que cero.");
+      setError("Selecciona un concepto e ingresa un valor mayor que cero.");
       return;
     }
-    if (!reason.isAccountingConfigured) {
-      setError("El motivo no tiene una contrapartida contable configurada.");
+    if (!costCenterId) {
+      setError("Selecciona el centro de costo en la configuración de la caja.");
       return;
     }
     setSaving(true);
@@ -86,11 +91,13 @@ export function PosCashMovementDialog({
       const result = await client.confirmCashMovement({
         documentId: crypto.randomUUID(),
         reasonId: reason.reasonId,
+        expectedDirection: direction,
+        expectedAccountId: reason.effectiveAccountId,
         amount: numericAmount,
         occurredAt,
         reference: reference.trim() || null,
         notes: notes.trim() || null,
-        costCenterId: reason.defaultCostCenterId,
+        costCenterId,
       });
       let printWarning = "";
       try {
@@ -144,10 +151,10 @@ export function PosCashMovementDialog({
   return <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/65 p-4" data-pos-focus-surface="modal">
     <form ref={formRef} onSubmit={(event) => { event.preventDefault(); void confirm(); }}
       tabIndex={-1} role="dialog" aria-modal="true"
-      className="w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl">
+      className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-3xl bg-white shadow-2xl">
       <header className="flex items-start justify-between border-b px-6 py-5">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[.16em] text-teal-700">Cajon de dinero</p>
+          <p className="text-xs font-bold uppercase tracking-[.16em] text-teal-700">Cajón de dinero</p>
           <h2 className="mt-1 text-xl font-bold">Entrada o salida de caja</h2>
           <p className="mt-1 text-sm text-slate-600">Quedará incluida en el cierre de caja y en la contabilización.</p>
         </div>
@@ -162,18 +169,18 @@ export function PosCashMovementDialog({
           <DirectionButton selected={direction==="Out"} onClick={()=>setDirection("Out")}
             icon={<ArrowUpFromLine className="h-5 w-5"/>} label="Salida"/>
         </div>
-        <Field label="Motivo">
+        <Field label="Concepto">
           <Select value={reasonId||undefined} onValueChange={(value) => {
             setReasonId(value);
             window.requestAnimationFrame(() => amountRef.current?.focus());
           }} disabled={loading}>
             <SelectTrigger ref={reasonTriggerRef} data-cash-control="select"
-              className="h-11 rounded-xl border-slate-300"><SelectValue placeholder={loading?"Cargando motivos...":"Selecciona un motivo"}/></SelectTrigger>
-            <SelectContent>{reasons.map((item)=><SelectItem key={item.reasonId} value={item.reasonId}
-              disabled={!item.isAccountingConfigured}>{item.name}{item.isAccountingConfigured?"":" (sin cuenta)"}</SelectItem>)}</SelectContent>
+              className="h-11 rounded-xl border-slate-300"><SelectValue placeholder={loading?"Cargando conceptos...":"Selecciona un concepto"}/></SelectTrigger>
+            <SelectContent>{reasons.map(item => <SelectItem key={item.reasonId} value={item.reasonId}>
+              {item.name}</SelectItem>)}</SelectContent>
           </Select>
         </Field>
-        {!loading && reasons.length === 0 && !error && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Aún no hay motivos contables disponibles para esta sede. Actualiza los datos o pide al administrador revisar el aprovisionamiento contable.</p>}
+        {!loading && reasons.length === 0 && !error && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">No hay conceptos disponibles para esta operación. Revisa Conceptos contables y la cuenta automática de caja.</p>}
         <Field label="Valor">
           <div className="relative"><span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-500">$</span><input ref={amountRef} value={amount} onChange={(event)=>setAmount(formatMoneyDraft(event.target.value))}
             data-cash-control="field" onKeyDown={handleFieldKeyDown}
@@ -192,7 +199,7 @@ export function PosCashMovementDialog({
         </Field>
         {reason&&<p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
           Cuenta: {reason.accountCode||"sin configurar"} {reason.accountName||""}
-          {reason.defaultCostCenterName?" / Centro: "+reason.defaultCostCenterName:""}
+          {costCenterName ? " / Centro: " + costCenterName : ""}
         </p>}
         <div className="space-y-1.5"><p className="text-xs font-semibold text-slate-600">Impresión · sin elegir usa Facturas por defecto</p><div className="flex flex-wrap gap-1.5" aria-label="Formato del comprobante de caja">{PAYMENT_PRINT_SHORTCUTS.map(option=><button key={option.key} type="button" aria-pressed={printChoice===option.choice} onClick={()=>setPrintChoice(option.choice)} className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${printChoice===option.choice?"border-teal-700 bg-teal-50 text-teal-900":"border-slate-200 text-slate-600"}`}><strong>{option.key}</strong> {option.label}</button>)}</div></div>
         {error&&<p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}

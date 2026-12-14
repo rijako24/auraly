@@ -564,7 +564,7 @@ public sealed class OnlineSalesDraftApiTests(ServerSliceFixture fixture)
                    new CompleteOnlineSalesDraftRequest(
                        belowCost.Version,
                        [new OnlineSalesPayment("Cash", belowCost.PayableAmount, null)],
-                       DocumentType: PosSaleDocumentTypes.Receipt),
+                       DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
                    checkoutKey))
         using (var forbiddenResponse = await client.SendAsync(forbiddenComplete))
             Assert.Equal(HttpStatusCode.Forbidden, forbiddenResponse.StatusCode);
@@ -575,7 +575,7 @@ public sealed class OnlineSalesDraftApiTests(ServerSliceFixture fixture)
             new CompleteOnlineSalesDraftRequest(
                 belowCost.Version,
                 [new OnlineSalesPayment("Cash", belowCost.PayableAmount, null)],
-                DocumentType: PosSaleDocumentTypes.Receipt),
+                DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),
             checkoutKey);
         complete.Headers.Add("X-Auraly-Operation-Id", Guid.NewGuid().ToString("D"));
         using var authorizedCheckout = fixture.CreateAdminClient(

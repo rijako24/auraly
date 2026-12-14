@@ -7,14 +7,13 @@ import type { SalesWorkspaceOption } from "../src/services/pos/online-pos-client
 
 test.use({ actionTimeout: 30_000, serviceWorkers: "block" });
 
-test("POS real: factura con centro explícito y automático sin duplicar el asiento", async ({ page }) => {
+test("POS real: factura con centro seleccionado y recordado sin duplicar el asiento", async ({ page }) => {
   test.setTimeout(240_000);
   const context = await realAccountingWorkspace(page);
   const { scopedJson, businessId } = context;
   const center = await scopedJson<AccountingCostCenter>("POST", "/api/commerce/v1/accounting/cost-centers", {
     costCenterId: randomUUID(), tenantId: process.env.AURALY_E2E_TENANT_ID,
     code: `QA-CAJA-${randomUUID().slice(0, 8)}`, name: "Caja de prueba de facturación con centro seleccionado",
-    parentCostCenterId: null, isDefault: false,
   });
   const productName = await createRealProduct(page, false);
   const workspace = (await scopedJson<SalesWorkspaceOption[]>("GET", "/api/commerce/v1/pos/workspace/options"))
@@ -37,16 +36,16 @@ test("POS real: factura con centro explícito y automático sin duplicar el asie
       await page.getByRole("option", { name: `${workspace!.warehouseCode} · ${workspace!.warehouseName}`, exact: true }).click();
     }
     const picker = page.getByRole("combobox", { name: "Centro de costo de facturación", exact: true });
-    await picker.click();
     if (explicit) {
+      await picker.click();
       await page.getByPlaceholder("Buscar centro por código o nombre…").fill(center.code);
       await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
     } else {
-      await page.getByRole("option", { name: "Automático", exact: true }).click();
+      await expect(picker).toContainText(center.name);
     }
     await page.getByRole("button", { name: /Comprobante de venta/ }).click();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({ path: test.info().outputPath(`setup-${explicit ? "selected-mobile" : "automatic-desktop"}.png`), fullPage: true, animations: "disabled" });
+    await page.screenshot({ path: test.info().outputPath(`setup-${explicit ? "selected-mobile" : "remembered-desktop"}.png`), fullPage: true, animations: "disabled" });
     const active = page.waitForResponse(response => response.url().includes("/pos/drafts/active") && response.ok());
     await page.getByRole("button", { name: "Continuar a ventas", exact: true }).click();
     const draft = await (await active).json() as { lines: unknown[] };
@@ -76,21 +75,21 @@ test("POS real: factura con centro explícito y automático sin duplicar el asie
     const response = await accepted;
     expect(response.ok(), await response.text()).toBe(true);
     const request = response.request().postDataJSON();
-    expect(request.costCenterId ?? null).toBe(explicit ? center.costCenterId : null);
+    expect(request.costCenterId ?? null).toBe(center.costCenterId);
     const result = await response.json() as { receipt: { documentId: string } };
     const documentId = result.receipt.documentId;
     await waitForRealPosting(context, documentId);
     const entry = await scopedJson<AccountingEntry>("GET", `/api/commerce/v1/accounting/entries/by-document/${documentId}`);
     expect(entry.debitTotal).toBeGreaterThan(0);
     expect(entry.debitTotal).toBe(entry.creditTotal);
-    expect(entry.lines.every(line => explicit ? line.costCenterId === center.costCenterId : !!line.costCenterId)).toBe(true);
+    expect(entry.lines.every(line => line.costCenterId === center.costCenterId)).toBe(true);
     const replay = await scopedJson<typeof result>("POST", new URL(response.url()).pathname, request, {
       "Idempotency-Key": response.request().headers()["idempotency-key"],
     });
     expect(replay.receipt.documentId).toBe(documentId);
     const retained = await scopedJson<AccountingEntry>("GET", `/api/commerce/v1/accounting/entries/by-document/${documentId}`);
     expect(retained.entryId).toBe(entry.entryId);
-    documents.push({ documentId, costCenterId: explicit ? center.costCenterId : null, entryId: entry.entryId });
+    documents.push({ documentId, costCenterId: center.costCenterId, entryId: entry.entryId });
     await expect(payment).toBeHidden();
   }
   await test.info().attach("cost-center-accepted-documents", { body: JSON.stringify(documents, null, 2), contentType: "application/json" });

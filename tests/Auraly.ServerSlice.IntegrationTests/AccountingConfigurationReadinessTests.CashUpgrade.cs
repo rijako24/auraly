@@ -198,8 +198,8 @@ public sealed partial class AccountingConfigurationReadinessTests
                     using var saved=await client.PutAsJsonAsync(path,new SaveVoucherDraftRequest(id,
                         AccountingManualDocumentTypes.ManualVoucher,new(2026,8,2,12,0,0,TimeSpan.Zero),
                         "MANUAL_VOUCHER","Recibo tras migrar caja",null,[
-                            new(cash,fixture.SupplierPartyId,null,"Ingreso",25m,0m,LineId:target,FinancialGroupId:id),
-                            new(counterpart.AccountId,fixture.SupplierPartyId,null,"Contrapartida",0m,25m,
+                            new(cash,fixture.SupplierPartyId,fixture.BusinessId,"Ingreso",25m,0m,LineId:target,FinancialGroupId:id),
+                            new(counterpart.AccountId,fixture.SupplierPartyId,fixture.BusinessId,"Contrapartida",0m,25m,
                                 LineId:counterpart.AccountId,FinancialGroupId:id)],null,null,
                         MainPartyId:fixture.SupplierPartyId,PayloadVersion:4,VoucherTypeCode:"CashReceipt",WorkSessionId:cashSession));
                     Assert.True(saved.IsSuccessStatusCode,await saved.Content.ReadAsStringAsync());
@@ -213,8 +213,8 @@ public sealed partial class AccountingConfigurationReadinessTests
             using var posted=await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",
                 new ConfirmManualAccountingVoucherRequest(id,fixture.BusinessId,new(2026,8,2,12,0,0,TimeSpan.Zero),
                     "MANUAL_VOUCHER","Prueba de caja revisada",[
-                        new(cash,null,null,"Ingreso",25m,0m),
-                        new(counterpart.AccountId,null,null,"Contrapartida",0m,25m)]));
+                        new(cash,null,fixture.BusinessId,"Ingreso",25m,0m),
+                        new(counterpart.AccountId,null,fixture.BusinessId,"Contrapartida",0m,25m)]));
             Assert.True(posted.StatusCode==HttpStatusCode.Accepted,await posted.Content.ReadAsStringAsync());
         }
         async Task<string> JournalAsync(Guid id)

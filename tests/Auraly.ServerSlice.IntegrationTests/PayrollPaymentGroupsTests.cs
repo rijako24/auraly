@@ -92,6 +92,7 @@ public sealed class PayrollPaymentGroupsTests(ServerSliceFixture fixture)
             await SqlAccountingPostingJobWriter.InsertSourcesAsync(connection,transaction,
                 [new(fixture.TenantId,fixture.BusinessId,runId,PayrollAccountingDocumentTypes.Accrual,PayrollContractSerializer.Serialize(payload),new(2026,month,end.Day,17,0,0,TimeSpan.Zero),Guid.NewGuid())],
                 DateTimeOffset.UtcNow,AccountingJobRequirement.AccountingEntryOnly,CancellationToken.None);
+            await fixture.FreezeLegacyTestCenterAsync(connection, transaction, runId);
             await transaction.CommitAsync();
         }
         using var scope=fixture.CreateScope();

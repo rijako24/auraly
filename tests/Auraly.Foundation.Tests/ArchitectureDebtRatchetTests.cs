@@ -751,7 +751,7 @@ public sealed class ArchitectureDebtRatchetTests
 
         var adminPaths = new[]
         {
-            "admin/src/components/inventory/inventory-reason-master.tsx",
+            "admin/src/app/(dashboard)/dashboard/settings/masters/page.tsx",
             "admin/src/app/(dashboard)/dashboard/agents/new/page.tsx",
             "admin/src/components/products/product-create-workspace.tsx",
             "admin/src/components/products/product-supplier-editor.tsx"

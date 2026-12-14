@@ -43,8 +43,10 @@ async function createReason(page: Page, suffix: string) {
   await page.goto("/dashboard/settings/masters");
   await page.getByRole("button", { name: /Motivos/ }).click();
   const form = page.getByText("Nuevo motivo", { exact: true }).locator("..").locator("..");
+  await page.getByRole("combobox", { name: "Operación", exact: true }).click();
+  await page.getByRole("option", { name: "Movimientos de mercancía", exact: true }).click();
   await form.getByRole("combobox").first().click();
-  await page.getByRole("option", { name: "Ajuste", exact: true }).click();
+  await page.getByRole("option", { name: "Diferencias de inventario", exact: true }).click();
   await field(form, "Nombre visible").locator("input").fill(name);
   await form.getByRole("button", { name: "Crear motivo" }).click();
   await expect(page.getByText("Motivo creado", { exact: true })).toBeVisible({ timeout: 20_000 });

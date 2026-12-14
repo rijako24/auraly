@@ -13,6 +13,7 @@ export interface PurchaseOrderLine {
 }
 export interface PurchaseOrderDetail {
   purchaseOrderId: string; documentNumber: string | null; status: PurchaseOrderStatus;
+  costCenterId?: string | null;
   warehouseId: string | null; warehouseName: string | null; supplierId: string | null; supplierName: string | null;
   orderedAt: string; expectedAt: string | null; currencyCode: string; notes: string | null;
   netAmount: number; taxAmount: number; grandTotal: number; updatedAt: string;
@@ -34,6 +35,7 @@ export interface PurchaseOrderSuggestion {
 }
 export type PurchaseOrderLineRequest = Pick<PurchaseOrderLine,"lineId"|"lineNumber"|"productId"|"description"|"orderedQuantity"|"unitCost"|"discountAmount"|"taxCode"|"taxRate"|"taxTreatment"|"presentationName"|"presentationQuantity"|"unitsPerPresentation">;
 export interface SavePurchaseOrderRequest {
+  costCenterId?: string | null;
   purchaseOrderId: string; businessId: string; warehouseId: string | null; supplierId: string | null;
   orderedAt: string; expectedAt: string | null; currencyCode: string; notes: string | null;
   lines: PurchaseOrderLineRequest[]; concurrencyToken: string | null;

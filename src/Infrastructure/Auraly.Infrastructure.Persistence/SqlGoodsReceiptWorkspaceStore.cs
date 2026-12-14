@@ -493,7 +493,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                    r.DueDate,r.CurrencyCode,r.Notes,r.NetAmount,r.TaxAmount,r.GrandTotal,
                    r.AcceptedAt,r.ProcessedAt,r.PurchaseEvidenceType,r.PurchaseOrderId,
                    payable.PayableId,payable.Status,payable.OutstandingAmount,payable.CurrencyCode,
-                   payable.PartySiteId,site.Name,payable.DueDate
+                   payable.PartySiteId,site.Name,payable.DueDate,r.CostCenterId
             FROM dbo.GoodsReceipts r
             INNER JOIN dbo.Businesses b
               ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
@@ -560,6 +560,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             reader.GetGuid(20), reader.GetString(21), reader.GetDecimal(22), reader.GetString(23),
             reader.IsDBNull(24) ? null : reader.GetGuid(24), reader.IsDBNull(25) ? null : reader.GetString(25),
             reader.GetDateTimeOffset(26));
+        var costCenterId = reader.IsDBNull(27) ? (Guid?)null : reader.GetGuid(27);
 
         await reader.NextResultAsync(cancellationToken);
         var lines = new List<GoodsReceiptLineSnapshot>();
@@ -734,7 +735,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             latestEdit?.CurrentReferencedDocuments ??
                 (immutable?.ReferencedCostDocuments ?? []).Concat(laterCosts).ToArray(), payable,
             latestEdit?.CurrentFinancialDiscount ?? immutable?.FinancialDiscount,
-            immutable?.PartySiteId, immutable?.WithholdingConceptCode);
+            immutable?.PartySiteId, immutable?.WithholdingConceptCode, costCenterId);
     }
     public async Task<GoodsReceiptCostEditState?> GetCostEditStateAsync(
         PurchasingUserIdentity user, Guid receiptId, CancellationToken cancellationToken)
@@ -842,7 +843,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
               COALESCE((SELECT MAX(revision.RevisionNumber)
                 FROM purchasing.GoodsReceiptCostRevisions revision WITH(UPDLOCK,HOLDLOCK)
                 WHERE revision.GoodsReceiptId=receipt.GoodsReceiptId
-                  AND revision.BusinessId=receipt.BusinessId),0)
+                  AND revision.BusinessId=receipt.BusinessId),0),receipt.CostCenterId
             FROM dbo.GoodsReceipts receipt WITH(UPDLOCK,HOLDLOCK)
             JOIN dbo.Businesses business ON business.BusinessId=receipt.BusinessId
               AND business.TenantId=@TenantId
@@ -861,6 +862,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         if (!await reader.ReadAsync(cancellationToken))
             throw new PurchasingConflictException("La recepción ya no está confirmada o no pertenece a esta sede.");
         var physicalHeaderMatches =
+            !reader.IsDBNull(15) && reader.GetGuid(15) == request.CostCenterId &&
             reader.GetGuid(0) == request.WarehouseId && reader.GetGuid(1) == request.SupplierId &&
             (reader.IsDBNull(2) ? null : reader.GetGuid(2)) == request.PartySiteId &&
             (reader.IsDBNull(3) ? null : reader.GetGuid(3)) == request.PurchaseOrderId &&
@@ -942,6 +944,10 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
               WHERE NOT EXISTS(SELECT 1 FROM dbo.AccountingEntries entry WHERE entry.EntryId=requested.EntryId
                 AND entry.BusinessId=@BusinessId AND entry.TenantId=@TenantId))
               THROW 51130,'Un comprobante no está contabilizado o no pertenece a esta sede.',1;
+            IF NOT EXISTS (SELECT 1 FROM dbo.AccountingCostCenters c WITH(HOLDLOCK)
+                JOIN dbo.Businesses b ON b.TenantId=c.TenantId WHERE b.BusinessId=@BusinessId AND b.TenantId=@TenantId
+                AND c.CostCenterId=@CostCenterId AND c.IsActive=1)
+                THROW 51122,N'Selecciona un centro de costo activo de la empresa.',1;
             IF @WarehouseId IS NOT NULL AND NOT EXISTS (
               SELECT 1 FROM dbo.Warehouses WHERE WarehouseId=@WarehouseId AND BusinessId=@BusinessId
                 AND IsActive=1 AND IsSystem=0 AND UseForGoodsReceipts=1)
@@ -1003,6 +1009,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
+        command.Parameters.AddWithValue("@CostCenterId", (object?)request.CostCenterId ?? DBNull.Value);
         command.Parameters.AddWithValue("@WarehouseId", (object?)request.WarehouseId ?? DBNull.Value);
         command.Parameters.AddWithValue("@SupplierId", (object?)request.SupplierId ?? DBNull.Value);
         command.Parameters.AddWithValue("@PurchaseEvidenceType", (object?)request.PurchaseEvidenceType ?? DBNull.Value);
@@ -1045,11 +1052,11 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
     {
         const string sql = """
             INSERT dbo.GoodsReceiptDrafts
-              (GoodsReceiptDraftId,BusinessId,CostEditOfReceiptId,BaseCostRevisionNumber,WarehouseId,SupplierId,PartySiteId,PurchaseOrderId,PurchaseEvidenceType,SupplierInvoiceNumber,
+              (GoodsReceiptDraftId,BusinessId,CostEditOfReceiptId,BaseCostRevisionNumber,CostCenterId,WarehouseId,SupplierId,PartySiteId,PurchaseOrderId,PurchaseEvidenceType,SupplierInvoiceNumber,
                SupplierInvoiceDate,ReceivedAt,CreatesPayable,DueDate,CurrencyCode,ExchangeRate,
                ExchangeRateDate,ExchangeRateSource,AdditionalCostsJson,ReferencedCostsJson,FinancialDiscountJson,WithholdingConceptCode,WithholdingAdjustmentsJson,Notes,
                NetAmount,TaxAmount,GrandTotal,CreatedByUserId,UpdatedByUserId,CreatedAt,UpdatedAt)
-            VALUES(@Id,@BusinessId,@CostEditOfReceiptId,@BaseCostRevisionNumber,@WarehouseId,@SupplierId,@PartySiteId,@PurchaseOrderId,@PurchaseEvidenceType,@InvoiceNumber,@InvoiceDate,@ReceivedAt,
+            VALUES(@Id,@BusinessId,@CostEditOfReceiptId,@BaseCostRevisionNumber,@CostCenterId,@WarehouseId,@SupplierId,@PartySiteId,@PurchaseOrderId,@PurchaseEvidenceType,@InvoiceNumber,@InvoiceDate,@ReceivedAt,
                    @CreatesPayable,@DueDate,@Currency,@ExchangeRate,@ExchangeRateDate,@ExchangeRateSource,
                    @AdditionalCostsJson,@ReferencedCostsJson,@FinancialDiscountJson,@WithholdingConceptCode,@WithholdingAdjustmentsJson,@Notes,@Net,@Tax,@Total,@UserId,@UserId,@Now,@Now);
             """;
@@ -1064,7 +1071,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
     {
         const string sql = """
             UPDATE dbo.GoodsReceiptDrafts
-            SET WarehouseId=@WarehouseId,SupplierId=@SupplierId,PartySiteId=@PartySiteId,PurchaseOrderId=@PurchaseOrderId,PurchaseEvidenceType=@PurchaseEvidenceType,SupplierInvoiceNumber=@InvoiceNumber,
+            SET CostCenterId=@CostCenterId,WarehouseId=@WarehouseId,SupplierId=@SupplierId,PartySiteId=@PartySiteId,PurchaseOrderId=@PurchaseOrderId,PurchaseEvidenceType=@PurchaseEvidenceType,SupplierInvoiceNumber=@InvoiceNumber,
                 SupplierInvoiceDate=@InvoiceDate,ReceivedAt=@ReceivedAt,CreatesPayable=@CreatesPayable,
                 DueDate=@DueDate,CurrencyCode=@Currency,ExchangeRate=@ExchangeRate,
                 ExchangeRateDate=@ExchangeRateDate,ExchangeRateSource=@ExchangeRateSource,
@@ -1091,6 +1098,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@CostEditOfReceiptId", (object?)request.CostEditOfReceiptId ?? DBNull.Value);
         command.Parameters.AddWithValue("@BaseCostRevisionNumber", (object?)request.BaseCostRevisionNumber ?? DBNull.Value);
+        command.Parameters.AddWithValue("@CostCenterId", (object?)request.CostCenterId ?? DBNull.Value);
         command.Parameters.AddWithValue("@WarehouseId", (object?)request.WarehouseId ?? DBNull.Value);
         command.Parameters.AddWithValue("@SupplierId", (object?)request.SupplierId ?? DBNull.Value);
         command.Parameters.AddWithValue("@PartySiteId", (object?)request.PartySiteId ?? DBNull.Value);
@@ -1180,7 +1188,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                    NetAmount,TaxAmount,GrandTotal,UpdatedAt,RowVersion,PurchaseEvidenceType,PurchaseOrderId,
                    ExchangeRate,ExchangeRateDate,ExchangeRateSource,AdditionalCostsJson,PartySiteId,
                    WithholdingConceptCode,WithholdingAdjustmentsJson,ReferencedCostsJson,FinancialDiscountJson,
-                   CostEditOfReceiptId,BaseCostRevisionNumber
+                   CostEditOfReceiptId,BaseCostRevisionNumber,CostCenterId
             FROM dbo.GoodsReceiptDrafts
             WHERE GoodsReceiptDraftId=@Id AND BusinessId=@BusinessId;
             SELECT receiptLine.LineNumber,receiptLine.ProductId,receiptLine.DescriptionSnapshot,receiptLine.Quantity,receiptLine.UnitCost,receiptLine.DiscountAmount,
@@ -1225,6 +1233,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                 JsonSerializer.Deserialize<GoodsReceiptFinancialDiscountRequest>(
                     reader.GetString(26), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
             CostEditOfReceiptId = reader.IsDBNull(27) ? (Guid?)null : reader.GetGuid(27),
+            CostCenterId = reader.IsDBNull(29) ? (Guid?)null : reader.GetGuid(29),
             BaseCostRevisionNumber = reader.IsDBNull(28) ? (int?)null : reader.GetInt32(28),
             WithholdingAdjustments = reader.IsDBNull(24) ? null :
                 JsonSerializer.Deserialize<IReadOnlyList<Auraly.Commerce.Taxation.Contracts.WithholdingAdjustmentRequest>>(
@@ -1250,7 +1259,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             header.EvidenceType, header.OrderId, header.ExchangeRate, header.ExchangeDate,
             header.ExchangeSource, header.AdditionalCosts, header.PartySiteId,
             header.WithholdingConceptCode, header.WithholdingAdjustments, header.ReferencedCosts,
-            header.FinancialDiscount, header.CostEditOfReceiptId, header.BaseCostRevisionNumber);
+            header.FinancialDiscount, header.CostEditOfReceiptId, header.BaseCostRevisionNumber, header.CostCenterId);
     }
 
     internal static byte[] ParseToken(string value)

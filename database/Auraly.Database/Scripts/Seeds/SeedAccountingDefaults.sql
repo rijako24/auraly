@@ -170,11 +170,6 @@ THEN DELETE;
 
 MERGE dbo.ReasonTemplates AS target
 USING (VALUES
-  (N'CashIn',N'OTHER_INCOME',N'Otros ingresos de caja',N'In',N'OtherIncome',1,10),
-  (N'CashIn',N'OWNER_CONTRIBUTION',N'Aporte del propietario',N'In',N'OwnerContributions',1,20),
-  (N'CashOut',N'OPERATING_EXPENSE',N'Gasto operativo',N'Out',N'OperatingExpense',1,10),
-  (N'CashOut',N'CASH_TO_BANK',N'Consignación a banco',N'Out',N'Bank',1,20),
-  (N'CashOut',N'OTHER_OUTFLOW',N'Otra salida de caja',N'Out',N'OtherExpense',1,30),
   (N'StockCount',N'PHYSICAL_COUNT',N'Conteo físico programado',NULL,N'InventoryDifferences',0,10),
   (N'StockCount',N'INVENTORY_VERIFICATION',N'Verificación de existencias',NULL,N'InventoryDifferences',0,20),
   (N'InventoryAdjustment',N'MANUAL_ADJUSTMENT',N'Corrección de saldo',NULL,N'InventoryDifferences',0,10),
@@ -256,24 +251,14 @@ WHERE t.IsActive=1 AND a.IsActive=1 AND a.AllowsPosting=1 AND NOT EXISTS(
   WHERE m.TenantId=t.TenantId AND m.BusinessId IS NULL AND m.Category=d.Category)
   AND p.IsDefault=1 AND p.IsActive=1;
 
-INSERT dbo.AccountingCostCenters(
-  CostCenterId,TenantId,Code,Name,ParentCostCenterId,IsDefault,IsActive,CreatedAt)
-SELECT NEWID(),tenant.TenantId,N'GENERAL',N'Operación general',NULL,1,1,@AccountingNow
-FROM dbo.Tenants tenant
-WHERE tenant.IsActive=1 AND NOT EXISTS(
-  SELECT 1 FROM dbo.AccountingCostCenters c
-  WHERE c.TenantId=tenant.TenantId AND c.IsDefault=1 AND c.IsActive=1);
-
 INSERT dbo.BusinessReasons(
   ReasonId,BusinessId,ReasonType,Code,Name,Direction,CounterpartAccountingCategory,
-  DefaultCostCenterId,RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
-SELECT COALESCE(c.ReasonId,NEWID()),b.BusinessId,t.ReasonType,t.Code,t.Name,t.Direction,t.CounterpartAccountingCategory,
-       NULL,t.RequiresReference,1,1,t.DisplayOrder,@AccountingNow,@AccountingNow
+  RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
+SELECT NEWID(),b.BusinessId,t.ReasonType,t.Code,t.Name,t.Direction,t.CounterpartAccountingCategory,
+       t.RequiresReference,1,1,t.DisplayOrder,@AccountingNow,@AccountingNow
 FROM dbo.Businesses b
 CROSS JOIN dbo.AccountingConfigurationProfiles p
 INNER JOIN dbo.ReasonTemplates t ON t.ProfileCode=p.ProfileCode
-LEFT JOIN dbo.CashMovementReasons c ON c.BusinessId=b.BusinessId AND c.Code=t.Code
-  AND c.Direction=t.Direction AND t.ReasonType IN (N'CashIn',N'CashOut')
 WHERE b.IsActive=1 AND p.IsDefault=1 AND p.IsActive=1 AND t.IsActive=1
   AND (b.PointOfSaleMode=N'RestaurantBar' OR
        (t.ReasonType<>N'RestaurantCancellation' AND
@@ -296,24 +281,13 @@ WHERE business.IsActive=1 AND profile.IsDefault=1 AND profile.IsActive=1
 
 INSERT dbo.BusinessReasons(
   ReasonId,BusinessId,ReasonType,Code,Name,Direction,CounterpartAccountingCategory,
-  DefaultCostCenterId,RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
-SELECT i.InventoryReasonId,i.BusinessId,i.OperationType,i.Code,i.Name,NULL,NULL,NULL,0,
+  RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
+SELECT i.InventoryReasonId,i.BusinessId,i.OperationType,i.Code,i.Name,NULL,NULL,0,
        i.IsSystem,i.IsActive,i.DisplayOrder,i.CreatedAt,i.UpdatedAt
 FROM dbo.InventoryReasons i
 WHERE NOT EXISTS(SELECT 1 FROM dbo.BusinessReasons r
   WHERE r.BusinessId=i.BusinessId AND r.ReasonType=i.OperationType AND r.Code=i.Code);
 
-INSERT dbo.BusinessReasons(
-  ReasonId,BusinessId,ReasonType,Code,Name,Direction,CounterpartAccountingCategory,
-  DefaultCostCenterId,RequiresReference,IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
-SELECT c.ReasonId,c.BusinessId,CASE WHEN c.Direction=N'In' THEN N'CashIn' ELSE N'CashOut' END,
-       c.Code,c.Name,c.Direction,c.CounterpartAccountingCategory,c.DefaultCostCenterId,
-       c.RequiresReference,0,c.IsActive,0,c.CreatedAt,c.UpdatedAt
-FROM dbo.CashMovementReasons c
-WHERE NOT EXISTS(SELECT 1 FROM dbo.BusinessReasons r
-  WHERE r.BusinessId=c.BusinessId
-    AND r.ReasonType=CASE WHEN c.Direction=N'In' THEN N'CashIn' ELSE N'CashOut' END
-    AND r.Code=c.Code);
 
 DECLARE @AccountingYearStart date=DATEFROMPARTS(YEAR(@AccountingNow),1,1);
 DECLARE @AccountingYearEnd date=DATEFROMPARTS(YEAR(@AccountingNow),12,31);

@@ -125,6 +125,14 @@ public class BusinessRepository : IBusinessRepository
         return active.CountAsync(ct);
     }
 
+    public Task<bool> IsActiveOrderCenterAsync(Guid tenantId, Guid centerId, CancellationToken ct) =>
+        _context.Database.SqlQuery<bool>($"""
+            SELECT CONVERT(bit, CASE WHEN EXISTS(
+              SELECT 1 FROM dbo.AccountingCostCenters WITH(HOLDLOCK)
+              WHERE TenantId={tenantId} AND CostCenterId={centerId} AND IsActive=1)
+              THEN 1 ELSE 0 END) AS [Value]
+            """).SingleAsync(ct);
+
     public Task<BusinessOrderWarehouse?> FindOrderSalesWarehouseAsync(Guid businessId, Guid warehouseId, CancellationToken ct) =>
         ProjectOrderSalesWarehouses(OrderSalesWarehouses(businessId).Where(warehouse => warehouse.WarehouseId == warehouseId))
             .SingleOrDefaultAsync(ct);

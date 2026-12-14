@@ -47,7 +47,7 @@ test("nómina real: perfil contractual, selección, días por concepto y causaci
   const tag = `QA-${randomUUID().slice(0, 8)}`;
   const centerId=randomUUID();
   await scopedJson("POST","/api/commerce/v1/accounting/cost-centers",{
-    costCenterId:centerId,tenantId:process.env.AURALY_E2E_TENANT_ID,code:tag,name:`Centro ${tag}`,parentCostCenterId:null,isDefault:false,
+    costCenterId:centerId,tenantId:process.env.AURALY_E2E_TENANT_ID,code:tag,name:`Centro ${tag}`,
   });
 
   await page.goto("/dashboard/payroll?section=configuration");

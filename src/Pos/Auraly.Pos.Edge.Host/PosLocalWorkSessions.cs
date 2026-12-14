@@ -121,7 +121,7 @@ public sealed class PosLocalWorkSessionStore(
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
         var payload = JsonSerializer.Serialize(new RegisterDeviceWorkSessionRequest(
-            userId, opened.WorkSessionId, runtime.BusinessId.Value, opened.OpenedAt), Json);
+            userId, opened.WorkSessionId, runtime.BusinessId.Value, opened.OpenedAt, runtime.CostCenter.CostCenterId), Json);
         await using (var enqueue = connection.CreateCommand())
         {
             enqueue.Transaction = transaction;
@@ -306,7 +306,7 @@ public sealed class PosLocalWorkSessionStore(
         {
             var payload = JsonSerializer.Serialize(new RegisterDeviceWorkSessionRequest(
                 legacy.UserId, legacy.WorkSessionId, runtime.BusinessId.Value,
-                legacy.OpenedAt), Json);
+                legacy.OpenedAt, runtime.CostCenter.CostCenterId), Json);
             await using var enqueue = connection.CreateCommand();
             enqueue.CommandText = """
                 INSERT INTO Outbox(

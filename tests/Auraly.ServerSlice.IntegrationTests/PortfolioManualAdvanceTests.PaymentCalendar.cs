@@ -57,9 +57,9 @@ public sealed partial class PortfolioManualAdvanceTests
             var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.FromHours(14));
             var opening = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
                 at, "MANUAL_VOUCHER", "Obligación en el inicio del año local", null, [
-                    new(control.AccountId, party, null, "Obligación", supplier ? 0m : 100m, supplier ? 100m : 0m,
+                    new(control.AccountId, party, fixture.BusinessId, "Obligación", supplier ? 0m : 100m, supplier ? 100m : 0m,
                         Reference: "CALENDARIO-ANUAL", LineId: Guid.NewGuid(), DueDate: at.AddDays(30)),
-                    new(counterpart.AccountId, party, null, "Contrapartida", supplier ? 100m : 0m, supplier ? 0m : 100m,
+                    new(counterpart.AccountId, party, fixture.BusinessId, "Contrapartida", supplier ? 100m : 0m, supplier ? 0m : 100m,
                         LineId: Guid.NewGuid())], null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: "Accounting");
             var path = $"/api/commerce/v1/accounting/manual/drafts/{opening.DocumentId}";
             using var saved = await client.PutAsJsonAsync(path, opening);
@@ -73,9 +73,9 @@ public sealed partial class PortfolioManualAdvanceTests
             var paymentId = Guid.NewGuid();
             object payment = supplier
                 ? new ConfirmSupplierPaymentRequest(paymentId, fixture.BusinessId, role, at, "COP", null,
-                    [new(position, 100m)], [new("Cash", 100m, 100m)], PaidOn: new(2026, 1, 1))
+                    [new(position, 100m)], [new("Cash", 100m, 100m)], PaidOn: new(2026, 1, 1), CostCenterId: fixture.BusinessId)
                 : new ConfirmCustomerPaymentRequest(paymentId, fixture.BusinessId, role, null, at, "COP", null,
-                    [new(position, 100m)], [new("Cash", 100m, 100m)], PaidOn: new(2026, 1, 1));
+                    [new(position, 100m)], [new("Cash", 100m, 100m)], PaidOn: new(2026, 1, 1), CostCenterId: fixture.BusinessId);
             for (var replay = 0; replay < 2; replay++)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post,

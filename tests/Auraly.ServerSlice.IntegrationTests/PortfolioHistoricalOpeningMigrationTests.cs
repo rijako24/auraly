@@ -18,7 +18,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var import = new ImportPreexistingReceivablesRequest(fixture.BusinessId,
             [new(positionId, customerId, null, null, $"HIST-INVALID-{positionId:N}", at,
-                at.AddDays(30), 10_000m, await AccountIdByCodeAsync("413595"), null)]);
+                at.AddDays(30), 10_000m, await AccountIdByCodeAsync("413595"), null)], CostCenterId: fixture.BusinessId);
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import", import))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
 
@@ -76,7 +76,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var import = new ImportPreexistingReceivablesRequest(fixture.BusinessId,
             [new(positionId, customerId, null, null, $"HIST-{positionId:N}", at,
-                at.AddDays(30), 10_000m, await AccountIdByCodeAsync("413595"), null)]);
+                at.AddDays(30), 10_000m, await AccountIdByCodeAsync("413595"), null)], CostCenterId: fixture.BusinessId);
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import", import))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
 
@@ -103,7 +103,7 @@ public sealed partial class ReceivablesVerticalSliceTests
 
         var payment = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             customerId, null, at.AddDays(1), "COP", "Abono a cartera histórica",
-            [new(positionId, 2_000m)], [new("Cash", 2_000m, 2_000m)]);
+            [new(positionId, 2_000m)], [new("Cash", 2_000m, 2_000m)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
                    payment, payment.PaymentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -128,7 +128,7 @@ public sealed partial class PayablesVerticalSliceTests
             fixture.WarehouseId, fixture.SupplierId, $"HIST-{Guid.NewGuid():N}", at, at,
             true, at.AddDays(30), "COP", null,
             [new(1, productId, "Compra histórica", 1m, 10_000m, 0m, "00", 0m,
-                PurchasingTaxTreatments.NotApplicable)]);
+                PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm",
                    receipt, receipt.DocumentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -158,7 +158,7 @@ public sealed partial class PayablesVerticalSliceTests
 
         var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             fixture.SupplierId, at.AddDays(1), "COP", "Pago a obligación histórica",
-            [new(positionId, 2_000m)], [new(SupplierPaymentMethods.Cash, 2_000m, 2_000m)]);
+            [new(positionId, 2_000m)], [new(SupplierPaymentMethods.Cash, 2_000m, 2_000m)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/payable-payments/confirm",
                    payment, payment.PaymentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);

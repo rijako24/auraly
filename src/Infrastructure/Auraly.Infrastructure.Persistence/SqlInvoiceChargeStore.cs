@@ -159,8 +159,7 @@ public sealed partial class SqlInvoiceChargeStore(SqlServerConnectionFactory con
                   JOIN dbo.AccountingAccounts a ON a.AccountId=c.ExpenseAccountId AND a.TenantId=@TenantId
                   WHERE c.ExpenseConceptId=@ConceptId AND c.BusinessId=@BusinessId
                     AND (@Active=0 OR (c.IsActive=1 AND a.IsActive=1 AND a.AllowsPosting=1
-                      AND (c.DefaultCostCenterId IS NULL OR EXISTS(SELECT 1 FROM dbo.AccountingCostCenters cc
-                        WHERE cc.CostCenterId=c.DefaultCostCenterId AND cc.TenantId=@TenantId AND cc.IsActive=1)))))
+                    )))
                   THROW 51702,N'Selecciona un concepto de gasto activo de esta sede.',1;
                 IF NOT EXISTS(SELECT 1 FROM dbo.TaxProfiles WHERE TaxProfileId=@TaxId AND TenantId=@TenantId
                   AND (@Active=0 OR IsActive=1))
@@ -192,7 +191,7 @@ public sealed partial class SqlInvoiceChargeStore(SqlServerConnectionFactory con
                   ExpenseAccountId,CostCenterId,WithholdingConceptCode,SalesTaxCode,SalesTaxRate,PurchaseTaxRate,
                   CreatedAt,CreatedBy,SynchronizationCursor)
                 SELECT @ChargeId,@NewVersion,@BusinessId,@Name,@Active,@SortOrder,@Mode,@Value,@InclusionMode,@InvoiceAmountLimit,
-                  @ConceptId,@TaxId,@PurchaseTaxId,c.ExpenseAccountId,c.DefaultCostCenterId,c.WithholdingConceptCode,
+                  @ConceptId,@TaxId,@PurchaseTaxId,c.ExpenseAccountId,NULL,c.WithholdingConceptCode,
                   t.DianTaxCode,t.Rate,pt.Rate,@Now,@UserId,@NewCursor
                 FROM dbo.ExpenseConcepts c
                 JOIN dbo.TaxProfiles t ON t.TaxProfileId=@TaxId AND t.TenantId=@TenantId

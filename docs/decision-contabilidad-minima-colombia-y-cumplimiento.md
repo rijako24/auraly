@@ -113,92 +113,23 @@ Las reglas se versionan por vigencia y pueden depender de tipo documental, categ
 
 ## 8. Centros de costos
 
-### Diseño mínimo cerrado — actualizado el 2026-11-13
+### Centro explícito por operación · 13 de diciembre de 2026
 
-Este alcance reemplaza la prioridad anterior por caja y las propuestas de ampliar
-dimensiones o repartir porcentajes. Es una decisión de implementación; las
-correcciones descritas aquí aún no deben presentarse como desplegadas.
+El centro pertenece al tenant. Sus sedes comparten el catálogo de código, nombre
+y estado. Cada sede nueva recibe un centro con su nombre en el aprovisionamiento.
+La identidad de la sede hace idempotente esa alta. Cambiar un nombre no mueve
+saldos. Se retiran niveles superiores, predeterminados y asignaciones por operación.
+La versión de fila protege cambios concurrentes. La consulta filtra y pagina en SQL.
 
-Se conservan `AccountingCostCenters`, `AccountingCostCenterAssignments`,
-`AccountingPostingJobs.ResolvedCostCenterId` y las dimensiones de
-`AccountingEntryLines`. Por decisión expresa del usuario del 2026-11-13, el
-centro pertenece al tenant y se comparte entre todas sus sedes, igual que el PUC.
-Su código es único en la empresa, con nombre libre y centro superior opcional
-del mismo tenant. No se selecciona bodega al crear centros ni asignaciones.
+La captura muestra el único centro activo cuando el total del catálogo es uno.
+Con varios exige una elección. Una búsqueda con un solo resultado no la sustituye.
+La API comprueba empresa y vigencia antes de aceptar un documento nuevo. Los
+centros explícitos por partida se conservan en el diario. Los reintentos y las
+reversiones se basan en lo ya aceptado. No se completa una partida con otra
+sede, una coincidencia de nombre ni la primera fila del catálogo.
 
-**Configuración mínima:**
-
-- Crear, editar código/nombre/centro superior y activar/desactivar centros en la
-  pantalla actual, con `accounting.configure`, scope de empresa y concurrencia por
-  la versión existente. Validar padre activo del mismo tenant y ausencia de ciclos.
-- Conservar exactamente un centro predeterminado activo para que los procesos
-  actuales sigan contabilizando sin nuevas preguntas. El contador puede renombrarlo
-  o sustituirlo por otro en una transacción; `PRINCIPAL` no es una identidad
-  inamovible. No se incorpora un modo adicional de operación sin centros.
-- Conservar los tipos de operación actuales del catálogo. Las asignaciones se
-  configuran para la sede operativa y pueden elegir cualquier centro del tenant.
-  Permitir editar y desactivar las reglas desde la misma lista; cambiar
-  de alcance no deja la regla anterior activa accidentalmente.
-- Desactivar un centro conserva su historia. Impedirlo mientras sea predeterminado,
-  tenga hijos activos, reglas o conceptos/motivos activos que lo usarían en nuevas
-  operaciones. Mostrar las dependencias concretas para corregirlas. Las fuentes
-  ya aceptadas conservan su centro congelado aunque el maestro se desactive después.
-
-**Resolución única en el motor contable existente:**
-
-1. centro ya congelado en la fuente/trabajo, incluidas las líneas explícitas;
-2. en una devolución, centro de la operación original para las partidas que revierte;
-3. centro explícito autorizado en los documentos que ya lo admiten o el centro del
-   concepto/motivo congelado por ese documento;
-4. regla por operación de la sede;
-5. regla general de la sede;
-6. predeterminado activo de la empresa.
-
-El corte versionado conserva las identidades y referencias históricas. Para DEV
-se aprobó conservar PRINCIPAL en AURALY y dar a los otros cuatro centros los
-códigos PRINCIPAL-BAR, PRINCIPAL-RESTBAR, PRINCIPAL-TIENDA y
-PRINCIPAL-TIENDA-DEV. La asignación general existente conserva el antiguo centro
-predeterminado de cada sede; no se fusionan centros ni se reescriben asientos.
-Otros códigos repetidos, múltiples predeterminados o reglas por bodega requieren
-revisión explícita antes del despliegue. No se elige una configuración ganadora.
-
-La resolución automática se fija una sola vez al primer intento contable, antes
-de evaluar período/mappings, y persiste también si esas validaciones dejan el
-documento pendiente. No se recalcula silenciosamente en un reintento. Un documento
-histórico pendiente sin centro congelado usa esta resolución una sola vez al
-reintentarse; los asientos contabilizados no se modifican. Si la devolución no
-puede obtener la clasificación original, queda pendiente con causa visible.
-Los asientos manuales conservan los centros explícitos por línea ya admitidos por
-su contrato; un campo vacío significa usar la resolución automática, no «sin centro».
-
-No se cambia el cálculo de importes, impuestos, costo, cartera ni inventario por
-modificar un centro. Cambiar el maestro no reescribe historia. Una reclasificación
-usa el comprobante manual existente, con el mismo auxiliar en débito/crédito y
-centros diferentes; completar esa captura por línea reutiliza el contrato actual.
-
-**Consulta mínima:** agregar filtro por centro y su código/nombre al auxiliar
-contable existente, consultando las líneas del libro con el mismo scope y fechas.
-El saldo inicial y el acumulado aplican el mismo filtro. No se crea un tablero,
-proyección, consolidación jerárquica ni informe de rentabilidad nuevo en este alcance.
-
-**Fuera del alcance:** repartos porcentuales, reglas por cuenta/proyecto/empleado,
-calendarios de vigencia, nuevos tipos de operación,
-campos o pasos obligatorios en POS/ventas/compras, y motores, tablas o colas paralelos.
-
-**Aceptación:** sustitución atómica del predeterminado; edición sin cambiar snapshots;
-reglas editables/desactivables desde UI; dependencias de desactivación visibles;
-rechazo de otro tenant y de versiones obsoletas; uso desde otra sede del tenant;
-venta/devolución en el mismo centro
-aunque cambien reglas; pendiente/reintento con centro estable; reclasificación que
-no altera el saldo de la cuenta; auxiliar filtrado que concilia con sus líneas.
-El cambio requiere regresiones de aplicación/SQL/UI y actualización de los textos
-«general obligatorio», «centro adicional» y «sin centro» a esta semántica.
-
-**Cutover y rollback:** no eliminar ni recalcular centros, reglas, fuentes o asientos
-existentes. Reutilizar las versiones y snapshots actuales; cualquier protección
-adicional de esquema se publica por DACPAC. Validar/reparar referencias inválidas
-con evidencia antes de activarla. Un rollback de aplicación conserva esos datos;
-no se revierte a un resolver que ignore centros ya congelados.
+El origen de cada asignación y el procedimiento para retirar las reglas anteriores
+se describen en [Diseño operativo](implementation/accounting-operational-design.md#centros-explicitos).
 
 ## 9. Contabilización automática
 

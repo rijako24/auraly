@@ -33,7 +33,7 @@ public sealed partial class ProductionVerticalSliceTests
         {
             using var completed = await SendRawAsync(client, $"/api/commerce/v1/pos/drafts/{draft.DraftId}/complete",
                 new CompleteOnlineSalesDraftRequest(draft.Version, [new("Cash", draft.PayableAmount, null)],
-                    DocumentType: PosSaleDocumentTypes.Receipt), Guid.NewGuid().ToString());
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId), Guid.NewGuid().ToString());
             Assert.True(completed.IsSuccessStatusCode, await completed.Content.ReadAsStringAsync());
             var receipt = (await completed.Content.ReadFromJsonAsync<CompleteOnlineSalesDraftResponse>())!.Receipt;
             await using (var connection = new SqlConnection(fixture.ConnectionString))
@@ -99,7 +99,7 @@ public sealed partial class ProductionVerticalSliceTests
                 CommercePermissionCodes.SalesCreate, CommercePermissionCodes.SalesRestartDraft);
             await SendAsync(admin, "/api/commerce/v1/inventory-adjustments/confirm",
                 new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-                    DateTimeOffset.UtcNow, "MANUAL_ADJUSTMENT", null, null, [new(1, second, quantity-21, null)]), Guid.NewGuid().ToString());
+                    DateTimeOffset.UtcNow, "MANUAL_ADJUSTMENT", fixture.BusinessId, null, [new(1, second, quantity-21, null)]), Guid.NewGuid().ToString());
             using var device = fixture.CreateClient();
             device.DefaultRequestHeaders.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString());
             device.DefaultRequestHeaders.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);
@@ -157,7 +157,7 @@ public sealed partial class ProductionVerticalSliceTests
         {
             await SendAsync(admin, "/api/commerce/v1/inventory-adjustments/confirm",
                 new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-                    DateTimeOffset.UtcNow, "MANUAL_ADJUSTMENT", null, null, [new(1, first, -7, null)]), Guid.NewGuid().ToString());
+                    DateTimeOffset.UtcNow, "MANUAL_ADJUSTMENT", fixture.BusinessId, null, [new(1, first, -7, null)]), Guid.NewGuid().ToString());
             using var device = fixture.CreateClient();
             device.DefaultRequestHeaders.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString());
             device.DefaultRequestHeaders.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);
@@ -177,13 +177,13 @@ public sealed partial class ProductionVerticalSliceTests
             Assert.Equal(System.Net.HttpStatusCode.BadRequest, tooMany.StatusCode);
             await SendAsync(admin, "/api/commerce/v1/inventory-adjustments/confirm",
                 new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-                    DateTimeOffset.UtcNow, "MANUAL_ADJUSTMENT", null, null, [new(1, second, -18, null)]), Guid.NewGuid().ToString());
+                    DateTimeOffset.UtcNow, "MANUAL_ADJUSTMENT", fixture.BusinessId, null, [new(1, second, -18, null)]), Guid.NewGuid().ToString());
             var validation = (await admin.GetFromJsonAsync<OnlineSalesInventoryValidation>(
                 $"/api/commerce/v1/pos/drafts/{draft.DraftId}/inventory-validation"))!;
             Assert.False(validation.IsValid); Assert.Single(validation.Issues);
             using var checkout = await SendRawAsync(admin, $"/api/commerce/v1/pos/drafts/{draft.DraftId}/complete",
                 new CompleteOnlineSalesDraftRequest(draft.Version, [new("Cash", draft.PayableAmount, null)],
-                    DocumentType: PosSaleDocumentTypes.Receipt), Guid.NewGuid().ToString());
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId), Guid.NewGuid().ToString());
             Assert.Equal(System.Net.HttpStatusCode.BadRequest, checkout.StatusCode);
             Assert.Equal(13m, await BalanceAsync(first)); Assert.Equal(2m, await BalanceAsync(second));
         }
@@ -221,7 +221,7 @@ public sealed partial class ProductionVerticalSliceTests
             Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
             draft = (await added.Content.ReadFromJsonAsync<OnlineSalesDraft>())!;
             var checkout = new CompleteOnlineSalesDraftRequest(draft.Version,
-                [new("Cash", draft.PayableAmount, null)], DocumentType: PosSaleDocumentTypes.Receipt);
+                [new("Cash", draft.PayableAmount, null)], DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId);
             var key = Guid.NewGuid().ToString();
             using var writes = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
                 commandFilter: command => command.CommandText.Contains("INSERT INTO dbo.SalesDocumentLines", StringComparison.Ordinal)
@@ -282,7 +282,7 @@ public sealed partial class ProductionVerticalSliceTests
             var command = new PosEdgeIssueCommand(user, new DocumentId(Guid.NewGuid()), context, DateTimeOffset.UtcNow,
                 null, "222222222", null, null, null,
                 [new OfflineSaleLine(product, 2, 10000, 0, 0, 3000, 20000, 20000)],
-                [new OfflineSalePayment("Cash", 20000)], DocumentType: PosSaleDocumentTypes.Receipt);
+                [new OfflineSalePayment("Cash", 20000)], DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId);
             var issued = await local.IssueAsync(command);
             Assert.True((await local.IssueAsync(command)).WasAlreadyIssued);
             local = new PosEdgeSaleStore($"Data Source={path}", confirm);
@@ -335,7 +335,7 @@ public sealed partial class ProductionVerticalSliceTests
         if (ownStock) lines.Add(new(3, parent, 3, 17));
         await SendAsync(admin, "/api/commerce/v1/inventory-adjustments/confirm",
             new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-                DateTimeOffset.UtcNow, "INITIAL_BALANCE", null, null, lines), Guid.NewGuid().ToString());
+                DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId, null, lines), Guid.NewGuid().ToString());
         return (first, second, parent);
     }
 

@@ -510,10 +510,15 @@ public sealed partial class SqlPosSaleServerStore(
             throw new PosSaleInvalidException("La sede seleccionada requiere un cliente en la venta.");
         if (request.CustomerId is not null && request.CustomerPartySiteId is null)
             throw new PosSaleInvalidException("Selecciona la sede del cliente para emitir la venta.");
-        if (request.CustomerId is null && request.CostCenterId is null) return;
+        if (request.SourceOrderId is null && request.CostCenterId is null)
+            throw new PosSaleInvalidException("Selecciona el centro de costo de la caja.");
         await using var command = new SqlCommand("""
             SELECT CASE
-              WHEN @Center IS NOT NULL AND NOT EXISTS(
+              WHEN @OrderId IS NOT NULL AND NOT EXISTS(
+                SELECT 1 FROM dbo.Orders o JOIN dbo.AccountingCostCenters c
+                  ON c.CostCenterId=o.CostCenterId AND c.TenantId=@Tenant
+                WHERE o.OrderId=@OrderId AND o.BusinessId=@BusinessId) THEN 1
+              WHEN @OrderId IS NULL AND NOT EXISTS(
                 SELECT 1 FROM dbo.AccountingCostCenters WHERE CostCenterId=@Center AND TenantId=@Tenant) THEN 1
               WHEN @CustomerId IS NOT NULL AND NOT EXISTS(
                 SELECT 1 FROM dbo.Customers customer
@@ -522,6 +527,8 @@ public sealed partial class SqlPosSaleServerStore(
                   AND site.PartySiteId=@PartySiteId) THEN 2
               ELSE 0 END;
             """, connection, transaction);
+        command.Parameters.AddWithValue("@OrderId", (object?)request.SourceOrderId ?? DBNull.Value);
+        command.Parameters.AddWithValue("@BusinessId", request.BusinessId);
         command.Parameters.AddWithValue("@Center", (object?)request.CostCenterId ?? DBNull.Value);
         command.Parameters.AddWithValue("@Tenant", request.TenantId);
         command.Parameters.AddWithValue("@CustomerId", (object?)request.CustomerId ?? DBNull.Value);
@@ -587,7 +594,9 @@ public sealed partial class SqlPosSaleServerStore(
             )
             VALUES
             (
-                @DocumentId, @BusinessId, @WarehouseId, @CostCenterId, @TableId,
+                @DocumentId, @BusinessId, @WarehouseId,
+                CASE WHEN @SourceOrderId IS NULL THEN @CostCenterId ELSE
+                    (SELECT CostCenterId FROM dbo.Orders WHERE OrderId=@SourceOrderId AND BusinessId=@BusinessId) END, @TableId,
                 @DeviceId, @WorkSessionId, @CollectionMode, @SourceMode, @DocumentSeriesId, @DocumentNumber,
                 @DocumentPrefix, @DocumentSeriesCode, @DocumentConsecutive,
                 @FiscalSeriesId, @FiscalAuthorizationId,

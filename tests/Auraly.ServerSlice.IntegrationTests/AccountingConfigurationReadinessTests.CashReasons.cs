@@ -71,88 +71,6 @@ public sealed partial class AccountingConfigurationReadinessTests
         await transaction.RollbackAsync();
     }
 
-    [Fact]
-    public async Task Cash_reason_account_is_optional_until_accounting_requires_it()
-    {
-        using var scope = fixture.CreateScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAccountingStore>();
-        var accounts = await store.ListAccountsAsync(User, default);
-        var operatingExpense = Assert.Single(accounts, account => account.Code == "51959502");
-        var cash = Assert.Single(accounts, account => account.Code == "110505");
-        using var client = fixture.CreateAdminClient(WorkSessionPermissionCodes.ConfigureCashReasons,
-            AccountingPermissionCodes.Activate, AccountingPermissionCodes.Read);
-        var reasonId = Guid.NewGuid();
-        var request = new UpsertCashMovementReasonRequest(reasonId, fixture.BusinessId,
-            reasonId.ToString("N"), "Mensajería de caja de prueba", "Out", null, null, false, true);
-        var path = $"{CashReasonsPath}/{reasonId:D}";
-        var effectiveFrom = new DateOnly(2026, 8, 3);
-
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        Assert.StartsWith("AuralyServerSlice_", connection.Database);
-        await using var command = new SqlCommand("""
-            UPDATE dbo.AccountingTenantSettings
-            SET Status=N'Disabled',EffectiveFrom=NULL,ActivatedAt=NULL,ActivatedByUserId=NULL
-            OUTPUT deleted.Status,deleted.EffectiveFrom,deleted.ActivatedAt,deleted.ActivatedByUserId
-            WHERE TenantId=@TenantId;
-            """, connection);
-        command.Parameters.AddWithValue("@TenantId", fixture.TenantId);
-        await using (var original = await command.ExecuteReaderAsync())
-        {
-            Assert.True(await original.ReadAsync());
-            command.Parameters.AddWithValue("@PreviousStatus", original.GetValue(0));
-            command.Parameters.AddWithValue("@PreviousEffectiveFrom", original.GetValue(1));
-            command.Parameters.AddWithValue("@PreviousActivatedAt", original.GetValue(2));
-            command.Parameters.AddWithValue("@PreviousActivatedBy", original.GetValue(3));
-        }
-        try
-        {
-            using var created = await client.PutAsJsonAsync(path, request);
-            Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
-            var unconfigured = (await created.Content.ReadFromJsonAsync<CashMovementReasonView>())!;
-            Assert.False(unconfigured.IsAccountingConfigured);
-            Assert.False(unconfigured.IsAccountingRequired);
-
-            command.CommandText = "UPDATE dbo.AccountingTenantSettings SET Status=N'Configuring' WHERE TenantId=@TenantId;";
-            Assert.Equal(1, await command.ExecuteNonQueryAsync());
-            using var beforeActivation = await client.PutAsJsonAsync(path, request);
-            Assert.True(beforeActivation.IsSuccessStatusCode, await beforeActivation.Content.ReadAsStringAsync());
-            Assert.False((await beforeActivation.Content.ReadFromJsonAsync<CashMovementReasonView>())!.IsAccountingRequired);
-
-            var readiness = await store.GetReadinessAsync(User, effectiveFrom, null, default);
-            Assert.Contains(readiness.BlockingIssues, issue => issue.Contains(request.Name, StringComparison.Ordinal));
-            using var activation = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
-                new ActivateAccountingRequest(effectiveFrom, "COP", "ZeroDeclared"));
-            Assert.Equal(HttpStatusCode.Conflict, activation.StatusCode);
-            Assert.Contains(request.Name, await activation.Content.ReadAsStringAsync());
-
-            using var invalid = await client.PutAsJsonAsync(path, request with { CounterpartAccountId = cash.AccountId });
-            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
-            using var saved = await client.PutAsJsonAsync(path, request with { CounterpartAccountId = operatingExpense.AccountId });
-            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
-            var configured = (await saved.Content.ReadFromJsonAsync<CashMovementReasonView>())!;
-            Assert.Equal(operatingExpense.AccountId, configured.EffectiveAccountId);
-            Assert.Equal(operatingExpense.Code, configured.AccountCode);
-            Assert.DoesNotContain((await store.GetReadinessAsync(User, effectiveFrom, null, default)).BlockingIssues,
-                issue => issue.Contains(request.Name, StringComparison.Ordinal));
-        }
-        finally
-        {
-            command.CommandText = """
-                UPDATE dbo.AccountingTenantSettings SET Status=@PreviousStatus,EffectiveFrom=@PreviousEffectiveFrom,
-                    ActivatedAt=@PreviousActivatedAt,ActivatedByUserId=@PreviousActivatedBy
-                WHERE TenantId=@TenantId;
-                """;
-            Assert.Equal(1, await command.ExecuteNonQueryAsync());
-        }
-
-        using var missing = await client.PutAsJsonAsync(path, request);
-        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
-        using var disabled = await client.PutAsJsonAsync(path, request with { IsActive = false });
-        Assert.True(disabled.IsSuccessStatusCode, await disabled.Content.ReadAsStringAsync());
-        Assert.DoesNotContain((await store.GetReadinessAsync(User, effectiveFrom, null, default)).BlockingIssues,
-            issue => issue.Contains(request.Name, StringComparison.Ordinal));
-    }
 
     [Theory]
     [InlineData("In", "429595", 0, 1250.75)]
@@ -161,33 +79,58 @@ public sealed partial class AccountingConfigurationReadinessTests
     {
         var userId = await fixture.CreateWorkSessionUserAsync("puc-motivo-caja");
         using var client = fixture.CreateUserClient(userId, WorkSessionPermissionCodes.Read,
-            WorkSessionPermissionCodes.ConfigureCashReasons, WorkSessionPermissionCodes.ManageCash, AccountingPermissionCodes.Read);
+            Auraly.Contracts.Catalog.CatalogPermissionCodes.Update, WorkSessionPermissionCodes.ManageCash, AccountingPermissionCodes.Read);
         var options = await client.GetFromJsonAsync<AccountingAccountOptionPage>(
-            $"/api/commerce/v1/accounting/account-options?cashReasonOnly=true&search={code}");
+            $"/api/commerce/v1/accounting/account-options?search={code}");
         var account = Assert.Single(options!.Items, item => item.Code == code);
         var reasonId = Guid.NewGuid();
-        using var reason = await client.PutAsJsonAsync($"{CashReasonsPath}/{reasonId:D}",
-            new UpsertCashMovementReasonRequest(reasonId, fixture.BusinessId, reasonId.ToString("N"),
-                $"Movimiento contable {direction}", direction, null, null, false, true, account.AccountId));
+        var sideId = Guid.Parse(direction=="In" ? "75300003-0000-0000-0000-000000000002" : "75300003-0000-0000-0000-000000000001");
+        var concept = new Auraly.Contracts.Catalog.SaveFinancialConceptRequest(reasonId, reasonId.ToString("N"),
+            $"Movimiento contable {direction}", account.AccountId, sideId, false,false,false,true,10,UseForCashMovements:true);
+        var path = $"/api/commerce/v1/financial-concepts/{reasonId:D}?page=1&pageSize=20";
+        using var reason = await client.PutAsJsonAsync(path, concept);
         Assert.True(reason.IsSuccessStatusCode, await reason.Content.ReadAsStringAsync());
+        var saved = (await reason.Content.ReadFromJsonAsync<Auraly.Contracts.Catalog.FinancialConceptSaveResult>())!.Concept;
+        Assert.True(saved.UseForCashMovements);
+        foreach (var filter in new[] { "In", "Out" })
+        {
+            var items = await client.GetFromJsonAsync<CashMovementReasonView[]>(
+                $"{CashReasonsPath}?businessId={fixture.BusinessId:D}&direction={filter}");
+            Assert.All(items!, item => Assert.Equal(filter, item.Direction));
+            Assert.Equal(filter == direction, items!.Any(item => item.ReasonId == reasonId));
+        }
+        using var stale = await client.PutAsJsonAsync(path, concept with { RowVersion = new byte[8] });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
         using var open = await client.PostAsJsonAsync("/api/commerce/v1/work-sessions/current",
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, OpeningCash: 5_000m));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, OpeningCash: 5_000m, CostCenterId: fixture.BusinessId));
         Assert.True(open.IsSuccessStatusCode, await open.Content.ReadAsStringAsync());
         var session = (await open.Content.ReadFromJsonAsync<WorkSessionView>())!;
+        // Changing the workstation center does not replace the session opening center.
+        var movementCenter = Guid.NewGuid();
+        using var admin = fixture.CreateAdminClient(AccountingPermissionCodes.Configure, AccountingPermissionCodes.Read);
+        using var created = await admin.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
+            new CreateCostCenterRequest(movementCenter, fixture.TenantId, $"MC-{movementCenter:N}"[..16], "Centro de movimiento"));
+        created.EnsureSuccessStatusCode();
         var documentId = Guid.NewGuid();
         var request = new ConfirmCashMovementRequest(documentId, fixture.BusinessId, session.WorkSessionId,
-            reasonId, 1250.75m, DateTimeOffset.UtcNow, null, null, null);
+            reasonId, 1250.75m, DateTimeOffset.UtcNow, null, null, movementCenter, direction, account.AccountId);
 
         await SendAsync();
         var entry = (await client.GetFromJsonAsync<AccountingEntryView>(
             $"/api/commerce/v1/accounting/entries/by-document/{documentId:D}"))!;
         Assert.Equal(2, entry.Lines.Count);
+        Assert.All(entry.Lines, line => Assert.Equal(movementCenter, line.CostCenterId));
         var counterpart = Assert.Single(entry.Lines, line => line.AccountCode == code);
         Assert.Equal(debit, counterpart.Debit);
         Assert.Equal(credit, counterpart.Credit);
         var cash = Assert.Single(entry.Lines, line => line.AccountCode == "110505");
         Assert.Equal(credit, cash.Debit);
         Assert.Equal(debit, cash.Credit);
+        using var disabled = await client.PutAsJsonAsync(path, concept with { RowVersion=saved.RowVersion, IsActive=false });
+        Assert.True(disabled.IsSuccessStatusCode, await disabled.Content.ReadAsStringAsync());
+        var remaining = await client.GetFromJsonAsync<CashMovementReasonView[]>(
+            $"{CashReasonsPath}?businessId={fixture.BusinessId:D}&direction={direction}");
+        Assert.DoesNotContain(remaining!, item => item.ReasonId == reasonId);
         await SendAsync();
         var replayed = await client.GetFromJsonAsync<AccountingEntryView>(
             $"/api/commerce/v1/accounting/entries/by-document/{documentId:D}");

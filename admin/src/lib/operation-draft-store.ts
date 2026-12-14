@@ -29,6 +29,7 @@ export type DurableInventoryOperationDraft = {
   warehouseId: string;
   destinationId: string;
   reason: string;
+  costCenterId?: string | null;
   notes: string;
   countDocumentId: string | null;
   conversionType: "SPLIT" | "MERGE";

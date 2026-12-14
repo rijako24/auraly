@@ -21,8 +21,8 @@ public sealed partial class OnlineSalesCheckoutTests
         device.DefaultRequestHeaders.Add("X-Auraly-Work-Session-Id",fixture.WorkSessionId.ToString("D"));
         var center=Guid.NewGuid();
         await ExecuteAsync("""
-            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
-            VALUES(@Center,@Tenant,@Code,N'Catálogo de caja instalada',0,1,SYSUTCDATETIME());
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+            VALUES(@Center,@Tenant,@Code,N'Catálogo de caja instalada',1,SYSUTCDATETIME());
             """,new SqlParameter("@Center",center),new SqlParameter("@Tenant",fixture.TenantId),new SqlParameter("@Code","DEVICE-"+center.ToString("N")[..12]));
         // This role initially has no SalesCreate grant in the fixture.
         await ExecuteAsync("""
@@ -54,29 +54,29 @@ public sealed partial class OnlineSalesCheckoutTests
     [InlineData(PosSaleDocumentTypes.Invoice,false)]
     [InlineData(PosSaleDocumentTypes.Receipt,true)]
     [InlineData(PosSaleDocumentTypes.Receipt,false)]
-    public async Task Invoice_cost_center_uses_selected_or_automatic_and_replay_preserves_one_balanced_entry(string documentType,bool explicitCenter)
+    public async Task Invoice_cost_center_requires_selected_center_and_replay_preserves_one_balanced_entry(string documentType,bool explicitCenter)
     {
         var actor=await CreateUserAsync("invoice-center");
         using var client=fixture.CreateUserClient(actor,CommercePermissionCodes.SalesCreate);
         var center=Guid.NewGuid();
         await ExecuteAsync("""
-            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
-            VALUES(@Center,@Tenant,@Code,N'Centro de la caja',0,1,SYSUTCDATETIME());
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+            VALUES(@Center,@Tenant,@Code,N'Centro de la caja',1,SYSUTCDATETIME());
             """,new SqlParameter("@Center",center),new SqlParameter("@Tenant",fixture.TenantId),new SqlParameter("@Code","BOX-"+center.ToString("N")[..12]));
         var options=(await client.GetFromJsonAsync<AccountingCostCenterPage>(
             $"/api/commerce/v1/accounting/cost-centers?ids={center:D}&pageSize=1&isActive=true"))!;
         Assert.Equal(center,Assert.Single(options.Items).CostCenterId);
         using(var selected=await client.PostAsJsonAsync("/api/commerce/v1/pos/workspace/select",
-            new SalesWorkspaceSelection(fixture.BusinessId,fixture.WarehouseId,explicitCenter?center:null)))
+            new SalesWorkspaceSelection(fixture.BusinessId,fixture.WarehouseId,explicitCenter?center:fixture.BusinessId)))
         {
             selected.EnsureSuccessStatusCode();
-            Assert.Equal(explicitCenter?center:(Guid?)null,
+            Assert.Equal(explicitCenter?center:(Guid?)fixture.BusinessId,
                 (await selected.Content.ReadFromJsonAsync<SalesWorkspaceContext>())!.CostCenterId);
         }
         var draft=await CaptureAsync(client,await OpenAsync(client));
         var command=new CompleteOnlineSalesDraftRequest(draft.Version,
             [new OnlineSalesPayment("Cash",draft.PayableAmount,null)],DocumentType:documentType,
-            CostCenterId:explicitCenter?center:null);
+            CostCenterId:explicitCenter?center:fixture.BusinessId);
         var key="box-center-"+Guid.NewGuid().ToString("N");
         using var acceptedCounter=new InventoryBalanceProcessingTests.CommandCounter(
             new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog,
@@ -85,7 +85,7 @@ public sealed partial class OnlineSalesCheckoutTests
         Assert.Equal(1,acceptedCounter.Count);
         // Changing the setup after issuance cannot retarget the original document or its replay.
         using(var selected=await client.PostAsJsonAsync("/api/commerce/v1/pos/workspace/select",
-            new SalesWorkspaceSelection(fixture.BusinessId,fixture.WarehouseId,null))) selected.EnsureSuccessStatusCode();
+            new SalesWorkspaceSelection(fixture.BusinessId,fixture.WarehouseId,fixture.BusinessId))) selected.EnsureSuccessStatusCode();
         if(explicitCenter) await ExecuteAsync("UPDATE dbo.AccountingCostCenters SET IsActive=0,Name=N'Nombre posterior' WHERE CostCenterId=@Center",new SqlParameter("@Center",center));
         var replay=await CompleteAsync(client,draft.DraftId,command,key);
         Assert.Equal(completed.Receipt.DocumentId,replay.Receipt.DocumentId);
@@ -107,9 +107,9 @@ public sealed partial class OnlineSalesCheckoutTests
         verify.Parameters.AddWithValue("@Business",fixture.BusinessId);
         await using var rows=await verify.ExecuteReaderAsync();
         Assert.True(await rows.ReadAsync());
-        Assert.Equal(explicitCenter?center:(Guid?)null,rows.IsDBNull(0)?null:rows.GetGuid(0));
+        Assert.Equal(explicitCenter?center:(Guid?)fixture.BusinessId,rows.IsDBNull(0)?null:rows.GetGuid(0));
         Assert.False(rows.IsDBNull(1));
-        if(explicitCenter) Assert.Equal(center,rows.GetGuid(1));
+        Assert.Equal(explicitCenter ? center : fixture.BusinessId, rows.GetGuid(1));
         Assert.Equal(1,rows.GetInt32(2));Assert.Equal(0m,rows.GetDecimal(3));
         Assert.Equal(1,rows.GetInt32(4));Assert.Equal(1,rows.GetInt32(5));
         Assert.False(rows.IsDBNull(6));
@@ -128,18 +128,18 @@ public sealed partial class OnlineSalesCheckoutTests
         using var client=fixture.CreateUserClient(actor,CommercePermissionCodes.SalesCreate);
         var center=Guid.NewGuid();
         if(unavailable=="inactive") await ExecuteAsync("""
-            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
-            VALUES(@Center,@Tenant,@Code,N'Centro retirado',0,0,SYSUTCDATETIME());
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+            VALUES(@Center,@Tenant,@Code,N'Centro retirado',0,SYSUTCDATETIME());
             """,new SqlParameter("@Center",center),new SqlParameter("@Tenant",fixture.TenantId),new SqlParameter("@Code","OFF-"+center.ToString("N")[..12]));
         if(unavailable=="foreign") await ExecuteAsync("""
             INSERT dbo.Tenants(TenantId,Name,Email) VALUES(@Tenant,N'Empresa privada',@Email);
-            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
-            VALUES(@Center,@Tenant,N'FOREIGN',N'Centro de otra empresa',1,1,SYSUTCDATETIME());
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+            VALUES(@Center,@Tenant,N'FOREIGN',N'Centro de otra empresa',1,SYSUTCDATETIME());
             """,new SqlParameter("@Center",center),new SqlParameter("@Tenant",Guid.NewGuid()),new SqlParameter("@Email",$"{center:N}@example.test"));
         var draft=await CaptureAsync(client,await OpenAsync(client));
         var command=new CompleteOnlineSalesDraftRequest(draft.Version,
             [new OnlineSalesPayment("Cash",draft.PayableAmount,null)],DocumentType:PosSaleDocumentTypes.Receipt,
-            CostCenterId:center);
+            CostCenterId:unavailable == "missing" ? null : center);
         var key=Guid.NewGuid().ToString("N");
         using(var request=Mutation(draft.DraftId,command,key))
         using(var response=await client.SendAsync(request))
@@ -154,7 +154,7 @@ public sealed partial class OnlineSalesCheckoutTests
             check.Parameters.AddWithValue("@Draft",draft.DraftId);
             Assert.Equal(0,Convert.ToInt32(await check.ExecuteScalarAsync()));
         }
-        var completed=await CompleteAsync(client,draft.DraftId,command with {CostCenterId=null},key);
+        var completed=await CompleteAsync(client,draft.DraftId,command with {CostCenterId=fixture.BusinessId},key);
         Assert.NotEqual(Guid.Empty,completed.Receipt.DocumentId);
     }
 }

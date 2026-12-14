@@ -225,6 +225,9 @@ public sealed partial class SqlAccountingStore
         AccountingUserIdentity user, Guid documentId, CancellationToken token)
     {
         await using var command = new SqlCommand("""
+            -- A pooled connection can retain SERIALIZABLE after confirming a voucher.
+            -- Standalone reads must not take range locks across the job and journal.
+            IF @@TRANCOUNT = 0 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
             SELECT d.DocumentType,d.OccurredAt,d.ConceptCode,d.Description,d.Reference,d.CurrencyCode,d.RowVersion,d.SentAt,
               d.SubledgerKind,d.SubledgerId,d.Direction,d.AdjustmentAmount,d.CounterpartAccountId,d.CostCenterId,
               COALESCE(j.Status,N'Created'),j.AttemptCount,j.LastErrorCode,j.LastErrorMessage,e.EntryId,e.EntryNumber,e.PostedAt,
@@ -238,8 +241,14 @@ public sealed partial class SqlAccountingStore
             LEFT JOIN dbo.Parties mainParty ON mainParty.PartyId=d.MainPartyId AND mainParty.TenantId=d.TenantId
             LEFT JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=d.DocumentId
               AND source.SourceDocumentType=d.DocumentType AND source.BusinessId=d.BusinessId AND source.TenantId=d.TenantId
-            LEFT JOIN dbo.AccountingPostingJobs j ON j.SourceDocumentId=d.DocumentId AND j.SourceDocumentType=d.DocumentType AND j.BusinessId=d.BusinessId
-            LEFT JOIN dbo.AccountingEntries e ON e.SourceDocumentId=d.DocumentId AND e.SourceDocumentType=d.DocumentType AND e.TenantId=d.TenantId
+            -- Seek the unique source keys even on small ledgers. A concurrent send
+            -- must not scan journal rows while posting is still updating the job.
+            LEFT JOIN dbo.AccountingPostingJobs j WITH (FORCESEEK)
+              ON j.SourceDocumentId=d.DocumentId AND j.SourceDocumentType=d.DocumentType
+              AND j.BusinessId=d.BusinessId AND j.TenantId=d.TenantId
+            LEFT JOIN dbo.AccountingEntries e WITH (FORCESEEK)
+              ON j.Status=N'Posted' AND e.SourceDocumentId=j.SourceDocumentId AND e.SourceDocumentType=j.SourceDocumentType
+              AND e.TenantId=j.TenantId AND e.BusinessId=j.BusinessId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=d.DocumentId
               AND fiscal.BusinessId=d.BusinessId AND fiscal.SourceDocumentType=d.DocumentType
             LEFT JOIN dbo.AccountingSourceDocuments reversal ON reversal.ReversesDocumentId=d.DocumentId
@@ -445,10 +454,11 @@ public sealed partial class SqlAccountingStore
                 THEN N'La forma de pago no corresponde al tenant, tipo, auxiliar o dirección autorizados del comprobante. Revisa su configuración.'
               WHEN @InvalidConcept=1
                 THEN N'El concepto financiero no corresponde al auxiliar, naturaleza o uso del comprobante. Revisa su configuración y vuelve a seleccionarlo.'
-              WHEN EXISTS(SELECT 1 FROM @RequestedLines l
+              WHEN EXISTS(SELECT 1 FROM @RequestedLines WHERE CostCenterId IS NULL) THEN N'Selecciona un centro de costo en cada partida.'
+                WHEN EXISTS(SELECT 1 FROM @RequestedLines l
                 LEFT JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=@TenantId AND (@Final=0 OR a.IsActive=1) AND a.AllowsPosting=1
                 LEFT JOIN dbo.Parties p ON p.PartyId=l.PartyId AND p.TenantId=@TenantId AND (@Final=0 OR p.IsActive=1)
-                LEFT JOIN dbo.AccountingCostCenters c ON c.CostCenterId=l.CostCenterId AND c.TenantId=@TenantId AND (@Final=0 OR c.IsActive=1)
+                LEFT JOIN dbo.AccountingCostCenters c ON c.CostCenterId=l.CostCenterId AND c.TenantId=@TenantId AND c.IsActive=1
                 LEFT JOIN dbo.PartySites site ON site.PartySiteId=l.PartySiteId AND site.PartyId=l.PartyId AND (@Final=0 OR site.IsActive=1)
                 WHERE (l.AccountId IS NOT NULL AND a.AccountId IS NULL) OR (l.PartyId IS NOT NULL AND p.PartyId IS NULL)
                   OR (l.CostCenterId IS NOT NULL AND c.CostCenterId IS NULL) OR (l.PartySiteId IS NOT NULL AND site.PartySiteId IS NULL)

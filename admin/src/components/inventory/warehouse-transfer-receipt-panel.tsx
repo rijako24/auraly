@@ -1,5 +1,7 @@
 "use client";
 
+import { CostCenterSelect, useSingleActiveCostCenter, useCostCenterLabels } from "@/components/accounting/cost-center-select";
+import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
@@ -47,6 +49,11 @@ export function WarehouseTransferReceiptDialog({ businessId, transferId, onClose
     (line) => Number(quantities[line.lineNumber] ?? 0) !== line.pendingQuantity,
   ) ?? false), [allQuantitiesEntered, detail.data, quantities]);
   const selectedDifferenceReason = (reasons.data ?? []).find((item) => item.code === differenceReason);
+  const tenant = useTenantContextStore(state => state.selectedTenantId);
+  const [chosenCenter, setChosenCenter] = useState<string | null>(null);
+  const { sole } = useSingleActiveCostCenter(tenant, changed && !chosenCenter);
+  const costCenterId = chosenCenter ?? sole?.costCenterId ?? null;
+  const labels = useCostCenterLabels([chosenCenter]);
   const valid = Boolean(detail.data) && allQuantitiesEntered && detail.data!.lines.every((line) => {
     const value = Number(quantities[line.lineNumber]);
     return Number.isFinite(value) && value >= 0 && value <= line.pendingQuantity;
@@ -54,7 +61,7 @@ export function WarehouseTransferReceiptDialog({ businessId, transferId, onClose
     detail.data!.lines.some((line) => Number(quantities[line.lineNumber]) > 0) ||
     (changed && Boolean(differenceReason))
   ) && (!changed || (
-    Boolean(differenceReason) &&
+    Boolean(costCenterId && differenceReason) &&
     (!selectedDifferenceReason?.requiresReference || Boolean(notes.trim()))
   ));
 
@@ -62,6 +69,7 @@ export function WarehouseTransferReceiptDialog({ businessId, transferId, onClose
     mutationFn: async () => {
       const transfer = detail.data as WarehouseTransferDetail;
       return inventoryApi.receiveTransfer(transfer.transferId, {
+        costCenterId,
         receiptId: crypto.randomUUID(),
         businessId,
         occurredAt: new Date().toISOString(),
@@ -103,6 +111,7 @@ export function WarehouseTransferReceiptDialog({ businessId, transferId, onClose
             <thead className="bg-muted/60"><tr><th className="px-3 py-3 text-left">Producto</th><th className="px-3 py-3 text-right">Salió</th><th className="px-3 py-3 text-right">Recibido antes</th><th className="px-3 py-3 text-left">Entra ahora</th></tr></thead>
             <tbody>{detail.data.lines.map((line) => <tr key={line.lineNumber} className="border-t"><td className="px-3 py-2"><strong>{line.productName}</strong><span className="block text-xs text-muted-foreground">{line.productCode}</span></td><td className="px-3 py-2 text-right tabular-nums">{line.dispatchedQuantity}</td><td className="px-3 py-2 text-right tabular-nums">{line.receivedQuantity}</td><td className="px-3 py-2"><Input className="w-36 text-right tabular-nums" inputMode="decimal" value={quantities[line.lineNumber] ?? ""} onChange={(event) => setQuantities((current) => ({ ...current, [line.lineNumber]: event.target.value }))} aria-label={`Cantidad recibida de ${line.productName}`} /></td></tr>)}</tbody>
           </table></div>
+          {changed && <div className="space-y-2"><Label>Centro de costo</Label><CostCenterSelect ariaLabel="Centro de costo del faltante" value={costCenterId} selected={chosenCenter ? labels.data?.get(chosenCenter) : sole} onChange={setChosenCenter} /></div>}
           {changed && <div className="space-y-2"><Label>Motivo del faltante definitivo</Label><Select value={differenceReason} onValueChange={setDifferenceReason}><SelectTrigger><SelectValue placeholder="Selecciona el motivo contable" /></SelectTrigger><SelectContent>{(reasons.data ?? []).filter((item) => item.counterpartAccountingCategory).map((item) => <SelectItem key={item.inventoryReasonId} value={item.code}>{item.name}</SelectItem>)}</SelectContent></Select><p className="text-xs text-muted-foreground">La diferencia se cerrará como pérdida; no quedará cantidad pendiente en tránsito.</p></div>}
           <div className="space-y-2"><Label>Observaciones de recepción</Label><Textarea value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={1000} /></div>
         </>}

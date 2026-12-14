@@ -24,7 +24,7 @@ public sealed class AccountingSharedCostCenterTests(ServerSliceFixture fixture)
         var code = "SHARED-" + parentId.ToString("N")[..12];
         AccountingCostCenterView parent;
         using (var create = await client.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(parentId, fixture.TenantId, code, "Centro compartido", null, false)))
+            new CreateCostCenterRequest(parentId, fixture.TenantId, code, "Centro compartido")))
         {
             create.EnsureSuccessStatusCode();
             parent = (await create.Content.ReadFromJsonAsync<AccountingCostCenterView>())!;
@@ -40,8 +40,8 @@ public sealed class AccountingSharedCostCenterTests(ServerSliceFixture fixture)
               VALUES(NEWID(),@User,@Role,@Business,SYSUTCDATETIME());
             EXEC dbo.AccountingDefaultsProvision @TenantId=@Tenant,@BusinessId=@Business,@Now=@Now;
             INSERT dbo.Tenants(TenantId,Name,Email) VALUES(@ForeignTenant,N'Otra empresa de prueba',N'centers@example.test');
-            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
-              VALUES(@ForeignCenter,@ForeignTenant,@Code,N'Centro privado de otra empresa',1,1,@Now);
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+              VALUES(@ForeignCenter,@ForeignTenant,@Code,N'Centro privado de otra empresa',1,@Now);
             """, connection))
         {
             setup.Parameters.AddWithValue("@Business", otherBusiness); setup.Parameters.AddWithValue("@Tenant", fixture.TenantId);
@@ -61,18 +61,8 @@ public sealed class AccountingSharedCostCenterTests(ServerSliceFixture fixture)
         Assert.Empty(foreign.Items);
         var childId = Guid.NewGuid();
         using (var child = await client.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(childId, fixture.TenantId, "CHILD-" + childId.ToString("N")[..12], "Hijo entre sedes", parentId, false)))
+            new CreateCostCenterRequest(childId, fixture.TenantId, "CHILD-" + childId.ToString("N")[..12], "Centro de la segunda sede")))
             child.EnsureSuccessStatusCode();
-        using (var wrongParent = await client.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(Guid.NewGuid(), fixture.TenantId, "FOREIGN-" + Guid.NewGuid().ToString("N")[..12], "No debe crearse", foreignCenter, false)))
-            Assert.Equal(HttpStatusCode.BadRequest, wrongParent.StatusCode);
-        using (var warehouse = await client.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments", new {
-            assignmentId = Guid.NewGuid(), businessId = otherBusiness, costCenterId = parentId,
-            operationKind = "Sales", warehouseId = fixture.WarehouseId, isActive = true }))
-            Assert.Equal(HttpStatusCode.BadRequest, warehouse.StatusCode);
-        using (var rule = await client.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments",
-            new SaveAccountingCostCenterAssignmentRequest(Guid.NewGuid(), otherBusiness, parentId, "Sales", true)))
-            rule.EnsureSuccessStatusCode();
         var accounts = (await client.GetFromJsonAsync<AccountingAccountView[]>("/api/commerce/v1/accounting/accounts"))!;
         var account = accounts.First(row => row.IsActive && row.AllowsPosting && !row.RequiresParty &&
             row.Semantics?.FinancialFunction is null or "General");
@@ -81,7 +71,7 @@ public sealed class AccountingSharedCostCenterTests(ServerSliceFixture fixture)
             new ConfirmManualAccountingVoucherRequest(documentId, otherBusiness,
                 new(2026, 10, 1, 12, 0, 0, TimeSpan.Zero), "AJUSTE", "Centro utilizado desde otra sede",
                 [new(account.AccountId, null, parentId, "Centro creado en la primera sede", 125, 0),
-                 new(account.AccountId, null, childId, "Centro hijo creado en la segunda sede", 0, 125)])))
+                 new(account.AccountId, null, childId, "Centro creado en la segunda sede", 0, 125)])))
             accepted.EnsureSuccessStatusCode();
         await using var snapshot = new SqlCommand("""
             SELECT entry.EntryId,line.LineNumber,line.AccountId,line.CostCenterId,line.CostCenterCodeSnapshot,
@@ -93,7 +83,7 @@ public sealed class AccountingSharedCostCenterTests(ServerSliceFixture fixture)
         var before = (string)(await snapshot.ExecuteScalarAsync())!;
         Assert.Contains("Centro compartido", before, StringComparison.Ordinal);
         using (var rename = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{parentId}",
-            new UpdateCostCenterRequest(code, "Nombre posterior", null, false, true, parent.RowVersion))) rename.EnsureSuccessStatusCode();
+            new UpdateCostCenterRequest(code, "Nombre posterior", true, parent.RowVersion))) rename.EnsureSuccessStatusCode();
         Assert.Equal(before, (string)(await snapshot.ExecuteScalarAsync())!);
         await using var totals = new SqlCommand("""
             SELECT COUNT(DISTINCT entry.EntryId),COUNT(*),SUM(line.Debit-line.Credit)
@@ -128,9 +118,9 @@ public sealed class AccountingSharedCostCenterPerformanceTests(ServerSliceFixtur
         await using var connection = new SqlConnection(fixture.ConnectionString); await connection.OpenAsync();
         await using var seed = new SqlCommand("""
             WITH Digits AS(SELECT N FROM(VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) digit(N))
-            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
+            INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
             SELECT NEWID(),@Tenant,@Prefix+RIGHT(N'0000'+CONVERT(nvarchar(4),a.N+10*b.N+100*c.N+1000*d.N),4),
-              N'Centro del benchmark',0,1,SYSUTCDATETIME() FROM Digits a CROSS JOIN Digits b CROSS JOIN Digits c CROSS JOIN Digits d;
+              N'Centro del benchmark',1,SYSUTCDATETIME() FROM Digits a CROSS JOIN Digits b CROSS JOIN Digits c CROSS JOIN Digits d;
             """, connection);
         seed.Parameters.AddWithValue("@Tenant", fixture.TenantId); seed.Parameters.AddWithValue("@Prefix", prefix);
         await seed.ExecuteNonQueryAsync();

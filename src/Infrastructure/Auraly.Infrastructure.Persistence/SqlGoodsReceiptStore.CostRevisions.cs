@@ -380,7 +380,8 @@ public sealed partial class SqlGoodsReceiptStore
     {
         var source = receipt.Lines.OrderBy(line => line.LineNumber).ToArray();
         var submitted = request.Lines.OrderBy(line => line.LineNumber).ToArray();
-        if (receipt.WarehouseId != request.WarehouseId || receipt.SupplierId != request.SupplierId ||
+        if (receipt.CostCenterId is null || receipt.CostCenterId != request.CostCenterId ||
+            receipt.WarehouseId != request.WarehouseId || receipt.SupplierId != request.SupplierId ||
             receipt.PartySiteId != request.PartySiteId || receipt.PurchaseOrderId != request.PurchaseOrderId ||
             receipt.PurchaseEvidenceType != request.PurchaseEvidenceType ||
             receipt.SupplierInvoiceNumber != request.SupplierInvoiceNumber ||

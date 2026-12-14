@@ -35,7 +35,7 @@ public sealed partial class PayablesVerticalSliceTests
             fixture.SupplierId, $"MAN-DISC-{Guid.NewGuid():N}", at, at, true,
             at.AddDays(30), "COP", "Compra con descuento financiero",
             [new GoodsReceiptLineRequest(1, productId, "Producto", 10m, 10_000m,
-                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)])
+                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId)
         { FinancialDiscount = new GoodsReceiptFinancialDiscountRequest(10m, null, anticipated) };
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.CreateGoodsReceipts,
             PurchasingPermissionCodes.ConfirmGoodsReceipts, PayablesPermissionCodes.Read,
@@ -58,13 +58,13 @@ public sealed partial class PayablesVerticalSliceTests
         var discount = accounts.Single(item => item.Code == discountCode);
         var id = Guid.NewGuid(); var group = Guid.NewGuid();
         var lines = new List<VoucherDraftLine> {
-            new(position.AccountId!.Value, fixture.SupplierPartyId, null, "Pago proveedor", payableReduction, 0m,
+            new(position.AccountId!.Value, fixture.SupplierPartyId, fixture.BusinessId, "Pago proveedor", payableReduction, 0m,
                 LineId: Guid.NewGuid(), ExistingPosition: new("Payable", payableId), FinancialGroupId: group,
                 FinancialDiscountEarned: earned),
-            new(bank.AccountId, fixture.SupplierPartyId, null, "Salida banco", 0m, cash,
+            new(bank.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Salida banco", 0m, cash,
                 Reference: "TRANSFERENCIA-1", LineId: Guid.NewGuid(), FinancialGroupId: group)
         };
-        lines.Add(new(discount.AccountId, fixture.SupplierPartyId, null, "Descuento financiero",
+        lines.Add(new(discount.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Descuento financiero",
             adjustment < 0m ? -adjustment : 0m, adjustment > 0m ? adjustment : 0m,
             LineId: Guid.NewGuid(), FinancialGroupId: group));
         var draft = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher, at.AddDays(1),
@@ -109,7 +109,7 @@ public sealed partial class PayablesVerticalSliceTests
             fixture.SupplierId, $"NO-DISC-{Guid.NewGuid():N}", occurredAt, occurredAt, true,
             occurredAt.AddDays(30), "COP", "Compra sin descuento financiero",
             [new GoodsReceiptLineRequest(1, productId, "Producto", 10m, 10_000m,
-                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.CreateGoodsReceipts,
             PurchasingPermissionCodes.ConfirmGoodsReceipts, PayablesPermissionCodes.Read,
             PayablesPermissionCodes.RegisterPayment);
@@ -121,7 +121,7 @@ public sealed partial class PayablesVerticalSliceTests
         var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             fixture.SupplierId, occurredAt.AddDays(1), "COP", "Descuento no pactado",
             [new SupplierPaymentAllocationRequest(payableId, 100_000m, true)],
-            [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash, 100_000m, 100_000m)]);
+            [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash, 100_000m, 100_000m)], CostCenterId: fixture.BusinessId);
         using var rejected = await SendAsync(client, "/api/commerce/v1/payable-payments/confirm",
             payment, $"no-discount-payment-{payment.PaymentId:N}");
         Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
@@ -155,7 +155,7 @@ public sealed partial class PayablesVerticalSliceTests
             fixture.SupplierId, $"DISC-{Guid.NewGuid():N}", occurredAt, occurredAt, true,
             occurredAt.AddDays(30), "COP", "Compra con descuento financiero",
             [new GoodsReceiptLineRequest(1, productId, "Producto", 10m, 10_000m,
-                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)])
+                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId)
         { FinancialDiscount = new GoodsReceiptFinancialDiscountRequest(10m, new DateOnly(2020, 1, 1), anticipated) };
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.CreateGoodsReceipts,
             PurchasingPermissionCodes.ConfirmGoodsReceipts, PayablesPermissionCodes.Read,
@@ -177,7 +177,7 @@ public sealed partial class PayablesVerticalSliceTests
         var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             fixture.SupplierId, occurredAt.AddDays(40), "COP", "Decisión expresa del descuento",
             [new SupplierPaymentAllocationRequest(payableId, cash, earned)],
-            [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash, cash, cash)]);
+            [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash, cash, cash)], CostCenterId: fixture.BusinessId);
         var key = $"discount-payment-{payment.PaymentId:N}";
         Exception? paymentFailure = null;
         string? failedSql = null;

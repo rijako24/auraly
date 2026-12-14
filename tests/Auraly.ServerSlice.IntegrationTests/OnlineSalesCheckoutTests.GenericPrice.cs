@@ -45,7 +45,7 @@ public sealed partial class OnlineSalesCheckoutTests
                 Assert.Equal(price, draft.PayableAmount);
             }
             var completed = await CompleteAsync(client, draft.DraftId, new(draft.Version,
-                [new OnlineSalesPayment("Cash", 10_000m, null)]), Guid.NewGuid().ToString("N"));
+                [new OnlineSalesPayment("Cash", 10_000m, null)], CostCenterId: fixture.BusinessId), Guid.NewGuid().ToString("N"));
             Assert.Equal(10_000m, Assert.Single(completed.Receipt.Lines).Total);
             await using var report = new SqlCommand("""
                 SELECT line.LineTotal,fact.TotalAmount,fact.RecognizedCostAmount,

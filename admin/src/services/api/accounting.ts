@@ -35,14 +35,14 @@ export interface AccountingOpenPosition {
   financialDiscountEarnedAccountName?: string | null;
   financialDiscountLostAccountId?: string | null; financialDiscountLostAccountCode?: string | null;
   financialDiscountLostAccountName?: string | null;
-  supplierInvoiceNumber?: string | null; paidAmount?: number | null; otherMovementsAmount?: number | null; overdueDays?: number | null;
+  supplierInvoiceNumber?: string | null; fiscalNumber?: string | null; paidAmount?: number | null; otherMovementsAmount?: number | null; overdueDays?: number | null;
 }
 export interface AccountingOpenPositionPage { items: AccountingOpenPosition[]; page: number; pageSize: number; totalCount: number; totalOutstandingAmount: number; referenceDate?: string | null; }
 export interface AccountingCostCenter {
   costCenterId: string; tenantId: string; code: string; name: string;
-  parentCostCenterId: string | null; isDefault: boolean; isActive: boolean; rowVersion:string;
+  isActive: boolean; rowVersion:string;
 }
-export interface AccountingCostCenterQuery { search?:string;isActive?:boolean;isDefault?:boolean;costCenterId?:string;ids?:string[];page?:number;pageSize?:number;sortBy?:"code"|"name";sortDirection?:"asc"|"desc"; }
+export interface AccountingCostCenterQuery { search?:string;isActive?:boolean;costCenterId?:string;ids?:string[];page?:number;pageSize?:number;sortBy?:"code"|"name";sortDirection?:"asc"|"desc"; }
 export interface AccountingCostCenterPage { items:AccountingCostCenter[];page:number;pageSize:number;totalCount:number;totalPages:number; }
 export interface AccountingPeriod {
   periodId: string; startsOn: string; endsOn: string; name: string; status: string;
@@ -52,7 +52,7 @@ export interface AccountingMapping {
   accountCode?:string|null;accountName?:string|null;
   accountId: string; effectiveFrom: string; effectiveTo: string | null;
 }
-export interface AccountingDefaultsResult { accountCount: number; mappingCount: number; hasDefaultCostCenter: boolean; hasOpenPeriod: boolean; isReady: boolean; }
+export interface AccountingDefaultsResult { accountCount: number; mappingCount: number; hasActiveCostCenter: boolean; hasOpenPeriod: boolean; isReady: boolean; }
 export interface AccountingReadiness {
   status: "Disabled" | "Configuring" | "Ready";
   functionalCurrencyCode: string;
@@ -62,7 +62,6 @@ export interface AccountingReadiness {
   blockingIssues: string[];
   canEditOpeningBalances: boolean;
 }
-export interface AccountingCostCenterAssignment { assignmentId:string;businessId:string;costCenterId:string;costCenterCode:string;costCenterName:string;operationKind:"All"|"Sales"|"Purchasing"|"Expenses"|"Inventory";isActive:boolean;rowVersion:string; }
 export interface ActivateAccounting {
   effectiveFrom: string;
   functionalCurrencyCode: "COP";
@@ -112,7 +111,6 @@ export interface CreateAccount {
 }
 export interface CreateCostCenter {
   costCenterId: string; tenantId: string; code: string; name: string;
-  parentCostCenterId: string | null; isDefault: boolean;
 }
 export interface CreatePeriod {
   periodId: string; tenantId: string; startsOn: string; endsOn: string; name: string;
@@ -177,7 +175,7 @@ export const accountingApi = {
     apiClient.post<AccountingManualAcceptance>(`/commerce/v1/accounting/manual/vouchers/${sourceId}/cancel`,
       { cancellationId, occurredAt }),
   sendVoucherDraft: (id: string, rowVersion: string) => apiClient.post<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${id}/send`, { rowVersion }),
-  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;accountId?:string;cashReasonOnly?:boolean;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
+  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
   accounts: () => apiClient.get<AccountingAccount[]>("/commerce/v1/accounting/accounts"),
   bankAccounts: (includeInactive=false) => apiClient.get<BankAccount[]>("/commerce/v1/accounting/bank-accounts", {includeInactive}),
   bankAccountOptions:(params:{page:number;pageSize:number;search?:string})=>apiClient.get<{items:BankAccountOption[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/bank-account-options",params),
@@ -197,8 +195,6 @@ export const accountingApi = {
     }
     return apiClient.get<AccountingCostCenterPage>(`/commerce/v1/accounting/cost-centers?${params}`);
   },
-  costCenterAssignments: () => apiClient.get<AccountingCostCenterAssignment[]>("/commerce/v1/accounting/cost-center-assignments"),
-  saveCostCenterAssignment: (request:{assignmentId:string;businessId:string;costCenterId:string;operationKind:AccountingCostCenterAssignment["operationKind"];isActive:boolean;rowVersion?:string|null}) => apiClient.put<AccountingCostCenterAssignment>("/commerce/v1/accounting/cost-center-assignments",request),
   periods: () => apiClient.get<AccountingPeriod[]>("/commerce/v1/accounting/periods"),
   mappings: () => apiClient.get<AccountingMapping[]>("/commerce/v1/accounting/account-mappings"),
   categoryDefinitions: () => apiClient.get<AccountingCategoryDefinition[]>("/commerce/v1/accounting/category-definitions"),

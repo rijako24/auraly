@@ -12,9 +12,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { VoucherAppliedPaymentMethod, VoucherDraftLine, VoucherDraftLineView, VoucherPaymentEvidence } from "@/services/api/accounting";
 import type { PaymentMethod } from "@/services/api/payment-methods";
 
-export function VoucherPaymentForms({ tenantId, businessId, lines, applied, direction = "incoming",
+export function VoucherPaymentForms({ tenantId, businessId, lines, applied,
   disabled, readOnly, canAdd, addBlockReason, onSelect, onChange, onEvidence, onRemove }: {
-  tenantId: string | null; businessId: string; direction?: "incoming" | "outgoing";
+  tenantId: string | null; businessId: string;
   lines: ReadonlyArray<{ line: VoucherDraftLineView; index: number }>;
   applied: ReadonlyMap<string, VoucherAppliedPaymentMethod>;
   disabled: boolean; readOnly: boolean; canAdd: boolean;
@@ -24,10 +24,9 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied, dire
   onEvidence: (index: number, patch: Partial<VoucherPaymentEvidence>) => void;
   onRemove: (index: number) => void;
 }) {
-  const outgoing=direction === "outgoing";
-  const usage = outgoing ? "DisbursementAccounts" : "Receipts";
-  const label = outgoing ? "Cuenta de salida" : "Forma de pago";
-  const addLabel = outgoing ? "Agregar cuenta" : "Agregar forma de pago";
+  const usage = "Receipts";
+  const label = "Forma de pago";
+  const addLabel = "Agregar forma de pago";
   const [amount, setAmount] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const [duplicate, setDuplicate] = useState(false);
@@ -41,7 +40,7 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied, dire
   const franchises = useReferenceOptions("card-franchise", !readOnly && hasCard);
   return <section aria-label="Formas de pago del comprobante" className="divide-y rounded-xl border bg-card px-4">
     <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-      <h2 className="font-semibold">{outgoing ? "Pagos" : "Formas de pago"}</h2>
+      <h2 className="font-semibold">Formas de pago</h2>
       {!readOnly && <Button type="button" size="sm" variant="outline"
         disabled={disabled || !canAdd || !!addBlockReason || adding}
         onClick={() => setAdding(true)}>{addLabel}</Button>}
@@ -60,15 +59,15 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied, dire
             ariaLabel={`${label} ${ordinal + 1}`} disabled={disabled || readOnly}
             onChange={method => onSelect(method, index)} />
         </div>
-        <div className="min-w-0 space-y-1"><Label>{outgoing?"Valor pagado":"Valor recibido"}</Label>
-          <FormattedNumberInput kind="currency" ariaLabel={`${outgoing?"Valor pagado":"Valor recibido"} por la forma ${ordinal + 1}`}
-            value={outgoing?line.value.credit:line.value.debit}
-            onValueChange={amount => onChange(index, outgoing?{debit:0,credit:amount??0}:{debit:amount??0,credit:0})} />
+        <div className="min-w-0 space-y-1"><Label>Valor recibido</Label>
+          <FormattedNumberInput kind="currency" ariaLabel={`Valor recibido por la forma ${ordinal + 1}`}
+            value={line.value.debit}
+            onValueChange={amount => onChange(index, {debit:amount??0,credit:0})} />
         </div>
         {!readOnly && <Button type="button" size="icon" variant="ghost" className="mt-6 text-destructive"
           aria-label={`Quitar ${label.toLowerCase()} ${ordinal + 1}`} onClick={() => onRemove(index)}><Trash2 className="size-4" /></Button>}
-        {transfer && (!outgoing || line.value.reference) && <div className="col-span-full space-y-1"><Label htmlFor={`transfer-${line.value.lineId}`}>Referencia de transferencia</Label>
-          <Input id={`transfer-${line.value.lineId}`} required={!outgoing} aria-invalid={!outgoing && !line.value.reference?.trim()} maxLength={100} value={line.value.reference ?? ""}
+        {transfer && <div className="col-span-full space-y-1"><Label htmlFor={`transfer-${line.value.lineId}`}>Referencia de transferencia</Label>
+          <Input id={`transfer-${line.value.lineId}`} required aria-invalid={!line.value.reference?.trim()} maxLength={100} value={line.value.reference ?? ""}
             onChange={event => onChange(index, { reference: event.target.value || null })} />
           </div>}
         {card && <><div className="space-y-1"><Label htmlFor={`approval-${line.value.lineId}`}>Número de aprobación</Label>
@@ -91,21 +90,20 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied, dire
     {!readOnly && adding && <fieldset disabled={disabled} aria-label={addLabel} className={rowClass}>
       <div className="min-w-0 space-y-1"><Label>{label}</Label>
         <PaymentMethodSelect tenantId={tenantId} businessId={businessId} usage={usage} wrapLabels value=""
-          ariaLabel={outgoing ? "Seleccionar cuenta de salida" : "Seleccionar forma de pago"}
+          ariaLabel="Seleccionar forma de pago"
           disabled={disabled || !canAdd || !!addBlockReason}
           onChange={method => {
-            const repeated = lines.some(({line}) => line.value.paymentEvidence?.paymentMethodId === method.paymentMethodId ||
-              (outgoing && line.value.accountId === method.accountId));
+            const repeated = lines.some(({line}) => line.value.paymentEvidence?.paymentMethodId === method.paymentMethodId);
             setDuplicate(repeated);
             if (!repeated && onSelect(method, -1, amount ?? 0)) closeCapture();
           }} /></div>
-      <div className="min-w-0 space-y-1"><Label>{outgoing ? "Valor pagado" : "Valor recibido"}</Label>
+      <div className="min-w-0 space-y-1"><Label>Valor recibido</Label>
         <FormattedNumberInput kind="currency" ariaLabel="Valor de la nueva forma de pago" value={amount ?? ""}
           onValueChange={setAmount} /></div>
       <Button type="button" size="icon" variant="ghost" className="mt-6 text-destructive"
-        aria-label={outgoing ? "Cancelar nueva cuenta" : "Cancelar nueva forma"} onClick={closeCapture}><Trash2 className="size-4" /></Button>
+        aria-label="Cancelar nueva forma" onClick={closeCapture}><Trash2 className="size-4" /></Button>
       {duplicate && <p role="alert" className="col-span-full text-sm text-destructive">
-        {outgoing ? "La cuenta ya está en las partidas." : "La forma ya está en las partidas."} Cambia su importe o selecciona otra.</p>}
+        La forma ya está en las partidas. Cambia su importe o selecciona otra.</p>}
     </fieldset>}
     {!readOnly && hasCard && franchises.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar las franquicias.
       <Button type="button" variant="link" onClick={() => void franchises.refetch()}>Reintentar franquicias</Button></p>}

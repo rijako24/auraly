@@ -139,7 +139,7 @@ public sealed class AccountingSharedPucUpgradeTests(ServerSliceFixture fixture)
         var counterpart = (await service.ListAccountsAsync(user)).First(a => a.AccountType == "Expense" && a.AllowsPosting && !a.RequiresParty);
         var voucher = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
             new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Cuenta histórica compartida",
-            [new(account.AccountId, null, null, "Activo histórico", 123.4567m, 0), new(counterpart.AccountId, null, null, "Contrapartida", 0, 123.4567m)]);
+            [new(account.AccountId, null, fixture.BusinessId, "Activo histórico", 123.4567m, 0), new(counterpart.AccountId, null, fixture.BusinessId, "Contrapartida", 0, 123.4567m)]);
         using (var posted = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers", voucher))
             Assert.True(posted.StatusCode == HttpStatusCode.Accepted, await posted.Content.ReadAsStringAsync());
         var entry = await service.GetEntryAsync(user, voucher.VoucherId);

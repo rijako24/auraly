@@ -118,7 +118,7 @@ public sealed class RabbitMqDocumentProcessingTests(ServerSliceFixture fixture)
             using var inventoryClient = fixture.CreateAdminClient(InventoryPermissionCodes.Adjust);
             await ConfirmAdjustmentAsync(inventoryClient, new ConfirmInventoryAdjustmentRequest(
                 adjustmentId, fixture.BusinessId, fixture.WarehouseId, DateTimeOffset.UtcNow,
-                "MANUAL_ADJUSTMENT", null, "Ajuste procesado por RabbitMQ",
+                "MANUAL_ADJUSTMENT", fixture.BusinessId, "Ajuste procesado por RabbitMQ",
                 [new InventoryAdjustmentLineRequest(1, fixture.ProductId, 1m, 5_000m)]));
             var inventorySignal = Assert.Single(fixture.DrainDocumentSignals());
             Assert.Equal(InventoryDocumentTypes.Adjustment, inventorySignal.DocumentType);
@@ -161,7 +161,7 @@ public sealed class RabbitMqDocumentProcessingTests(ServerSliceFixture fixture)
             received.AddDays(29), "cop", "Entrada procesada por RabbitMQ",
             [new GoodsReceiptLineRequest(
                 1, fixture.ProductId, "Producto RabbitMQ", 1m, unitCost,
-                0m, "01", 19m, PurchasingTaxTreatments.DeductibleInputVat)]);
+                0m, "01", 19m, PurchasingTaxTreatments.DeductibleInputVat)], CostCenterId: fixture.BusinessId);
     }
 
     private static async Task ConfirmAsync(

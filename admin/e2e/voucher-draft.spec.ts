@@ -43,6 +43,13 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
       positionQueries.push(request.url());
       body = { items: [], page: 1, pageSize: 10, totalCount: 0, totalOutstandingAmount: 0 };
     }
+    else if (path.endsWith("/accounting/cost-centers")) {
+      const centers = ["Centro norte", "Centro sur"].map((name, i) => ({
+        tenantId, costCenterId: "cccccccc-cccc-4ccc-8ccc-00000000000" + (i+1), code: "0" + (i+1), name, isActive:true,
+      }));
+      const size = Number(new URL(request.url()).searchParams.get("pageSize") || 10);
+      body = { items: centers.slice(0, size), page:1, pageSize:size, totalCount:2, totalPages:Math.ceil(2/size) };
+    }
     else if (path.endsWith("/accounting/account-options")) {
       const search = new URL(request.url()).searchParams.get("search");
       accountSearches.push(search);
@@ -213,12 +220,25 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await expect(second.getByText("C", { exact: true })).toBeVisible();
   await second.getByLabel("Descripción de la partida", { exact: true }).fill("");
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
+  await expect(page.getByRole("alert").filter({hasText:"Selecciona el centro de costo"})).toBeVisible();
+  expect(writes).toBe(0);
+  await expect(page.getByRole("combobox", { name: "Centro de costo del comprobante" })).toHaveCount(0);
+  await first.getByRole("combobox", { name: "Centro de costo de la partida 1" }).click();
+  await page.getByRole("option", { name: /Centro norte/ }).click();
+  await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Selecciona el centro de costo de cada partida" })).toBeVisible();
+  expect(writes).toBe(0);
+  await second.getByRole("combobox", { name: "Centro de costo de la partida 2" }).click();
+  await page.getByRole("option", {name:/Centro sur/}).click();
+  await page.getByRole("button", {name:"Guardar borrador", exact:true}).click();
   await expect(page.getByRole("alert").filter({ hasText: "La descripción de la partida 2" })).toContainText("es obligatoria");
   expect(writes).toBe(0);
   await second.getByLabel("Descripción de la partida", { exact: true }).fill("Crédito");
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Actualizar estado", exact: true })).toHaveCount(0);
   expect(writes).toBe(1); expect(sends).toBe(0); expect(draftReads).toBe(0); expect(listReads).toBe(1);
+  expect(saved?.lines.map(line => line.value.costCenterId)).toEqual(["cccccccc-cccc-4ccc-8ccc-000000000001", "cccccccc-cccc-4ccc-8ccc-000000000002"]);
   expect(saved?.mainPartyId).toBe(parties[1].partyId);
   expect(saved?.payloadVersion).toBe(4);
   expect(saved?.voucherTypeCode).toBe("Accounting");

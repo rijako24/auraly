@@ -125,16 +125,16 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
         Assert.Equal(8m, Assert.Single(preview!.Ingredients).RequiredQuantity);
         using (var missing = await SendRawAsync(client, "/api/commerce/v1/production/confirm",
             new ConfirmProductionRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-                DateTimeOffset.UtcNow, sauce, 1, 4m, null), $"missing-{Guid.NewGuid():N}"))
+                DateTimeOffset.UtcNow, sauce, 1, 4m, null, CostCenterId: fixture.BusinessId), $"missing-{Guid.NewGuid():N}"))
             Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
         // Production rejects insufficient input before enqueueing a document.
         Assert.Equal(0m, await BalanceAsync(sauce));
         await SendAsync(client, "/api/commerce/v1/inventory-adjustments/confirm",
             new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
-                fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", null, null,
+                fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId, null,
                 [new(1, raw, 20m, 5m)]), $"raw-{Guid.NewGuid():N}");
         var production = new ConfirmProductionRequest(Guid.NewGuid(), fixture.BusinessId,
-            fixture.WarehouseId, DateTimeOffset.UtcNow, sauce, 1, 4m, null);
+            fixture.WarehouseId, DateTimeOffset.UtcNow, sauce, 1, 4m, null, CostCenterId: fixture.BusinessId);
         await SendAsync(client, "/api/commerce/v1/production/confirm", production,
             $"sauce-{production.DocumentId:N}");
         Assert.Equal(12m, await BalanceAsync(raw));
@@ -174,7 +174,7 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
             }
         }
         var mealProduction = new ConfirmProductionRequest(Guid.NewGuid(), fixture.BusinessId,
-            fixture.WarehouseId, DateTimeOffset.UtcNow, meal, 1, 2m, null);
+            fixture.WarehouseId, DateTimeOffset.UtcNow, meal, 1, 2m, null, CostCenterId: fixture.BusinessId);
         await SendAsync(client, "/api/commerce/v1/production/confirm", mealProduction,
             $"meal-{mealProduction.DocumentId:N}");
         Assert.Equal(12m, await BalanceAsync(raw));
@@ -296,7 +296,7 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
         var occurred = DateTimeOffset.UtcNow;
         await SendAsync(client, "/api/commerce/v1/inventory-adjustments/confirm",
             new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
-                occurred, "INITIAL_BALANCE", null, "Ingredientes para prueba",
+                occurred, "INITIAL_BALANCE", fixture.BusinessId, "Ingredientes para prueba",
                 [new(1, bread, 20m, 5m), new(2, meat, 10m, 2m)]), $"seed-{Guid.NewGuid():N}");
 
         var available = await client.GetFromJsonAsync<ProductionProductPage>(
@@ -310,7 +310,7 @@ public sealed partial class ProductionVerticalSliceTests(ServerSliceFixture fixt
 
         var documentId = Guid.NewGuid();
         var request = new ConfirmProductionRequest(documentId, fixture.BusinessId, fixture.WarehouseId,
-            occurred.AddMinutes(1), burger, 1, 4m, "Lote inicial");
+            occurred.AddMinutes(1), burger, 1, 4m, "Lote inicial", CostCenterId: fixture.BusinessId);
         var key = $"production-{documentId:N}";
         var first = await SendAsync(client, "/api/commerce/v1/production/confirm", request, key);
         Assert.False(first.IdempotentReplay);

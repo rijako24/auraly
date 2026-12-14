@@ -5,6 +5,7 @@ CREATE TABLE [sales].[RestaurantCommandRounds]
     [BusinessId] UNIQUEIDENTIFIER NOT NULL,
     [AccountId] UNIQUEIDENTIFIER NULL,
     [OrderId] UNIQUEIDENTIFIER NULL,
+    [CostCenterId] UNIQUEIDENTIFIER NULL,
     [OperationId] UNIQUEIDENTIFIER NOT NULL,
     [ExpectedAccountVersion] BIGINT NULL,
     [SelectedAdditionId] UNIQUEIDENTIFIER NULL,
@@ -21,6 +22,8 @@ CREATE TABLE [sales].[RestaurantCommandRounds]
         REFERENCES [sales].[RestaurantAccounts] ([BusinessId],[AccountId]),
     CONSTRAINT [FK_RestaurantCommandRounds_Order] FOREIGN KEY ([BusinessId],[OrderId])
         REFERENCES [dbo].[Orders] ([BusinessId],[OrderId]),
+    CONSTRAINT [FK_RestaurantCommandRounds_CostCenter] FOREIGN KEY ([TenantId],[CostCenterId])
+        REFERENCES [dbo].[AccountingCostCenters] ([TenantId],[CostCenterId]),
     CONSTRAINT [FK_RestaurantCommandRounds_Business] FOREIGN KEY ([BusinessId],[TenantId])
         REFERENCES [dbo].[Businesses] ([BusinessId],[TenantId]),
     CONSTRAINT [FK_RestaurantCommandRounds_Sender] FOREIGN KEY ([SentByUserId],[TenantId])

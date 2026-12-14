@@ -57,6 +57,13 @@ for (const mode of ["retry", "empty", "forbidden"] as const) {
     }
     await page.getByRole("option", { name: /Caja de servicios B/ }).click();
     await expect(review).toBeEnabled();
+    for (const width of [390, 1366]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(page.getByRole("combobox", { name: "Centro de costo de la factura de servicios", exact: true })).toContainText("Centro de prueba");
+      await expect.poll(() => page.getByRole("main").evaluate(main => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(1);
+      await picker.evaluate(element => element.scrollIntoView({ block: "center" }));
+      await page.screenshot({ path: test.info().outputPath(`servicios-${width}.png`), fullPage: true });
+    }
     await review.click();
     const confirmation = page.getByRole("dialog", { name: "Confirmar factura electrónica", exact: true });
     await confirmation.getByRole("button", { name: "Emitir factura", exact: true }).click();
@@ -66,7 +73,7 @@ for (const mode of ["retry", "empty", "forbidden"] as const) {
     expect(requests).toHaveLength(2);
     expect(requests[0].key).toBeTruthy(); expect(requests[1]).toEqual(requests[0]);
     expect(requests[0].body).toMatchObject({ paymentMethodId: second.paymentMethodId,
-      paymentMethodVersion: second.version, paymentMethodCode: "Cash" });
+      costCenterId: "cccccccc-cccc-4ccc-8ccc-000000000001", paymentMethodVersion: second.version, paymentMethodCode: "Cash" });
     expect(catalogReads).toBe(1);
   });
 }

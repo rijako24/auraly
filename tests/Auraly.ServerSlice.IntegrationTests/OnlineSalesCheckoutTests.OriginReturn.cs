@@ -18,7 +18,7 @@ public sealed partial class OnlineSalesCheckoutTests
         var captured=await CaptureAsync(client,await OpenAsync(client));
         var completed=await CompleteAsync(client,captured.DraftId,new CompleteOnlineSalesDraftRequest(
             captured.Version,[new OnlineSalesPayment("Cash",captured.PayableAmount,null)],
-            DocumentType:PosSaleDocumentTypes.Receipt),$"origin-sale-{Guid.NewGuid():N}");
+            DocumentType:PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId),$"origin-sale-{Guid.NewGuid():N}");
         var returnId=Guid.NewGuid();
         var command=new ConfirmSalesReturnRequest(returnId,fixture.BusinessId,fixture.WarehouseId,
             completed.Receipt.DocumentId,DateTimeOffset.UtcNow,ReturnEconomicResolutions.Refund,

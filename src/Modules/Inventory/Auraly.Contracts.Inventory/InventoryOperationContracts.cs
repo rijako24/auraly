@@ -47,7 +47,7 @@ public sealed record StartStockCountRequest(
     DateTimeOffset OccurredAt,
     string ReasonCode,
     string? Notes,
-    IReadOnlyCollection<StartStockCountLineRequest> Lines);
+    IReadOnlyCollection<StartStockCountLineRequest> Lines, Guid? CostCenterId = null);
 
 public sealed record StartStockCountLineRequest(Guid ProductId, decimal PreCountQuantity);
 
@@ -69,7 +69,7 @@ public sealed record ApplyStockCountRequest(
     DateTimeOffset OccurredAt,
     string ReasonCode,
     string? Notes,
-    IReadOnlyCollection<ApplyStockCountLineRequest> Lines);
+    IReadOnlyCollection<ApplyStockCountLineRequest> Lines, Guid? CostCenterId = null);
 
 public sealed record InventoryAdjustmentLineRequest(
     int LineNumber,
@@ -111,7 +111,7 @@ public sealed record ReceiveWarehouseTransferRequest(
     string? DifferenceReasonCode,
     string? Notes,
     string RowVersion,
-    IReadOnlyCollection<WarehouseTransferReceiptLineRequest> Lines);
+    IReadOnlyCollection<WarehouseTransferReceiptLineRequest> Lines, Guid? CostCenterId = null);
 
 public sealed record InventoryDamageLineRequest(int LineNumber, Guid ProductId, decimal Quantity);
 
@@ -153,7 +153,7 @@ public sealed record ConfirmProductionRequest(
     Guid ProductId,
     int ExpectedRecipeVersion,
     decimal Quantity,
-    string? Notes);
+    string? Notes, Guid? CostCenterId = null);
 
 public sealed record InventoryOperationLineSnapshot(
     int LineNumber,
@@ -316,7 +316,6 @@ public sealed record InventoryReasonItem(
     bool IsActive,
     int DisplayOrder,
     string? CounterpartAccountingCategory,
-    Guid? DefaultCostCenterId,
     bool RequiresReference);
 public sealed record SaveInventoryReasonRequest(
     string OperationType,
@@ -324,7 +323,6 @@ public sealed record SaveInventoryReasonRequest(
     bool IsActive,
     int DisplayOrder,
     string? CounterpartAccountingCategory = null,
-    Guid? DefaultCostCenterId = null,
     bool RequiresReference = false);
 public sealed record InventoryBalanceQuery(Guid BusinessId, Guid? WarehouseId, string? Search, bool OnlyWithStock, int Page = 1, int PageSize = 50, Guid? ProductId = null);
 public sealed record InventoryBalanceItem(Guid WarehouseId, string WarehouseCode, string WarehouseName, Guid ProductId, string ProductCode, string ProductName, bool ManagesInventory, decimal QuantityOnHand, decimal? UnitCost, decimal? AverageUnitCost, decimal? InventoryValue, DateTimeOffset? UpdatedAt);
@@ -396,7 +394,7 @@ public sealed record PrepareInventoryReconciliationRequest(
     Guid BusinessId, IReadOnlyCollection<PrepareInventoryReconciliationDraft> Drafts);
 public sealed record SaveInventoryReconciliationDraftRequest(
     Guid BusinessId, string Section, Guid DraftId, string Name);
-public sealed record ApplyInventoryReconciliationRequest(Guid BusinessId, string Section);
+public sealed record ApplyInventoryReconciliationRequest(Guid BusinessId, string Section, Guid? CostCenterId = null);
 public sealed record InventoryPhysicalCountQuery(
     Guid BusinessId, Guid? WarehouseId, string? Search, string? Status, int Page = 1, int PageSize = 50);
 public sealed record InventoryPhysicalCountItem(

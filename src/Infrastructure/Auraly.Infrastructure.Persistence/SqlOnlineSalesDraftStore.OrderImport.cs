@@ -57,7 +57,7 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
                 [P("@DraftId", draftId)],
                 cancellationToken);
 
-        var claimId = await DemandOrderAsync(
+        var (claimId, _) = await DemandOrderAsync(
             connection,
             transaction,
             user,
@@ -218,7 +218,7 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
     private static decimal Money(decimal value) =>
         MonetaryRounding.RoundLineAmount(value);
 
-    private static async Task<Guid> DemandOrderAsync(
+    private static async Task<(Guid ClaimId, Guid CostCenterId)> DemandOrderAsync(
         SqlConnection connection,
         SqlTransaction transaction,
         OnlineSalesUserIdentity user,
@@ -232,7 +232,7 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
             DECLARE @PreviousDraft uniqueidentifier;
             SELECT @PreviousDraft=SalesDraftId FROM dbo.SalesDrafts WITH(UPDLOCK,HOLDLOCK)
             WHERE SourceOrderId=@OrderId AND BusinessId=@BusinessId;
-            SELECT orders.Status,orders.CustomerConfirmed,link.DocumentId,claim.OrderClaimId
+            SELECT orders.Status,orders.CustomerConfirmed,link.DocumentId,claim.OrderClaimId,orders.CostCenterId
             FROM dbo.Orders orders WITH(UPDLOCK,HOLDLOCK)
             LEFT JOIN dbo.OrderInvoiceLinks link ON link.OrderId=orders.OrderId
             {SqlOrderStore.OwnedRecoveryClaimJoin}
@@ -255,6 +255,6 @@ public sealed partial class SqlOnlineSalesDraftStore : IOnlineSalesOrderImportSt
             (status is not (2 or 4) && !canEditReview) ||
             !reader.IsDBNull(2))
             throw new OrderRecoveryLostException();
-        return reader.GetGuid(3);
+        return (reader.GetGuid(3), ReadOrderCostCenter(reader, 4));
     }
 }

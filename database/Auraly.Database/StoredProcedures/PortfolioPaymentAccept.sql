@@ -21,6 +21,11 @@ BEGIN
       THROW 51400,'The payment group batch is invalid.',1;
     IF NOT EXISTS(SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
       THROW 51401,'The business is outside the authenticated tenant.',1;
+    IF @Grouped=0 AND NOT EXISTS(
+       SELECT 1 FROM dbo.AccountingCostCenters WITH(HOLDLOCK)
+       WHERE TenantId=@TenantId AND IsActive=1
+         AND CostCenterId=TRY_CONVERT(uniqueidentifier, JSON_VALUE(@Payload,'$.costCenterId')))
+      THROW 51400,N'Selecciona un centro de costo activo de la empresa para el pago.',1;
 
     DECLARE @Headers TABLE(PaymentId uniqueidentifier PRIMARY KEY,RoleId uniqueidentifier,PartyId uniqueidentifier,PartySiteId uniqueidentifier,
       TenantId uniqueidentifier,BusinessId uniqueidentifier,ConfirmedBy uniqueidentifier,SessionId uniqueidentifier,

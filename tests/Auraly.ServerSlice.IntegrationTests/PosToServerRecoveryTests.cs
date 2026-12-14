@@ -487,7 +487,7 @@ public sealed class PosToServerRecoveryTests(ServerSliceFixture fixture)
             ServerSliceFixture.QrValidationUrl,
             [new OfflineSaleLine(product, 1m, 10_000m, 0m, 1_900m, 6_000m,
                 10_000m, 11_900m)],
-            [new OfflineSalePayment("Cash", 11_900m)]);
+            [new OfflineSalePayment("Cash", 11_900m)], CostCenterId: fixture.BusinessId);
     }
 
     private static void DeleteIfPresent(string path)

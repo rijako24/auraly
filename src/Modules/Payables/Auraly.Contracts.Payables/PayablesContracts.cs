@@ -154,7 +154,7 @@ public sealed record ConfirmSupplierPaymentRequest(
     IReadOnlyCollection<SupplierPaymentAllocationRequest> Allocations,
     IReadOnlyCollection<SupplierPaymentTenderRequest> Payments,
     Guid? WorkSessionId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? PaidOn = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? PaidOn = null, Guid? CostCenterId = null);
 
 public sealed record SupplierPaymentAllocationSnapshot(
     int LineNumber,
@@ -186,7 +186,7 @@ public sealed record SupplierPaymentDocumentPayload(
     decimal TotalAmount,
     IReadOnlyList<SupplierPaymentAllocationSnapshot> Allocations,
     IReadOnlyList<SupplierPaymentTenderSnapshot> Payments,
-    Guid? WorkSessionId = null);
+    Guid? WorkSessionId = null, Guid? CostCenterId = null);
 
 public sealed record SupplierPaymentAcceptance(
     Guid PaymentId,

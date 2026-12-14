@@ -21,13 +21,13 @@ public sealed record SavePurchaseOrderDraftRequest(
     Guid PurchaseOrderId, Guid BusinessId, Guid? WarehouseId, Guid? SupplierId,
     DateTimeOffset OrderedAt, DateTimeOffset? ExpectedAt, string CurrencyCode,
     string? Notes, IReadOnlyCollection<PurchaseOrderLineRequest> Lines,
-    string? ConcurrencyToken);
+    string? ConcurrencyToken, Guid? CostCenterId = null);
 
 public sealed record ConfirmPurchaseOrderRequest(
     Guid PurchaseOrderId, Guid BusinessId, Guid WarehouseId, Guid SupplierId,
     DateTimeOffset OrderedAt, DateTimeOffset? ExpectedAt, string CurrencyCode,
     string? Notes, IReadOnlyCollection<PurchaseOrderLineRequest> Lines,
-    string? DraftConcurrencyToken);
+    string? DraftConcurrencyToken, Guid? CostCenterId = null);
 
 public sealed record PurchaseOrderLine(
     Guid LineId, int LineNumber, Guid ProductId, string ProductCode, string Description,
@@ -46,7 +46,7 @@ public sealed record PurchaseOrderDetail(
     DateTimeOffset OrderedAt, DateTimeOffset? ExpectedAt, string CurrencyCode,
     string? Notes, decimal NetAmount, decimal TaxAmount, decimal GrandTotal,
     DateTimeOffset UpdatedAt, string? ConcurrencyToken,
-    IReadOnlyList<PurchaseOrderLine> Lines);
+    IReadOnlyList<PurchaseOrderLine> Lines, Guid? CostCenterId = null);
 
 public sealed record PurchaseOrderListItem(
     Guid PurchaseOrderId, string? DocumentNumber, string Status,
@@ -82,4 +82,4 @@ public sealed record PurchaseOrderReceiptSource(
     Guid PurchaseOrderId, string DocumentNumber, string Status,
     Guid WarehouseId, Guid SupplierId, DateTimeOffset OrderedAt,
     DateTimeOffset? ExpectedAt, string CurrencyCode, string? Notes,
-    IReadOnlyList<PurchaseOrderLine> Lines);
+    IReadOnlyList<PurchaseOrderLine> Lines, Guid? CostCenterId = null);

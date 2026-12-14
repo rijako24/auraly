@@ -45,7 +45,14 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844},{width:102
     else if (path.endsWith("/workspace/bootstrap")) body = { tenantId, tenantName: "Prueba", userId: user.userId,
       userDisplayName: "Caja Prueba", options: [workspace], canEnrollPosDevice: false, activeEnrolledDeviceCount: 0, maximumEnrolledDevices: 0 };
     else if (path.endsWith("/workspace/options")) body = [workspace];
-    else if (path.endsWith("/workspace/select")) body = workspace;
+    else if (path.endsWith("/workspace/select")) body = {...workspace,costCenterId:businessId,costCenterName:"Centro caja"};
+    else if (path.endsWith("/accounting/cost-centers")) body = {items:[{costCenterId:businessId,tenantId,code:"BOX",name:"Centro caja",isActive:true}],page:1,pageSize:1,totalCount:1,totalPages:1};
+    else if (path.endsWith("/work-sessions/cash-reasons")) {
+      const direction=new URL(route.request().url()).searchParams.get("direction");
+      expect(["In","Out"]).toContain(direction);
+      body=[{reasonId:"concept-"+direction,direction,name:direction==="In"?"Aporte del propietario":"Gasto operativo",
+        isActive:true,isAccountingConfigured:true,accountCode:direction==="In"?"311505":"51959502"}];
+    }
     else if (path.endsWith("/work-sessions/current")) {
       await new Promise(resolve => setTimeout(resolve, 500));
       body = { workSessionId: "session" };
@@ -99,6 +106,16 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844},{width:102
   await expect(choose).toBeEnabled();
   expect(sellerQueries).toBe(0);
   if(workspace.pointOfSaleMode==="Store") await expect(page.getByRole("region",{name:"Catálogo de tiendas"}).getByText("Camiseta negra S",{exact:true})).toBeVisible();
+  await page.getByTitle("Registrar entrada de dinero (Ctrl+E)").click();
+  const cash=page.getByRole("dialog");
+  await expect(cash.getByText("Concepto",{exact:true})).toBeVisible();
+  await cash.getByRole("combobox").click();
+  await page.getByRole("option",{name:"Aporte del propietario"}).click();
+  await cash.getByRole("button",{name:"Salida",exact:true}).click();
+  await cash.getByRole("combobox").click();
+  await expect(page.getByRole("option",{name:"Aporte del propietario"})).toHaveCount(0);
+  await page.getByRole("option",{name:"Gasto operativo"}).click();
+  await cash.getByRole("button",{name:"Cerrar",exact:true}).click();
   const before=draftReads;
   const browseBefore=browseRequests.length;
   if(viewport.width>1000){await page.getByPlaceholder(workspace.pointOfSaleMode === "Store" ? "Código o referencia" : "Código de barras, interno o referencia",{exact:true}).focus();await page.keyboard.press("Control+v");}
@@ -117,9 +134,16 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844},{width:102
   const note=page.getByRole("button",{name:"Observación del pedido",exact:true});
   await note.click();
   const noteDialog=page.getByRole("dialog",{name:"Observación del pedido"});
-  await noteDialog.getByRole("textbox").fill("Entregar antes de las 3");
+  const message="Entregar antes de las 3. ".repeat(8).trim();
+  await noteDialog.getByRole("textbox").fill(message);
   await noteDialog.getByRole("button",{name:"Aplicar"}).click();
-  await expect(page.getByText(/Observación · Entregar antes de las 3/)).toBeVisible();
+  const preview=page.getByRole("button",{name:message,exact:true});
+  await expect(preview).toBeVisible();
+  await expect(preview).toHaveCSS("-webkit-line-clamp","2");
+  const customer=page.getByRole("button",{name:"Buscar cliente",exact:true});
+  await expect(customer).toContainText("Consumidor final");
+  expect((await customer.boundingBox())!.y).toBeLessThan((await choose.boundingBox())!.y);
+  expect((await choose.boundingBox())!.y).toBeLessThan((await preview.boundingBox())!.y);
   const channel=page.getByRole("button",{name:/Seleccionar canal/});
   if(viewport.width===390) await expect(channel).toHaveCount(0);
   else {
@@ -129,7 +153,7 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844},{width:102
     await page.screenshot({path:test.info().outputPath("channel-selected.png"),fullPage:true});
     await channel.click();
     await page.getByRole("button",{name:"Quitar selección"}).click();
-    await expect(channel).toContainText("Automático");
+    await expect(channel).toContainText("Precio normal");
     expect(channelWrites).toBe(2);
   }
   expect(draftReads).toBe(before);

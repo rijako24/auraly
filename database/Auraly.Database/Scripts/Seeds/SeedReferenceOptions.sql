@@ -147,6 +147,11 @@ VALUES
 ('30000000-0000-0000-0000-000000000005',N'purchase-presentation',N'Bolsa',N'Bolsa',NULL,50),
 ('30000000-0000-0000-0000-000000000006',N'purchase-presentation',N'Rollo',N'Rollo',NULL,60),
 ('30000000-0000-0000-0000-000000000007',N'purchase-presentation',N'Canasta',N'Canasta',NULL,70),
+('41770000-0000-4000-8000-000000000003',N'business-reason-operation',N'RestaurantCancellation',N'Anulación de restaurante',NULL,30),
+('41770000-0000-4000-8000-000000000004',N'business-reason-operation',N'SalesReturn',N'Devolución de venta',NULL,40),
+('41770000-0000-4000-8000-000000000005',N'business-reason-operation',N'PurchaseReturn',N'Devolución a proveedor',NULL,50),
+('41770000-0000-4000-8000-000000000006',N'business-reason-operation',N'NotDelivered',N'Entrega fallida',NULL,60),
+('41770000-0000-4000-8000-000000000007',N'business-reason-operation',N'DeliveryReturn',N'Devolución en entrega',NULL,70),
 ('40000000-0000-0000-0000-000000000001',N'inventory-operation-type',N'StockCount',N'Inventarios',NULL,10),
 ('40000000-0000-0000-0000-000000000002',N'inventory-operation-type',N'InventoryAdjustment',N'Movimientos de mercancía',NULL,20),
 ('40000000-0000-0000-0000-000000000003',N'inventory-operation-type',N'WarehouseTransfer',N'Traslados',NULL,30),
@@ -235,13 +240,6 @@ VALUES
 ('71000000-0000-0000-0000-000000000003',N'exchange-rate-source',N'ImportDeclaration',N'Declaración de importación',N'Tasa consignada en la declaración de importación.',30),
 ('71000000-0000-0000-0000-000000000004',N'exchange-rate-source',N'SupplierDocument',N'Documento del proveedor',N'Tasa consignada en el soporte del proveedor.',40);
 
-INSERT @Source(OptionId,CatalogCode,Code,Label,Description,SortOrder)
-VALUES
-('72000000-0000-0000-0000-000000000001',N'accounting-cost-center-operation',N'All',N'Todas las operaciones',N'Regla general de la sede o bodega.',10),
-('72000000-0000-0000-0000-000000000002',N'accounting-cost-center-operation',N'Sales',N'Ventas',N'Facturas, documentos POS, devoluciones y recaudos.',20),
-('72000000-0000-0000-0000-000000000003',N'accounting-cost-center-operation',N'Purchasing',N'Compras',N'Recepciones, costos adicionales, devoluciones y pagos.',30),
-('72000000-0000-0000-0000-000000000004',N'accounting-cost-center-operation',N'Expenses',N'Gastos',N'Gastos operativos sin una asignación más específica en el concepto.',40),
-('72000000-0000-0000-0000-000000000005',N'accounting-cost-center-operation',N'Inventory',N'Inventario',N'Conteos, ajustes, bajas, conversiones y diferencias de traslado.',50);
 
 INSERT @Source(OptionId,CatalogCode,Code,Label,Description,SortOrder)
 VALUES
@@ -372,10 +370,10 @@ WHEN NOT MATCHED THEN
 WHEN NOT MATCHED BY SOURCE
      AND target.CatalogCode IN
        (N'payment-method',N'cash-closure-method',N'cash-denomination',N'cash-reconciliation-reason',N'expense-cancellation-reason',N'card-franchise',N'bank-account-type',N'sales-return-resolution-method',N'sales-return-scope',N'sales-document-type',N'purchase-presentation',
-        N'inventory-operation-type',N'inventory-movement-type',N'inventory-operation-status',N'agent-bot-type',N'accounting-account-type',
+        N'inventory-operation-type',N'business-reason-operation',N'inventory-movement-type',N'inventory-operation-status',N'agent-bot-type',N'accounting-account-type',
         N'accounting-subledger-kind',N'accounting-adjustment-direction',
         N'accounting-manual-concept',N'accounting-voucher-type',N'accounting-report-type',N'accounting-document-status',
-        N'accounting-withholding-kind',N'accounting-opening-balance-mode',N'accounting-cost-center-operation',N'accounting-document-type',
+        N'accounting-withholding-kind',N'accounting-opening-balance-mode',N'accounting-document-type',
         N'tenant-entity-type',N'tenant-identification-type',N'purchase-evidence-type',N'tax-responsibility',
         N'purchase-cost-evidence-type',N'purchase-cost-kind',N'purchase-cost-treatment',
         N'purchase-cost-association-mode',N'purchase-cost-allocation-method',N'purchase-tax-rate',N'purchase-tax-treatment',

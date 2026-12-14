@@ -20,7 +20,7 @@ test("reabrir y guardar una captura financiera conserva su versión, vínculos y
       const value = request.postDataJSON() as SaveVoucherDraft;
       expect(value.payloadVersion).toBe(4);
       expect(value.voucherTypeCode).toBe("Disbursement");
-      expect(value.lines).toEqual(originalLines);
+      expect(value.lines).toEqual(originalLines.map(line => ({ ...line, costCenterId: "cccccccc-cccc-4ccc-8ccc-000000000001" })));
       draft = { ...draft, description: value.description, rowVersion: "AAAAAAAAAAI=" };
     }
     await route.fulfill({ status: 200, json: draft });
@@ -111,6 +111,7 @@ test("el egreso prepara la partida del descuento financiero con la cuenta config
   const grid = page.getByRole("region", { name: "Documentos pendientes del tercero" });
   const row = grid.getByRole("row", { name: "Documento COMPRA-DESC-1" });
   await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Usar saldo disponible de COMPRA-DESC-1" }).click();
   await grid.getByRole("combobox", { name: "Decisión del descuento financiero de COMPRA-DESC-1" }).click();
   await page.getByRole("option", { name: "Sí lo obtuve" }).click();
   await expect(grid).toContainText(/Salida de dinero requerida:.*90/);
@@ -227,7 +228,9 @@ for (const sample of [
     const number = position.supplierInvoiceNumber ?? position.documentNumber;
     const row = grid.getByRole("row", { name: `Documento ${number}` });
     await expect(row.getByRole("button", { name: number, exact: true })).toBeVisible();
-    if (position.supplierInvoiceNumber) await expect(row).not.toContainText(position.documentNumber);
+    if (position.supplierInvoiceNumber) await expect(row).toContainText(position.documentNumber);
+    await expect(row.getByLabel("Abono a " + number)).toHaveValue("");
+    await expect(row.getByRole("button", { name: "Agregar a partidas" })).toBeDisabled();
     await grid.getByRole("button", { name: "Ver detalle", exact: true }).click();
     await expect(row).toContainText("22050599 · Auxiliar original");
     await row.getByLabel(`Abono a ${number}`).fill("600");
@@ -296,10 +299,10 @@ for (const scenarioType of ["caja", "tarjeta", "legacy"]) {
     await page.goto(`/dashboard/financial-traceability?document=${draft.documentId}`);
     if (legacy) await page.getByRole("button", { name: "Usar captura financiera", exact: true }).click();
     await page.getByRole("button", { name: "Detalles de la partida 2", exact: true }).click();
-    let dialog = page.getByRole("dialog", { name: "Detalles de la partida 2", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Detalles de la partida 2", exact: true });
     await expect(dialog.getByRole("combobox", { name: "Grupo de la partida" })).toHaveCount(0);
+    await expect(dialog.getByRole("combobox", {name:"Forma de pago de la partida"})).toHaveCount(0);
     if (legacy) {
-      await expect(dialog.getByRole("combobox", {name:"Forma de pago de la partida"})).toHaveCount(0);
       await expect(dialog.getByLabel("Autorización del pago")).toHaveCount(0);
       await dialog.getByLabel("Referencia del documento").fill("FLETE-012");
     } else if (card) {
@@ -314,10 +317,7 @@ for (const scenarioType of ["caja", "tarjeta", "legacy"]) {
       await dialog.getByLabel("Observación del pago", { exact: true }).fill("Evidencia conservada");
     }
     await dialog.getByRole("button", { name: "Cerrar detalles" }).click();
-    await page.getByRole("button", { name: "Detalles de la partida 1", exact: true }).click();
-    dialog = page.getByRole("dialog", { name: "Detalles de la partida 1", exact: true });
-    await expect(dialog.getByRole("combobox", { name: "Grupo de la partida" })).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Cerrar detalles" }).click();
+    if (!legacy) await expect(page.getByRole("button", { name: "Detalles de la partida 1", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /sesión de trabajo|cierre de caja/i })).toHaveCount(0);
     await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
     await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();

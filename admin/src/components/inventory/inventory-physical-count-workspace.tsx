@@ -1,5 +1,7 @@
 "use client";
 
+import { CostCenterSelect, useSingleActiveCostCenter, useCostCenterLabels } from "@/components/accounting/cost-center-select";
+import { useTenantContextStore } from "@/stores/tenant-context-store";
 import {
   useEffect,
   useLayoutEffect,
@@ -259,7 +261,12 @@ export function PhysicalCountCreationForm({
   const countsComplete = lines.length > 0 && lines.every(line => validNumber(line.count));
   const recountsComplete = lines.length > 0 && lines.every(line => validNumber(line.recount));
   const canOpenDraftDialog = Boolean(warehouse && reason && hasCountedProduct);
-  const applyValid = Boolean(warehouse && reason && countsComplete && (captureStage === "Count" || recountsComplete));
+  const tenant = useTenantContextStore(state => state.selectedTenantId);
+  const [chosenCenter, setChosenCenter] = useState<string | null>(null);
+  const { sole } = useSingleActiveCostCenter(tenant, !chosenCenter);
+  const costCenterId = chosenCenter ?? sole?.costCenterId ?? null;
+  const labels = useCostCenterLabels([chosenCenter]);
+  const applyValid = !!costCenterId && Boolean(warehouse && reason && countsComplete && (captureStage === "Count" || recountsComplete));
   const canSave = permissions.has("inventory.physical-counts.capture") && permissions.has("inventory.physical-counts.manage");
   const canApply = permissions.has("inventory.counts.confirm") && permissions.has("inventory.physical-counts.manage");
   const initialWarehouseId = warehouses.length === 1 ? warehouses[0].id : "";
@@ -393,6 +400,7 @@ export function PhysicalCountCreationForm({
 
   const apply = useMutation({
     mutationFn: () => inventoryApi.applyCount({
+      costCenterId,
       documentId: documentId.current,
       businessId,
       warehouseId: warehouse,
@@ -429,6 +437,7 @@ export function PhysicalCountCreationForm({
           <SelectContent>{warehouses.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
         </Select>
       </Field>
+      <Field label="Centro de costo"><CostCenterSelect ariaLabel="Centro de costo del conteo" value={costCenterId} selected={chosenCenter ? labels.data?.get(chosenCenter) : sole} onChange={setChosenCenter} /></Field>
       <Field label="Motivo">
         <Select value={reason} onValueChange={setReason}>
           <SelectTrigger><SelectValue placeholder="Selecciona un motivo" /></SelectTrigger>
@@ -532,8 +541,13 @@ export function InventoryReconciliationDialog({
     },
     onError: (error: Error) => toast.error(error.message),
   });
+  const tenant = useTenantContextStore(state => state.selectedTenantId);
+  const [chosenCenter, setChosenCenter] = useState<string | null>(null);
+  const { sole } = useSingleActiveCostCenter(tenant, !chosenCenter);
+  const costCenterId = chosenCenter ?? sole?.costCenterId ?? null;
+  const labels = useCostCenterLabels([chosenCenter]);
   const apply = useMutation({
-    mutationFn: () => inventoryApi.applyReconciliation(countId, result!.reconciliationId, { businessId, section }),
+    mutationFn: () => inventoryApi.applyReconciliation(countId, result!.reconciliationId, { businessId, costCenterId, section }),
     onSuccess: async () => {
       toast.success(section === "Counted" ? "Conteo conciliado enviado para aplicar." : "Productos no contados enviados para aplicar en cero.");
       setResult(await inventoryApi.reconciliation(countId));
@@ -600,7 +614,8 @@ export function InventoryReconciliationDialog({
                   <Button variant="outline" disabled={products.length === 0 || save.isPending || Boolean(sectionApplied) || draftDialogOpen} onClick={() => setDraftDialogOpen(true)}>
                     <Save className="mr-2 h-4 w-4" />Guardar como borrador
                   </Button>
-                  <Button variant={section === "Uncounted" ? "destructive" : "default"} disabled={products.length === 0 || apply.isPending || Boolean(sectionApplied) || (section === "Uncounted" && !confirmZero)} onClick={() => apply.mutate()}>
+                  <div className="w-64 max-w-full"><CostCenterSelect ariaLabel="Centro de costo del conteo" value={costCenterId} selected={chosenCenter ? labels.data?.get(chosenCenter) : sole} onChange={setChosenCenter} /></div>
+                  <Button variant={section === "Uncounted" ? "destructive" : "default"} disabled={!costCenterId || products.length === 0 || apply.isPending || Boolean(sectionApplied) || (section === "Uncounted" && !confirmZero)} onClick={() => apply.mutate()}>
                     {apply.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : section === "Uncounted" ? <AlertTriangle className="mr-2 h-4 w-4" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
                     {section === "Uncounted" ? "Aplicar todos en cero" : "Aplicar contados"}
                   </Button>
@@ -638,7 +653,12 @@ export function PhysicalCountDraftEditForm({
   const hasCountedProduct = lines.some(line => validNumber(line.count));
   const countsComplete = lines.length > 0 && lines.every(line => validNumber(line.count));
   const recountsComplete = lines.length > 0 && lines.every(line => validNumber(line.recount));
-  const applyValid = countsComplete && (captureStage === "Count" || recountsComplete);
+  const tenant = useTenantContextStore(state => state.selectedTenantId);
+  const [chosenCenter, setChosenCenter] = useState<string | null>(null);
+  const { sole } = useSingleActiveCostCenter(tenant, !chosenCenter);
+  const costCenterId = chosenCenter ?? sole?.costCenterId ?? null;
+  const labels = useCostCenterLabels([chosenCenter]);
+  const applyValid = !!costCenterId && countsComplete && (captureStage === "Count" || recountsComplete);
   const canCapture = permissions.has("inventory.physical-counts.capture");
   const canApply = permissions.has("inventory.counts.confirm") && permissions.has("inventory.physical-counts.manage");
 
@@ -699,7 +719,7 @@ export function PhysicalCountDraftEditForm({
         businessId,
         drafts: [{ draftId: updated.draftId, version: updated.version }],
       });
-      return inventoryApi.applyReconciliation(saved.inventoryPhysicalCountId, reconciliation.reconciliationId, { businessId, section: "Counted" });
+      return inventoryApi.applyReconciliation(saved.inventoryPhysicalCountId, reconciliation.reconciliationId, { businessId, costCenterId, section: "Counted" });
     },
     onSuccess: () => {
       toast.success("Conteo enviado para aplicar al inventario.");
@@ -743,6 +763,7 @@ export function PhysicalCountDraftEditForm({
         <p className="text-sm text-muted-foreground">Mientras estás contando puedes agregar productos. Al iniciar el reconteo, el alcance queda bloqueado para conservar la trazabilidad.</p>
       </CardHeader>
       <CardContent className="space-y-4 pt-5">
+        {canApply && <Field label="Centro de costo"><CostCenterSelect ariaLabel="Centro de costo del conteo" value={costCenterId} selected={chosenCenter ? labels.data?.get(chosenCenter) : sole} onChange={setChosenCenter} /></Field>}
         <CountCaptureProducts businessId={businessId} warehouseId={value.count.warehouseId} lines={lines} disabled={!canCapture || save.isPending || apply.isPending || discard.isPending} captureStage={captureStage} countRefs={countRefs} recountRefs={recountRefs} onChange={setLines} />
       </CardContent>
     </Card>

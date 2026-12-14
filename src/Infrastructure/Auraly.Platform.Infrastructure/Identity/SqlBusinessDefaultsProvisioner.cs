@@ -23,12 +23,12 @@ public sealed class SqlBusinessDefaultsProvisioner(
         await using var command = new SqlCommand("""
             INSERT dbo.BusinessReasons
               (ReasonId,BusinessId,ReasonType,Code,Name,Direction,
-               CounterpartAccountingCategory,DefaultCostCenterId,
+               CounterpartAccountingCategory,
                RequiresReference,IsSystem,IsActive,DisplayOrder,
                CreatedAt,UpdatedAt)
             SELECT NEWID(),business.BusinessId,template.ReasonType,
                    template.Code,template.Name,template.Direction,
-                   template.CounterpartAccountingCategory,NULL,
+                   template.CounterpartAccountingCategory,
                    template.RequiresReference,1,1,template.DisplayOrder,
                    SYSUTCDATETIME(),SYSUTCDATETIME()
             FROM dbo.Businesses business
@@ -97,10 +97,10 @@ public sealed class SqlBusinessDefaultsProvisioner(
 
             INSERT dbo.BusinessReasons(
                 ReasonId,BusinessId,ReasonType,Code,Name,Direction,
-                CounterpartAccountingCategory,DefaultCostCenterId,RequiresReference,
+                CounterpartAccountingCategory,RequiresReference,
                 IsSystem,IsActive,DisplayOrder,CreatedAt,UpdatedAt)
             SELECT NEWID(),@BusinessId,t.ReasonType,t.Code,t.Name,t.Direction,
-                   t.CounterpartAccountingCategory,NULL,t.RequiresReference,
+                   t.CounterpartAccountingCategory,t.RequiresReference,
                    1,1,t.DisplayOrder,@Now,@Now
             FROM dbo.AccountingConfigurationProfiles p
             INNER JOIN dbo.ReasonTemplates t ON t.ProfileCode=p.ProfileCode

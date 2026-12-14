@@ -42,10 +42,13 @@ public sealed class SqlInventoryOperationStore(
                 new InventoryOperationLineSnapshot(index + 1, "COUNT", product.Id, product.Code, product.Name, 0m, preCounts[product.Id], product.Quantity, null, null)).ToArray();
             var now = timeProvider.GetUtcNow();
             const string insert = """
+                IF NOT EXISTS (SELECT 1 FROM dbo.AccountingCostCenters WITH(HOLDLOCK)
+                    WHERE TenantId=@TenantId AND CostCenterId=@CenterId AND IsActive=1)
+                    THROW 51218,N'Selecciona un centro de costo activo para el conteo.',1;
                 INSERT dbo.InventoryOperations
                   (InventoryOperationId,BusinessId,DocumentType,WarehouseId,OccurredAt,ReasonCode,ReasonDescription,
-                   BaseInventorySequence,Notes,Status,CreatedAt)
-                VALUES(@Id,@BusinessId,N'StockCount',@WarehouseId,@OccurredAt,@Reason,@ReasonDescription,@BaseSequence,@Notes,N'Draft',@Now);
+                   BaseInventorySequence,Notes,Status,CreatedAt,CostCenterId)
+                VALUES(@Id,@BusinessId,N'StockCount',@WarehouseId,@OccurredAt,@Reason,@ReasonDescription,@BaseSequence,@Notes,N'Draft',@Now,@CenterId);
                 """;
             await using (var command = new SqlCommand(insert, connection, transaction))
             {
@@ -56,6 +59,8 @@ public sealed class SqlInventoryOperationStore(
                 command.Parameters.AddWithValue("@Reason", request.ReasonCode);
                 command.Parameters.AddWithValue("@ReasonDescription", reasonDescription);
                 command.Parameters.AddWithValue("@BaseSequence", baseSequence);
+                command.Parameters.AddWithValue("@TenantId", user.TenantId);
+                command.Parameters.AddWithValue("@CenterId", (object?)request.CostCenterId ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Notes", (object?)request.Notes ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Now", now);
                 await command.ExecuteNonQueryAsync(cancellationToken);
@@ -63,6 +68,10 @@ public sealed class SqlInventoryOperationStore(
             await InsertLinesAsync(connection, transaction, request.DocumentId, lines, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return new StockCountDraft(request.DocumentId, "Draft", baseSequence, lines);
+        }
+        catch (SqlException exception) when (exception.Number == 51218)
+        {
+            throw new InventoryValidationException(exception.Message);
         }
         catch (SqlException exception) when (exception.Number == 1205)
         {
@@ -102,7 +111,7 @@ public sealed class SqlInventoryOperationStore(
                 throw new InventoryValidationException("El conteo confirmado debe contener exactamente los productos registrados al iniciar.");
             var lines = draft.Lines.Select(line => line with { Quantity = counted[line.ProductId].CountedQuantity }).ToArray();
             var (acceptance, _) = await AcceptDraftAsync(connection, transaction, user, documentId, InventoryDocumentTypes.StockCount,
-                draft.WarehouseId, null, draft.OccurredAt, draft.ReasonCode, null, null, draft.BaseSequence, draft.Notes,
+                draft.WarehouseId, null, draft.OccurredAt, draft.ReasonCode, null, draft.CostCenterId, draft.BaseSequence, draft.Notes,
                 idempotencyKey, requestHash, lines, null, null, cancellationToken);
             await using (var command = new SqlCommand("""
                 UPDATE line SET Quantity=input.Quantity
@@ -262,7 +271,7 @@ public sealed class SqlInventoryOperationStore(
             if (resolvesDifference)
                 accountingReason = await LoadAccountingReasonAsync(
                     connection, transaction, user.BusinessId, InventoryDocumentTypes.Transfer,
-                    request.DifferenceReasonCode!, null, request.Notes, true, cancellationToken);
+                    request.DifferenceReasonCode!, request.CostCenterId, request.Notes, true, cancellationToken);
 
             var now = timeProvider.GetUtcNow();
             const string insert = """
@@ -444,7 +453,7 @@ public sealed class SqlInventoryOperationStore(
 
     public Task<InventoryOperationAcceptance> ConfirmProductionAsync(InventoryUserIdentity user, string idempotencyKey, ConfirmProductionRequest request, CancellationToken cancellationToken) =>
         AcceptNewAsync(user, idempotencyKey, request.DocumentId, InventoryDocumentTypes.Production,
-            request.WarehouseId, null, request.OccurredAt, "RECIPE_PRODUCTION", null, null, null, request.Notes,
+            request.WarehouseId, null, request.OccurredAt, "RECIPE_PRODUCTION", null, request.CostCenterId, null, request.Notes,
             [], request, cancellationToken, new ProductionSpec(request.ProductId, request.ExpectedRecipeVersion, request.Quantity));
 
     private static async Task<(Guid VersionId, IReadOnlyList<LineInput> Lines)> LoadProductionRecipeAsync(
@@ -1053,13 +1062,12 @@ public sealed class SqlInventoryOperationStore(
 
         const string sql = """
             SELECT r.CounterpartAccountingCategory,
-                   COALESCE(@RequestedCostCenterId,r.DefaultCostCenterId),
+                   @RequestedCostCenterId,
                    r.RequiresReference,
-                   CAST(CASE WHEN COALESCE(@RequestedCostCenterId,r.DefaultCostCenterId) IS NULL
-                                  OR EXISTS
+                   CAST(CASE WHEN @RequestedCostCenterId IS NOT NULL AND EXISTS
                                   (
                                     SELECT 1 FROM dbo.AccountingCostCenters c
-                                    WHERE c.CostCenterId=COALESCE(@RequestedCostCenterId,r.DefaultCostCenterId)
+                                    WHERE c.CostCenterId=@RequestedCostCenterId
                                       AND c.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=r.BusinessId) AND c.IsActive=1
                                   )
                              THEN 1 ELSE 0 END AS bit)
@@ -1229,19 +1237,19 @@ public sealed class SqlInventoryOperationStore(
         InventoryUserIdentity user, Guid documentId, CancellationToken cancellationToken)
     {
         const string header = """
-            SELECT o.WarehouseId,o.OccurredAt,o.ReasonCode,o.BaseInventorySequence,o.Notes
+            SELECT o.WarehouseId,o.OccurredAt,o.ReasonCode,o.BaseInventorySequence,o.Notes,o.CostCenterId
             FROM dbo.InventoryOperations o WITH(UPDLOCK,HOLDLOCK)
             INNER JOIN dbo.Businesses b ON b.BusinessId=o.BusinessId
             WHERE o.InventoryOperationId=@Id AND o.BusinessId=@BusinessId AND b.TenantId=@TenantId
               AND o.DocumentType=N'StockCount' AND o.Status=N'Draft';
             """;
-        Guid warehouseId; DateTimeOffset occurred; string reason; long sequence; string? notes;
+        Guid warehouseId; Guid? centerId; DateTimeOffset occurred; string reason; long sequence; string? notes;
         await using (var command = new SqlCommand(header, connection, transaction))
         {
             command.Parameters.AddWithValue("@Id", documentId); command.Parameters.AddWithValue("@BusinessId", user.BusinessId); command.Parameters.AddWithValue("@TenantId", user.TenantId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) throw new InventoryValidationException("No se encontró el borrador del conteo de inventario.");
-            warehouseId=reader.GetGuid(0); occurred=reader.GetDateTimeOffset(1); reason=reader.GetString(2); sequence=reader.GetInt64(3); notes=reader.IsDBNull(4)?null:reader.GetString(4);
+            centerId=reader.IsDBNull(5)?null:reader.GetGuid(5); warehouseId=reader.GetGuid(0); occurred=reader.GetDateTimeOffset(1); reason=reader.GetString(2); sequence=reader.GetInt64(3); notes=reader.IsDBNull(4)?null:reader.GetString(4);
         }
         const string detail = "SELECT LineNumber,ProductId,ProductCodeSnapshot,DescriptionSnapshot,PreCountQuantity,SystemQuantityAtBase FROM dbo.InventoryOperationLines WHERE InventoryOperationId=@Id ORDER BY LineNumber;";
         var lines = new List<InventoryOperationLineSnapshot>();
@@ -1256,7 +1264,7 @@ public sealed class SqlInventoryOperationStore(
                 lines.Add(new(reader.GetInt32(0),"COUNT",reader.GetGuid(1),reader.GetString(2),reader.GetString(3),0m,preCountQuantity,systemQuantityAtBase,null,null));
             }
         }
-        return new(warehouseId,occurred,reason,sequence,notes,lines);
+        return new(warehouseId,occurred,reason,sequence,notes,lines,centerId);
     }
 
     private static async Task<long> ReadBaseSequenceAsync(SqlConnection connection, SqlTransaction transaction, Guid businessId, CancellationToken cancellationToken)
@@ -1334,7 +1342,7 @@ public sealed class SqlInventoryOperationStore(
     private sealed record ProductionSpec(Guid ProductId, int ExpectedRecipeVersion, decimal Quantity);
     private sealed record ProductState(Guid Id,string Code,string Name,decimal Quantity);
     private sealed record AccountingReasonSnapshot(string CounterpartCategory, Guid? CostCenterId);
-    private sealed record CountDraftState(Guid WarehouseId,DateTimeOffset OccurredAt,string ReasonCode,long BaseSequence,string? Notes,IReadOnlyList<InventoryOperationLineSnapshot> Lines);
+    private sealed record CountDraftState(Guid WarehouseId,DateTimeOffset OccurredAt,string ReasonCode,long BaseSequence,string? Notes,IReadOnlyList<InventoryOperationLineSnapshot> Lines,Guid? CostCenterId);
     private sealed record ReceivableTransfer(
         Guid DestinationWarehouseId,
         Guid TransitWarehouseId,

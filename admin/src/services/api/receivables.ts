@@ -72,6 +72,7 @@ export interface ReceivableDetail {
 }
 
 export interface ConfirmCustomerPaymentRequest {
+  costCenterId?: string | null;
   paymentId: string;
   businessId: string;
   customerId: string;
@@ -160,7 +161,7 @@ export const receivablesApi = {
     apiClient.get<ReceivablesReportPage>("/commerce/v1/receivables/report/export", { ...filters, templateVersion: 4, dateRangeVersion: 2, page: 1, pageSize: 100 }),
   customerPortfolio:(params:{page?:number;pageSize?:number;search?:string;overdue?:boolean;customerId?:string;partySiteId?:string;status?:ReceivableStatus;from?:string;to?:string;sortBy?:string;sortDirection?:"asc"|"desc"})=>apiClient.get<CustomerPortfolioPage>("/commerce/v1/receivables/customers",withPagedDefaults({ ...params, dateRangeVersion: 2 })),
   payments:(params:{page?:number;pageSize?:number;search?:string;customerId?:string;partySiteId?:string;status?:ReceivableStatus;overdue?:boolean;from?:string;to?:string;sortBy?:string;sortDirection?:"asc"|"desc"})=>apiClient.get<CustomerPaymentHistoryPage>("/commerce/v1/receivable-payments",withPagedDefaults({ ...params, dateRangeVersion: 2 })),
-  importPreexisting:(request:ImportPreexistingReceivablesRequest)=>apiClient.post<{acceptedCount:number;receivableIds:string[]}>("/commerce/v1/receivables/preexisting/import",request),
+  importPreexisting:(request:ImportPreexistingReceivablesRequest & {costCenterId:string})=>apiClient.post<{acceptedCount:number;receivableIds:string[]}>("/commerce/v1/receivables/preexisting/import",request),
   settlementConfiguration: () =>
     apiClient.get<PaymentSettlementConfiguration>("/commerce/v1/pos/settlement-configuration"),
   getCreditProfile: (customerId: string) =>

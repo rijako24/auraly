@@ -408,13 +408,8 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
         var first=(await created.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!;
         Assert.Single(first.Page.Items);Assert.Equal(1,first.Page.TotalCount);
         Assert.Equal(accountId,first.Method.AccountId);
-        var accounts = (await client.GetFromJsonAsync<PaymentMethodPage>(
-            $"/api/commerce/v1/payment-methods/?usage=DisbursementAccounts&search={code[..20]}&pageSize=1"))!;
-        Assert.Equal(first.Method.PaymentMethodId, Assert.Single(accounts.Items).PaymentMethodId);
-        Assert.Equal(1, accounts.TotalCount);
-        var inside = (await client.GetFromJsonAsync<PaymentMethodPage>(
-            $"/api/commerce/v1/payment-methods/?usage=DisbursementAccounts&search={code[3..]}"))!;
-        Assert.Empty(inside.Items);
+        using var obsolete = await client.GetAsync("/api/commerce/v1/payment-methods/?usage=DisbursementAccounts");
+        Assert.Equal(HttpStatusCode.BadRequest, obsolete.StatusCode);
         var excluded = (await client.GetFromJsonAsync<PaymentMethodPage>(
             $"/api/commerce/v1/payment-methods/?usage=Sales&excludeMethodCode=Cash&search={code}&pageSize=1"))!;
         Assert.Empty(excluded.Items); Assert.Equal(0, excluded.TotalCount);

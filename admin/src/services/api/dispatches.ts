@@ -93,6 +93,6 @@ export const dispatchesApi = {
   correctPayment: (id:string,paymentId:string,request:DispatchPaymentCorrection) => apiClient.put<DispatchPaymentReviewResult>(`/commerce/v1/dispatches/${id}/payments/${paymentId}/correction`,request),
   closeRoute: (id:string,request:{declaredCash:number;declaredCard:number;declaredTransfer:number;idempotencyKey:string}) => rememberedExecution(apiClient.post<DispatchExecution>(`/commerce/v1/dispatches/${id}/close-route`,request)),
   closureReceipt: (id:string,companyName?:string) => apiClient.post<{html:string}>(`/commerce/v1/dispatches/${id}/closure-receipt`,{companyName,paperWidthMillimeters:80}),
-  settle: (id:string,cashReceived:number,notes:string|null,idempotencyKey:string,cashDifferencePaymentMethodId?:string,returnIds?:string[]) =>
-    rememberedExecution(apiClient.post<DispatchExecution>(`/commerce/v1/dispatches/${id}/settle`,{cashReceived,notes,idempotencyKey,cashDifferencePaymentMethodId,returnIds})),
+  settle: (id:string,cashReceived:number,notes:string|null,idempotencyKey:string,costCenterId:string,cashDifferencePaymentMethodId?:string,returnIds?:string[]) =>
+    rememberedExecution(apiClient.post<DispatchExecution>(`/commerce/v1/dispatches/${id}/settle`,{cashReceived,notes,idempotencyKey,costCenterId,cashDifferencePaymentMethodId,returnIds})),
 };

@@ -137,7 +137,7 @@ public sealed record SettleDispatchRequest(
     string? Notes,
     string IdempotencyKey,
     Guid? CashDifferencePaymentMethodId = null,
-    IReadOnlyList<Guid>? ReturnIds = null);
+    IReadOnlyList<Guid>? ReturnIds = null, Guid? CostCenterId = null);
 
 public sealed record DispatchDeliveryPaymentDetail(Guid PaymentId, string ApplicationType, string? PaymentMethod, decimal Amount, string? Reference, string? EvidenceUrl,
     Guid? PaymentMethodId = null, int? PaymentMethodVersion = null, string? FormName = null,

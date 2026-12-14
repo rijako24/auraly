@@ -565,7 +565,7 @@ public sealed class PosApprovalVerticalSliceTests(ServerSliceFixture fixture)
             HttpMethod.Post, "/api/commerce/v1/pos/enrollments")
         {
             Content = JsonContent.Create(new CreatePosEnrollmentRequest(
-                fixture.BusinessId, fixture.WarehouseId, "Caja autorizada"))
+                fixture.BusinessId, fixture.WarehouseId, "Caja autorizada", fixture.BusinessId))
         };
         enrollmentRequest.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("D"));
         enrollmentRequest.Headers.Add("X-Auraly-Draft-Id", draftId.ToString("D"));

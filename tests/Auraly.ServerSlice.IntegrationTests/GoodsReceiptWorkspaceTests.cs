@@ -53,7 +53,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
             Assert.Equal(HttpStatusCode.BadRequest, save.StatusCode);
         var request = new ConfirmGoodsReceiptRequest(draft.DraftId, fixture.BusinessId,
             fixture.WarehouseId, fixture.SupplierId, draft.SupplierInvoiceNumber, draft.SupplierInvoiceDate,
-            draft.ReceivedAt, true, draft.DueDate, "COP", draft.Notes, draft.Lines);
+            draft.ReceivedAt, true, draft.DueDate, "COP", draft.Notes, draft.Lines, CostCenterId: fixture.BusinessId);
         using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
             { Content = JsonContent.Create(request) };
         message.Headers.Add("Idempotency-Key", $"invalid-receipt-text-{draft.DraftId:N}");
@@ -69,7 +69,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         var draft = CreateDraft();
         var request = new ConfirmGoodsReceiptRequest(draft.DraftId, fixture.BusinessId,
             fixture.WarehouseId, fixture.SupplierId, draft.SupplierInvoiceNumber, draft.SupplierInvoiceDate,
-            draft.ReceivedAt, true, draft.DueDate, "COP", draft.Notes, draft.Lines);
+            draft.ReceivedAt, true, draft.DueDate, "COP", draft.Notes, draft.Lines, CostCenterId: fixture.BusinessId);
         async Task<HttpResponseMessage> Confirm(ConfirmGoodsReceiptRequest value)
         {
             using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
@@ -166,7 +166,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         var request = new ConfirmGoodsReceiptRequest(draftRequest.DraftId, fixture.BusinessId,
             fixture.WarehouseId, fixture.SupplierId, draftRequest.SupplierInvoiceNumber,
             draftRequest.SupplierInvoiceDate, draftRequest.ReceivedAt, true, draftRequest.DueDate,
-            "COP", draftRequest.Notes, draftRequest.Lines, saved.ConcurrencyToken);
+            "COP", draftRequest.Notes, draftRequest.Lines, saved.ConcurrencyToken, CostCenterId: fixture.BusinessId);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
@@ -475,7 +475,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
             request.DraftId, fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId,
             request.SupplierInvoiceNumber, request.SupplierInvoiceDate, request.ReceivedAt,
             request.CreatesPayable, request.DueDate, request.CurrencyCode, request.Notes,
-            changedRequest.Lines, created.ConcurrencyToken);
+            changedRequest.Lines, created.ConcurrencyToken, CostCenterId: fixture.BusinessId);
         using var confirmMessage = new HttpRequestMessage(
             HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
         { Content = JsonContent.Create(confirmation) };
@@ -624,7 +624,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
                 request.CreatesPayable, request.DueDate, request.CurrencyCode, request.Notes,
                 request.Lines, PurchaseEvidenceType: PurchaseEvidenceTypes.SupplierElectronicInvoice,
                 WithholdingAdjustments: [adjustment], WithholdingReviewHash: "stale",
-                AdditionalCostDocuments: [costDocument with { WithholdingReviewHash = costPreview.ReviewHash }]);
+                AdditionalCostDocuments: [costDocument with { WithholdingReviewHash = costPreview.ReviewHash }], CostCenterId: fixture.BusinessId);
             using (var stale = await SendConfirmationAsync(client, confirmation))
                 Assert.Equal(System.Net.HttpStatusCode.Conflict, stale.StatusCode);
             using var accepted = await SendConfirmationAsync(client,
@@ -738,7 +738,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
             request.CreatesPayable, request.DueDate, request.CurrencyCode, request.Notes,
             request.Lines, PurchaseEvidenceType: PurchaseEvidenceTypes.SupplierElectronicInvoice,
             WithholdingAdjustments: [manual], WithholdingReviewHash: preview.ReviewHash,
-            AdditionalCostDocuments: [costDocument with { WithholdingReviewHash = costPreview.ReviewHash }]);
+            AdditionalCostDocuments: [costDocument with { WithholdingReviewHash = costPreview.ReviewHash }], CostCenterId: fixture.BusinessId);
         using (var stale = await SendConfirmationAsync(client,
             confirmation with { WithholdingReviewHash = "stale" }))
             Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
@@ -807,7 +807,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
             draftRequest.ReceivedAt, draftRequest.CreatesPayable, draftRequest.DueDate,
             draftRequest.CurrencyCode, draftRequest.Notes, draftRequest.Lines,
             savedDraft.ConcurrencyToken,
-            PurchaseEvidenceType: PurchaseEvidenceTypes.SupplierElectronicInvoice);
+            PurchaseEvidenceType: PurchaseEvidenceTypes.SupplierElectronicInvoice, CostCenterId: fixture.BusinessId);
         using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
         {
             Content = JsonContent.Create(confirm)
@@ -897,7 +897,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
                 draftRequest.ReceivedAt, draftRequest.CreatesPayable, draftRequest.DueDate,
                 draftRequest.CurrencyCode, draftRequest.Notes, draftRequest.Lines,
                 savedDraft.ConcurrencyToken,
-                PurchaseEvidenceType: PurchaseEvidenceTypes.SupplierElectronicInvoice);
+                PurchaseEvidenceType: PurchaseEvidenceTypes.SupplierElectronicInvoice, CostCenterId: fixture.BusinessId);
             using var message = new HttpRequestMessage(
                 HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
             {
@@ -1030,6 +1030,6 @@ public sealed partial class GoodsReceiptWorkspaceTests(
             [new GoodsReceiptLineRequest(
                 1, fixture.ProductId, "Producto de recepci?n", 1m, 10m, 0m,
                 "01", 19m, PurchasingTaxTreatments.DeductibleInputVat)],
-            null);
+            null, CostCenterId: fixture.BusinessId);
     }
 }

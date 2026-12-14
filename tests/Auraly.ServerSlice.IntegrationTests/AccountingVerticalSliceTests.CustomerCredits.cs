@@ -231,6 +231,7 @@ public sealed partial class AccountingVerticalSliceTests
                         JsonSerializer.Serialize(correction, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
                         correction.ReconciledAt, Guid.NewGuid())], correction.ReconciledAt,
                     AccountingJobRequirement.PreserveCommercialEffects, default);
+                await fixture.FreezeLegacyTestCenterAsync(connection, transaction, sourceId);
                 await transaction.CommitAsync();
             }
             // Force the late journal-link guard: no credit/history may survive a failed posting.

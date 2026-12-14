@@ -15,7 +15,7 @@ public sealed partial class OnlineSalesCheckoutTests
         using var client = fixture.CreateUserClient(userId, CommercePermissionCodes.SalesCreate);
         var draft = await CaptureAsync(client, await OpenAsync(client));
         var sale = await CompleteAsync(client, draft.DraftId,
-            new(draft.Version, [new OnlineSalesPayment("Cash", draft.PayableAmount, null)]), Guid.NewGuid().ToString("N"));
+            new(draft.Version, [new OnlineSalesPayment("Cash", draft.PayableAmount, null)], CostCenterId: fixture.BusinessId), Guid.NewGuid().ToString("N"));
         var next = await CaptureAsync(client, await OpenAsync(client));
         var orderId = Guid.NewGuid();
         await using var connection = new SqlConnection(fixture.ConnectionString);

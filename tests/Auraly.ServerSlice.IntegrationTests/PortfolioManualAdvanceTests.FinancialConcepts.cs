@@ -46,9 +46,9 @@ public sealed partial class PortfolioManualAdvanceTests
         var at = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
         var invoice = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Obligación antes de reducción", "OBL-RED",
-            [new(control.AccountId, party, null, "Obligación", supplier ? 0 : 100, supplier ? 100 : 0,
+            [new(control.AccountId, party, fixture.BusinessId, "Obligación", supplier ? 0 : 100, supplier ? 100 : 0,
                 "OBL-RED", Guid.NewGuid(), DueDate: at.AddDays(30)),
-             new(general.AccountId, party, null, "Contrapartida", supplier ? 100 : 0, supplier ? 0 : 100, LineId: Guid.NewGuid())],
+             new(general.AccountId, party, fixture.BusinessId, "Contrapartida", supplier ? 100 : 0, supplier ? 0 : 100, LineId: Guid.NewGuid())],
             null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var invoiceDraft = await Save(invoice);
         using var invoiceResponse = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{invoice.DocumentId}/send", new SendVoucherDraftRequest(invoiceDraft.RowVersion));
@@ -57,29 +57,29 @@ public sealed partial class PortfolioManualAdvanceTests
         var obligation = Assert.Single(opened.FinancialEffects!.Positions);
         var group = Guid.NewGuid(); var targetLineId = Guid.NewGuid(); var reduction = adjustmentOnly ? 100m : 10m;
         Guid? creditId = null;
-        VoucherDraftLine[] settlement = adjustmentOnly ? [] : [new(cash.AccountId, party, null, "Dinero efectivo", supplier ? 0 : 90, supplier ? 90 : 0,
+        VoucherDraftLine[] settlement = adjustmentOnly ? [] : [new(cash.AccountId, party, fixture.BusinessId, "Dinero efectivo", supplier ? 0 : 90, supplier ? 90 : 0,
             LineId: Guid.NewGuid(), FinancialGroupId: group)];
         if (useCredit)
         {
             var advance = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
                 supplier ? "1393" : "2393", supplier ? "Asset" : "Liability", supplier ? "SupplierAdvance" : "CustomerAdvance", supplier ? "Debit" : "Credit");
             var advanceCapture = invoice with { DocumentId = Guid.NewGuid(), VoucherTypeCode = supplier ? "Disbursement" : "CashReceipt",
-                Lines = [new(advance.AccountId, party, null, "Anticipo elegido", supplier ? 90 : 0, supplier ? 0 : 90, LineId: Guid.NewGuid()),
-                    new(cash.AccountId, party, null, "Dinero del anticipo", supplier ? 0 : 90, supplier ? 90 : 0, LineId: Guid.NewGuid())] };
+                Lines = [new(advance.AccountId, party, fixture.BusinessId, "Anticipo elegido", supplier ? 90 : 0, supplier ? 0 : 90, LineId: Guid.NewGuid()),
+                    new(cash.AccountId, party, fixture.BusinessId, "Dinero del anticipo", supplier ? 0 : 90, supplier ? 90 : 0, LineId: Guid.NewGuid())] };
             var advanceDraft = await Save(advanceCapture);
             using var response = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{advanceCapture.DocumentId}/send", new SendVoucherDraftRequest(advanceDraft.RowVersion));
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             var advancePosted = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
             Assert.Equal("Posted", advancePosted.Status);
             creditId = Assert.Single(advancePosted.FinancialEffects!.Positions).PositionId;
-            settlement = [new(advance.AccountId, party, null, "Anticipo existente", supplier ? 0 : 90, supplier ? 90 : 0,
+            settlement = [new(advance.AccountId, party, fixture.BusinessId, "Anticipo existente", supplier ? 0 : 90, supplier ? 90 : 0,
                 LineId: Guid.NewGuid(), FinancialGroupId: group, ExistingPosition: new(supplier ? "SupplierCredit" : "CustomerCredit", creditId.Value))];
         }
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Reducción y saldo realmente pagado", "RED-EXPLICITA",
-            [new(control.AccountId, party, null, "Documento ajustado", supplier ? 100 : 0, supplier ? 0 : 100,
+            [new(control.AccountId, party, fixture.BusinessId, "Documento ajustado", supplier ? 100 : 0, supplier ? 0 : 100,
                 LineId: targetLineId, ExistingPosition: new(supplier ? "Payable" : "Receivable", obligation.PositionId), FinancialGroupId: group),
-             .. Enumerable.Range(0, conceptLines).Select(index => new VoucherDraftLine(general.AccountId, party, null, "Concepto explícito",
+             .. Enumerable.Range(0, conceptLines).Select(index => new VoucherDraftLine(general.AccountId, party, fixture.BusinessId, "Concepto explícito",
                 supplier ? 0 : index == 0 ? reduction - (conceptLines - 1) * .01m : .01m,
                 supplier ? index == 0 ? reduction - (conceptLines - 1) * .01m : .01m : 0,
                 LineId: Guid.NewGuid(), FinancialGroupId: group, FinancialConceptId: concept.FinancialConceptId, FinancialConceptTargetLineId: targetLineId)),
@@ -156,7 +156,7 @@ public sealed partial class PortfolioManualAdvanceTests
             foreach (var direction in new[] { AccountingAdjustmentDirections.Increase, AccountingAdjustmentDirections.Decrease })
             {
                 var individual = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, kind, obligation.PositionId,
-                    direction, 5m, general.AccountId, null, at, "ACCOUNT_ADJUSTMENT", "Ajuste individual compatible");
+                    direction, 5m, general.AccountId, fixture.BusinessId, at, "ACCOUNT_ADJUSTMENT", "Ajuste individual compatible");
                 var result = await service.ConfirmAccountAdjustmentAsync(user, individual, CancellationToken.None);
                 Assert.Equal(individual.AdjustmentId, result.DocumentId);
                 await service.ConfirmAccountAdjustmentAsync(user, individual, CancellationToken.None);
@@ -207,9 +207,9 @@ public sealed partial class PortfolioManualAdvanceTests
         const decimal invoiceAmount = 216_748.03m;
         var invoice = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Obligación antes del concepto", "OBL-CONCEPTO",
-            [new(control.AccountId, party, null, "Obligación", supplier ? 0 : invoiceAmount, supplier ? invoiceAmount : 0,
+            [new(control.AccountId, party, fixture.BusinessId, "Obligación", supplier ? 0 : invoiceAmount, supplier ? invoiceAmount : 0,
                 "OBL-CONCEPTO", Guid.NewGuid(), DueDate: at.AddDays(30)),
-             new(general.AccountId, party, null, "Contrapartida", supplier ? invoiceAmount : 0, supplier ? 0 : invoiceAmount, LineId: Guid.NewGuid())],
+             new(general.AccountId, party, fixture.BusinessId, "Contrapartida", supplier ? invoiceAmount : 0, supplier ? 0 : invoiceAmount, LineId: Guid.NewGuid())],
             null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var opened = await SaveAndSend(invoice);
         var obligation = Assert.Single(opened.FinancialEffects!.Positions);
@@ -219,12 +219,12 @@ public sealed partial class PortfolioManualAdvanceTests
         var moneySql = money.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Factura y concepto en un solo movimiento", "RC-CONCEPTO-MIXTO",
-            [new(control.AccountId, party, null, "Abono a factura", supplier ? invoiceAmount : 0, supplier ? 0 : invoiceAmount,
+            [new(control.AccountId, party, fixture.BusinessId, "Abono a factura", supplier ? invoiceAmount : 0, supplier ? 0 : invoiceAmount,
                 LineId: Guid.NewGuid(), ExistingPosition: new(supplier ? "Payable" : "Receivable", obligation.PositionId), FinancialGroupId: group),
-             .. Enumerable.Range(0, conceptLines).Select(index => new VoucherDraftLine(general.AccountId, party, null, "Ajuste explícito",
+             .. Enumerable.Range(0, conceptLines).Select(index => new VoucherDraftLine(general.AccountId, party, fixture.BusinessId, "Ajuste explícito",
                 supplier ? index == 0 ? 51.97m : .01m : 0, supplier ? 0 : index == 0 ? 51.97m : .01m,
                 LineId: Guid.NewGuid(), FinancialGroupId: group, FinancialConceptId: catalogueConcept ? concept.FinancialConceptId : null)),
-             new(cash.AccountId, party, null, "Dinero efectivo", supplier ? 0 : money, supplier ? money : 0,
+             new(cash.AccountId, party, fixture.BusinessId, "Dinero efectivo", supplier ? 0 : money, supplier ? money : 0,
                 LineId: Guid.NewGuid(), FinancialGroupId: group)],
             null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: supplier ? "Disbursement" : "CashReceipt", WorkSessionId: session);
         var path = $"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
@@ -356,8 +356,8 @@ public sealed partial class PortfolioManualAdvanceTests
         var group=Guid.NewGuid();var conceptLine=Guid.NewGuid();
         var capture=new SaveVoucherDraftRequest(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,
             new(2026,8,10,12,0,0,TimeSpan.Zero),"MANUAL_VOUCHER","Concepto financiero explícito","RC-CONCEPTO",
-            [new(cash.AccountId,party,null,"Dinero",supplier?0:500,supplier?500:0,LineId:Guid.NewGuid(),FinancialGroupId:group),
-             new(counterpart.AccountId,party,null,"Concepto",supplier?500:0,supplier?0:500,LineId:conceptLine,FinancialGroupId:group,FinancialConceptId:created.FinancialConceptId)],
+            [new(cash.AccountId,party,fixture.BusinessId,"Dinero",supplier?0:500,supplier?500:0,LineId:Guid.NewGuid(),FinancialGroupId:group),
+             new(counterpart.AccountId,party,fixture.BusinessId,"Concepto",supplier?500:0,supplier?0:500,LineId:conceptLine,FinancialGroupId:group,FinancialConceptId:created.FinancialConceptId)],
             null,null,MainPartyId:party,PayloadVersion:4,VoucherTypeCode:supplier?"Disbursement":"CashReceipt");
         var draftPath=$"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
         using var proposal=await client.PutAsJsonAsync(draftPath,capture);

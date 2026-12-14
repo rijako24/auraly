@@ -13,6 +13,38 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture)
 {
     [Fact]
+    public async Task Commercial_hierarchy_can_be_created_and_edited_from_masters()
+    {
+        using var client = fixture.CreateAdminClient("products.read", "products.update");
+        var url = $"/api/v1/businesses/{fixture.BusinessId:D}/product-categories";
+        var suffix = Guid.NewGuid().ToString("N");
+        Guid? parent = null;
+        var ids = new List<Guid>();
+        foreach (var name in new[] { "ASEO", "ASEO HOGAR", "Jabones", "Líquidos" })
+        {
+            var request = new { parentProductCategoryId = parent, name = name + suffix, displayOrder = 0, isBrowsable = true, isActive = true };
+            using var response = await client.PostAsJsonAsync(url, request);
+            Assert.True(response.StatusCode == HttpStatusCode.Created, $"{response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+            var row = await response.Content.ReadFromJsonAsync<Auraly.Platform.Application.Identity.DTOs.ProductCategoryAdminDto>();
+            Assert.NotNull(row);
+            Assert.Equal(ids.Count, row.Depth);
+            Assert.Equal(parent, row.ParentProductCategoryId);
+            ids.Add(row.ProductCategoryId);
+            using var edited = await client.PutAsJsonAsync($"{url}/{row.ProductCategoryId}", request with { displayOrder = 2 });
+            Assert.True(edited.IsSuccessStatusCode, await edited.Content.ReadAsStringAsync());
+            parent = row.ProductCategoryId;
+        }
+        using var duplicate = await client.PostAsJsonAsync(url, new { name = "ASEO HOGAR" + suffix, displayOrder = 0 });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+        Assert.Contains("Ya existe", await duplicate.Content.ReadAsStringAsync());
+        using var inactive = await client.PostAsJsonAsync(url, new { name = "Inactiva" + suffix, displayOrder = 0, isActive = false });
+        inactive.EnsureSuccessStatusCode();
+        var rows = await client.GetFromJsonAsync<List<Auraly.Platform.Application.Identity.DTOs.ProductCategoryAdminDto>>(url + "?includeInactive=true");
+        Assert.False(rows!.Single(row => row.Name == "Inactiva" + suffix).IsActive);
+        Assert.All(ids, id => Assert.Equal(2, rows!.Single(item => item.ProductCategoryId == id).DisplayOrder));
+    }
+
+    [Fact]
     public async Task Product_and_quantity_channel_share_one_commit_and_replay_the_saved_result()
     {
         var (tax, _, _) = await ConfigureCatalogAsync();

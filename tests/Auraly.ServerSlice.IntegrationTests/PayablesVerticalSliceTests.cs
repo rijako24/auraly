@@ -62,7 +62,7 @@ public sealed partial class PayablesVerticalSliceTests(ServerSliceFixture fixtur
                     fixture.WarehouseId, fixture.SupplierId, $"SITE-{Guid.NewGuid():N}",
                     issuedAt, issuedAt, true, issuedAt.AddDays(30), "COP", "Cartera por sede",
                     [new GoodsReceiptLineRequest(1, productId, "Producto de sede", 1m, 10_000m,
-                        0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], PartySiteId: siteId);
+                        0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], PartySiteId: siteId, CostCenterId: fixture.BusinessId);
                 using var response = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm",
                     receipt, $"site-receipt-{receipt.DocumentId:N}");
                 Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -75,7 +75,7 @@ public sealed partial class PayablesVerticalSliceTests(ServerSliceFixture fixtur
                 Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, issuedAt.AddHours(1),
                 "COP", "Pago entre sedes no permitido",
                 payableIds.Select(id => new SupplierPaymentAllocationRequest(id, 1_000m)).ToArray(),
-                [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash, 2_000m, 2_000m)]);
+                [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash, 2_000m, 2_000m)], CostCenterId: fixture.BusinessId);
             using (var response = await SendAsync(client,
                        "/api/commerce/v1/payable-payments/confirm", mixedSitePayment,
                        $"mixed-site-payment-{mixedSitePayment.PaymentId:N}"))
@@ -166,7 +166,7 @@ public sealed partial class PayablesVerticalSliceTests(ServerSliceFixture fixtur
             true, occurredAt.AddDays(30), "COP", "Obligacion E2E",
             [new GoodsReceiptLineRequest(
                 1, payableProductId, "Producto de cartera", 10m, 10_000m,
-                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using var client = fixture.CreateAdminClient(
             PurchasingPermissionCodes.CreateGoodsReceipts,
             PurchasingPermissionCodes.ConfirmGoodsReceipts,
@@ -250,7 +250,7 @@ public sealed partial class PayablesVerticalSliceTests(ServerSliceFixture fixtur
              new SupplierPaymentTenderRequest(SupplierPaymentMethods.DebitCard,10_000m,
                 CardFranchiseCode:"Visa",ApprovalNumber:"DEBIT-9001"),
              new SupplierPaymentTenderRequest(SupplierPaymentMethods.CreditCard,10_000m,
-                CardFranchiseCode:"Mastercard",ApprovalNumber:"CREDIT-9001")]);
+                CardFranchiseCode:"Mastercard",ApprovalNumber:"CREDIT-9001")], CostCenterId: fixture.BusinessId);
         var key = $"payables-payment-{payment.PaymentId:N}";
         string paymentNumber;
         await fixture.AssertPaymentAcceptanceRollbackAsync("Payable", payment.PaymentId,
@@ -489,7 +489,7 @@ public sealed partial class PayablesVerticalSliceTests(ServerSliceFixture fixtur
             Guid.NewGuid(), Guid.NewGuid(), fixture.SupplierId,
             DateTimeOffset.UtcNow, "COP", null,
             [new SupplierPaymentAllocationRequest(Guid.NewGuid(), 1m)],
-            [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash,1m,1m)]);
+            [new SupplierPaymentTenderRequest(SupplierPaymentMethods.Cash,1m,1m)], CostCenterId: fixture.BusinessId);
         using var scoped = fixture.CreateAdminClient(PayablesPermissionCodes.RegisterPayment);
         using var response = await SendAsync(
             scoped, "/api/commerce/v1/payable-payments/confirm", request,

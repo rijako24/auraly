@@ -46,7 +46,7 @@ public sealed class PosCashMovementTicketTests
         var html = PosCashMovementTicketPrinter.RenderHtml(ticket, workstation, 80);
 
         Assert.Contains(expectedTitle, raw);
-        Assert.Contains("Motivo: Base inicial", raw);
+        Assert.Contains("Concepto: Base inicial", raw);
         Assert.Contains("Firma:", raw);
         Assert.Contains("\n\n\n\n\n\nFirma:", raw);
         Assert.DoesNotContain(ticket.DocumentId.ToString("D"), raw);

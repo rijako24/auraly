@@ -59,7 +59,8 @@ public sealed record CreateProductCategoryRequest(
     Guid? ParentProductCategoryId,
     string Name,
     int DisplayOrder,
-    bool IsBrowsable = true);
+    bool IsBrowsable = true,
+    bool IsActive = true);
 
 public sealed record UpdateProductCategoryRequest(
     Guid? ParentProductCategoryId,

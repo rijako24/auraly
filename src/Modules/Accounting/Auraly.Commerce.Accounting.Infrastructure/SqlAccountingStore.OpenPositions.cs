@@ -49,7 +49,7 @@ public sealed partial class SqlAccountingStore
                 AND (@Id IS NOT NULL OR (p.OutstandingAmount>0 AND p.Status IN(N'Open',N'PartiallyPaid')))
             UNION ALL
             SELECT N'Receivable',p.ReceivableId,COALESCE(p.PartyId,customer.PartyId),
-                p.SourceDocumentId,p.SourceDocumentType,p.DocumentNumber,source.OccurredAt,p.DueDate,
+                p.SourceDocumentId,p.SourceDocumentType,p.DocumentNumber,COALESCE(p.InvoiceIssuedAt,source.OccurredAt),p.DueDate,
                 p.CurrencyCode,p.OriginalAmount,p.OutstandingAmount,p.OpeningEntryId,p.OpeningEntryLineNumber,
                 p.CustomerId,p.Status,NULL,p.PartySiteId
             FROM dbo.Receivables p
@@ -108,10 +108,24 @@ public sealed partial class SqlAccountingStore
                 WHERE receipt.GoodsReceiptId=p.SourceDocumentId AND receipt.BusinessId=@BusinessId
                   AND receipt.SupplierInvoiceNumber LIKE @Search))
             """ : "";
+        var fiscalJoin = receivables ? """
+            LEFT JOIN dbo.SalesDocuments sale ON p.SubledgerKind=N'Receivable'
+                AND sale.DocumentId=p.SourceDocumentId AND sale.BusinessId=@BusinessId
+            LEFT JOIN dbo.FiscalDocuments fiscal ON p.SubledgerKind=N'Receivable'
+                AND fiscal.DocumentId=p.SourceDocumentId AND fiscal.SourceDocumentType=p.SourceDocumentType AND fiscal.BusinessId=@BusinessId
+            """ : "";
+        var fiscalMatch = receivables && !string.IsNullOrWhiteSpace(query.Search) ? """
+            OR (p.SubledgerKind=N'Receivable' AND (EXISTS (
+                SELECT 1 FROM dbo.SalesDocuments sale WHERE sale.DocumentId=p.SourceDocumentId
+                  AND sale.BusinessId=@BusinessId AND sale.FiscalNumber LIKE @Search)
+                OR EXISTS (SELECT 1 FROM dbo.FiscalDocuments fiscal WHERE fiscal.DocumentId=p.SourceDocumentId
+                  AND fiscal.BusinessId=@BusinessId AND fiscal.SourceDocumentType=p.SourceDocumentType
+                  AND fiscal.FiscalNumber LIKE @Search)))
+            """ : "";
         var selectionSearchFilter = scopedParty
-            ? $"(@Search IS NULL OR p.DocumentNumber LIKE @Search OR @PartyMatchesSearch=1 {supplierMatch})"
+            ? $"(@Search IS NULL OR p.DocumentNumber LIKE @Search OR @PartyMatchesSearch=1 {supplierMatch} {fiscalMatch})"
             : $"""
-                (@Search IS NULL OR p.DocumentNumber LIKE @Search {supplierMatch}
+                (@Search IS NULL OR p.DocumentNumber LIKE @Search {supplierMatch} {fiscalMatch}
                     OR COALESCE(party.DisplayName,party.LegalName,party.Identification) COLLATE Latin1_General_100_CI_AI LIKE @Search
                     OR party.Identification LIKE @Search)
                 """;
@@ -209,6 +223,8 @@ public sealed partial class SqlAccountingStore
               FROM #OpenPositionCandidates
               ORDER BY DueDate,SubledgerId
               OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+            -- Keep parameter-sensitive recompilation on candidate selection.
+            -- The following page projections have a bounded input and a fixed ledger shape.
             -- Only the selected page reaches the canonical applied-money view.
             -- Capture balance and money in the same statement. Credits and
             -- adjustments are not inferred to be cash payments.
@@ -228,15 +244,13 @@ public sealed partial class SqlAccountingStore
             SELECT p.*,COALESCE(paid.PaidAmount,0) PaidAmount INTO #OpenPositionPage
               FROM #OpenPositionPageKeys selected
               JOIN Positions p ON p.SubledgerKind=selected.SubledgerKind AND p.SubledgerId=selected.SubledgerId
-              LEFT JOIN Paid paid ON paid.SubledgerKind=p.SubledgerKind AND paid.PositionId=p.SubledgerId
-              OPTION(RECOMPILE);
+              LEFT JOIN Paid paid ON paid.SubledgerKind=p.SubledgerKind AND paid.PositionId=p.SubledgerId;
             -- Keep independently complex canonical projections on the bounded
             -- page. Inlining reservations, discount and opening-account policy
             -- together forces SQL to optimize their Cartesian plan alternatives.
             SELECT p.SubledgerKind,p.SubledgerId,reserved.* INTO #OpenPositionAvailability
             FROM #OpenPositionPage p
-            CROSS APPLY accounting.ObligationAvailability(@BusinessId,{kindScope},p.SubledgerId,p.OutstandingAmount,NULL) reserved
-            OPTION(RECOMPILE);
+            CROSS APPLY accounting.ObligationAvailability(@BusinessId,{kindScope},p.SubledgerId,p.OutstandingAmount,NULL) reserved;
             {discountAmountsSql}
             SELECT p.SubledgerKind,p.SubledgerId,p.PartyId,COALESCE(party.DisplayName,party.LegalName,party.Identification),party.Identification,
                 p.SourceDocumentId,p.SourceDocumentType,p.DocumentNumber,p.OccurredAt,p.DueDate,
@@ -257,8 +271,10 @@ public sealed partial class SqlAccountingStore
                     AND purchaseReturn.Status=N'Accepted') THEN 1 ELSE 0 END),
                 @EarnedAccountId,@EarnedCode,@EarnedName,@LostAccountId,@LostCode,@LostName,
                 CASE WHEN p.SubledgerKind IN(N'Payable',N'Receivable') THEN p.PaidAmount END,
-                p.OriginalAmount-p.OutstandingAmount-p.PaidAmount,receipt.SupplierInvoiceNumber
+                p.OriginalAmount-p.OutstandingAmount-p.PaidAmount,receipt.SupplierInvoiceNumber,
+                {(receivables ? "COALESCE(NULLIF(sale.FiscalNumber,N''),fiscal.FiscalNumber)" : "CAST(NULL AS nvarchar(100))")}
             FROM #OpenPositionPage p
+            {fiscalJoin}
             LEFT JOIN dbo.GoodsReceipts receipt ON p.SubledgerKind=N'Payable' AND p.SourceDocumentType=N'GoodsReceipt'
                 AND receipt.GoodsReceiptId=p.SourceDocumentId AND receipt.BusinessId=@BusinessId
             JOIN dbo.Parties party ON party.PartyId=p.PartyId AND party.TenantId=@TenantId
@@ -266,7 +282,7 @@ public sealed partial class SqlAccountingStore
                 p.OpeningEntryId,p.OpeningEntryLineNumber,p.PartyId) opening
             JOIN #OpenPositionAvailability reserved ON reserved.SubledgerKind=p.SubledgerKind AND reserved.SubledgerId=p.SubledgerId
             LEFT JOIN #OpenPositionDiscounts discount ON discount.SubledgerKind=p.SubledgerKind AND discount.SubledgerId=p.SubledgerId
-            ORDER BY p.DueDate,p.SubledgerId OPTION(RECOMPILE);
+            ORDER BY p.DueDate,p.SubledgerId;
             DROP TABLE #OpenPositionPage;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
@@ -317,7 +333,7 @@ public sealed partial class SqlAccountingStore
                 reader.IsDBNull(30)?null:reader.GetDecimal(30),reader.IsDBNull(31)?null:reader.GetBoolean(31),
                 reader.GetBoolean(32),reader.GetBoolean(33),NullableId(reader,34),NullableText(reader,35),NullableText(reader,36),
                 NullableId(reader,37),NullableText(reader,38),NullableText(reader,39),
-                reader.IsDBNull(40)?null:reader.GetDecimal(40),reader.GetDecimal(41),overdueDays,NullableText(reader,42)));
+                reader.IsDBNull(40)?null:reader.GetDecimal(40),reader.GetDecimal(41),overdueDays,NullableText(reader,42),NullableText(reader,43)));
         }
         return new(items, query.Page, query.PageSize, count, outstanding, referenceDate);
     }

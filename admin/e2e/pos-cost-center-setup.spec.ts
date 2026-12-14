@@ -1,8 +1,8 @@
 import {expect,test} from "@playwright/test";
 
 test.use({serviceWorkers:"block"});
-for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
- test(`centro de costo: automático, catálogo paginado y selección recordada ${viewport.width}`,async({page,baseURL})=>{
+for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
+ test(`centros disponibles ${available}, catálogo paginado y selección recordada ${viewport.width}`,async({page,baseURL})=>{
   await page.setViewportSize(viewport);
   const tenantId="11111111-1111-1111-1111-111111111111";
   const businessId="22222222-2222-2222-2222-222222222222";
@@ -28,8 +28,12 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
     const request=route.request().postDataJSON();selections.push(request);
     body={...workspace,costCenterId:request.costCenterId,costCenterName:request.costCenterId?`BOX · ${name}`:null};
    }else if(path.endsWith("/accounting/cost-centers")){
-    centerQueries++;expect(url.searchParams.get("page")).toBe("1");expect(url.searchParams.get("pageSize")).toBe("10");expect(url.searchParams.get("isActive")).toBe("true");
-    body={items:[{costCenterId:centerId,tenantId,code:"BOX",name,isActive:true,isDefault:false}],page:1,pageSize:10,totalCount:1,totalPages:1};
+    centerQueries++;expect(url.searchParams.get("page")).toBe("1");expect(url.searchParams.get("isActive")).toBe("true");
+    const pageSize=Number(url.searchParams.get("pageSize"));
+    expect(pageSize).toBe(centerQueries===1?1:10);
+    const items=[{costCenterId:centerId,tenantId,code:"BOX",name,isActive:true},
+      {costCenterId:"aaaa1111-1111-4111-8111-000000000001",tenantId,code:"ALT",name:"Otra caja",isActive:true}];
+    body={items:items.slice(0,Math.min(available,pageSize)),page:1,pageSize,totalCount:available,totalPages:Math.ceil(available/pageSize)};
    }else if(path.endsWith("/work-sessions/current"))body={workSessionId:"session"};
    else if(path.endsWith("/drafts/active")){draftReads++;body={draftId:"draft",...workspace,userId:user.userId,workSessionId:"session",status:"Active",version:1,lines:[],untaxedAmount:0,taxAmount:0,payableAmount:0};}
    else if(path.includes("/orders"))body={items:[],totalCount:0,totalPages:1,page:1,pageSize:25};
@@ -37,23 +41,39 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844}]) {
   });
   await page.goto("/pos?workspace=change");
   const picker=page.getByRole("combobox",{name:"Centro de costo de facturación",exact:true});
-  await expect(picker).toHaveText("Automático");expect(centerQueries).toBe(0);
-  await picker.click();
-  const option=page.getByRole("option",{name:`BOX · ${name}`,exact:true});
-  await expect(option).toBeVisible();expect(centerQueries).toBe(1);
-  await page.screenshot({path:test.info().outputPath("cost-center-options.png"),fullPage:true,animations:"disabled"});
-  await option.click();await expect(picker).toContainText(name);
+  await expect.poll(()=>centerQueries).toBe(1);
+  const proceed=page.getByRole("button",{name:"Continuar a ventas",exact:true});
+  if(available===0){
+    await expect(page.getByText("Activa un centro de costo para configurar la caja.")).toBeVisible();
+    await proceed.click();
+    expect(selections).toHaveLength(0);
+    return;
+  }
+  if(available>1){
+    await expect(picker).toHaveText("Selecciona un centro de costo");
+    await proceed.click();
+    await expect(page.getByText("Selecciona el centro de costo de la caja.")).toBeVisible();
+    expect(selections).toHaveLength(0);
+    await picker.click();
+    const option=page.getByRole("option",{name:`BOX · ${name}`,exact:true});
+    await expect(option).toBeVisible();expect(centerQueries).toBe(2);
+    await expect(page.getByRole("option",{name:"Automático",exact:true})).toHaveCount(0);
+    await page.screenshot({path:test.info().outputPath("cost-center-options.png"),fullPage:true,animations:"disabled"});
+    await option.click();
+  }
+  await expect(picker).toContainText(name);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   if(viewport.width>=1000) expect(await page.evaluate(()=>document.documentElement.scrollHeight)).toBeLessThanOrEqual(viewport.height+1);
   await page.screenshot({path:test.info().outputPath("cost-center-selected.png"),fullPage:true,animations:"disabled"});
   await page.getByRole("button",{name:"Continuar a ventas",exact:true}).click();
   await expect(page.locator("#pos-scanner")).toBeEnabled();
-  expect(selections.at(-1)?.costCenterId).toBe(centerId);expect(draftReads).toBe(1);expect(centerQueries).toBe(1);
+  expect(selections.at(-1)?.costCenterId).toBe(centerId);await expect.poll(()=>draftReads,{timeout:5000}).toBe(1);expect(centerQueries).toBe(available);
   const saved=await page.evaluate(({tenantId,userId,businessId,warehouseId})=>JSON.parse(localStorage.getItem(`auraly.pos.sales-workspace:${tenantId}:${userId}:cost-center:${businessId}:${warehouseId}`)!),{tenantId,userId:user.userId,businessId,warehouseId});
   expect(saved.costCenterId).toBe(centerId);
   await page.goto("/pos?workspace=change");await expect(picker).toContainText(name);
-  await picker.click();await page.getByRole("option",{name:"Automático",exact:true}).click();
-  await page.getByRole("button",{name:"Continuar a ventas",exact:true}).click();
-  await expect(page.locator("#pos-scanner")).toBeEnabled();expect(selections.at(-1)?.costCenterId).toBeNull();
+  await proceed.click();
+  await expect(page.locator("#pos-scanner")).toBeEnabled();
+  expect(selections.at(-1)?.costCenterId).toBe(centerId);
+  expect(centerQueries).toBe(available);
  });
 }

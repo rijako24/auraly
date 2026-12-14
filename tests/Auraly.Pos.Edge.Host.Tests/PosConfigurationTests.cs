@@ -1555,18 +1555,23 @@ public sealed class PosConfigurationTests
             await store.ReplaceReasonsAsync(
                 businessId,
                 [new CashMovementReasonView(
-                    reasonId, businessId, "BASE", "Base de caja", "Receipt",
-                    "CashOverShort", null, null, "110505", "Caja general",
+                    reasonId, businessId, "BASE", "Base de caja", "In",
+                    null, "429595", "Otros ingresos",
                     true, true, true)]);
             var request = new QueueLocalCashMovementRequest(
                 documentId, reasonId, 50_000m, DateTimeOffset.UtcNow,
-                "APERTURA-1", "Base inicial", null);
+                "APERTURA-1", "Base inicial", Guid.NewGuid());
 
+            await Assert.ThrowsAsync<ArgumentException>(() => store.QueueAsync(
+                businessId, workSessionId, userId, request with { CostCenterId = null }));
             var first = await store.QueueAsync(
                 businessId, workSessionId, userId, request);
             var replay = await store.QueueAsync(
                 businessId, workSessionId, userId, request);
             var reopened = new PosCashMovementStore(connectionString, TimeProvider.System);
+            await reopened.ReplaceReasonsAsync(businessId, []);
+            var details = await reopened.ReadWorkSessionDetailsAsync(workSessionId, "Cajero");
+            Assert.Equal(CashMovementDirections.In, Assert.Single(details).Direction);
             var pending = await reopened.ClaimAsync();
 
             Assert.False(first.IdempotentReplay);

@@ -1668,11 +1668,11 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
                 [
                     new CashMovementReasonView(
                         cashEntryReasonId, runtime.BusinessId.Value, "BASE", "Base de caja",
-                        CashMovementDirections.In, "CashOverShort", null, null,
+                        CashMovementDirections.In, null,
                         "110505", "Caja general", true, true, true),
                     new CashMovementReasonView(
                         cashExitReasonId, runtime.BusinessId.Value, "GASTO", "Gasto de caja",
-                        CashMovementDirections.Out, "CashOverShort", null, null,
+                        CashMovementDirections.Out, null,
                         "110505", "Caja general", true, true, true)
                 ]);
 
@@ -1680,13 +1680,13 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
                 "/edge/v1/cash-movements",
                 new QueueLocalCashMovementRequest(
                     Guid.NewGuid(), cashEntryReasonId, 5_000m, DateTimeOffset.UtcNow,
-                    "BASE-LOCAL", "Entrada local", null));
+                    "BASE-LOCAL", "Entrada local", runtime.BusinessId.Value));
             entry.EnsureSuccessStatusCode();
             using var exit = await Client.PostAsJsonAsync(
                 "/edge/v1/cash-movements",
                 new QueueLocalCashMovementRequest(
                     Guid.NewGuid(), cashExitReasonId, 1_250m, DateTimeOffset.UtcNow,
-                    "GASTO-LOCAL", "Salida local", null));
+                    "GASTO-LOCAL", "Salida local", runtime.BusinessId.Value));
             exit.EnsureSuccessStatusCode();
             await closureStore.RecordRefundAsync(new PosLocalWorkSessionRefund(
                 Guid.NewGuid(), currentSession.WorkSessionId, "Cash", .50m));

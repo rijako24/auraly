@@ -1,6 +1,6 @@
 "use client";
 
-import { CostCenterSelect, useCostCenterLabels } from "@/components/accounting/cost-center-select";
+import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
@@ -52,12 +52,12 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   const [lines, setLines] = useState<EditableLine[]>(()=>{
     if(!dispatchReport)return [];
     const concept=options.concepts.find(item=>item.conceptId===dispatchReport.conceptId&&item.isActive);
-    return concept?[{...newLine(options),conceptId:concept.conceptId,costCenterId:concept.defaultCostCenterId,
+    return concept?[{...newLine(options),conceptId:concept.conceptId,
       withholdingConceptCode:concept.withholdingConceptCode,description:dispatchReport.description||dispatchReport.category,taxExclusiveAmount:dispatchReport.amount}]:[];
   });
   const [editingLine, setEditingLine] = useState<EditableLine | null>(null);
-  const centers=useCostCenterLabels([...lines.map(line=>line.costCenterId),editingLine?.costCenterId]);
-  const [form, setForm] = useState<ConfirmExpense>(() => {
+  const { sole } = useSingleActiveCostCenter(tenant);
+  const [draft, setForm] = useState<ConfirmExpense>(() => {
     const date = issuedAt(dispatchReport?.occurredAt?dateInput(dispatchReport.occurredAt):today());
     return { expenseId: crypto.randomUUID(), businessId,
       supplierId: "", partySiteId: null, conceptId: null, costCenterId: null, supplierDocumentNumber: "", issuedAt: date,
@@ -65,6 +65,8 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
       withholdingJurisdictionCode: null, evidenceUrl: dispatchReport?.evidenceUrl??null, purchaseEvidenceType: options.purchaseEvidenceTypes[0]?.code ?? "SupplierElectronicInvoice",
       ...(dispatchReport?{dispatchId:dispatchReport.dispatchId,dispatchExpenseId:dispatchReport.expenseId,description:dispatchReport.description||dispatchReport.category}:{}) };
   });
+  const form = { ...draft, costCenterId: draft.costCenterId ?? sole?.costCenterId ?? null };
+  const centers=useCostCenterLabels([...lines.map(line=>line.costCenterId),editingLine?.costCenterId,form.costCenterId]);
   const [preview, setPreview] = useState<ExpensePreview | null>(null);
   const [phase, setPhase] = useState<"calculate" | "confirm" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -79,13 +81,13 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
     if ("supplierId" in patch || "partySiteId" in patch || "issuedAt" in patch || "dueDate" in patch || "purchaseEvidenceType" in patch)
       next.withholdingAdjustments = next.withholdingAdjustments?.filter(item => item.action !== "Review");
     setForm(next);
-    if ("supplierId" in patch || "partySiteId" in patch || "issuedAt" in patch || "dueDate" in patch || "purchaseEvidenceType" in patch || "withholdingAdjustments" in patch) {
+    if ("supplierId" in patch || "partySiteId" in patch || "issuedAt" in patch || "dueDate" in patch || "purchaseEvidenceType" in patch || "costCenterId" in patch || "withholdingAdjustments" in patch) {
       invalidate();
       if (canPreview(lines, next)) void calculate(lines, next);
     } else setError(null);
   }
   function changeLine(patch: Partial<EditableLine>) { setEditingLine(current => current ? { ...current, ...patch } : null); }
-  const validLine = (line: EditableLine) => !!line.conceptId && !!line.description.trim() &&
+  const validLine = (line: EditableLine) => !!line.costCenterId && !!line.conceptId && !!line.description.trim() &&
     line.taxExclusiveAmount > 0 && line.taxExclusiveAmount <= 999999999999 && !!line.taxTreatment;
   const existingLine = !!editingLine && lines.some(line => line.key === editingLine.key);
   function saveLine(event: React.FormEvent) {
@@ -106,7 +108,7 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
     if (canPreview(remaining, nextForm)) void calculate(remaining, nextForm);
   }
   function canPreview(value: EditableLine[], header: ConfirmExpense = form) {
-    return !!header.supplierId && !!header.issuedAt && !!header.dueDate && header.dueDate >= header.issuedAt &&
+    return !!header.costCenterId && !!header.supplierId && !!header.issuedAt && !!header.dueDate && header.dueDate >= header.issuedAt &&
     value.length > 0 && value.every(validLine); }
   const valid = canPreview(lines) && !!form.partySiteId && evidence.some(option => option.code === form.purchaseEvidenceType) &&
     (!supplierInvoice || !!form.supplierDocumentNumber?.trim()) && !editingLine && (!dispatchReport||!!form.dispatchCashPaymentMethodId);
@@ -151,6 +153,9 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
       {dispatchReport&&<section className="space-y-3 rounded-xl border bg-muted/30 p-4"><p className="text-sm"><strong>Gasto reportado: {money.format(dispatchReport.amount)}</strong><span className="block text-muted-foreground">Al confirmar se aprueba este reporte y se registra el gasto con su proveedor real.</span></p><Label>Efectivo del que se pagó</Label><PaymentMethodSelect tenantId={tenant} businessId={businessId} usage="SupplierPayments" methodCode="Cash" autoSelectSingle
         value={form.dispatchCashPaymentMethodId??""} name={cashForm?.name} ariaLabel="Efectivo usado en el gasto del despacho" onChange={value=>{if(value.paymentMethodId===form.dispatchCashPaymentMethodId&&value.version===form.dispatchCashPaymentMethodVersion)return;setCashForm(value);change({dispatchCashPaymentMethodId:value.paymentMethodId,dispatchCashPaymentMethodVersion:value.version})}}/></section>}
       <section className="grid min-w-0 grid-cols-1 gap-4 rounded-xl border p-4 sm:grid-cols-2">
+        <Field label="Centro de costo del gasto">{() => <CostCenterSelect value={form.costCenterId}
+          onChange={value=>change({costCenterId:value})} selected={form.costCenterId?centers.data?.get(form.costCenterId):undefined}
+          ariaLabel="Centro de costo general del gasto"/>}</Field>
         <Field label="Proveedor o beneficiario · sede">{id => <div id={id}><SupplierSiteSelect value={form.partySiteId??""}
           sourceKey="expense-supplier-sites" onChange={(partySiteId, selected) => {
             setParty(selected ?? null);
@@ -171,7 +176,7 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
       <section className="space-y-3" aria-label="Líneas del gasto">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h3 className="font-semibold">Detalle del gasto</h3><p className="text-sm text-muted-foreground">Agrega cada gasto y edita sus datos desde la grilla.</p></div>
-          <Button type="button" variant="outline" disabled={lines.length >= 100} onClick={() => setEditingLine(newLine(options))}><Plus className="mr-2 h-4 w-4"/>Agregar gasto</Button>
+          <Button type="button" variant="outline" disabled={lines.length >= 100} onClick={() => setEditingLine({ ...newLine(options), costCenterId: form.costCenterId })}><Plus className="mr-2 h-4 w-4"/>Agregar gasto</Button>
         </div>
         <div className="overflow-x-auto rounded-xl border">
           <table className="block w-full text-sm md:table md:min-w-[760px]">
@@ -182,7 +187,7 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
               const calculated = preview?.lines[index];
               return <tr key={line.key} className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 border-t p-3 md:table-row md:p-0">
                 <td className="col-span-2 min-w-0 break-words md:p-3"><span className="mb-1 block text-xs text-muted-foreground md:hidden">Concepto / descripción</span><b>{options.concepts.find(concept => concept.conceptId === line.conceptId)?.name}</b><p>{line.description}</p></td>
-                <td className="col-span-2 min-w-0 md:p-3"><span className="mb-1 block text-xs text-muted-foreground md:hidden">Centro de costo</span>{centers.data?.get(line.costCenterId??"")?.name ?? "Predeterminado"}</td>
+                <td className="col-span-2 min-w-0 md:p-3"><span className="mb-1 block text-xs text-muted-foreground md:hidden">Centro de costo</span>{centers.data?.get(line.costCenterId??"")?.name ?? "Sin seleccionar"}</td>
                 <td className="min-w-0 font-medium md:whitespace-nowrap md:p-3 md:text-right"><span className="mb-1 block text-xs font-normal text-muted-foreground md:hidden">Base</span>{money.format(line.taxExclusiveAmount)}</td>
                 <td className="min-w-0 md:p-3"><span className="mb-1 block text-xs text-muted-foreground md:hidden">IVA</span>{tax ? `${tax.name} · ${tax.rate}%` : "Sin IVA"}{tax && <small className="block text-muted-foreground">{options.taxTreatments?.find(item => item.code === line.taxTreatment)?.label}</small>}{calculated && <span className="block md:whitespace-nowrap">{money.format(calculated.vatAmount)}</span>}</td>
                 <td className="col-span-2 min-w-0 md:p-3"><span className="mb-1 block text-xs text-muted-foreground md:hidden">Concepto tributario</span>{line.withholdingConceptCode ?? "Sin clasificación específica"}</td>
@@ -218,11 +223,11 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
             <Field label="Concepto de gasto">{id => <div className="relative"><Select value={editingLine.conceptId ?? "none"} onValueChange={value => {
               const concept = options.concepts.find(item => item.conceptId === value);
               if (concept) changeLine({ conceptId: concept.conceptId, expenseAccountId: null,
-                description: concept.name, costCenterId: concept.defaultCostCenterId, withholdingConceptCode: concept.withholdingConceptCode });
-            }}><SelectTrigger id={id} className={editingLine.conceptId ? "pr-16" : undefined}><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">Seleccionar concepto</SelectItem>{options.concepts.filter(item => item.isActive).map(item => <SelectItem key={item.conceptId} value={item.conceptId}>{item.name}</SelectItem>)}</SelectContent></Select>{editingLine.conceptId && <button type="button" aria-label="Quitar selección de concepto" className="absolute right-9 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => changeLine({ conceptId: null, expenseAccountId: null, description: "", costCenterId: null, withholdingConceptCode: null })}><X className="h-4 w-4"/></button>}</div>}</Field>
+                description: concept.name, withholdingConceptCode: concept.withholdingConceptCode });
+            }}><SelectTrigger id={id} className={editingLine.conceptId ? "pr-16" : undefined}><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">Seleccionar concepto</SelectItem>{options.concepts.filter(item => item.isActive).map(item => <SelectItem key={item.conceptId} value={item.conceptId}>{item.name}</SelectItem>)}</SelectContent></Select>{editingLine.conceptId && <button type="button" aria-label="Quitar selección de concepto" className="absolute right-9 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => changeLine({ conceptId: null, expenseAccountId: null, description: "", withholdingConceptCode: null })}><X className="h-4 w-4"/></button>}</div>}</Field>
           </div>
           <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-2">
-            <Field label="Centro de costo">{() => <CostCenterSelect value={editingLine.costCenterId} onChange={value=>changeLine({costCenterId:value})} selected={editingLine.costCenterId?centers.data?.get(editingLine.costCenterId):undefined} ariaLabel="Centro de costo del gasto" emptyLabel="Predeterminado de contabilidad"/>}</Field>
+            <Field label="Centro de costo">{() => <CostCenterSelect value={editingLine.costCenterId} onChange={value=>changeLine({costCenterId:value})} selected={editingLine.costCenterId?centers.data?.get(editingLine.costCenterId):undefined} ariaLabel="Centro de costo del gasto"/>}</Field>
             <Field label="Descripción de la línea">{id => <Input id={id} required maxLength={300} value={editingLine.description} onChange={event => changeLine({ description: event.target.value })}/>}</Field>
             <Field label="Base antes de IVA">{id => <FormattedNumberInput id={id} kind="currency" value={editingLine.taxExclusiveAmount} onValueChange={value => changeLine({ taxExclusiveAmount: value ?? 0 })}/>}</Field>
             <Field label="Impuesto">{id => <Select value={editingLine.taxProfileId ?? "none"} onValueChange={value => changeLine({ taxProfileId: value === "none" ? null : value })}><SelectTrigger id={id}><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">Sin IVA</SelectItem>{options.taxes?.map(tax => <SelectItem key={tax.taxProfileId} value={tax.taxProfileId}>{tax.name} · {tax.rate}%</SelectItem>)}</SelectContent></Select>}</Field>

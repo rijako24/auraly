@@ -87,13 +87,21 @@ BEGIN
       Quantity DECIMAL(19,6) '$.quantity',UnitPrice DECIMAL(19,4) '$.unitPrice',
       DiscountAmount DECIMAL(19,4) '$.discountAmount') j;
 
-    INSERT dbo.Orders(OrderId,BusinessId,CustomerId,WarehouseId,OrdersWarehouseId,ReservationTransferId,
+    DECLARE @OrderCostCenterId uniqueidentifier=(
+        SELECT c.CostCenterId FROM dbo.Businesses b WITH(HOLDLOCK)
+        JOIN dbo.AccountingCostCenters c WITH(HOLDLOCK)
+          ON c.TenantId=b.TenantId AND c.CostCenterId=b.OrderCostCenterId AND c.IsActive=1
+        WHERE b.BusinessId=@BusinessId AND b.TenantId=@TenantId AND b.IsActive=1);
+    IF @OrderCostCenterId IS NULL
+        THROW 51300,N'Configura el centro de costo de pedidos en la sede.',1;
+
+    INSERT dbo.Orders(OrderId,BusinessId,CostCenterId,CustomerId,WarehouseId,OrdersWarehouseId,ReservationTransferId,
         SellerId,RouteId,RouteStopId,PartySiteId,CapturedByUserId,CapturedOffline,RequiresStockReview,
         Source,FulfillmentMode,Status,CustomerNameSnapshot,
         CustomerEmailSnapshot,CustomerPhoneSnapshot,CustomerDocumentSnapshot,DeliveryAddressSnapshot,Notes,
         Currency,Subtotal,DiscountTotal,TaxTotal,Total,CustomerConfirmed,ExternalDocumentNumber,ExternalStatus,
         IdempotencyKey,RestaurantOrderMode,PublicOrderRequestHash,PublicOrderWhatsAppNumber,CreatedAt,UpdatedAt)
-    VALUES(@OrderId,@BusinessId,@CustomerId,@WarehouseId,@OrdersWarehouseId,@ReservationTransferId,
+    VALUES(@OrderId,@BusinessId,@OrderCostCenterId,@CustomerId,@WarehouseId,@OrdersWarehouseId,@ReservationTransferId,
         @SellerId,@RouteId,@RouteStopId,@PartySiteId,@CapturedByUserId,@CapturedOffline,@RequiresStockReview,
         CASE WHEN @RestaurantOrderMode IS NULL THEN 1 ELSE 3 END,0,@Status,@CustomerName,@Email,@Phone,@Identification,@Address,@Notes,
         @Currency,@Subtotal,@DiscountTotal,0,@Total,1,@Number,@ExternalStatus,@IdempotencyKey,

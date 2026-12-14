@@ -56,7 +56,7 @@ public sealed partial class OnlineSalesCheckoutTests
             [new("Transfer", captured.PayableAmount, "NATIVE-BANK", BankAccountId: bankId,
                 RoundingAdjustment: adjustment, PaymentMethodId: form.PaymentMethodId,
                 PaymentMethodVersion: form.Version, PaymentMethodCode: form.Code,
-                PaymentMethodName: form.Name, AccountId: form.AccountId)], DocumentType: documentType);
+                PaymentMethodName: form.Name, AccountId: form.AccountId)], DocumentType: documentType, CostCenterId: fixture.BusinessId);
         var key = $"native-bank-{Guid.NewGuid():N}";
         var completed = await CompleteAsync(client, captured.DraftId, request, key);
         var replay = await CompleteAsync(client, captured.DraftId, request, key);
@@ -133,7 +133,7 @@ public sealed partial class OnlineSalesCheckoutTests
             [new("Cash",total-financed-adjustment,null,RoundingAdjustment:adjustment,
                 PaymentMethodId:form.PaymentMethodId,PaymentMethodVersion:form.Version,
                 PaymentMethodCode:form.Code,PaymentMethodName:form.Name,AccountId:form.AccountId)],
-            new(financed),documentType);
+            new(financed),documentType, CostCenterId: fixture.BusinessId);
         var key=$"automatic-financing-{Guid.NewGuid():N}";
         var validationModes = new System.Collections.Concurrent.ConcurrentQueue<bool>();
         using var validationReads = new InventoryBalanceProcessingTests.CommandCounter(
@@ -185,7 +185,7 @@ public sealed partial class OnlineSalesCheckoutTests
         var before = await ReadCursorValuesAsync();
         var terms = new OnlineSalesCreditTerms(draft.PayableAmount,
             PaymentMethodId:accountOnly?null:Guid.NewGuid(),AccountId:accountOnly?Guid.NewGuid():null);
-        using var request = Mutation(draft.DraftId,new CompleteOnlineSalesDraftRequest(draft.Version,[],terms),Guid.NewGuid().ToString("N"));
+        using var request = Mutation(draft.DraftId,new CompleteOnlineSalesDraftRequest(draft.Version,[],terms, CostCenterId: fixture.BusinessId),Guid.NewGuid().ToString("N"));
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.BadRequest,response.StatusCode);
         Assert.Contains("identidad de las formas de pago",await response.Content.ReadAsStringAsync());
@@ -241,7 +241,7 @@ public sealed partial class OnlineSalesCheckoutTests
             RoundingAdjustment:PosPaymentRoundingPolicy.Adjustment(captured.PayableAmount),
             PaymentMethodId:cashForm.PaymentMethodId,PaymentMethodVersion:cashForm.Version,PaymentMethodCode:cashForm.Code,
             PaymentMethodName:cashForm.Name,AccountId:cashForm.AccountId)];
-        var checkout = new CompleteOnlineSalesDraftRequest(captured.Version,tender,credit,documentType);
+        var checkout = new CompleteOnlineSalesDraftRequest(captured.Version,tender,credit,documentType, CostCenterId: fixture.BusinessId);
         var key = $"configured-financing-{Guid.NewGuid():N}";
         Guid documentId;
         // Pause the existing posting path using its real closed-period gate.
@@ -345,7 +345,7 @@ public sealed partial class OnlineSalesCheckoutTests
         var request = new CompleteOnlineSalesDraftRequest(captured.Version, [new OnlineSalesPayment(
             "Cash", captured.PayableAmount, null, PaymentMethodId: form.PaymentMethodId,
             PaymentMethodVersion: form.Version, PaymentMethodCode: form.Code,
-            PaymentMethodName: form.Name, AccountId: form.AccountId)]);
+            PaymentMethodName: form.Name, AccountId: form.AccountId)], CostCenterId: fixture.BusinessId);
         var key = $"configured-sale-{Guid.NewGuid():N}";
 
         var accepted = await CompleteAsync(client, captured.DraftId, request, key);
@@ -391,7 +391,7 @@ public sealed partial class OnlineSalesCheckoutTests
             AccountId: accountOnly ? Guid.NewGuid() : null,
             PaymentMethodVersion: accountOnly ? null : 1);
         using var request = Mutation(captured.DraftId,
-            new CompleteOnlineSalesDraftRequest(captured.Version, [payment]),
+            new CompleteOnlineSalesDraftRequest(captured.Version, [payment], CostCenterId: fixture.BusinessId),
             $"payment-form-identity-{Guid.NewGuid():N}");
 
         using var response = await client.SendAsync(request);

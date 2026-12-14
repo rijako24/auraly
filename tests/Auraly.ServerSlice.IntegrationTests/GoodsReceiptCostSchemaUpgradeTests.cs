@@ -23,7 +23,7 @@ public sealed class GoodsReceiptCostSchemaUpgradeTests(ServerSliceFixture fixtur
         var at = new DateTimeOffset(2026, 8, 3, 9, 0, 0, TimeSpan.FromHours(-5));
         var request = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, $"UPGRADE-LEDGER-{Guid.NewGuid():N}", at, at, true, at.AddDays(30), "COP", "Compra histórica",
-            [new(1, fixture.ProductId, "Mercancía", 2m, 100m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+            [new(1, fixture.ProductId, "Mercancía", 2m, 100m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var accepted = await ConfirmAsync())
             Assert.True(accepted.StatusCode == HttpStatusCode.Accepted, await accepted.Content.ReadAsStringAsync());
 
@@ -105,7 +105,7 @@ public sealed class GoodsReceiptCostSchemaUpgradeTests(ServerSliceFixture fixtur
         var request = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, $"UPGRADE-{Guid.NewGuid():N}", at, at, true, at.AddDays(30), "COP", "Compra anterior al slice",
             [new(1, fixture.ProductId, "Mercancía", 2m, 100m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)],
-            AdditionalCostDocuments: [cost]);
+            AdditionalCostDocuments: [cost], CostCenterId: fixture.BusinessId);
         using (var accepted = await ConfirmAsync(request))
             Assert.True(accepted.StatusCode == HttpStatusCode.Accepted, await accepted.Content.ReadAsStringAsync());
         var before = await SnapshotAsync();

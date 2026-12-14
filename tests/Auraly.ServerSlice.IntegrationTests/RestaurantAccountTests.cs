@@ -141,7 +141,7 @@ public sealed class RestaurantAccountTests(ServerSliceFixture fixture)
                 state.AccountId == account.AccountId && state.State == "Open");
             using (var noCommand = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
                 Assert.Equal(HttpStatusCode.Conflict, noCommand.StatusCode);
             using (var prebill = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/prebill",

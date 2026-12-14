@@ -98,6 +98,7 @@ public sealed class AccountingClosureClaimTests(ServerSliceFixture fixture)
                     WorkSessionAccountingDocumentTypes.ClosureReconciliation,
                     JsonSerializer.Serialize(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web)), at, Guid.NewGuid())],
                 at, AccountingJobRequirement.PreserveCommercialEffects, default);
+            await fixture.FreezeLegacyTestCenterAsync(connection, transaction, payload.ReconciliationId);
             await transaction.CommitAsync();
         }
         await using var notices = new SqlCommand("""
@@ -250,6 +251,7 @@ public sealed class AccountingClosureClaimTests(ServerSliceFixture fixture)
                     WorkSessionAccountingDocumentTypes.ClosureReconciliation,
                     JsonSerializer.Serialize(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web)), at, Guid.NewGuid())],
                 at, AccountingJobRequirement.PreserveCommercialEffects, default);
+            await fixture.FreezeLegacyTestCenterAsync(connection, transaction, payload.ReconciliationId);
             await transaction.CommitAsync();
         }
         await AssertStateAsync(0, 0, 0);

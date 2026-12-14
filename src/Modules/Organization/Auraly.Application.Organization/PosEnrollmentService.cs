@@ -66,7 +66,7 @@ public sealed class PosEnrollmentService(
         if (!user.Permissions.Contains(CommercePermissionCodes.EnrolledDevicesEnroll))
             throw new PosEnrollmentForbiddenException(
                 $"No tienes permiso para preparar dispositivos de punto de venta.");
-        if (request.CostCenterId == Guid.Empty || request.BusinessId == Guid.Empty ||
+        if (request.CostCenterId is null || request.CostCenterId == Guid.Empty || request.BusinessId == Guid.Empty ||
             request.WarehouseId == Guid.Empty ||
             string.IsNullOrWhiteSpace(request.DeviceName))
             throw new PosEnrollmentValidationException(

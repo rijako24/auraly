@@ -235,9 +235,12 @@ public sealed class ExpenseService(IExpenseStore store, WithholdingService withh
     {
         if (request.Lines is not { Count: >= 1 and <= 100 })
             throw new ExpenseValidationException("El gasto debe tener entre 1 y 100 líneas.");
-        if (request.ConceptId is not null || request.CostCenterId is not null ||
+        if (request.ConceptId is not null ||
             request.WithholdingJurisdictionCode is not null)
-            throw new ExpenseValidationException("En un gasto por líneas, el concepto y centro se eligen en cada línea y la jurisdicción se toma del perfil tributario.");
+            throw new ExpenseValidationException("En un gasto por líneas, el concepto se elige en cada línea y la jurisdicción se toma del perfil tributario.");
+        if (request.CostCenterId is null || request.CostCenterId == Guid.Empty ||
+            request.Lines.Any(line => line?.CostCenterId is null || line.CostCenterId == Guid.Empty))
+            throw new ExpenseValidationException("Selecciona el centro de costo del gasto y de cada partida.");
         foreach (var line in request.Lines)
         {
             if (line is null || line.ExpenseAccountId == Guid.Empty || line.ConceptId == Guid.Empty ||

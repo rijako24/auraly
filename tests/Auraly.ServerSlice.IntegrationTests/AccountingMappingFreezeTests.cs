@@ -82,11 +82,12 @@ public sealed class AccountingMappingFreezeTests(ServerSliceFixture fixture, ITe
         async Task SetAsync(Guid accountId) => await service.SetMappingAsync(user,
             new(fixture.TenantId, fixture.BusinessId, category, accountId, new(2026, 1, 1), new(2026, 8, 2)));
         SqlAccountingPostingJobWriter.Source Source() => PayrollSource(at, category);
-        async Task AcceptAsync(SqlAccountingPostingJobWriter.Source source)
+        async Task AcceptAsync(SqlAccountingPostingJobWriter.Source source, bool replay = false)
         {
             await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable);
             Assert.Equal(1, await SqlAccountingPostingJobWriter.InsertSourcesAsync(connection, transaction,
                 [source], at, AccountingJobRequirement.AccountingEntryOnly, default));
+            if (!replay) await fixture.FreezeLegacyTestCenterAsync(connection, transaction, source.DocumentId);
             await transaction.CommitAsync();
         }
         async Task<string?> SnapshotAsync(Guid id)
@@ -121,7 +122,7 @@ public sealed class AccountingMappingFreezeTests(ServerSliceFixture fixture, ITe
             // override the document's earlier effective date.
             await service.SetMappingAsync(user,new(fixture.TenantId,fixture.BusinessId,category,
                 first.AccountId,new(2026,8,3),null));
-            await AcceptAsync(original with { JobId = Guid.NewGuid() });
+            await AcceptAsync(original with { JobId = Guid.NewGuid() }, replay: true);
             Assert.Equal(acceptedEvidence, await SnapshotAsync(original.DocumentId));
             if (missingCounterpart)
             {
@@ -432,7 +433,7 @@ public sealed partial class ReceivablesVerticalSliceTests
             await using (var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable))
             {
                 var payload = new PreexistingReceivablePayload(fixture.TenantId, fixture.BusinessId, id,
-                    customerId, partySiteId, userId, $"MAPPING-{id:N}", at, at.AddDays(30), 100m, counterpart, null);
+                    customerId, partySiteId, userId, $"MAPPING-{id:N}", at, at.AddDays(30), 100m, counterpart, null, fixture.BusinessId);
                 Assert.Equal(1, await SqlAccountingPostingJobWriter.InsertSourcesAsync(connection, transaction,
                     [new(fixture.TenantId, fixture.BusinessId, id, ReceivablesDocumentTypes.PreexistingReceivable,
                         PreexistingReceivableContractSerializer.Serialize(payload), at, Guid.NewGuid())], at,

@@ -271,7 +271,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             SendRestaurantPendingResult sent;
             using (var response = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
             {
                 response.EnsureSuccessStatusCode();
                 sent = (await response.Content.ReadFromJsonAsync<
@@ -367,7 +367,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 new CompleteRestaurantAccountRequest(workSessionId,
                     new CompleteOnlineSalesDraftRequest(first.AccountVersion,
                         [new OnlineSalesPayment("Cash", unitAmount, null)],
-                        DocumentType: PosSaleDocumentTypes.Receipt)),
+                        DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId)),
                 Guid.NewGuid().ToString("N")))
                 Assert.Equal(HttpStatusCode.BadRequest, tooEarly.StatusCode);
 
@@ -396,7 +396,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             var checkout = new CompleteRestaurantAccountRequest(workSessionId,
                 new CompleteOnlineSalesDraftRequest(second.AccountVersion,
                     finalPayments,
-                    DocumentType: PosSaleDocumentTypes.Receipt));
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId));
             if (mixedPayments)
             {
                 var changedPayments = finalPayments.ToArray();
@@ -466,8 +466,8 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             {
                 await setup.OpenAsync();
                 await using var center=new SqlCommand("""
-                    INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsDefault,IsActive,CreatedAt)
-                    VALUES(@Center,@Tenant,@Code,N'Caja restaurante',0,1,SYSUTCDATETIME());
+                    INSERT dbo.AccountingCostCenters(CostCenterId,TenantId,Code,Name,IsActive,CreatedAt)
+                    VALUES(@Center,@Tenant,@Code,N'Caja restaurante',1,SYSUTCDATETIME());
                     """,setup);
                 center.Parameters.AddWithValue("@Center",costCenterId);center.Parameters.AddWithValue("@Tenant",fixture.TenantId);
                 center.Parameters.AddWithValue("@Code","REST-"+costCenterId.ToString("N")[..12]);await center.ExecuteNonQueryAsync();
@@ -508,7 +508,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 new CompleteRestaurantAccountRequest(workSessionId,
                     new CompleteOnlineSalesDraftRequest(2,
                         [new OnlineSalesPayment("Cash", 10000m, null)],
-                        DocumentType: documentType)),
+                        DocumentType: documentType, CostCenterId: fixture.BusinessId)),
                 Guid.NewGuid().ToString("N")))
                 Assert.Equal(HttpStatusCode.BadRequest, blocked.StatusCode);
             using (var pendingPrebill = await cashier.PostAsJsonAsync(
@@ -524,7 +524,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             SendRestaurantPendingResult sent;
             using (var send = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
             {
                 send.EnsureSuccessStatusCode();
                 sent = (await send.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!;
@@ -707,7 +707,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             SendRestaurantPendingResult sent;
             using (var send = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
             {
                 send.EnsureSuccessStatusCode();
                 sent = (await send.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!;
@@ -722,7 +722,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
             var completionRequest=new CompleteRestaurantAccountRequest(workSessionId,
                 new CompleteOnlineSalesDraftRequest(sent.Draft.Account.Version,
                     [new OnlineSalesPayment("Cash", settlement.NetAmount, null)],
-                    DocumentType: PosSaleDocumentTypes.Receipt));
+                    DocumentType: PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId));
             using var completed = await CompleteAsync(cashier, account.AccountId,completionRequest,completionKey);
             completed.EnsureSuccessStatusCode();
             var result = (await completed.Content.ReadFromJsonAsync<
@@ -1555,7 +1555,7 @@ public sealed class RestaurantCheckoutTests(ServerSliceFixture fixture, ITestOut
                 Content = JsonContent.Create(new CompleteOnlineSalesDraftRequest(payable.Version,
                     [new OnlineSalesPayment("Cash",payable.PayableAmount,null,
                         RoundingAdjustment:PosPaymentRoundingPolicy.Adjustment(payable.PayableAmount))],
-                    DocumentType:PosSaleDocumentTypes.Receipt))
+                    DocumentType:PosSaleDocumentTypes.Receipt, CostCenterId: fixture.BusinessId))
             };
             invoice.Headers.Add("Idempotency-Key", $"invoice-menu-{receipt.OrderId:N}");
             using var invoiceResponse = await staff.SendAsync(invoice);

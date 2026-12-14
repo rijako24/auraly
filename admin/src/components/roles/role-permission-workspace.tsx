@@ -32,7 +32,7 @@ const permissionScopes: Record<string, string[]> = {
   "/dashboard/products/pricing": ["pricing."],
   "/dashboard/products/price-segments": ["pricing.segments."],
   "/dashboard/promotions": ["promotions."],
-  "/pos": ["sales.create", "sales.change-price", "sales.below-cost", "sales.reprint", "sales.payments.correct", "sales.lines.", "sales.drafts.", "sales.void", "pos.", "work-sessions.read", "work-sessions.close", "work-sessions.cash.", "work-sessions.cash-reasons.", "enrolled_devices.", "fiscal.pos."],
+  "/pos": ["sales.create", "sales.change-price", "sales.below-cost", "sales.reprint", "sales.payments.correct", "sales.lines.", "sales.drafts.", "sales.void", "pos.", "work-sessions.read", "work-sessions.close", "work-sessions.cash.", "sales.price_channels.select", "enrolled_devices.", "fiscal.pos."],
   "/dashboard/invoices": ["sales.reprint", "sales.payments.correct"],
   "/dashboard/restaurant": ["restaurant."],
   "/dashboard/inventory": ["inventory."],

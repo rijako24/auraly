@@ -4,6 +4,7 @@ const tenantId = "11111111-1111-1111-1111-111111111111";
 const businessId = "22222222-2222-2222-2222-222222222222";
 const userId = "33333333-3333-3333-3333-333333333333";
 const warehouseId = "44444444-4444-4444-4444-444444444444";
+const costCenterId = "77777777-8888-4999-8000-000000000001";
 const tableId = "55555555-5555-5555-5555-555555555555";
 const productId = "66666666-6666-6666-6666-666666666666";
 const directProductId = "99999999-9999-9999-9999-999999999999";
@@ -25,13 +26,15 @@ test("abre una mesa sin plano, captura y corrige un producto desde la vista tác
     roles: ["Mesero"], permissions };
   await page.context().addCookies([{ name: "auth_token", value: "restaurant-pos-test",
     url: baseUrl, httpOnly: true, sameSite: "Lax" }]);
-  await page.addInitScript(({ user, tenantId, businessId }) => {
+  await page.addInitScript(({ user, tenantId, businessId, warehouseId, costCenterId }) => {
+    localStorage.setItem(`auraly.pos.sales-workspace:${tenantId}:${user.userId}:cost-center:${businessId}:${warehouseId}`,
+      JSON.stringify({ costCenterId, costCenterName: "Cocina" }));
     localStorage.setItem("selected_tenant_id", tenantId);
     localStorage.setItem("selected_business_id", businessId);
     localStorage.setItem("theme", "light");
     localStorage.setItem("auth-state", JSON.stringify({ state: {
       isAuthenticated: true, user }, version: 0 }));
-  }, { user, tenantId, businessId });
+  }, { user, tenantId, businessId, warehouseId, costCenterId });
   const option = { businessId, businessName: "Auraly Restaurante", warehouseId,
     warehouseCode: "P01", warehouseName: "Principal",
     warehouseAllowsNegativeStockSales: false, hasActiveEdgeEnrollment: false,
@@ -62,7 +65,8 @@ test("abre una mesa sin plano, captura y corrige un producto desde la vista tác
         enrollmentUnavailableReason: null });
     if (path.endsWith("/commerce/v1/pos/workspace/select")) {
       expect(route.request().headers()["x-business-id"]).toBe(businessId);
-      return json(route, option);
+      expect(route.request().postDataJSON().costCenterId).toBe(costCenterId);
+      return json(route, { ...option, costCenterId });
     }
     if (path.endsWith("/commerce/v1/work-sessions/current")) {
       directWorkSessions++;
@@ -154,6 +158,7 @@ test("abre una mesa sin plano, captura y corrige un producto desde la vista tác
     if (path.endsWith("/commands") && method === "POST") {
       const request = route.request().postDataJSON();
       expect(request.expectedVersion).toBe(version);
+      expect(request.costCenterId).toBe(costCenterId);
       const sent = additions.filter((item) => item.status === "Pending" &&
         (!request.additionId || item.additionId === request.additionId));
       for (const item of sent) item.status = "Sent";

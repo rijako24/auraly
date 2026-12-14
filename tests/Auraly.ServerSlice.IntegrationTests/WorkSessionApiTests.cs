@@ -65,7 +65,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var userId = await CreateUserAsync("closure-charges");
         using var client = fixture.CreateUserClient(userId, WorkSessionPermissionCodes.Read,
             WorkSessionPermissionCodes.Close, WorkSessionPermissionCodes.ReadCashDifferences);
-        var session = await OpenAsync(client, new OpenWorkSessionRequest(fixture.BusinessId));
+        var session = await OpenAsync(client, new OpenWorkSessionRequest(fixture.BusinessId, CostCenterId: fixture.BusinessId));
         var closure = await CloseAsync(client, session.WorkSessionId, Guid.NewGuid().ToString("N"),
             new CloseWorkSessionRequest(0m, null));
         var charges = Enumerable.Range(0, size).Select(index => new WorkSessionInvoiceCharge(
@@ -149,7 +149,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         using var client = fixture.CreateUserClient(userId, SalesReturnPermissionCodes.Create,
             WorkSessionPermissionCodes.Read, WorkSessionPermissionCodes.Close,
             WorkSessionPermissionCodes.ReadCashDifferences);
-        var web = await OpenAsync(client, new OpenWorkSessionRequest(fixture.BusinessId, null, null));
+        var web = await OpenAsync(client, new OpenWorkSessionRequest(fixture.BusinessId, null, null, CostCenterId: fixture.BusinessId));
         var deviceSessionId = Guid.NewGuid();
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -238,7 +238,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var command = new OpenWorkSessionRequest(
             fixture.BusinessId,
             fixture.WarehouseId,
-            null);
+            null, CostCenterId: fixture.BusinessId);
 
         var requests = await Task.WhenAll(
             OpenAsync(firstClient, command),
@@ -273,9 +273,9 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.Read);
 
         var first = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var resumed = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, otherWarehouseId, Guid.NewGuid()));
+            fixture.BusinessId, otherWarehouseId, Guid.NewGuid(), CostCenterId: fixture.BusinessId));
 
         Assert.Equal(first.WorkSessionId, resumed.WorkSessionId);
         Assert.Null(resumed.WarehouseId);
@@ -369,7 +369,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         client.DefaultRequestHeaders.Remove("X-Tenant-Id");
         client.DefaultRequestHeaders.Add("X-Tenant-Id", fixture.TenantId.ToString("D"));
         var ownTenantSession = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         Assert.Equal(fixture.TenantId, ownTenantSession.TenantId);
         Assert.Equal(1, await CountOpenSessionsAsync(userId));
     }
@@ -383,14 +383,14 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.Read);
 
         var openedOnline = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var localId = Guid.NewGuid();
         var openedAt = DateTimeOffset.UtcNow.AddMinutes(-5);
         using var deviceClient = fixture.CreateClient();
         using var firstRegistration = CreateDeviceOpenRequest(
             fixture.DeviceId, ServerSliceFixture.DeviceSecret,
             new RegisterDeviceWorkSessionRequest(
-                userId, localId, fixture.BusinessId, openedAt));
+                userId, localId, fixture.BusinessId, openedAt, CostCenterId: fixture.BusinessId));
         using var firstResponse = await deviceClient.SendAsync(firstRegistration);
         firstResponse.EnsureSuccessStatusCode();
         var registered = await firstResponse.Content.ReadFromJsonAsync<WorkSessionView>();
@@ -398,7 +398,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         using var replayRegistration = CreateDeviceOpenRequest(
             fixture.DeviceId, ServerSliceFixture.DeviceSecret,
             new RegisterDeviceWorkSessionRequest(
-                userId, localId, fixture.BusinessId, openedAt));
+                userId, localId, fixture.BusinessId, openedAt, CostCenterId: fixture.BusinessId));
         using var replayResponse = await deviceClient.SendAsync(replayRegistration);
         replayResponse.EnsureSuccessStatusCode();
         var replay = await replayResponse.Content.ReadFromJsonAsync<WorkSessionView>();
@@ -426,7 +426,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             Assert.Equal(HttpStatusCode.Forbidden, otherBusiness.StatusCode);
 
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, Guid.NewGuid()));
+            fixture.BusinessId, fixture.WarehouseId, Guid.NewGuid(), CostCenterId: fixture.BusinessId));
         Assert.Null(opened.DeviceId);
         Assert.Null(opened.WarehouseId);
         Assert.Equal(1, await CountOpenSessionsAsync(userId));
@@ -448,7 +448,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var command = new OpenWorkSessionRequest(
             fixture.BusinessId,
             fixture.WarehouseId,
-            null);
+            null, CostCenterId: fixture.BusinessId);
         var first = await OpenAsync(firstClient, command);
         var second = await OpenAsync(secondClient, command);
         await InsertMovementsAsync(first.WorkSessionId, firstUserId);
@@ -493,7 +493,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
             fixture.BusinessId,
             fixture.WarehouseId,
-            null));
+            null, CostCenterId: fixture.BusinessId));
 
         using var response = await client.GetAsync(
             $"/api/commerce/v1/work-sessions/{opened.WorkSessionId:D}/closure-preview");
@@ -550,7 +550,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.Read, WorkSessionPermissionCodes.Close,
             WorkSessionPermissionCodes.ReadCashDifferences);
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var customerId = await CreateCustomerAsync(userId, "Cliente transferencia");
         var paymentId = Guid.NewGuid();
         await using (var connection = new SqlConnection(fixture.ConnectionString))
@@ -637,7 +637,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.Close,
             WorkSessionPermissionCodes.ReadCashDifferences);
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var customerId = await CreateCustomerAsync(userId, "Cliente cartera exacta");
         await InsertCreditSaleAsync(
             opened.WorkSessionId, userId, customerId, "CVI-CARTERA-1", 25_000m);
@@ -697,7 +697,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ManageCash,
             WorkSessionPermissionCodes.ReadCashDifferences);
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
 
         fixture.PauseDocumentProcessing();
         try
@@ -719,7 +719,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
                     DateTimeOffset.UtcNow,
                     "Ingreso pendiente de proyección",
                     "Observación guardada del movimiento",
-                    null))
+                    fixture.BusinessId))
             };
             movement.Headers.Add("Idempotency-Key", $"cash-{documentId:N}");
             using var accepted = await client.SendAsync(movement);
@@ -777,7 +777,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
             fixture.BusinessId,
             fixture.WarehouseId,
-            null));
+            null, CostCenterId: fixture.BusinessId));
 
         using var preview = new HttpRequestMessage(
             HttpMethod.Get,
@@ -802,7 +802,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var opened = await OpenAsync(cashier, new OpenWorkSessionRequest(
             fixture.BusinessId,
             fixture.WarehouseId,
-            null));
+            null, CostCenterId: fixture.BusinessId));
         await InsertPausedSaleAsync(opened.WorkSessionId, userId);
 
         using (var preview = new HttpRequestMessage(
@@ -853,7 +853,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var command = new OpenWorkSessionRequest(
             fixture.BusinessId,
             fixture.WarehouseId,
-            null);
+            null, CostCenterId: fixture.BusinessId);
         var opened = await OpenAsync(client, command);
         var resumed = await OpenAsync(client, command);
         Assert.Equal(opened.WorkSessionId, resumed.WorkSessionId);
@@ -976,7 +976,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         await InsertMovementsAsync(opened.WorkSessionId, userId);
         var closure = await CloseAsync(client, opened.WorkSessionId, $"close-{Guid.NewGuid():N}",
             new CloseWorkSessionRequest(100_000m, "Medio de pago por verificar", PaymentCounts:
@@ -1163,7 +1163,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var closure = await CloseAsync(client, opened.WorkSessionId,
             $"close-{Guid.NewGuid():N}", new CloseWorkSessionRequest(0m, null));
         var path = $"/api/commerce/v1/work-sessions/closures/{closure.WorkSessionClosureId:D}";
@@ -1226,9 +1226,9 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
                 INSERT dbo.AccountingPostingJobs
                   (AccountingPostingJobId,TenantId,BusinessId,SourceDocumentId,
                    SourceDocumentType,SourcePayloadHash,OccurredAt,
-                   AccountingEntryRequired,Status,AttemptCount,CreatedAt)
+                   AccountingEntryRequired,Status,AttemptCount,CreatedAt,ResolvedCostCenterId)
                 VALUES(NEWID(),@TenantId,@BusinessId,@Id,
-                  N'WorkSessionClosureReconciliation',@Hash,@At,1,N'Pending',1,@At);
+                  N'WorkSessionClosureReconciliation',@Hash,@At,1,N'Pending',1,@At,@BusinessId);
                 """;
             command.Parameters.AddWithValue("@Id", reconciliationId);
             command.Parameters.AddWithValue("@TenantId", fixture.TenantId);
@@ -1283,7 +1283,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, null));
+            fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         await InsertMovementsAsync(opened.WorkSessionId, userId);
         var closure = await CloseAsync(client, opened.WorkSessionId, $"close-{Guid.NewGuid():N}",
             new CloseWorkSessionRequest(80_000m, null, PaymentCounts:
@@ -1327,7 +1327,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var documentId = Guid.NewGuid();
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -1457,7 +1457,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods, ReceivablesPermissionCodes.Read };
         using var client = fixture.CreateUserClient(userId, permissions);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var reasons = await client.GetFromJsonAsync<CashMovementReasonView[]>(
             $"/api/commerce/v1/work-sessions/cash-reasons?businessId={fixture.BusinessId:D}&direction=In");
         var reason = Assert.Single(reasons!, value => value.Code == "OTHER_INCOME");
@@ -1468,7 +1468,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
                    Content = JsonContent.Create(new ConfirmCashMovementRequest(
                        documentId, fixture.BusinessId, opened.WorkSessionId,
                        reason.ReasonId, 5_000m, DateTimeOffset.UtcNow,
-                       "Ingreso para probar faltante", null, null))
+                       "Ingreso para probar faltante", null, fixture.BusinessId))
                })
         {
             message.Headers.Add("Idempotency-Key", $"cash-{documentId:N}");
@@ -1600,7 +1600,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var documentId = Guid.NewGuid();
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -1675,7 +1675,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var saleId = Guid.NewGuid();
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -1774,7 +1774,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync();
@@ -1841,7 +1841,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var reasons = await client.GetFromJsonAsync<CashMovementReasonView[]>(
             $"/api/commerce/v1/work-sessions/cash-reasons?businessId={fixture.BusinessId:D}&direction=In");
         var reason = Assert.Single(reasons!, value => value.Code == "OTHER_INCOME");
@@ -1852,7 +1852,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
                    Content = JsonContent.Create(new ConfirmCashMovementRequest(
                        documentId, fixture.BusinessId, opened.WorkSessionId,
                        reason.ReasonId, 5_000m, DateTimeOffset.UtcNow,
-                       "Corrección de prueba", null, null))
+                       "Corrección de prueba", null, fixture.BusinessId))
                })
         {
             message.Headers.Add("Idempotency-Key", $"cash-{documentId:N}");
@@ -1905,7 +1905,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, CostCenterId: fixture.BusinessId));
         var customerId = await CreateCustomerAsync(userId, "Cliente de corrección");
         var invoiceNumber = $"CVI-{Guid.NewGuid():N}"[..20];
         await InsertCreditSaleAsync(opened.WorkSessionId, userId, customerId, invoiceNumber, 10_000m);
@@ -2053,7 +2053,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             WorkSessionPermissionCodes.ReadCashDifferences,
             WorkSessionPermissionCodes.ReconcileClosures, Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
         var opened = await OpenAsync(client,
-            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, 5_000m));
+            new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, 5_000m, CostCenterId: fixture.BusinessId));
         var paymentId = Guid.NewGuid();
         var payableId = Guid.NewGuid();
         var sourceId = Guid.NewGuid();

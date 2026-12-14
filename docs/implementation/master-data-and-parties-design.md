@@ -214,6 +214,13 @@ parciales.
 
 ## 8. Clasificación de productos
 
+En Maestros el alta y la edición validan el nombre dentro de la empresa,
+incluidas las clasificaciones inactivas. El repositorio lee la rama solicitada
+y la posible coincidencia en una sola consulta. Se respeta el estado indicado
+también al crear. La respuesta actualiza el árbol abierto por identificador.
+Si se rechaza una operación, el editor conserva el contenido y muestra el
+mensaje de validación del campo.
+
 Las tablas Familia de Xion se sustituyen por un solo árbol
 `ProductCategories` con `ParentProductCategoryId`.
 

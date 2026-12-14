@@ -29,7 +29,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
         {
             using var client = fixture.CreateAdminClient(CommercePermissionCodes.EnrolledDevicesEnroll);
             using var response = await client.PostAsJsonAsync("/api/commerce/v1/pos/enrollments",
-                new CreatePosEnrollmentRequest(fixture.BusinessId, fixture.WarehouseId, "No enrolar modo web"));
+                new CreatePosEnrollmentRequest(fixture.BusinessId, fixture.WarehouseId, "No enrolar modo web", fixture.BusinessId));
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
             Assert.Contains("solo en la web", await response.Content.ReadAsStringAsync());
         }
@@ -43,20 +43,20 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Authorized_user_enrolls_and_same_installation_can_recover_a_lost_response(bool explicitCostCenter)
+    public async Task Authorized_user_enrolls_and_same_installation_can_recover_a_lost_response(bool additionalCostCenter)
     {
         await PrepareInitialCashierAsync();
         using var client = fixture.CreateAdminClient(
             CommercePermissionCodes.EnrolledDevicesEnroll,
             CommercePermissionCodes.SalesCreate);
 
-        Guid? costCenterId=null;
-        if(explicitCostCenter)
+        Guid? costCenterId=fixture.BusinessId;
+        if(additionalCostCenter)
         {
             costCenterId=Guid.NewGuid();
             using var configuration=fixture.CreateAdminClient(AccountingPermissionCodes.Configure);
             using var center=await configuration.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-                new CreateCostCenterRequest(costCenterId.Value,fixture.TenantId,"ENROLL-"+costCenterId.Value.ToString("N")[..12],"Caja enrolada",null,false));
+                new CreateCostCenterRequest(costCenterId.Value,fixture.TenantId,"ENROLL-"+costCenterId.Value.ToString("N")[..12],"Caja enrolada"));
             Assert.True(center.IsSuccessStatusCode,await center.Content.ReadAsStringAsync());
         }
         using var authorizationResponse = await client.PostAsJsonAsync(
@@ -165,7 +165,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
         using var firstAuthorizationResponse = await client.PostAsJsonAsync(
             "/api/commerce/v1/pos/enrollments",
             new CreatePosEnrollmentRequest(
-                fixture.BusinessId, fixture.WarehouseId, "Equipo reconfigurable"));
+                fixture.BusinessId, fixture.WarehouseId, "Equipo reconfigurable", fixture.BusinessId));
         firstAuthorizationResponse.EnsureSuccessStatusCode();
         var firstAuthorization = await firstAuthorizationResponse.Content
             .ReadFromJsonAsync<PosEnrollmentAuthorization>();
@@ -204,7 +204,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
         using var secondAuthorizationResponse = await secondClient.PostAsJsonAsync(
             "/api/commerce/v1/pos/enrollments",
             new CreatePosEnrollmentRequest(
-                fixture.BusinessId, fixture.WarehouseId, "Equipo reconfigurable"));
+                fixture.BusinessId, fixture.WarehouseId, "Equipo reconfigurable", fixture.BusinessId));
         secondAuthorizationResponse.EnsureSuccessStatusCode();
         var secondAuthorization = await secondAuthorizationResponse.Content
             .ReadFromJsonAsync<PosEnrollmentAuthorization>();
@@ -275,7 +275,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
             using var authorizationResponse = await secondClient.PostAsJsonAsync(
                 "/api/commerce/v1/pos/enrollments",
                 new CreatePosEnrollmentRequest(
-                    fixture.BusinessId, fixture.WarehouseId, "Otra instalación en el mismo PC"));
+                    fixture.BusinessId, fixture.WarehouseId, "Otra instalación en el mismo PC", fixture.BusinessId));
             authorizationResponse.EnsureSuccessStatusCode();
             var authorization = await authorizationResponse.Content
                 .ReadFromJsonAsync<PosEnrollmentAuthorization>();
@@ -332,7 +332,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
             using var authorizationResponse = await secondClient.PostAsJsonAsync(
                 "/api/commerce/v1/pos/enrollments",
                 new CreatePosEnrollmentRequest(
-                    fixture.BusinessId, fixture.WarehouseId, "Caja existente"));
+                    fixture.BusinessId, fixture.WarehouseId, "Caja existente", fixture.BusinessId));
             authorizationResponse.EnsureSuccessStatusCode();
             var authorization = await authorizationResponse.Content
                 .ReadFromJsonAsync<PosEnrollmentAuthorization>();
@@ -423,7 +423,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
                 new CreatePosEnrollmentRequest(
                     fixture.BusinessId,
                     fixture.WarehouseId,
-                    "Equipo sobre cupo"));
+                    "Equipo sobre cupo", fixture.BusinessId));
             authorizationResponse.EnsureSuccessStatusCode();
             var authorization = await authorizationResponse.Content
                 .ReadFromJsonAsync<PosEnrollmentAuthorization>();
@@ -458,7 +458,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
             new CreatePosEnrollmentRequest(
                 fixture.BusinessId,
                 fixture.WarehouseId,
-                "Equipo no autorizado"));
+                "Equipo no autorizado", fixture.BusinessId));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains(
             "identificador de operación",
@@ -536,7 +536,7 @@ public sealed class PosEnrollmentApiTests(ServerSliceFixture fixture)
         using var authorizationResponse = await client.PostAsJsonAsync(
             "/api/commerce/v1/pos/enrollments",
             new CreatePosEnrollmentRequest(
-                fixture.BusinessId, fixture.WarehouseId, "Equipo re-enrollable"));
+                fixture.BusinessId, fixture.WarehouseId, "Equipo re-enrollable", fixture.BusinessId));
         authorizationResponse.EnsureSuccessStatusCode();
         var authorization = await authorizationResponse.Content
             .ReadFromJsonAsync<PosEnrollmentAuthorization>();

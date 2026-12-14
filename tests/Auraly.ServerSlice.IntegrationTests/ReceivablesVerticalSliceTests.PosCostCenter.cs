@@ -9,7 +9,7 @@ public sealed partial class ReceivablesVerticalSliceTests
     public async Task Pos_cost_center_does_not_enable_accounting_and_replay_keeps_the_original_commercial_mode()
     {
         using var client=fixture.CreateAdminClient(CommercePermissionCodes.SalesCreate);
-        var center=await ScalarAsync<Guid>("SELECT CostCenterId FROM dbo.AccountingCostCenters WHERE TenantId=@Id AND IsDefault=1 AND IsActive=1",fixture.TenantId);
+        var center=await ScalarAsync<Guid>("SELECT CostCenterId FROM dbo.AccountingCostCenters WHERE TenantId=@Id AND CostCenterId IN (SELECT OrderCostCenterId FROM dbo.Businesses WHERE TenantId=@Id) AND IsActive=1",fixture.TenantId);
         var original=await DisableAccountingAsync();
         var restored=false;
         try

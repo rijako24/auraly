@@ -49,15 +49,15 @@ public sealed partial class ServerSliceFixture
             WHERE BusinessId=@BusinessId AND WarehouseId=@WarehouseId AND ProductId=@ProductId;
 
             INSERT dbo.Orders(
-              OrderId,BusinessId,Source,FulfillmentMode,Status,
+              OrderId,BusinessId,CostCenterId,Source,FulfillmentMode,Status,
               CustomerNameSnapshot,CustomerDocumentSnapshot,Currency,
               Subtotal,DiscountTotal,Total,CustomerConfirmed,
               ExternalDocumentNumber,OrdersWarehouseId,CreatedAt,CustomAttributesJson)
             VALUES
-              (@FirstOrderId,@BusinessId,0,0,2,N'Cliente uno',N'1001',N'COP',
+              (@FirstOrderId,@BusinessId,@BusinessId,0,0,2,N'Cliente uno',N'1001',N'COP',
                10000,0,10000,1,N'PED-LOTE-01',@OrdersWarehouseId,DATEADD(day,-2,SYSUTCDATETIME()),
                CONCAT(N'{"WarehouseId":"',CONVERT(nvarchar(36),@WarehouseId),N'"}')),
-              (@SecondOrderId,@BusinessId,0,0,2,N'Cliente dos',N'1002',N'COP',
+              (@SecondOrderId,@BusinessId,@BusinessId,0,0,2,N'Cliente dos',N'1002',N'COP',
                20000,0,20000,1,N'PED-LOTE-02',@OrdersWarehouseId,DATEADD(day,-1,SYSUTCDATETIME()),
                CONCAT(N'{"WarehouseId":"',CONVERT(nvarchar(36),@WarehouseId),N'"}'));
 

@@ -36,6 +36,7 @@ import { useTenantCommercialSubscription } from "@/hooks/use-tenants";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useBusinessDates } from "@/hooks/use-business-dates";
+import { useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 const money = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
 type Section = "runs" | "employments" | "novelties" | "authorizations" | "payments" | "electronic" | "reports" | "configuration";
@@ -594,7 +595,13 @@ function EmploymentForm({ businessId, options, initial, partyId, onSaved }: {
     initial: PayrollEmployment | null;
     partyId: string | null;
     onSaved: (result:PayrollEmployment) => Promise<void>;
-}) { const today = useBusinessDates().today(), [busy, setBusy] = useState(false), [form, setForm] = useState<SaveEmployment>(initial ? { ...initial, configuration:initial.configuration?.values??emptyPayrollConfiguration, appliesTransportAllowance:initial.appliesTransportAllowance??true, rowVersion: initial.rowVersion } : { configuration:emptyPayrollConfiguration, employmentId: crypto.randomUUID(), partyId: partyId ?? "", businessId, employeeId: null, contractTypeOptionId: "", salaryTypeOptionId: "", payFrequencyOptionId: "", riskClassOptionId: "", workerTypeOptionId: "", workerSubtypeOptionId: null, paymentMethodOptionId: "", contractNumber: "", startDate: today, endDate: null, monthlySalary: 0, integralSalaryPercentage: null, bankAccountReference: null, bankOptionId: null, bankAccountTypeOptionId: null, bankAccountNumber: null, isActive: true, appliesTransportAllowance:true, rowVersion: null }); const set = <K extends keyof SaveEmployment>(key: K, value: SaveEmployment[K]) => setForm(current => ({ ...current, [key]: value })); const bankTransfer = catalog(options, "payroll-payment-method").find(item => item.optionId === form.paymentMethodOptionId)?.code === "Transfer"; async function save(event: React.FormEvent) { event.preventDefault(); setBusy(true); try {
+}) { const today = useBusinessDates().today(), [busy, setBusy] = useState(false), [draft, setForm] = useState<SaveEmployment>(initial ? { ...initial, configuration:initial.configuration?.values??emptyPayrollConfiguration, appliesTransportAllowance:initial.appliesTransportAllowance??true, rowVersion: initial.rowVersion } : { configuration:emptyPayrollConfiguration, employmentId: crypto.randomUUID(), partyId: partyId ?? "", businessId, employeeId: null, contractTypeOptionId: "", salaryTypeOptionId: "", payFrequencyOptionId: "", riskClassOptionId: "", workerTypeOptionId: "", workerSubtypeOptionId: null, paymentMethodOptionId: "", contractNumber: "", startDate: today, endDate: null, monthlySalary: 0, integralSalaryPercentage: null, bankAccountReference: null, bankOptionId: null, bankAccountTypeOptionId: null, bankAccountNumber: null, isActive: true, appliesTransportAllowance:true, rowVersion: null });
+    const tenant = useTenantContextStore(state => state.selectedTenantId);
+    const {sole} = useSingleActiveCostCenter(tenant, !draft.configuration?.costCenterId);
+    const configuration = draft.configuration ?? emptyPayrollConfiguration;
+    const form = { ...draft, configuration: { ...configuration, costCenterId: configuration.costCenterId ?? sole?.costCenterId ?? null } };
+    const set = <K extends keyof SaveEmployment>(key: K, value: SaveEmployment[K]) => setForm(current => ({ ...current, [key]: value })); const bankTransfer = catalog(options, "payroll-payment-method").find(item => item.optionId === form.paymentMethodOptionId)?.code === "Transfer"; async function save(event: React.FormEvent) { event.preventDefault(); setBusy(true); try {
+    if (!form.configuration.costCenterId) throw new Error("Selecciona un centro de costo para el contrato.");
     const result=await payrollApi.saveEmployment(form);
     toast.success("Relación laboral guardada.");
     await onSaved(result);

@@ -34,10 +34,10 @@ public sealed partial class AccountingVerticalSliceTests
             var batchId = Guid.NewGuid();
             var cut = new DateOnly(2027, 1, count == 2 ? advances?4:1 : count == 50 ? advances?5:2 : advances?6:3);
             var lines = Enumerable.Range(0, count - 1).Select(index => new AccountingOpeningBalanceLineRequest(
-                account, partyId, null, "Factura inicial", 0, 1, Guid.NewGuid(),
+                account, partyId, fixture.BusinessId, "Factura inicial", 0, 1, Guid.NewGuid(),
                 NewInvoice: advances?null:new($"INI-{batchId:N}-{index}", cut.AddDays(-60), cut.AddDays(-30), siteId),
                 NewAdvance: advances?new($"ANT-{batchId:N}-{index}",cut.AddDays(-60),siteId):null)).ToList();
-            lines.Add(new(equity.AccountId, null, null, "Contrapartida", count - 1, 0));
+            lines.Add(new(equity.AccountId, null, fixture.BusinessId, "Contrapartida", count - 1, 0));
             var request = new SaveAccountingOpeningBalanceRequest(batchId, fixture.BusinessId, cut, "COP", "Cartera inicial por conjunto", null, lines);
             using var scope = fixture.CreateScope();
             var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
@@ -94,11 +94,11 @@ public sealed partial class AccountingVerticalSliceTests
             var batchId = Guid.NewGuid();
             var reference = $"INI-{batchId:N}";
             var invoice = new AccountingOpeningInvoice(reference, cut.AddDays(-60), cut.AddDays(-30), siteId);
-            var firstLine = new AccountingOpeningBalanceLineRequest(account, partyId, null,
+            var firstLine = new AccountingOpeningBalanceLineRequest(account, partyId, fixture.BusinessId,
                 "Factura anterior al inicio", receivable ? 1_000m : 0m, receivable ? 0m : 1_000m, Guid.NewGuid(), NewInvoice: invoice);
             var secondLine = firstLine with { LineId = Guid.NewGuid(), NewInvoice = invoice with { DocumentNumber = reference + "-2" } };
             var request = new SaveAccountingOpeningBalanceRequest(batchId, fixture.BusinessId, cut, "COP", "Cartera inicial", null,
-                [firstLine, secondLine, new(equity.AccountId, null, null, "Contrapartida de apertura",
+                [firstLine, secondLine, new(equity.AccountId, null, fixture.BusinessId, "Contrapartida de apertura",
                     receivable ? 0m : 2_000m, receivable ? 2_000m : 0m)]);
             var path = "/api/commerce/v1/accounting/opening-balances";
             AccountingOpeningBalanceView saved;
@@ -186,10 +186,10 @@ public sealed partial class AccountingVerticalSliceTests
             var at = new DateTimeOffset(cut.ToDateTime(new TimeOnly(9, 0)), TimeSpan.FromHours(-5));
             var payment = new SaveVoucherDraftRequest(paymentId, AccountingManualDocumentTypes.ManualVoucher, at,
                 "MANUAL_VOUCHER", "Abono a facturas iniciales", null,
-                [.. positions.Select((position, index) => new VoucherDraftLine(account, partyId, null,
+                [.. positions.Select((position, index) => new VoucherDraftLine(account, partyId, fixture.BusinessId,
                     position.Number, receivable ? 0 : amounts[index], receivable ? amounts[index] : 0, position.Number,
                     Guid.NewGuid(), ExistingPosition: new(kind, position.Id), FinancialGroupId: paymentId, PartySiteId: siteId)),
-                 new(cash.AccountId, partyId, null, "Dinero", receivable ? 200 : 0, receivable ? 0 : 200,
+                 new(cash.AccountId, partyId, fixture.BusinessId, "Dinero", receivable ? 200 : 0, receivable ? 0 : 200,
                      LineId: Guid.NewGuid(), FinancialGroupId: paymentId)],
                 null, null, MainPartyId: partyId, PayloadVersion: 4,
                 VoucherTypeCode: receivable ? "CashReceipt" : "Disbursement");

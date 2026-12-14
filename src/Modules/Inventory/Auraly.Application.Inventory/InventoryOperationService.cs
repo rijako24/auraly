@@ -49,7 +49,7 @@ public sealed class InventoryOperationService(
         var started = new StartStockCountRequest(
             request.DocumentId, request.BusinessId, request.WarehouseId, request.OccurredAt,
             request.ReasonCode, request.Notes,
-            request.Lines.Select(line => new StartStockCountLineRequest(line.ProductId, line.InitialQuantity)).ToArray());
+            request.Lines.Select(line => new StartStockCountLineRequest(line.ProductId, line.InitialQuantity)).ToArray(), request.CostCenterId);
         try
         {
             await StartCountAsync(user, started, cancellationToken);

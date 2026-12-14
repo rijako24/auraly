@@ -30,7 +30,7 @@ public sealed class ReportingPaymentCorrectionsTests(ServerSliceFixture fixture,
         var sessions = scope.ServiceProvider.GetRequiredService<Auraly.Application.WorkSessions.WorkSessionService>();
         var session = Guid.NewGuid();
         await sessions.RegisterDeviceOpenAsync(identity,
-            new(user, session, fixture.BusinessId, new(2026, 7, 27, 10, 0, 0, TimeSpan.Zero)), fixture.DeviceId);
+            new(user, session, fixture.BusinessId, new(2026, 7, 27, 10, 0, 0, TimeSpan.Zero), CostCenterId: fixture.BusinessId), fixture.DeviceId);
         var sale = fixture.CreateUniqueValidRequest() with { WorkSessionId = session, SoldByUserId = user };
         using (var upload = fixture.CreateUploadMessage(sale))
         using (var response = await fixture.CreateClient().SendAsync(upload))

@@ -37,7 +37,7 @@ public sealed partial class ReceivablesVerticalSliceTests
                 sourceAt.AddDays(30), 200_000m, revenueAccountId, null),
              new(uncollectedPositionId, customerId, null, null,
                 $"HIST-CATCHUP-{uncollectedPositionId:N}", sourceAt,
-                sourceAt.AddDays(30), 300_000m, revenueAccountId, null)]);
+                sourceAt.AddDays(30), 300_000m, revenueAccountId, null)], CostCenterId: fixture.BusinessId);
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import", import))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
 
@@ -45,7 +45,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         {
             var previous = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
                 customerId, null, paymentAt, "COP", "Recaudo previo", [new(positionId, amount)],
-                [new("Cash", amount, amount)]);
+                [new("Cash", amount, amount)], CostCenterId: fixture.BusinessId);
             using var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
                 previous, previous.PaymentId.ToString("N"));
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -53,7 +53,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         var combined = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
             customerId, null, paymentAt, "COP", "Recaudo de dos facturas",
             [new(positionId, 50_000m), new(otherPositionId, 100_000m)],
-            [new("Cash", 150_000m, 150_000m)]);
+            [new("Cash", 150_000m, 150_000m)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
             combined, combined.PaymentId.ToString("N")))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -72,7 +72,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         {
             var adjustment = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
                 AccountingSubledgerKinds.Receivable, otherPositionId, direction, amount,
-                revenueAccountId, null, paymentAt.AddDays(1), "ACCOUNT_ADJUSTMENT",
+                revenueAccountId, fixture.BusinessId, paymentAt.AddDays(1), "ACCOUNT_ADJUSTMENT",
                 "Ajuste previo de cartera migrada");
             using var response = await client.PostAsJsonAsync(
                 "/api/commerce/v1/accounting/manual/account-adjustments", adjustment);
@@ -126,7 +126,7 @@ public sealed partial class ReceivablesVerticalSliceTests
         {
             var pending = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
                 customerId, null, paymentAt.AddDays(index + 1), "COP", "Recaudo pendiente",
-                [new(positionId, 20_000m)], [new("Cash", 20_000m, 20_000m)]);
+                [new(positionId, 20_000m)], [new("Cash", 20_000m, 20_000m)], CostCenterId: fixture.BusinessId);
             using var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
                 pending, pending.PaymentId.ToString("N"));
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -143,13 +143,13 @@ public sealed partial class ReceivablesVerticalSliceTests
         var uncollectedLineId = Guid.NewGuid();
         var payload = new AccountingReconciledOpeningPayload(batchId, fixture.BusinessId, openingAt,
             "OPENING_BALANCE", "Regularización de cartera comercial histórica",
-            [new(1, receivableAccountId, partyId, null, "Cartera original", 218_778.51m, 0m,
+            [new(1, receivableAccountId, partyId, fixture.BusinessId, "Cartera original", 218_778.51m, 0m,
                 lineId, new(AccountingSubledgerKinds.Receivable, positionId)),
-             new(2, receivableAccountId, partyId, null, "Otra cartera original", 200_000m, 0m,
+             new(2, receivableAccountId, partyId, fixture.BusinessId, "Otra cartera original", 200_000m, 0m,
                 otherLineId, new(AccountingSubledgerKinds.Receivable, otherPositionId)),
-             new(3, migratedAccountId, partyId, null, "Cartera sin pagos previos", 300_000m, 0m,
+             new(3, migratedAccountId, partyId, fixture.BusinessId, "Cartera sin pagos previos", 300_000m, 0m,
                 uncollectedLineId, new(AccountingSubledgerKinds.Receivable, uncollectedPositionId)),
-             new(4, revenueAccountId, null, null, "Ingreso de las ventas originales", 0m,
+             new(4, revenueAccountId, null, fixture.BusinessId, "Ingreso de las ventas originales", 0m,
                 718_778.51m, Guid.NewGuid(), null)], HistoricalCatchup: true);
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {

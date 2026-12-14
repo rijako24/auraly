@@ -48,7 +48,7 @@ public sealed class RestaurantReleaseUpgradeTests(ServerSliceFixture fixture)
         Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
         var draft = (await added.Content.ReadFromJsonAsync<RestaurantAccountDraft>())!;
         using var sent = await client.PostAsJsonAsync($"{accountPath}/commands",
-            new SendRestaurantPendingRequest(Guid.NewGuid(), draft.Account.Version));
+            new SendRestaurantPendingRequest(Guid.NewGuid(), draft.Account.Version, CostCenterId: fixture.BusinessId));
         Assert.True(sent.IsSuccessStatusCode, await sent.Content.ReadAsStringAsync());
         var card = Assert.Single((await sent.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!.Cards);
         var alternateWarehouse = Guid.NewGuid();

@@ -121,7 +121,7 @@ public sealed partial class GoodsReceiptProcessingTests
         // The original uses its resolved center, not today's default or the
         // nullable center captured before the original was posted.
         if (cancellation.Lines[0].CostCenterId is not null)
-            Assert.False((await accounting.PreviewFiscalVoucherAsync(identity, changed)).CanConfirm);
+            await Assert.ThrowsAsync<AccountingValidationException>(() => accounting.PreviewFiscalVoucherAsync(identity, changed));
         var draft = new SaveVoucherDraftRequest(cancellation.VoucherId, "ManualAccountingVoucher", cancellation.OccurredAt,
             cancellation.ConceptCode, cancellation.Description, cancellation.Reference, cancellation.Lines.Select(line => new VoucherDraftLine(
                 line.AccountId, line.PartyId, line.CostCenterId, line.Description, line.Debit, line.Credit,
@@ -156,7 +156,7 @@ public sealed partial class GoodsReceiptProcessingTests
                 Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM accounting.SourcePositionIndex WHERE SourceDocumentId=@Id AND EffectKind=N'Cancellation'", saved.DocumentId));
                 var increaseId = Guid.NewGuid();
                 var increase = new ConfirmAccountAdjustmentRequest(increaseId, fixture.BusinessId, "Payable", payableId,
-                    "Increase", 1m, lines.First(line => line.Credit > 0).AccountId, null, cancellation.OccurredAt,
+                    "Increase", 1m, lines.First(line => line.Credit > 0).AccountId, fixture.BusinessId, cancellation.OccurredAt,
                     "ACCOUNT_ADJUSTMENT", "Ajuste competidor de una anulación pendiente");
                 using var blocked = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/account-adjustments", increase);
                 Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);

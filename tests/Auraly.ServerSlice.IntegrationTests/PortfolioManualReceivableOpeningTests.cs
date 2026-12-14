@@ -27,9 +27,9 @@ public sealed partial class ReceivablesVerticalSliceTests
         var id = Guid.NewGuid();
         var capture = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Dos cuentas por cobrar del mismo tercero", "CXCMANUAL",
-            [new(account.AccountId, partyId, null, "Primera obligación", 1_000m, 0m, "CXC-UNO", Guid.NewGuid(), DueDate: at.AddDays(-15)),
-                new(account.AccountId, partyId, null, "Segunda obligación", 2_000m, 0m, "CXC-DOS", Guid.NewGuid(), DueDate: at.AddDays(30)),
-                new(revenue.AccountId, partyId, null, "Contrapartida", 0m, 3_000m, LineId: Guid.NewGuid())],
+            [new(account.AccountId, partyId, fixture.BusinessId, "Primera obligación", 1_000m, 0m, "CXC-UNO", Guid.NewGuid(), DueDate: at.AddDays(-15)),
+                new(account.AccountId, partyId, fixture.BusinessId, "Segunda obligación", 2_000m, 0m, "CXC-DOS", Guid.NewGuid(), DueDate: at.AddDays(30)),
+                new(revenue.AccountId, partyId, fixture.BusinessId, "Contrapartida", 0m, 3_000m, LineId: Guid.NewGuid())],
             null, null, MainPartyId: partyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{id}";
         VoucherDraftView saved;
@@ -125,7 +125,7 @@ public sealed partial class ReceivablesVerticalSliceTests
             var payment = new ConfirmCustomerPaymentRequest(collectionId, fixture.BusinessId, customerId, null,
                 at.AddDays(1), "COP", "Recaudo asistido de CxC manual",
                 posted.FinancialEffects.Positions.Select(item => new CustomerPaymentAllocationRequest(item.PositionId, 100m)).ToArray(),
-                [new("Cash", 200m, 200m)]);
+                [new("Cash", 200m, 200m)], CostCenterId: fixture.BusinessId);
             using var response = await SendAsync(client, "/api/commerce/v1/receivable-payments/confirm", payment, collectionId.ToString("N"));
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             collectionNumber = (await response.Content.ReadFromJsonAsync<CustomerPaymentAcceptance>())!.DocumentNumber;
@@ -136,9 +136,9 @@ public sealed partial class ReceivablesVerticalSliceTests
             var cash = await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture, client);
             var session = await fixture.OpenWorkSessionAsync(client);
             collectionId = Guid.NewGuid();
-            var lines = posted.FinancialEffects.Positions.Select(item => new VoucherDraftLine(item.AccountId, item.PartyId, null,
+            var lines = posted.FinancialEffects.Positions.Select(item => new VoucherDraftLine(item.AccountId, item.PartyId, fixture.BusinessId,
                 "Abono del tercero", 0m, 100m, LineId: Guid.NewGuid(), ExistingPosition: new("Receivable", item.PositionId)))
-                .Prepend(new(cash.AccountId, null, null, "Ingreso a caja", 200m, 0m, LineId: Guid.NewGuid())).ToArray();
+                .Prepend(new(cash.AccountId, null, fixture.BusinessId, "Ingreso a caja", 200m, 0m, LineId: Guid.NewGuid())).ToArray();
             using var savedPayment = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{collectionId}", capture with
             { DocumentId = collectionId, OccurredAt = at.AddDays(1), Description = "Recaudo de tercero sin rol de cliente", Lines = lines, WorkSessionId = session.WorkSessionId });
             Assert.True(savedPayment.IsSuccessStatusCode, await savedPayment.Content.ReadAsStringAsync());

@@ -20,7 +20,7 @@ public sealed partial class PayablesVerticalSliceTests
         var date = new DateTimeOffset(2026,8,2,9,0,0,TimeSpan.FromHours(-5));
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(),fixture.BusinessId,fixture.WarehouseId,
             fixture.SupplierId,$"FROZEN-{Guid.NewGuid():N}",date,date,true,date.AddDays(30),"COP",null,
-            [new(1,productId,"Compra para verificar el banco aceptado",1m,10_000m,0m,"00",0m,PurchasingTaxTreatments.NotApplicable)]);
+            [new(1,productId,"Compra para verificar el banco aceptado",1m,10_000m,0m,"00",0m,PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using(var response=await SendAsync(client,"/api/commerce/v1/goods-receipts/confirm",receipt,receipt.DocumentId.ToString("N")))
             Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
         var positionId=await ScalarAsync<Guid>("SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id",receipt.DocumentId);
@@ -51,7 +51,7 @@ public sealed partial class PayablesVerticalSliceTests
         var shared=await CreateAuxiliaryAsync(1,null);
         var payment=new ConfirmSupplierPaymentRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,
             date.AddDays(1),"COP","Cuenta aceptada antes de cambiar la configuración",[new(positionId,100m)],
-            [new(SupplierPaymentMethods.Transfer,100m,BankAccountId:bankId,Reference:"FREEZE-1")]);
+            [new(SupplierPaymentMethods.Transfer,100m,BankAccountId:bankId,Reference:"FREEZE-1")], CostCenterId: fixture.BusinessId);
         await using var connection=new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         await using var binding=new SqlCommand("UPDATE dbo.Payables SET OpeningEntryId=NULL,OpeningEntryLineNumber=NULL WHERE PayableId=@Id",connection);

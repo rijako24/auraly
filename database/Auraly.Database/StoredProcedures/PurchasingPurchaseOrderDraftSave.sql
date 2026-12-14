@@ -3,6 +3,7 @@ CREATE PROCEDURE [purchasing].[PurchaseOrderDraftSave]
     @BusinessId UNIQUEIDENTIFIER,
     @UserId UNIQUEIDENTIFIER,
     @PurchaseOrderId UNIQUEIDENTIFIER,
+    @CostCenterId UNIQUEIDENTIFIER,
     @WarehouseId UNIQUEIDENTIFIER = NULL,
     @SupplierId UNIQUEIDENTIFIER = NULL,
     @OrderedAt DATETIMEOFFSET(7),
@@ -21,6 +22,9 @@ BEGIN
 
     IF NOT EXISTS(SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
         THROW 51200,'Business is outside the tenant.',1;
+    IF NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters WITH(HOLDLOCK)
+                  WHERE TenantId=@TenantId AND CostCenterId=@CostCenterId AND IsActive=1)
+        THROW 51201,N'Selecciona un centro de costo activo de la empresa.',1;
     IF @WarehouseId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.Warehouses WHERE WarehouseId=@WarehouseId AND BusinessId=@BusinessId AND IsActive=1 AND IsSystem=0 AND UseForGoodsReceipts=1)
         THROW 51201,'Warehouse is invalid.',1;
     IF @SupplierId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.Suppliers WHERE SupplierId=@SupplierId AND TenantId=@TenantId AND IsActive=1)
@@ -38,16 +42,16 @@ BEGIN
         IF @ExpectedRowVersion IS NULL OR NOT EXISTS(SELECT 1 FROM purchasing.PurchaseOrderDrafts WHERE PurchaseOrderId=@PurchaseOrderId AND RowVersion=@ExpectedRowVersion)
             THROW 51204,'The purchase-order draft changed in another session.',1;
         UPDATE purchasing.PurchaseOrderDrafts
-        SET WarehouseId=@WarehouseId,SupplierId=@SupplierId,OrderedAt=@OrderedAt,ExpectedAt=@ExpectedAt,
+        SET CostCenterId=@CostCenterId,WarehouseId=@WarehouseId,SupplierId=@SupplierId,OrderedAt=@OrderedAt,ExpectedAt=@ExpectedAt,
             CurrencyCode=@CurrencyCode,Notes=@Notes,NetAmount=@NetAmount,TaxAmount=@TaxAmount,
             GrandTotal=@GrandTotal,UpdatedByUserId=@UserId,UpdatedAt=@Now
         WHERE PurchaseOrderId=@PurchaseOrderId;
     END
     ELSE
         INSERT purchasing.PurchaseOrderDrafts
-            (PurchaseOrderId,BusinessId,WarehouseId,SupplierId,OrderedAt,ExpectedAt,CurrencyCode,Notes,
+            (PurchaseOrderId,BusinessId,CostCenterId,WarehouseId,SupplierId,OrderedAt,ExpectedAt,CurrencyCode,Notes,
              NetAmount,TaxAmount,GrandTotal,CreatedByUserId,UpdatedByUserId,CreatedAt,UpdatedAt)
-        VALUES(@PurchaseOrderId,@BusinessId,@WarehouseId,@SupplierId,@OrderedAt,@ExpectedAt,@CurrencyCode,@Notes,
+        VALUES(@PurchaseOrderId,@BusinessId,@CostCenterId,@WarehouseId,@SupplierId,@OrderedAt,@ExpectedAt,@CurrencyCode,@Notes,
             @NetAmount,@TaxAmount,@GrandTotal,@UserId,@UserId,@Now,@Now);
 
     DELETE purchasing.PurchaseOrderDraftLines WHERE PurchaseOrderId=@PurchaseOrderId;

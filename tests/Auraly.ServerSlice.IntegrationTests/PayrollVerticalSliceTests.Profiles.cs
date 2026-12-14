@@ -291,7 +291,7 @@ public sealed partial class PayrollVerticalSliceTests
                 firstRules.Parameters.Select(row=>new SavePayrollRuleParameterRequest(row.Code,row.NumericValue,row.UnitCode,row.Description)).ToArray(),null));
         Assert.False(localDraft.IsGlobal);
         var center=await PostAsync<AccountingCostCenterView>(client,"/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(Guid.NewGuid(),fixture.TenantId,"P"+Guid.NewGuid().ToString("N")[..20],"Centro contractual de prueba",null,false));
+            new CreateCostCenterRequest(Guid.NewGuid(),fixture.TenantId,"P"+Guid.NewGuid().ToString("N")[..20],"Centro contractual de prueba"));
         configuration=configuration with{CostCenterId=center.CostCenterId};
         var profile=await GetAsync<PayrollProfileView>(client,$"/api/commerce/v1/payroll/profiles/{configuration.AccountingProfileId}");
         using(var commands=new InventoryBalanceProcessingTests.CommandCounter(new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog,
@@ -450,20 +450,12 @@ public sealed partial class PayrollVerticalSliceTests
         // explicit center. An unavailable explicit center must still block posting.
         await using(var centers=new SqlConnection(fixture.ConnectionString))
         {
-            await centers.OpenAsync();string defaultCenters,assignments;
-            await using(var disable=new SqlCommand("""
-                DECLARE @Centers nvarchar(max)=(SELECT CostCenterId FROM dbo.AccountingCostCenters WHERE TenantId=@Tenant AND IsDefault=1 FOR JSON PATH);
-                DECLARE @Assignments nvarchar(max)=(SELECT AssignmentId FROM dbo.AccountingCostCenterAssignments WHERE TenantId=@Tenant AND BusinessId=@Business AND IsActive=1 FOR JSON PATH);
-                UPDATE dbo.AccountingCostCenters SET IsDefault=0 WHERE TenantId=@Tenant AND IsDefault=1;
-                UPDATE dbo.AccountingCostCenterAssignments SET IsActive=0 WHERE TenantId=@Tenant AND BusinessId=@Business AND IsActive=1;
-                UPDATE dbo.AccountingCostCenters SET IsActive=0 WHERE TenantId=@Tenant AND CostCenterId=@Explicit;
-                SELECT COALESCE(@Centers,N'[]'),COALESCE(@Assignments,N'[]');
-                """,centers))
+            await centers.OpenAsync();
+            await using(var disable=new SqlCommand("UPDATE dbo.AccountingCostCenters SET IsActive=0 WHERE TenantId=@Tenant AND CostCenterId=@Explicit",centers))
             {
-                disable.Parameters.AddWithValue("@Tenant",fixture.TenantId);disable.Parameters.AddWithValue("@Business",fixture.BusinessId);
+                disable.Parameters.AddWithValue("@Tenant",fixture.TenantId);
                 disable.Parameters.AddWithValue("@Explicit",center.CostCenterId);
-                await using var result=await disable.ExecuteReaderAsync();Assert.True(await result.ReadAsync());
-                defaultCenters=result.GetString(0);assignments=result.GetString(1);
+                Assert.Equal(1,await disable.ExecuteNonQueryAsync());
             }
             try
             {
@@ -485,13 +477,9 @@ public sealed partial class PayrollVerticalSliceTests
             {
                 await using var restore=new SqlCommand("""
                     UPDATE dbo.AccountingCostCenters SET IsActive=1 WHERE CostCenterId=@Center;
-                    UPDATE center SET IsDefault=1 FROM dbo.AccountingCostCenters center
-                      JOIN OPENJSON(@Centers) WITH(CostCenterId uniqueidentifier) original ON original.CostCenterId=center.CostCenterId;
-                    UPDATE assignment SET IsActive=1 FROM dbo.AccountingCostCenterAssignments assignment
-                      JOIN OPENJSON(@Assignments) WITH(AssignmentId uniqueidentifier) original ON original.AssignmentId=assignment.AssignmentId;
                     """,centers);
-                restore.Parameters.AddWithValue("@Center",center.CostCenterId);restore.Parameters.AddWithValue("@Centers",defaultCenters);
-                restore.Parameters.AddWithValue("@Assignments",assignments);await restore.ExecuteNonQueryAsync();
+                restore.Parameters.AddWithValue("@Center",center.CostCenterId);
+                await restore.ExecuteNonQueryAsync();
             }
         }
         await AssertBalancedEntryAsync(firstRun.PayrollRunId,PayrollAccountingDocumentTypes.Accrual);

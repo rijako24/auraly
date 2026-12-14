@@ -168,7 +168,7 @@ Pantalla amplia dentro de la misma ruta, con URL del comprobante para reabrirlo.
 
 | Zona | Campos / comportamiento |
 | --- | --- |
-| Encabezado | Operación, fecha contable, referencia externa, descripción, sede de origen, moneda funcional, tercero y centro predeterminados opcionales |
+| Encabezado | Operación, fecha contable, referencia externa, descripción, sede de origen, moneda funcional y tercero principal. El centro se registra en cada partida |
 | Identidad | Identificador del comprobante creado desde su primer guardado; número definitivo del documento al enviar; número ASI solo al contabilizar |
 | Grilla | Cuenta código/nombre, tercero, centro, descripción u observación, débito, crédito, acciones de línea |
 | Detalle de línea | En la captura libre actual, la referencia es texto informativo y no aplica saldo. Una eventual selección tipada de factura/obligación, saldo y aplicación exige extender el propietario de cartera; no forma parte de este slice. |
@@ -4804,19 +4804,33 @@ reinterpretar una fuente aceptada con el processor anterior.
 En la captura, los datos generales preceden a las formas de pago cuando aplican.
 En recibos, «Agregar forma de pago» queda en la cabecera. Seleccionar el medio
 incorpora su partida. El valor se edita en la misma fila y la papelera elimina
-esa forma. La evidencia específica depende del medio. En el comprobante manual,
-el detalle solo ofrece cambiar la forma al agregar un pago o editar una partida
-de pago vinculada. Un gasto conserva su auxiliar y los datos del documento.
-Autorización y franquicia corresponden a tarjeta. El detalle conserva
-los datos de tarjeta ya registrados en comprobantes anteriores.
-En Egreso se elige el auxiliar de salida desde el catálogo de la empresa.
-El uso `DisbursementAccounts` ofrece solo formas vigentes y listas para pagos
-a proveedores de tipo efectivo o transferencia, una por auxiliar según el orden
-configurado, código e identidad. El filtro busca el inicio del código o nombre
-del auxiliar. La cuenta se muestra directamente. La partida conserva la forma
-y su versión para la validación del motor. Se respeta la evidencia anterior al
-reabrir. Solo en egresos se admite transferencia sin referencia. Los recibos
-mantienen su requisito de soporte. El cambio no modifica el cobro de ventas.
+esa forma. La evidencia específica depende del medio. En el comprobante
+contable general el usuario trabaja con el auxiliar. Se conserva la evidencia de
+pagos registrados anteriormente. Las aplicaciones vinculadas y las filas
+ordinarias del recibo se gestionan en la grilla sin abrir un detalle de pago.
+Los conceptos conservan sus vínculos y los documentos nuevos mantienen la
+captura de referencia y vencimiento cuando corresponde.
+
+«Actualizar estado» consulta el documento enviado. Se oculta en la captura y en
+borradores, y al terminar la contabilización ordinaria. Sigue disponible para
+consultar anulaciones en curso y documentos con seguimiento fiscal.
+
+Al incorporar pagos o aplicaciones se aprovechan primero las partidas sin
+captura. El tercero heredado y los identificadores generados por el editor
+no cuentan como captura. En recibos y comprobantes se selecciona el centro de costo
+en cada partida, sin selector en el encabezado. Solo se precarga si hay un
+único centro activo. Con varios centros se exige completar cada partida por
+separado. Los ajustes sin partidas tienen su propio selector.
+
+En Documentos se prioriza el número de factura del proveedor o el fiscal de
+la venta. Se muestra el consecutivo interno una sola vez y la fecha. Un
+documento sin aplicar empieza con el importe vacío y permite copiar el saldo
+disponible. Las aplicaciones existentes conservan su valor editable.
+En Egreso se elige el auxiliar de caja o banco en la columna Cuenta PUC de
+la partida de crédito. El gasto o la aplicación de la factura va por separado.
+La captura de salida no consulta el catálogo de formas de pago ni crea
+evidencia de una forma a partir del auxiliar. Se respeta la evidencia anterior
+al reabrir. Los recibos mantienen la captura del medio y su soporte.
 
 En compras con saldo, la fila muestra el número de factura del proveedor si
 existe. El detalle conserva el consecutivo interno. Se busca por ambos antes
@@ -4839,11 +4853,11 @@ La semántica contractual que sigue se conserva para fuentes ya capturadas y
 consumidores existentes; no habilita un selector en estos dos formularios.
 
 El catálogo del tenant se administra mediante Catalog en
-`reference.FinancialConcepts`. No reemplaza `BusinessReasons`/motivos de caja
-física de WorkSessions: éstos conservan su alcance por sede, sesión, efectivo y
-sus categorías propias; el concepto de esta captura prepara una contrapartida
-o anticipo para recibo/egreso/comprobante con cualquiera de sus formas. No crea
-otro documento, flujo de pago, cálculo o writer financiero.
+`reference.FinancialConcepts`. Cada uso se habilita explícitamente. Para caja
+física, la naturaleza crédito corresponde a entrada de dinero y débito a
+salida de dinero. La sesión de caja conserva el flujo de WorkSessions y su
+centro de costo. El concepto define la contrapartida del efectivo. Los usos
+de recibos, pagos de proveedor y comprobantes siguen siendo independientes.
 
 El alta y la edición en Contabilidad → Conceptos contables abren un modal, con cuenta, naturaleza y usos
 en su cuerpo desplazable y acciones siempre visibles en móvil. Guardar reutiliza

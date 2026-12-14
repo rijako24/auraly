@@ -134,9 +134,9 @@ public sealed class PortfolioLocalDateTests(ServerSliceFixture fixture)
         var paidOn = new DateOnly(2011, 12, 30);
         object payment = supplier
             ? new ConfirmSupplierPaymentRequest(paymentId, fixture.BusinessId, fixture.SupplierId, at, "COP", null,
-                [new(Guid.NewGuid(), 100m)], [new("Cash", 100m, 100m)], PaidOn: paidOn)
+                [new(Guid.NewGuid(), 100m)], [new("Cash", 100m, 100m)], PaidOn: paidOn, CostCenterId: fixture.BusinessId)
             : new ConfirmCustomerPaymentRequest(paymentId, fixture.BusinessId, Guid.NewGuid(), null, at, "COP", null,
-                [new(Guid.NewGuid(), 100m)], [new("Cash", 100m, 100m)], PaidOn: paidOn);
+                [new(Guid.NewGuid(), 100m)], [new("Cash", 100m, 100m)], PaidOn: paidOn, CostCenterId: fixture.BusinessId);
         try
         {
             await SetZoneAsync(connection, "Pacific/Apia");

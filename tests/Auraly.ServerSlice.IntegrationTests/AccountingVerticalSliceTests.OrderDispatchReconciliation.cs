@@ -128,7 +128,7 @@ public sealed partial class AccountingVerticalSliceTests
             Assert.True(verified.IsSuccessStatusCode, await verified.Content.ReadAsStringAsync());
         }
         Assert.Equal(before, await BeforeApprovalAsync());
-        var approval = new SettleDispatchRequest(finalMethod == "Cash" ? 10000 : 0, null, Guid.NewGuid().ToString("N"));
+        var approval = new SettleDispatchRequest(finalMethod == "Cash" ? 10000 : 0, null, Guid.NewGuid().ToString("N"), CostCenterId: fixture.BusinessId);
         DispatchSettlementHostedService? worker = null;
         if (useQueue)
             await CompleteThroughQueueAsync();

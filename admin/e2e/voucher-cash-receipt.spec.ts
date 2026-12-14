@@ -61,6 +61,8 @@ for (const receipt of [false, true]) for (const status of ["Pending", "Posted"] 
     await page.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
     await expect(page.getByText(status === "Posted" ? "Contabilizado · Documento interno, sin envío a DIAN"
       : "Enviado / pendiente · Documento interno, sin envío a DIAN", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Actualizar estado", exact: true })).toHaveCount(status === "Pending" ? 1 : 0);
     await expect(page).toHaveURL(`${baseURL}${basePath}?document=${stored!.documentId}`);
     await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toHaveCount(0);
     expect(saves).toBe(1); expect(sends).toBe(1); expect(draftReads).toBe(0);
@@ -201,6 +203,8 @@ for (const supplier of [false, true]) for (const pureCross of [false, true]) for
     await page.getByRole("button", { name: "Agregar cruce", exact: true }).click();
     await expect(page.getByRole("region", { name: "Cruces de saldos a favor" })).toContainText("ANT-001");
     await expect(page.getByRole("region", { name: "Cruces de saldos a favor" })).toContainText("F-001");
+    await expect(row.getByLabel("Abono a ANT-001")).toHaveValue("");
+    await row.getByRole("button", {name: "Usar saldo disponible de ANT-001"}).click();
     await expect(row.getByLabel("Abono a ANT-001")).toHaveValue("20");
     await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
     await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();

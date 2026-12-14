@@ -30,8 +30,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var at = new DateTimeOffset(2026, 10, 29, 12, 0, 0, TimeSpan.Zero);
         SaveVoucherDraftRequest Draft(Guid id) => new(id, AccountingManualDocumentTypes.ManualVoucher,
             at, "MANUAL_VOUCHER", "Borrador para revisar", null,
-            [new(null, null, null, "Primera partida", 0, 0, LineId: Guid.NewGuid()),
-             new(null, null, null, "Segunda partida", 0, 0, LineId: Guid.NewGuid())],
+            [new(null, null, fixture.BusinessId, "Primera partida", 0, 0, LineId: Guid.NewGuid()),
+             new(null, null, fixture.BusinessId, "Segunda partida", 0, 0, LineId: Guid.NewGuid())],
             null, null, PayloadVersion: 2);
         var first = await service.SaveVoucherDraftAsync(user, Draft(Guid.NewGuid()));
         var second = await service.SaveVoucherDraftAsync(user, Draft(Guid.NewGuid()));
@@ -72,8 +72,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var at = new DateTimeOffset(2026, 10, 22, 12, 0, 0, TimeSpan.Zero);
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             at, "MANUAL_VOUCHER", "Referencia del encabezado", reference, [
-                new(expense.AccountId, fixture.SupplierPartyId, null, "Débito", 100, 0, LineId: Guid.NewGuid()),
-                new(counterpart.AccountId, null, null, "Crédito", 0, 100, LineId: Guid.NewGuid())],
+                new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Débito", 100, 0, LineId: Guid.NewGuid()),
+                new(counterpart.AccountId, null, fixture.BusinessId, "Crédito", 0, 100, LineId: Guid.NewGuid())],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 2);
         var saved = await service.SaveVoucherDraftAsync(user, capture);
         var command = new ConfirmManualAccountingVoucherRequest(saved.DocumentId, fixture.BusinessId, at,
@@ -175,13 +175,13 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             DocumentId = id, DocumentType = AccountingManualDocumentTypes.ManualVoucher,
             OccurredAt = at, ConceptCode = "MANUAL_VOUCHER", Description = "Bases explícitas", PayloadVersion = 2,
             Lines = new[] {
-                new { AccountId = expense.AccountId, PartyId = (Guid?)fixture.SupplierPartyId, Description = "Base conocida",
+                new { CostCenterId = fixture.BusinessId, AccountId = expense.AccountId, PartyId = (Guid?)fixture.SupplierPartyId, Description = "Base conocida",
                     Debit = 100m, Credit = 0m, LineId = Guid.NewGuid(), BaseAmount = (decimal?)123.4567m },
-                new { AccountId = expense.AccountId, PartyId = (Guid?)fixture.SupplierPartyId, Description = "Base cero explícita",
+                new { CostCenterId = fixture.BusinessId, AccountId = expense.AccountId, PartyId = (Guid?)fixture.SupplierPartyId, Description = "Base cero explícita",
                     Debit = 100m, Credit = 0m, LineId = Guid.NewGuid(), BaseAmount = (decimal?)0m },
-                new { AccountId = expense.AccountId, PartyId = (Guid?)fixture.SupplierPartyId, Description = "Base con signo registrado",
+                new { CostCenterId = fixture.BusinessId, AccountId = expense.AccountId, PartyId = (Guid?)fixture.SupplierPartyId, Description = "Base con signo registrado",
                     Debit = 100m, Credit = 0m, LineId = Guid.NewGuid(), BaseAmount = (decimal?)-23.4567m },
-                new { AccountId = counterpart.AccountId, PartyId = (Guid?)null, Description = "Contrapartida sin base",
+                new { CostCenterId = fixture.BusinessId, AccountId = counterpart.AccountId, PartyId = (Guid?)null, Description = "Contrapartida sin base",
                     Debit = 0m, Credit = 300m, LineId = Guid.NewGuid(), BaseAmount = (decimal?)null } }
         });
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
@@ -217,8 +217,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         }
         var legacy = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId, at,
             "MANUAL_VOUCHER", "Sin evidencia de base", [
-                new(expense.AccountId, fixture.SupplierPartyId, null, "Histórico sin base", 10m, 0m),
-                new(counterpart.AccountId, null, null, "Contrapartida", 0m, 10m)]);
+                new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Histórico sin base", 10m, 0m),
+                new(counterpart.AccountId, null, fixture.BusinessId, "Contrapartida", 0m, 10m)]);
         Assert.DoesNotContain("BaseAmount", JsonSerializer.Serialize(legacy));
         await service.ConfirmManualVoucherAsync(user, legacy);
         var mixed = await service.GetAccountMovementsPageAsync(user, new(new(2026, 10, 22), new(2026, 10, 22),
@@ -242,9 +242,9 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var accounts = await service.ListAccountsAsync(user);
         var request = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
             new(2026, 10, 22, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Base explícita por API", [
-                new(accounts.Single(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, null,
+                new(accounts.Single(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, fixture.BusinessId,
                     "Base firmada", 100m, 0m, BaseAmount: -123.4567m),
-                new(accounts.Single(account => account.Code == "311505").AccountId, null, null,
+                new(accounts.Single(account => account.Code == "311505").AccountId, null, fixture.BusinessId,
                     "Contrapartida", 0m, 100m)]);
         await service.ConfirmManualVoucherAsync(user, request);
         Assert.Null(await service.GetVoucherDraftAsync(user, request.VoucherId));
@@ -282,11 +282,11 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var creditAccount = accounts.Single(account => account.Code == "311505").AccountId;
         var lines = new List<ManualVoucherLineRequest>
         {
-            new(debitAccount, fixture.SupplierPartyId, null, "Primera partida", Parse(firstDebit), 0)
+            new(debitAccount, fixture.SupplierPartyId, fixture.BusinessId, "Primera partida", Parse(firstDebit), 0)
         };
         if (secondDebit is not null)
-            lines.Add(new(debitAccount, fixture.SupplierPartyId, null, "Segunda partida", Parse(secondDebit), 0));
-        lines.Add(new(creditAccount, null, null, "Contrapartida", 0, Parse(credit)));
+            lines.Add(new(debitAccount, fixture.SupplierPartyId, fixture.BusinessId, "Segunda partida", Parse(secondDebit), 0));
+        lines.Add(new(creditAccount, null, fixture.BusinessId, "Contrapartida", 0, Parse(credit)));
         var id = Guid.NewGuid();
         var command = new ConfirmManualAccountingVoucherRequest(id, fixture.BusinessId,
             new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Precisión por partida", lines);
@@ -332,8 +332,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var accounts = await service.ListAccountsAsync(user);
         var command = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
             new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Comprobante directo", [
-                new(accounts.First(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, null, "Servicio", 100, 0),
-                new(accounts.First(account => account.Code == "311505").AccountId, null, null, "Contrapartida patrimonial", 0, 100)]);
+                new(accounts.First(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Servicio", 100, 0),
+                new(accounts.First(account => account.Code == "311505").AccountId, null, fixture.BusinessId, "Contrapartida patrimonial", 0, 100)]);
         await service.ConfirmManualVoucherAsync(user, command);
         var entry = await service.GetEntryAsync(user, command.VoucherId);
         Assert.NotNull(entry);
@@ -367,9 +367,9 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var lines = new ManualVoucherLineRequest[]
         {
             new(accounts.Single(account => account.Code == "519595").AccountId,
-                fixture.SupplierPartyId, null, lineDescription, 100m, 0m),
+                fixture.SupplierPartyId, fixture.BusinessId, lineDescription, 100m, 0m),
             new(accounts.Single(account => account.Code == "311505").AccountId,
-                null, null, "Contrapartida", 0m, 100m)
+                null, fixture.BusinessId, "Contrapartida", 0m, 100m)
         };
         using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read,
             AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend);
@@ -416,8 +416,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var accounts = await service.ListAccountsAsync(user);
         var saved = await service.SaveVoucherDraftAsync(user, new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Aceptación para probar integridad", null, [
-                new(accounts.First(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, null, "Servicio", 100, 0, LineId: Guid.NewGuid()),
-                new(accounts.First(account => account.Code == "311505").AccountId, null, null, "Contrapartida patrimonial", 0, 100, LineId: Guid.NewGuid())],
+                new(accounts.First(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Servicio", 100, 0, LineId: Guid.NewGuid()),
+                new(accounts.First(account => account.Code == "311505").AccountId, null, fixture.BusinessId, "Contrapartida patrimonial", 0, 100, LineId: Guid.NewGuid())],
             null, null, PayloadVersion: 2));
         var command = new ConfirmManualAccountingVoucherRequest(saved.DocumentId, fixture.BusinessId, saved.OccurredAt,
             saved.ConceptCode, saved.Description, saved.Lines.Select(line => new ManualVoucherLineRequest(line.Value.AccountId!.Value,
@@ -482,8 +482,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var accounts = await service.ListAccountsAsync(user);
         var request = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Identidades de partidas", null, [
-                new(accounts.First(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, null, "Servicio", 100, 0, LineId: Guid.NewGuid()),
-                new(accounts.First(account => account.Code == "311505").AccountId, null, null, "Contrapartida patrimonial", 0, 100, LineId: Guid.NewGuid())],
+                new(accounts.First(account => account.Code == "519595").AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Servicio", 100, 0, LineId: Guid.NewGuid()),
+                new(accounts.First(account => account.Code == "311505").AccountId, null, fixture.BusinessId, "Contrapartida patrimonial", 0, 100, LineId: Guid.NewGuid())],
             null, null, PayloadVersion: 2);
         var saved = await service.SaveVoucherDraftAsync(user, request);
         var reversed = request with { RowVersion = saved.RowVersion, Lines = request.Lines.Reverse().ToArray() };
@@ -523,8 +523,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var counterpart = accounts.First(account => account.Code == "311505");
         var original = await service.SaveVoucherDraftAsync(user, new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 10, 1, 12, 0, 0, TimeSpan.FromHours(-5)), "MANUAL_VOUCHER", "Servicios del mes", "FACTURA-ANTERIOR",
-            [new(expense.AccountId, fixture.SupplierPartyId, null, "Servicio", 900, 0, "FACTURA-ANTERIOR"),
-             new(counterpart.AccountId, fixture.SupplierPartyId, null, "Contrapartida", 0, 900, "REFERENCIA-BANCARIA-ANTERIOR")], null, null, fixture.SupplierPartyId));
+            [new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Servicio", 900, 0, "FACTURA-ANTERIOR"),
+             new(counterpart.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida", 0, 900, "REFERENCIA-BANCARIA-ANTERIOR")], null, null, fixture.SupplierPartyId));
         var command = new CloneVoucherDraftRequest(Guid.NewGuid(), new(2026, 10, 20, 12, 0, 0, TimeSpan.FromHours(-5)));
         var copies = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => service.CloneVoucherDraftAsync(user, original.DocumentId, command)));
         var copy = copies[0];
@@ -650,9 +650,9 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             await service.ActivateAsync(user, new(new(2026, 1, 1), "COP", "ZeroDeclared"));
             var account = (await service.ListAccountsAsync(user)).First(value => value.Code == "519595");
             var date = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.FromHours(-5));
-            var expense = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null, null,
+            var expense = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null, fixture.BusinessId,
                 "AJ-" + Guid.NewGuid().ToString("N"), date, date.AddDays(30), "COP", "Obligación para ajuste", 0, 0, null, null,
-                Lines: [new(account.AccountId, null, null, "Servicio", 1000, null, "CapitalizedCost", null)]);
+                Lines: [new(account.AccountId, null, fixture.BusinessId, "Servicio", 1000, null, "CapitalizedCost", null)]);
             using var previewResponse = await client.PostAsJsonAsync("/api/commerce/v1/expenses/preview", expense);
             Assert.True(previewResponse.IsSuccessStatusCode, await previewResponse.Content.ReadAsStringAsync());
             var preview = (await previewResponse.Content.ReadFromJsonAsync<ExpensePreview>())!;
@@ -678,7 +678,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             }
             Assert.NotNull(obligationId);
             var request = new SaveVoucherDraftRequest(Guid.NewGuid(), "AccountAdjustment", date, "ACCOUNT_ADJUSTMENT", "Ajuste de prueba", "AJ-REF-" + Guid.NewGuid().ToString("N"),
-                [], new("Payable", obligationId.Value, "Decrease", 700, account.AccountId, null), null);
+                [], new("Payable", obligationId.Value, "Decrease", 700, account.AccountId, fixture.BusinessId), null);
             var first = await service.SaveVoucherDraftAsync(user, request);
             var second = await service.SaveVoucherDraftAsync(user, request with { DocumentId = Guid.NewGuid() });
             // Accept directly at the canonical store so the native worker has not yet applied the reservation.
@@ -721,7 +721,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             }
             var payment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId,
                 date.AddDays(1), "COP", "No consumir reserva aceptada", [new(obligationId.Value, 700m)],
-                [new(SupplierPaymentMethods.Cash, 700m, 700m)]);
+                [new(SupplierPaymentMethods.Cash, 700m, 700m)], CostCenterId: fixture.BusinessId);
             var positionPath = $"/api/commerce/v1/accounting/open-positions?subledgerKind=Payable&subledgerId={obligationId.Value:D}&pageSize=1";
             var positions = (await client.GetFromJsonAsync<AccountingOpenPositionPage>(positionPath))!;
             var position = Assert.Single(positions.Items);
@@ -795,7 +795,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             }
 
             ConfirmAccountAdjustmentRequest Command(VoucherDraftView value) => new(value.DocumentId, fixture.BusinessId, "Payable",
-                obligationId.Value, "Decrease", value.Adjustment!.Amount, account.AccountId, null, value.OccurredAt, value.ConceptCode, value.Description,
+                obligationId.Value, "Decrease", value.Adjustment!.Amount, account.AccountId, fixture.BusinessId, value.OccurredAt, value.ConceptCode, value.Description,
                 legacyReference ? null : value.Reference);
 
             async Task<bool> AcceptAsync(ConfirmAccountAdjustmentRequest command, string? version)
@@ -839,14 +839,14 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var counterpart = accounts.First(account => account.Code == "311505");
         var request = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 9, 30, 12, 0, 0, TimeSpan.FromHours(-5)), "MANUAL_VOUCHER", "Prueba de comprobante abierto",
-            "BOR-" + Guid.NewGuid().ToString("N"), [new(null, null, null, "Por completar", 0, 0)], null, null);
+            "BOR-" + Guid.NewGuid().ToString("N"), [new(null, null, fixture.BusinessId, "Por completar", 0, 0)], null, null);
         var path = $"/api/commerce/v1/accounting/manual/drafts/{request.DocumentId}";
         using var scope = fixture.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
         var user = new AccountingUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
             new HashSet<string> { AccountingPermissionCodes.Read, AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend });
         await Assert.ThrowsAsync<AccountingValidationException>(() => service.SaveVoucherDraftAsync(user,
-            request with { Lines = [new(null, null, null, " ", 0, 0)] }));
+            request with { Lines = [new(null, null, fixture.BusinessId, " ", 0, 0)] }));
         await Assert.ThrowsAsync<AccountingValidationException>(() => service.SaveVoucherDraftAsync(user,
             request with { MainPartyId = Guid.NewGuid() }));
         request = request with { MainPartyId = fixture.SupplierPartyId };
@@ -870,8 +870,8 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         await AssertEffectCounts(0);
         request = request with { RowVersion = saved.RowVersion, Lines = [
-            new(expense.AccountId, fixture.SupplierPartyId, null, "Débito", 1200, 0),
-            new(counterpart.AccountId, null, null, "Crédito", 0, 1200)] };
+            new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Débito", 1200, 0),
+            new(counterpart.AccountId, null, fixture.BusinessId, "Crédito", 0, 1200)] };
         saved = await Save(request);
         using (var stale = await client.PutAsJsonAsync(path, request with { Description = "No sobrescribir" }))
             Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
@@ -969,7 +969,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         foreach (var size in new[] { 2, 50, 500 })
         {
             var lines = Enumerable.Range(0, size).Select(index => new ManualVoucherLineRequest(
-                account.AccountId, fixture.SupplierPartyId, null, "Partida", index % 2 == 0 ? 100 : 0,
+                account.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Partida", index % 2 == 0 ? 100 : 0,
                 index % 2 == 1 ? 100 : 0, Guid.NewGuid())).ToArray();
             var request = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
                 new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Asiento por lotes", lines,
@@ -1018,7 +1018,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         {
             var request = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
                 new(2026, 9, 30, 12, 0, 0, TimeSpan.FromHours(-5)), "MANUAL_VOUCHER", "Borrador por lotes", null,
-                Enumerable.Range(0, size).Select(index => new VoucherDraftLine(account.AccountId, null, null, "Partida",
+                Enumerable.Range(0, size).Select(index => new VoucherDraftLine(account.AccountId, null, fixture.BusinessId, "Partida",
                     index % 2 == 0 ? 100 : 0, index % 2 == 1 ? 100 : 0, LineId: Guid.NewGuid())).ToArray(), null, null, PayloadVersion: 2);
             using var counter = new InventoryBalanceProcessingTests.CommandCounter(new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog);
             var watch = Stopwatch.StartNew();

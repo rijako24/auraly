@@ -1366,7 +1366,7 @@ export default function PosPage() {
   const canReprintSales = activePosPermissions.includes("sales.reprint");
   const canSelectSeller = Boolean(draft) && activePosPermissions.includes("sales.create");
   const canSelectChannel = orderHeaderAvailable && activePosPermissions.includes("sales.price_channels.select");
-  const channelLabel = draft?.selectedPriceChannelName || (selectedCustomer?.priceChannelId ? "Del cliente" : "Automático");
+  const channelLabel = draft?.selectedPriceChannelName || (selectedCustomer?.priceChannelId ? "Canal del cliente" : "Precio normal");
   const headerOpen = !!headerDialog && headerDialog.draftId === draft?.draftId.value;
   const canAccessSalesReturns = activePosPermissions.includes("sales.returns.create") || activePosPermissions.includes("sales.returns.read");
   const canOpenCashDrawer = activePosPermissions
@@ -3380,10 +3380,13 @@ export default function PosPage() {
 
   const customerSelector = <button type="button" disabled={!salesReady || busy}
     onClick={() => setCustomerSearchOpen(true)} aria-label="Buscar cliente" title="Buscar cliente · F7"
-    className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-auraly-accent/40 bg-white/5 px-3 text-sm font-semibold transition hover:bg-white/10 disabled:opacity-40 ${usesProductCatalog ? "h-11" : "h-10 justify-center"}`}>
-    <UserRound className="h-4 w-4 shrink-0" />
-    <span className="truncate">{usesProductCatalog ? selectedCustomer?.name ?? (draft?.customerId ? "Cliente de la venta" : "Consumidor final") : "Buscar cliente"}</span>
-    <span className={`${usesProductCatalog ? "ml-auto" : ""} shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs`}>{POS_ACTION_SHORTCUTS.customerSearch}</span>
+    className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-auraly-accent/40 bg-white/5 px-3 py-1.5 text-left text-sm font-semibold transition hover:bg-white/10 disabled:opacity-40">
+    <UserRound className="size-4 shrink-0" aria-hidden="true" />
+    <span className="min-w-0">
+      <span className="block truncate">{selectedCustomer?.name ?? (draft?.customerId ? "Cliente de la venta" : "Consumidor final")}</span>
+      {selectedCustomer?.identification && <span className="block truncate text-xs font-normal text-auraly-secondary">{selectedCustomer.identification}</span>}
+    </span>
+    <span className="ml-auto shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs">{POS_ACTION_SHORTCUTS.customerSearch}</span>
   </button>;
   const chargesAction = <button type="button" disabled={!draft?.lines.length || busy} onClick={() => setChargesOpen(true)}
     aria-label="Cargos de facturación" title="Cargos de facturación · Shift + F8"
@@ -4039,17 +4042,17 @@ export default function PosPage() {
 
         <aside className={`flex min-h-0 flex-col gap-3 ${usesProductCatalog ? "shrink-0" : "xl:overflow-hidden"}`}>
           <section className={`shrink-0 rounded-2xl bg-auraly-background ${usesProductCatalog ? "p-3" : "p-4"} text-auraly-text shadow-lg ${showCashChange ? "xl:basis-[54%]" : ""}`}>
-            <div className={`flex items-center justify-between gap-2 ${usesProductCatalog ? "mb-2" : "mb-3"}`}>
-              {usesProductCatalog ? customerSelector : <div>
-                <p className="text-xs uppercase tracking-[0.16em] text-auraly-secondary">Venta actual</p>
-                <p className="mt-1 text-sm font-medium">
-                  {selectedCustomer?.name ?? (draft?.customerId ? "Cliente de la venta" : "Consumidor final")}
-                </p>
-                {selectedCustomer && (
-                  <p className="mt-0.5 text-xs text-auraly-secondary">
-                    {selectedCustomer.identification}
-                  </p>
-                )}
+            {(!usesProductCatalog || canSelectChannel) && <div className="mb-2 flex min-w-0 items-center justify-between gap-2">
+              <p className="shrink-0 text-xs uppercase tracking-wider text-auraly-secondary">Venta actual</p>
+            {draft && canSelectChannel && <button type="button" aria-label={`Seleccionar canal · ${channelLabel}`}
+              title={`Canal · ${channelLabel}`} disabled={!salesReady || busy}
+              className="flex min-w-0 max-w-[60%] items-center gap-1.5 rounded-lg border border-white/15 px-2 py-2 text-xs hover:bg-white/10"
+              onClick={() => setHeaderDialog({draftId:draft.draftId.value,field:"channel"})}>
+              <Tags className="size-4 shrink-0 text-auraly-light"/><span className="truncate">{channelLabel}</span>
+            </button>}
+            </div>}
+            <div className="mb-2 flex min-w-0 items-center justify-between gap-2">
+              {usesProductCatalog ? <>{customerSelector}{chargesAction}</> : (
                 <p className="mt-0.5 text-xs text-auraly-secondary">
                   Próxima: {nextNumber?.isAvailable
                     ? nextNumber.fullNumber
@@ -4057,39 +4060,20 @@ export default function PosPage() {
                       ? "se asigna al emitir"
                         : "Serie no disponible"}
                 </p>
-                {draft?.sourceOrderId && (
-                  <p className="mt-1 inline-flex rounded-md bg-amber-300/15 px-2 py-1 text-xs font-bold text-amber-200">
-                    Pedido recuperado · ocupado por esta sesión
-                  </p>
-                )}
-              </div>}
-              {usesProductCatalog && chargesAction}
+              )}
               <span className="shrink-0 rounded-lg bg-white/10 px-2 py-1 text-xs">
                 {draft?.lines.length ?? 0} líneas
               </span>
             </div>
-            {!usesProductCatalog && <div className="mb-3 flex items-center gap-2">{customerSelector}{chargesAction}</div>}
-            {usesProductCatalog && draft?.sourceOrderId && <p className="mb-2 text-xs font-semibold text-amber-200">Pedido recuperado · ocupado por esta sesión</p>}
-            {draft?.observation && <button type="button" title={draft.observation}
-              disabled={!orderHeaderAvailable || busy} onClick={() => {
-                setOrderNote(draft.observation ?? "");
-                setHeaderDialog({draftId:draft.draftId.value,field:"observation"});
-              }} className="mb-1 block w-full truncate text-left text-xs text-amber-200 hover:underline">
-              Observación · {draft.observation}
-            </button>}
+            {draft?.sourceOrderId && <p className="mb-2 text-xs font-semibold text-amber-200">Pedido recuperado · ocupado por esta sesión</p>}
+            {!usesProductCatalog && <div className="mb-2 flex items-stretch gap-2">{customerSelector}{chargesAction}</div>}
             <div className="mb-2 flex min-w-0 items-stretch gap-1.5">
             <button type="button" disabled={!canSelectSeller || !salesReady || busy || client?.mode==="edge"&&!sellerSelectionAvailable} onClick={() => setSellerSearchOpen(true)}
               aria-label="Seleccionar vendedor" title={client?.mode==="edge"&&!sellerSelectionAvailable?"Actualiza la aplicación de caja para seleccionar vendedor":"Seleccionar vendedor · Ctrl+V"}
               className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-white/15 px-2 py-2 text-left text-xs hover:bg-white/10 disabled:opacity-40">
               <UserRound className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="truncate">Vendedor: {draft?.sellerName ?? (draft?.sellerId ? "Asignado al pedido" : "Automático")}</span>
-              {!canSelectChannel && <span className="ml-auto shrink-0 text-auraly-secondary">Ctrl+V</span>}
+              <span className="ml-auto shrink-0 text-auraly-secondary">Ctrl+V</span>
             </button>
-            {draft && canSelectChannel && <button type="button" aria-label={`Seleccionar canal · ${channelLabel}`}
-              title={`Canal · ${channelLabel}`} disabled={!salesReady || busy}
-              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-white/15 px-2 py-2 text-xs hover:bg-white/10"
-              onClick={() => setHeaderDialog({draftId:draft.draftId.value,field:"channel"})}>
-              <Tags className="size-4 shrink-0"/><span className="truncate">{draft.selectedPriceChannelName || "Canal · "+channelLabel}</span>
-            </button>}
             {draft && orderHeaderAvailable && <button type="button" aria-label="Observación del pedido" title="Observación del pedido"
               disabled={busy || !salesReady} className="grid w-9 shrink-0 place-items-center rounded-lg border border-white/15 hover:bg-white/10"
               onClick={() => {
@@ -4097,6 +4081,13 @@ export default function PosPage() {
                 setHeaderDialog({draftId:draft.draftId.value,field:"observation"});
               }}><NotebookPen className="size-4"/></button>}
             </div>
+            {draft?.observation && <button type="button" title={draft.observation}
+              disabled={!orderHeaderAvailable || busy} onClick={() => {
+                setOrderNote(draft.observation ?? "");
+                setHeaderDialog({draftId:draft.draftId.value,field:"observation"});
+              }} className="mb-2 line-clamp-2 w-full whitespace-pre-line [overflow-wrap:anywhere] text-left text-xs text-amber-200 hover:underline">
+              {draft.observation}
+            </button>}
             {(draft?.charges?.length ?? 0) > 0 && <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">{draft?.charges?.map(charge => <div key={charge.appliedChargeId} className="flex items-start justify-between gap-2"><div><b>{charge.name}</b><p className="text-auraly-secondary">{charge.invoicedAmount > 0 ? "Incluido en factura" : "Gasto"}</p></div><span className="whitespace-nowrap">{money.format(charge.amount)}</span></div>)}</div>}
             <dl className={`space-y-2 text-sm ${usesProductCatalog ? "mb-2" : ""}`}>
               <TotalRow label="Subtotal" value={draft?.untaxedAmount ?? 0} />
@@ -4107,8 +4098,8 @@ export default function PosPage() {
               </>}
             </dl>
             <dl>
-              <div className={`border-t border-white/15 ${usesProductCatalog ? "flex items-center justify-between gap-2 pt-2" : "pt-3"}`}>
-                <dt className="text-sm text-auraly-secondary">Neto por cobrar</dt>
+              <div className="border-t border-white/15 pt-1">
+                <dt className="sr-only">Neto por cobrar</dt>
                 <dd className="text-right text-3xl font-bold tracking-tight text-auraly-light">
                   {money.format(roundToNearestHundred(saleSettlement?.netAmount ?? draft?.payableAmount ?? 0))}
                 </dd>
@@ -4349,6 +4340,8 @@ export default function PosPage() {
         <PosCashMovementDialog
           client={client}
           initialDirection={cashMovementDirection}
+          costCenterId={workstation.costCenterId}
+          costCenterName={workstation.costCenterName}
           responsibleName={workstation.userDisplayName}
           onClose={() => {
             setCashMovementDirection(null);
@@ -4663,8 +4656,8 @@ export default function PosPage() {
           </form>
         </div>
       )}
-      <PortfolioPaymentWizard direction="receivable" open={portfolioReceivableOpen} onOpenChange={setPortfolioReceivableOpen} businessId={workstation.businessId} businessName={workstation.businessName} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Abono a cartera registrado")}/>
-      <PortfolioPaymentWizard direction="payable" open={portfolioPayableOpen} onOpenChange={setPortfolioPayableOpen} businessId={workstation.businessId} businessName={workstation.businessName} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Pago a proveedor registrado")}/>
+      <PortfolioPaymentWizard boxCenter={workstation.costCenterId} direction="receivable" open={portfolioReceivableOpen} onOpenChange={setPortfolioReceivableOpen} businessId={workstation.businessId} businessName={workstation.businessName} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Abono a cartera registrado")}/>
+      <PortfolioPaymentWizard boxCenter={workstation.costCenterId} direction="payable" open={portfolioPayableOpen} onOpenChange={setPortfolioPayableOpen} businessId={workstation.businessId} businessName={workstation.businessName} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Pago a proveedor registrado")}/>
       {pricingTransition && <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-950/45 p-4" role="status" aria-live="assertive"><div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-2xl"><Loader2 className="mx-auto h-8 w-8 animate-spin text-teal-700"/><h2 className="mt-4 text-lg font-semibold">Actualizando precios</h2><p className="mt-1 text-sm text-slate-500">Aplicando la lista o el canal del cliente a todos los productos de la venta.</p></div></div>}
     </main>
   );

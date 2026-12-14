@@ -29,6 +29,7 @@ import { PosPaymentDialog } from "@/app/(pos)/pos/pos-payment-dialog";
 import { workSessionsApi } from "@/services/api/work-sessions";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useBusinessDates } from "@/hooks/use-business-dates";
+import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -53,7 +54,7 @@ type InvoiceFilters={search:string;from:string;to:string;overdue?:boolean};
 const toPortfolioMethod=(code:string):CustomerPaymentMethod|null=>
   code==="Transfer"||code==="Cash"||code==="DebitCard"||code==="CreditCard"?code:null;
 
-export function PortfolioPaymentWizard({direction,open,onOpenChange,initialParty,initialInvoice,initialPartySiteId,initialPartySiteName,workSessionId,onCompleted,edgeClient,receiptPrinter,businessId:businessIdOverride,printOnPos=false,businessName:posBusinessName}:{direction:Direction;open:boolean;onOpenChange:(open:boolean)=>void;initialParty?:PartyRoleSelection|null;initialInvoice?:Invoice|null;initialPartySiteId?:string;initialPartySiteName?:string;workSessionId?:string|null;onCompleted?:()=>void;edgeClient?:PosEdgeClient|null;receiptPrinter?:Pick<PosEdgeClient,"printPortfolioPayment"|"printerConfigurationForSale">|null;businessId?:string|null;printOnPos?:boolean;businessName?:string}){
+export function PortfolioPaymentWizard({boxCenter,direction,open,onOpenChange,initialParty,initialInvoice,initialPartySiteId,initialPartySiteName,workSessionId,onCompleted,edgeClient,receiptPrinter,businessId:businessIdOverride,printOnPos=false,businessName:posBusinessName}:{boxCenter?:string|null;direction:Direction;open:boolean;onOpenChange:(open:boolean)=>void;initialParty?:PartyRoleSelection|null;initialInvoice?:Invoice|null;initialPartySiteId?:string;initialPartySiteName?:string;workSessionId?:string|null;onCompleted?:()=>void;edgeClient?:PosEdgeClient|null;receiptPrinter?:Pick<PosEdgeClient,"printPortfolioPayment"|"printerConfigurationForSale">|null;businessId?:string|null;printOnPos?:boolean;businessName?:string}){
   const initialPartyRef=useRef(initialParty);initialPartyRef.current=initialParty;
   const initialInvoiceRef=useRef(initialInvoice);initialInvoiceRef.current=initialInvoice;
   const initialPartySiteIdRef=useRef(initialPartySiteId);initialPartySiteIdRef.current=initialPartySiteId;
@@ -63,6 +64,10 @@ export function PortfolioPaymentWizard({direction,open,onOpenChange,initialParty
   const localToday = open && !printOnPos ? today() : undefined;
   const user=useAuthStore(state=>state.user);const userId=user?.userId;
   const tenantId=useTenantContextStore(state=>state.selectedTenantId);
+  const [selectedCenter,setSelectedCenter]=useState<string|null>(null);
+  const {sole}=useSingleActiveCostCenter(tenantId,open && !printOnPos && !selectedCenter);
+  const costCenterId=printOnPos ? boxCenter : selectedCenter ?? sole?.costCenterId;
+  const centerLabels=useCostCenterLabels([open ? selectedCenter : null]);
   const queryClient=useQueryClient();
   const attemptStorageKey=`portfolio-payment:${direction}:${businessId}:${workSessionId??userId??"anonymous"}`;
   const [paymentDate,setPaymentDate]=useState("");
@@ -98,7 +103,7 @@ export function PortfolioPaymentWizard({direction,open,onOpenChange,initialParty
   const installedPrinter=useMemo(()=>{if(!open||receiptPrinter)return null;const token=readEdgeTokenFromLaunch();return token?new PosEdgeClient(token,readEdgeUserSession()):null;},[open,receiptPrinter]);
   const printClient=receiptPrinter??installedPrinter;
   const partyId=direction==="receivable"?party?.customerId:party?.supplierId;
-  useEffect(()=>{if(filterTimer.current)clearTimeout(filterTimer.current);if(open){const party=initialPartyRef.current;setManualCapture(null);manualSent.current=false;setPaymentDate("");setStep(1);setParty(party??null);setPartySiteId(initialPartySiteIdRef.current);setPartySiteName(initialPartySiteNameRef.current);setInvoicePage(1);setSelected({});setSelectedLimits({});setSelectedNumbers({});setDiscountDecisions({});initialSelectionApplied.current=false;setInvoiceIdFilter(initialInvoiceRef.current?.id??null);setFilters({search:"",from:"",to:""});setFilterDraft({search:"",from:"",to:""});}},[open]);
+  useEffect(()=>{if(filterTimer.current)clearTimeout(filterTimer.current);if(open){const party=initialPartyRef.current;setSelectedCenter(null);setManualCapture(null);manualSent.current=false;setPaymentDate("");setStep(1);setParty(party??null);setPartySiteId(initialPartySiteIdRef.current);setPartySiteName(initialPartySiteNameRef.current);setInvoicePage(1);setSelected({});setSelectedLimits({});setSelectedNumbers({});setDiscountDecisions({});initialSelectionApplied.current=false;setInvoiceIdFilter(initialInvoiceRef.current?.id??null);setFilters({search:"",from:"",to:""});setFilterDraft({search:"",from:"",to:""});}},[open]);
   const requiresSupplierSite=direction==="payable"&&!edgeClient&&!printOnPos;
   const administrativeFilters=printOnPos?null:filters;
   const administrativeInvoiceId=printOnPos?null:invoiceIdFilter;
@@ -187,12 +192,13 @@ export function PortfolioPaymentWizard({direction,open,onOpenChange,initialParty
   }),[edgeClient,printClient,printOnPos]);
   const mutation=useMutation({mutationFn:async({tenders,printChoice,methodLabels}:{tenders:PosPaymentInput[];printChoice:PosPrintTemplateFormat|"none"|null;methodLabels:Readonly<Record<string,string>>})=>{
     if(!businessId||!partyId)throw new Error("Falta el tercero.");
+    if(!costCenterId)throw new Error("Selecciona el centro de costo.");
     const previousFingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders});
-    const fingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders,paidOn:printOnPos?undefined:paymentDate});
+    const fingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders,costCenterId,paidOn:printOnPos?undefined:paymentDate});
     let attempt=pendingAttempt.current;
     if(!attempt){const saved=sessionStorage.getItem(attemptStorageKey);if(saved){const parsed=JSON.parse(saved) as PaymentAttempt;if((parsed?.fingerprint===fingerprint||parsed?.fingerprint===previousFingerprint)&&parsed.paymentId&&parsed.paidAt)attempt=parsed;}}
     if(!attempt||(attempt.fingerprint!==fingerprint&&attempt.fingerprint!==previousFingerprint)){
-      const sessionId=workSessionId===undefined?(await workSessionsApi.currentOrOpen(businessId)).workSessionId:workSessionId;
+      const sessionId=workSessionId===undefined?(await workSessionsApi.currentOrOpen(businessId,costCenterId)).workSessionId:workSessionId;
       attempt={fingerprint,paymentId:crypto.randomUUID(),paidAt:new Date().toISOString(),sessionId:sessionId??null,paidOn:printOnPos?undefined:paymentDate};
     }
     sessionStorage.setItem(attemptStorageKey,JSON.stringify(attempt));
@@ -206,11 +212,11 @@ export function PortfolioPaymentWizard({direction,open,onOpenChange,initialParty
     const printContext={paidAt,tenders,printedAllocations,partyName:party?.displayName??"",partyIdentification:party?.identification??"",total,printChoice,methodLabels,
       traceabilityContext:!edgeClient&&tenantId?`${tenantId}:${businessId}`:null};
     if(direction==="receivable"){
-      const request={paymentId,businessId,customerId:partyId,workSessionId:sessionId,paidAt,paidOn,currencyCode:"COP",notes:null,allocations:allocations.map(x=>({receivableId:x.id,amount:x.amount})),payments:tenders.map(toCustomerTender)};
+      const request={paymentId,businessId,costCenterId,customerId:partyId,workSessionId:sessionId,paidAt,paidOn,currencyCode:"COP",notes:null,allocations:allocations.map(x=>({receivableId:x.id,amount:x.amount})),payments:tenders.map(toCustomerTender)};
       const accepted=await(edgeClient?edgeClient.confirmPortfolioReceivable(request,`receivable-payment-${paymentId}`):printOnPos?receivablesApi.confirmPosPayment(request,`receivable-payment-${paymentId}`):receivablesApi.confirmPayment(request,`receivable-payment-${paymentId}`));
       return {accepted,printContext};
     }
-    const request={paymentId,businessId,supplierId:partyId,workSessionId:sessionId,paidAt,paidOn,currencyCode:"COP",notes:null,allocations:allocations.map(x=>({payableId:x.id,amount:x.amount,financialDiscountEarned:discountDecisions[x.id]==="earned"?true:discountDecisions[x.id]==="lost"?false:null})),payments:tenders.map(toSupplierTender)};
+    const request={paymentId,businessId,costCenterId,supplierId:partyId,workSessionId:sessionId,paidAt,paidOn,currencyCode:"COP",notes:null,allocations:allocations.map(x=>({payableId:x.id,amount:x.amount,financialDiscountEarned:discountDecisions[x.id]==="earned"?true:discountDecisions[x.id]==="lost"?false:null})),payments:tenders.map(toSupplierTender)};
     const accepted=await(edgeClient?edgeClient.confirmPortfolioPayable(request,`payable-payment-${paymentId}`):printOnPos?payablesApi.confirmPosPayment(request,`payable-payment-${paymentId}`):payablesApi.confirmPayment(request,`payable-payment-${paymentId}`));
     return {accepted,printContext};
   },onSuccess:({accepted,printContext})=>{
@@ -273,6 +279,10 @@ export function PortfolioPaymentWizard({direction,open,onOpenChange,initialParty
           sourceKey="payment-supplier-sites" onChange={(siteId,supplier)=>{setParty(supplier??null);setPartySiteId(siteId||undefined);setPartySiteName(supplier?.siteName);resetInvoiceSelection();}}/>
           : <PartyRoleSelect role={role} value={partyId??""} sourceKey={edgeClient?"edge-portfolio":printOnPos?"web-pos-portfolio":"web-portfolio"} preload={open} loadPage={(search,page,pageSize)=>edgeClient?edgeClient.portfolioParties(role,search,page,pageSize):printOnPos?partiesApi.posPortfolioRoleOptions({role,search,page,pageSize}):partiesApi.portfolioRoleOptions({role,search,page,pageSize})} selectedOption={party?{value:partyId!,label:party.displayName,description:party.identification}:null} placeholder={`Buscar por nombre o identificación`} onChange={(_,value)=>{setParty(value??null);setPartySiteId(undefined);setPartySiteName(undefined);resetInvoiceSelection();}}/>}</div>
       </div>
+      {!printOnPos && <div className="space-y-2"><Label>Centro de costo *</Label>
+        <CostCenterSelect value={costCenterId ?? null} ariaLabel="Centro de costo del pago" onChange={setSelectedCenter}
+          selected={costCenterId ? centerLabels.data?.get(costCenterId) ?? sole : undefined} />
+      </div>}
       {!printOnPos && <div role="group" aria-label="Filtros de facturas para pago" className="grid gap-3 rounded-xl border p-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-1"><Label htmlFor="portfolio-invoice-search">Documento o referencia</Label><Input id="portfolio-invoice-search" maxLength={120} value={filterDraft.search} onChange={event=>changeFilters({...filterDraft,search:event.target.value},true)}/></div>
         <div className="space-y-1"><Label htmlFor="portfolio-invoice-from">Registro desde</Label><DatePicker today={localToday} id="portfolio-invoice-from" value={filterDraft.from} onChange={from=>changeFilters({...filterDraft,from})}/></div>
@@ -294,7 +304,7 @@ export function PortfolioPaymentWizard({direction,open,onOpenChange,initialParty
       ?<Button type="button" disabled={invoicesQuery.isError} onClick={()=>validateStepOne()&&setStep(2)}>Ir a pagar<ArrowRight className="ml-2 h-4 w-4"/></Button>
       :<PaymentActionMenu direction={direction} label="Ir a pagar" busy={manualPreparation.isPending}
         disabled={invoicesQuery.isError||filtersPending||invalidFilterDates||invoicesQuery.isLoading}
-        onDirect={canPayDirect?()=>{if(validateStepOne())setStep(2);}:undefined}
+        onDirect={canPayDirect?()=>{if(!costCenterId)toast.error("Selecciona el centro de costo.");else if(validateStepOne())setStep(2);}:undefined}
         onVoucher={canPrepareVoucher?()=>{if(validateStepOne())manualPreparation.mutate(captureFingerprint);}:undefined}/>}
     </DialogFooter>
   </DialogContent></Dialog>;

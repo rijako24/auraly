@@ -5,7 +5,6 @@ CREATE TABLE [dbo].[ExpenseConcepts]
     [Code] NVARCHAR(32) NOT NULL,
     [Name] NVARCHAR(120) NOT NULL,
     [ExpenseAccountId] UNIQUEIDENTIFIER NOT NULL,
-    [DefaultCostCenterId] UNIQUEIDENTIFIER NULL,
     [WithholdingConceptCode] NVARCHAR(32) NULL,
     [IsActive] BIT NOT NULL,
     [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
@@ -15,8 +14,7 @@ CREATE TABLE [dbo].[ExpenseConcepts]
     CONSTRAINT [UQ_ExpenseConcepts_Business_Code] UNIQUE ([BusinessId],[Code]),
     CONSTRAINT [UQ_ExpenseConcepts_Business_Concept] UNIQUE ([BusinessId],[ExpenseConceptId]),
     CONSTRAINT [FK_ExpenseConcepts_Businesses] FOREIGN KEY ([BusinessId]) REFERENCES [dbo].[Businesses]([BusinessId]),
-    CONSTRAINT [FK_ExpenseConcepts_Accounts] FOREIGN KEY ([ExpenseAccountId]) REFERENCES [dbo].[AccountingAccounts]([AccountId]),
-    CONSTRAINT [FK_ExpenseConcepts_CostCenters] FOREIGN KEY ([DefaultCostCenterId]) REFERENCES [dbo].[AccountingCostCenters]([CostCenterId])
+    CONSTRAINT [FK_ExpenseConcepts_Accounts] FOREIGN KEY ([ExpenseAccountId]) REFERENCES [dbo].[AccountingAccounts]([AccountId])
 );
 GO
 

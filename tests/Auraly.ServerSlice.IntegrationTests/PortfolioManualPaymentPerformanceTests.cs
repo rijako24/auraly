@@ -79,9 +79,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
         var database = new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog;
         var opened = await service.SaveVoucherDraftAsync(user, new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 8, 3, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Obligación para pagos con conceptos", "PERF-CONCEPTO",
-            [new(receivable.AccountId, fixture.SupplierPartyId, null, "Obligación", 100000, 0,
+            [new(receivable.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Obligación", 100000, 0,
                 "PERF-CONCEPTO", Guid.NewGuid(), DueDate: new(2026, 9, 3, 12, 0, 0, TimeSpan.Zero)),
-             new(revenue.AccountId, fixture.SupplierPartyId, null, "Contrapartida", 0, 100000, LineId: Guid.NewGuid())],
+             new(revenue.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida", 0, 100000, LineId: Guid.NewGuid())],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting"));
         opened = await service.SendVoucherDraftAsync(user, opened.DocumentId, new(opened.RowVersion));
         await processor.ProcessAsync(opened.DocumentId, AccountingManualDocumentTypes.ManualVoucher, fixture.BusinessId, default);
@@ -118,16 +118,16 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
                     var debtLineId = Guid.NewGuid();
                     var credits = size - formCount - (withObligation ? 1 : 0);
                     var lines = Enumerable.Range(0, credits).Select(_ => new VoucherDraftLine(withReduction ? reductionAccount.AccountId : revenue.AccountId,
-                        fixture.SupplierPartyId, null, "Concepto del recibo", withReduction ? 1 : 0, withReduction ? 0 : formCount, LineId: Guid.NewGuid(),
+                        fixture.SupplierPartyId, fixture.BusinessId, "Concepto del recibo", withReduction ? 1 : 0, withReduction ? 0 : formCount, LineId: Guid.NewGuid(),
                         FinancialConceptId: withConcept ? withReduction ? reductionConcept.FinancialConceptId : concept.FinancialConceptId : null,
                         FinancialConceptTargetLineId: withReduction ? debtLineId : null,
                         FinancialGroupId: withObligation ? documentId : null))
                         .Concat(forms.Take(formCount).Select(form => new VoucherDraftLine(cash.AccountId,
-                            fixture.SupplierPartyId, null, "Dinero recibido", withReduction ? 1 : credits + (withObligation ? 1m / formCount : 0m), 0, LineId: Guid.NewGuid(),
+                            fixture.SupplierPartyId, fixture.BusinessId, "Dinero recibido", withReduction ? 1 : credits + (withObligation ? 1m / formCount : 0m), 0, LineId: Guid.NewGuid(),
                             FinancialGroupId: withObligation ? documentId : null,
                             PaymentEvidence: new(PaymentMethodId: form.PaymentMethodId, PaymentMethodTypeCode: form.MethodCode,
                                 PaymentMethodVersion: form.Version, PaymentMethodCode: form.Code, PaymentMethodName: form.Name))))
-                        .Concat(withObligation ? [new VoucherDraftLine(receivable.AccountId, fixture.SupplierPartyId, null,
+                        .Concat(withObligation ? [new VoucherDraftLine(receivable.AccountId, fixture.SupplierPartyId, fixture.BusinessId,
                             "Abono a la obligación", 0, withReduction ? credits + formCount : 1m, LineId: debtLineId,
                             ExistingPosition: new("Receivable", obligationId), FinancialGroupId: documentId)] : Array.Empty<VoucherDraftLine>())
                         .ToArray();
@@ -299,9 +299,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
                 foreach (var positionId in positions.Take(lineCount / 2))
                 {
                     var group = Guid.NewGuid();
-                    lines.Add(new(movementAccount, fixture.SupplierPartyId, null, advance ? "Anticipo de rendimiento" : "Abono de rendimiento", 1m, 0m,
+                    lines.Add(new(movementAccount, fixture.SupplierPartyId, fixture.BusinessId, advance ? "Anticipo de rendimiento" : "Abono de rendimiento", 1m, 0m,
                         LineId: Guid.NewGuid(), ExistingPosition: advance ? null : new("Payable", positionId), FinancialGroupId: group));
-                    lines.Add(new(cash.AccountId, null, null, "Tesorería de rendimiento", 0m, 1m,
+                    lines.Add(new(cash.AccountId, null, fixture.BusinessId, "Tesorería de rendimiento", 0m, 1m,
                         LineId: Guid.NewGuid(), FinancialGroupId: group));
                 }
                 var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
@@ -392,9 +392,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
             {
                 var at = new DateTimeOffset(2026, 8, 3, 12, 0, 0, TimeSpan.Zero);
                 var lines = Enumerable.Range(1, size - 1).Select(index => new VoucherDraftLine(control.AccountId,
-                    fixture.SupplierPartyId, null, "Obligación por lote", receivable ? 1m : 0m, receivable ? 0m : 1m,
+                    fixture.SupplierPartyId, fixture.BusinessId, "Obligación por lote", receivable ? 1m : 0m, receivable ? 0m : 1m,
                     $"OBL-{sample}-{index}", Guid.NewGuid(), DueDate: at.AddDays(30)))
-                    .Prepend(new(counterpart.AccountId, fixture.SupplierPartyId, null, "Contrapartida del lote",
+                    .Prepend(new(counterpart.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida del lote",
                         receivable ? 0m : size - 1, receivable ? size - 1 : 0m, LineId: Guid.NewGuid())).ToArray();
                 var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
                     "MANUAL_VOUCHER", "Reconocimiento por lote", "AP-VOLUMEN", lines, null, null,
@@ -500,8 +500,8 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
             for (var sample = 0; sample <= 20; sample++)
             {
                 var lines = Enumerable.Range(1, size - 1).Select(index => new VoucherDraftLine(cash.AccountId,
-                    null, null, "Salida directa por partida", 0, 1m, LineId: Guid.NewGuid()))
-                    .Prepend(new(expense.AccountId, null, null, "Contrapartida de las salidas", size - 1, 0,
+                    null, fixture.BusinessId, "Salida directa por partida", 0, 1m, LineId: Guid.NewGuid()))
+                    .Prepend(new(expense.AccountId, null, fixture.BusinessId, "Contrapartida de las salidas", size - 1, 0,
                         LineId: Guid.NewGuid())).ToArray();
                 var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
                     new(2026, 8, 3, 12, 0, 0, TimeSpan.Zero), "MANUAL_VOUCHER", "Tesorería directa por lote",
@@ -671,8 +671,8 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
             new HashSet<string>{AccountingPermissionCodes.Read,AccountingPermissionCodes.ManualCreate,AccountingPermissionCodes.ManualSend,WorkSessionPermissionCodes.ManageCash});
         var voucher=new SaveVoucherDraftRequest(Guid.NewGuid(),AccountingManualDocumentTypes.ManualVoucher,
             new(2026,8,3,12,0,0,TimeSpan.Zero),"MANUAL_VOUCHER","Salida manual para cierre mixto",null,
-            [new(expense.AccountId,null,null,"Gasto",20m,0m,LineId:Guid.NewGuid()),
-             new(cash.AccountId,null,null,"Salida",0m,20m,LineId:Guid.NewGuid())],null,null,
+            [new(expense.AccountId,null,fixture.BusinessId,"Gasto",20m,0m,LineId:Guid.NewGuid()),
+             new(cash.AccountId,null,fixture.BusinessId,"Salida",0m,20m,LineId:Guid.NewGuid())],null,null,
             MainPartyId:fixture.SupplierPartyId,PayloadVersion:4,VoucherTypeCode:"Disbursement",WorkSessionId:session);
         var draft=await accounting.SaveVoucherDraftAsync(actor,voucher);
         await accounting.SendVoucherDraftAsync(actor,draft.DocumentId,new(draft.RowVersion));
@@ -683,7 +683,7 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
         var nativeId=Guid.NewGuid();
         using(var request=new HttpRequestMessage(HttpMethod.Post,$"/api/commerce/v1/work-sessions/{session:D}/cash-movements")
         {Content=JsonContent.Create(new ConfirmCashMovementRequest(nativeId,fixture.BusinessId,session,
-            Assert.Single(reasons,value=>value.Code=="OTHER_INCOME").ReasonId,35m,DateTimeOffset.UtcNow,"Ingreso mixto",null,null))})
+            Assert.Single(reasons,value=>value.Code=="OTHER_INCOME").ReasonId,35m,DateTimeOffset.UtcNow,"Ingreso mixto",null,fixture.BusinessId))})
         {
             request.Headers.Add("Idempotency-Key",Guid.NewGuid().ToString("N"));
             using var accepted=await client.SendAsync(request);accepted.EnsureSuccessStatusCode();
@@ -726,9 +726,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
         var at = new DateTimeOffset(2026, 8, 3, 12, 0, 0, TimeSpan.Zero);
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Obligaciones para medir pagos nativos", "NATIVO-VOLUMEN",
-            Enumerable.Range(1, 499).Select(index => new VoucherDraftLine(payable, fixture.SupplierPartyId, null,
+            Enumerable.Range(1, 499).Select(index => new VoucherDraftLine(payable, fixture.SupplierPartyId, fixture.BusinessId,
                 "Obligación para pago nativo", 0, 1000m, $"NAT-{index}", Guid.NewGuid(), DueDate: at.AddDays(30)))
-                .Prepend(new(expense, fixture.SupplierPartyId, null, "Contrapartida", 499000m, 0, LineId: Guid.NewGuid())).ToArray(),
+                .Prepend(new(expense, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida", 499000m, 0, LineId: Guid.NewGuid())).ToArray(),
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var saved = await original.SaveVoucherDraftAsync(user, capture);
         var opened = await original.SendVoucherDraftAsync(user, saved.DocumentId, new(saved.RowVersion));
@@ -782,7 +782,7 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
                 var id = Guid.NewGuid();
                 var request = new ConfirmSupplierPaymentRequest(id, fixture.BusinessId, fixture.SupplierId, at,
                     "COP", "Medición del pago nativo", positions.Take(size).Select(position => new SupplierPaymentAllocationRequest(position, 1m)).ToArray(),
-                    [new("Cash", size, size)]);
+                    [new("Cash", size, size)], CostCenterId: fixture.BusinessId);
                 using (var activity = StageActivity("native-acceptance"))
                 using (var count = new InventoryBalanceProcessingTests.CommandCounter(database, activity.TraceId))
                 {
@@ -853,9 +853,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
                 foreach (var paid in paidPositions)
                 {
                     var groupId = Guid.NewGuid();
-                    reverseLines.Add(new(payable, fixture.SupplierPartyId, null, "Reabrir obligación", 0, .04m,
+                    reverseLines.Add(new(payable, fixture.SupplierPartyId, fixture.BusinessId, "Reabrir obligación", 0, .04m,
                         LineId: Guid.NewGuid(), ExistingPosition: new("Payable", paid.PositionId, paid.TransactionId), FinancialGroupId: groupId));
-                    reverseLines.Add(new(advanceAccount, fixture.SupplierPartyId, null, "Conservar anticipo", .04m, 0,
+                    reverseLines.Add(new(advanceAccount, fixture.SupplierPartyId, fixture.BusinessId, "Conservar anticipo", .04m, 0,
                         LineId: Guid.NewGuid(), FinancialGroupId: groupId));
                 }
                 var reverse = await unapplications.SaveVoucherDraftAsync(user,
@@ -897,9 +897,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
             foreach (var unapplied in lastUnapplication.FinancialEffects!.Unapplications!)
             {
                 var group = Guid.NewGuid();
-                crossLines.Add(new(payable, fixture.SupplierPartyId, null, "Aplicar crédito para medir su restitución", .04m, 0,
+                crossLines.Add(new(payable, fixture.SupplierPartyId, fixture.BusinessId, "Aplicar crédito para medir su restitución", .04m, 0,
                     LineId: Guid.NewGuid(), ExistingPosition: new("Payable", unapplied.PositionId), FinancialGroupId: group));
-                crossLines.Add(new(advanceAccount, fixture.SupplierPartyId, null, "Crédito original", 0, .04m,
+                crossLines.Add(new(advanceAccount, fixture.SupplierPartyId, fixture.BusinessId, "Crédito original", 0, .04m,
                     LineId: Guid.NewGuid(), ExistingPosition: new("SupplierCredit", unapplied.AdvancePositionId!.Value), FinancialGroupId: group));
             }
             var crossDraft = await unapplications.SaveVoucherDraftAsync(user, new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
@@ -928,9 +928,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
                 foreach (var application in crossed.FinancialEffects!.CreditApplications)
                 {
                     var group = Guid.NewGuid();
-                    lines.Add(new(payable, fixture.SupplierPartyId, null, "Reabrir obligación del cruce", 0, .001m,
+                    lines.Add(new(payable, fixture.SupplierPartyId, fixture.BusinessId, "Reabrir obligación del cruce", 0, .001m,
                         LineId: Guid.NewGuid(), ExistingPosition: new("Payable", application.PositionId, application.EffectId), FinancialGroupId: group));
-                    lines.Add(new(advanceAccount, fixture.SupplierPartyId, null, "Restituir el mismo crédito", .001m, 0,
+                    lines.Add(new(advanceAccount, fixture.SupplierPartyId, fixture.BusinessId, "Restituir el mismo crédito", .001m, 0,
                         LineId: Guid.NewGuid(), ExistingPosition: new("SupplierCredit", application.CreditId), FinancialGroupId: group));
                 }
                 var draft = await unapplications.SaveVoucherDraftAsync(user, new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
@@ -976,9 +976,9 @@ public sealed class PortfolioManualPaymentPerformanceTests(ServerSliceFixture fi
                 var returnLines = paidPositions.SelectMany(paid => {
                     var group = Guid.NewGuid();
                     return new VoucherDraftLine[] {
-                        new(payable, fixture.SupplierPartyId, null, "Reabrir por devolución real", 0, .001m,
+                        new(payable, fixture.SupplierPartyId, fixture.BusinessId, "Reabrir por devolución real", 0, .001m,
                             LineId: Guid.NewGuid(), ExistingPosition: new("Payable", paid.PositionId, paid.TransactionId), FinancialGroupId: group),
-                        new(returnCash, fixture.SupplierPartyId, null, "Dinero realmente devuelto", .001m, 0,
+                        new(returnCash, fixture.SupplierPartyId, fixture.BusinessId, "Dinero realmente devuelto", .001m, 0,
                             LineId: Guid.NewGuid(), FinancialGroupId: group) };
                 }).ToArray();
                 var draft = await unapplications.SaveVoucherDraftAsync(user, new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,

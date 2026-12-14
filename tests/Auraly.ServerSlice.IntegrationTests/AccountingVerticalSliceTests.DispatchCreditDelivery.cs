@@ -52,7 +52,7 @@ public sealed partial class AccountingVerticalSliceTests
             await scope.ServiceProvider.GetRequiredService<ReceivablesService>().ConfirmPaymentAsync(
                 new(fixture.UserId,fixture.TenantId,fixture.BusinessId,new HashSet<string>{ReceivablesPermissionCodes.RegisterPayment}),
                 Guid.NewGuid().ToString("N"),new(Guid.NewGuid(),fixture.BusinessId,customer,null,
-                    new DateTimeOffset(2026,8,1,12,0,0,TimeSpan.Zero),"COP","Abono anterior al despacho",[new(debt,priorPayment)],[new("Cash",priorPayment)]));
+                    new DateTimeOffset(2026,8,1,12,0,0,TimeSpan.Zero),"COP","Abono anterior al despacho",[new(debt,priorPayment)],[new("Cash",priorPayment)], CostCenterId: fixture.BusinessId));
         }
         var dispatch=Guid.NewGuid();var source=Guid.NewGuid();var settlement=Guid.NewGuid();
         var previous=await SeedDispatchSettlementAsync(dispatch,source,settlement,sale.DocumentId,11900);
@@ -123,7 +123,7 @@ public sealed partial class AccountingVerticalSliceTests
             try
             {
                 var key=$"credit-delivery-{dispatch:N}";
-                using var accepted=await admin.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/settle",new SettleDispatchRequest(cash,null,key));
+                using var accepted=await admin.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/settle",new SettleDispatchRequest(cash,null,key, CostCenterId: fixture.BusinessId));
                 Assert.True(accepted.IsSuccessStatusCode,await accepted.Content.ReadAsStringAsync());
                 var deadline=DateTimeOffset.UtcNow.AddSeconds(30);
                 while(await ScalarAsync<string>("SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id",dispatch)!="Closed"&&DateTimeOffset.UtcNow<deadline)await Task.Delay(100);
@@ -132,7 +132,7 @@ public sealed partial class AccountingVerticalSliceTests
                 Assert.Equal((form is null?0:1)+(priorPayment>0?1:0),await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.CustomerPaymentApplications application JOIN dbo.Receivables position ON position.ReceivableId=application.ReceivableId WHERE position.SourceDocumentId=@Id",sale.DocumentId));
                 Assert.Equal(1,await CountAsync("AccountingEntries","SourceDocumentId",sale.DocumentId));
                 await using var money=new SqlCommand("SELECT COUNT(*) FROM dbo.WorkSessionMovements WHERE SourceKey=@Key",connection);money.Parameters.AddWithValue("@Key",$"dispatch-settlement:{key}");Assert.Equal(0,(int)(await money.ExecuteScalarAsync())!);
-                using var replay=await admin.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/settle",new SettleDispatchRequest(cash,null,key));
+                using var replay=await admin.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/settle",new SettleDispatchRequest(cash,null,key, CostCenterId: fixture.BusinessId));
                 Assert.True(replay.IsSuccessStatusCode,await replay.Content.ReadAsStringAsync());
                 Assert.Equal(form is null?remaining:0,await ScalarAsync<decimal>("SELECT CreditDocumentTotal FROM dispatch.Closures WHERE DispatchId=@Id",dispatch));
                 Assert.Equal(priorPayment,await ScalarAsync<decimal>("SELECT PreviouslyCollectedTotal FROM dispatch.PaymentTotals(@Id)",dispatch));

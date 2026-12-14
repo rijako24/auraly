@@ -95,27 +95,6 @@ public sealed partial class SqlAccountingPostingProcessor(
             // Freeze before validation/savepoint so configuration retries keep their classification.
             var costCenterId = await ResolveAndFreezeCostCenterAsync(
                 connection, transaction, source, cancellationToken);
-            // Contractual payroll lines can fully classify a distributed accrual
-            // without inventing a single header center. The payroll facts reader
-            // validates every explicit center in the same posting transaction.
-            var completePayrollCenters = false;
-            if(costCenterId is null && (source.DocumentType is PayrollAccountingDocumentTypes.Accrual or PayrollAccountingDocumentTypes.Adjustment))
-            {
-                var payroll=LoadPayrollPayload(source);
-                completePayrollCenters=payroll.Lines.All(line=>ReadPayrollEmployeeContext(payroll,line)?.CostCenterId is not null);
-            }
-            if (costCenterId is null && !completePayrollCenters)
-            {
-                var isReturn = source.DocumentType is "SalesReturn" or "PurchaseReturn" or "RestaurantTipReversal";
-                await MarkPendingConfigurationAsync(connection, transaction, source,
-                    isReturn ? "OriginalCostCenterMissing" : "CostCenterMissing",
-                    isReturn ? "The original document has no unambiguous accounting cost center. Post or review the original document first."
-                        : "No active automatic or default cost center is configured for this operation.",
-                    cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-                return null;
-            }
-
             var periodId = await FindOpenPeriodAsync(
                 connection, transaction, source.TenantId,
                 DateOnly.FromDateTime(source.OccurredAt.Date), cancellationToken);
@@ -280,6 +259,17 @@ public sealed partial class SqlAccountingPostingProcessor(
                 await synchronization.DispatchPendingAsync(
                     source.TenantId, source.BusinessId, CancellationToken.None);
                 await completion.ObserveAsync(source.TenantId, source.BusinessId, source.DocumentId, source.DocumentType, CancellationToken.None);
+                return null;
+            }
+            if (proposedLines.Any(line => line.CostCenterId is null || line.CostCenterId == Guid.Empty))
+            {
+                transaction.Rollback("BeforeFinancialEffects");
+                var original = source.DocumentType is "SalesReturn" or "PurchaseReturn" or "RestaurantTipReversal";
+                await MarkPendingConfigurationAsync(connection, transaction, source,
+                    original ? "OriginalCostCenterMissing" : "CostCenterMissing",
+                    original ? "Revisa el centro de costo del documento original."
+                        : "Hay partidas sin centro de costo en el documento de origen.", cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
                 return null;
             }
             var lines = AccountingJournal.Validate(proposedLines);
@@ -710,11 +700,42 @@ public sealed partial class SqlAccountingPostingProcessor(
             InventoryDocumentTypes.TransferReceipt
             ? InventoryOperationContractSerializer.Deserialize(source.PayloadJson).AccountingCostCenterId
             : null;
-        var operationKind = OperationKind(source.DocumentType);
+        if (source.DocumentType == "RestaurantTipSettlement")
+            explicitCenter = JsonSerializer.Deserialize<RestaurantTipSettlementAccountingPayload>(source.PayloadJson)?.CostCenterId;
+        Guid? closureId = source.DocumentType == WorkSessionAccountingDocumentTypes.ClosureReconciliation
+            ? ReadClosureReconciliation(source).WorkSessionClosureId : source.DocumentId;
+        if (source.DocumentType == "PreexistingReceivable")
+            explicitCenter = PreexistingReceivableContractSerializer.Deserialize(source.PayloadJson).CostCenterId;
+        if (source.DocumentType == "PayablePayment")
+            explicitCenter = SupplierPaymentContractSerializer.Deserialize(source.PayloadJson).CostCenterId;
+        if (source.DocumentType == "ReceivablePayment")
+            explicitCenter = CustomerPaymentContractSerializer.Deserialize(source.PayloadJson).CostCenterId;
         await using var command = new SqlCommand("""
             DECLARE @Resolved uniqueidentifier=@ExplicitCenter;
             IF @DocumentType IN(N'SalesInvoice',N'SalesReceipt',N'ServiceInvoice')
               SELECT @Resolved=CostCenterId FROM dbo.SalesDocuments WHERE DocumentId=@DocumentId AND BusinessId=@BusinessId;
+            ELSE IF @DocumentType=N'RestaurantTip'
+              SELECT @Resolved=s.CostCenterId FROM sales.RestaurantAccountCollections c
+              JOIN dbo.WorkSessions s ON s.WorkSessionId=c.WorkSessionId AND s.BusinessId=c.BusinessId
+              WHERE c.CollectionId=@DocumentId AND c.BusinessId=@BusinessId AND c.TenantId=@TenantId;
+            ELSE IF @DocumentType IN (N'WorkSessionCashDifference',N'WorkSessionClosureReconciliation',N'DispatchCashDifference')
+              SELECT @Resolved=s.CostCenterId FROM dbo.WorkSessionClosures c
+              JOIN dbo.WorkSessions s ON s.WorkSessionId=c.WorkSessionId
+              WHERE c.WorkSessionClosureId=@ClosureId AND s.BusinessId=@BusinessId AND s.TenantId=@TenantId;
+            ELSE IF @DocumentType=N'SalesDebitNote'
+              SELECT @Resolved=s.CostCenterId FROM dbo.SalesDebitNotes n
+              JOIN dbo.SalesDocuments s ON s.DocumentId=n.OriginalDocumentId AND s.BusinessId=n.BusinessId
+              WHERE n.DebitNoteId=@DocumentId AND n.BusinessId=@BusinessId;
+            ELSE IF @DocumentType=N'GoodsReceipt'
+              SELECT @Resolved=CostCenterId FROM dbo.GoodsReceipts WHERE GoodsReceiptId=@DocumentId AND BusinessId=@BusinessId;
+            ELSE IF @DocumentType=N'GoodsReceiptCostRevision'
+              SELECT @Resolved=r.CostCenterId FROM purchasing.GoodsReceiptCostRevisions v
+              JOIN dbo.GoodsReceipts r ON r.GoodsReceiptId=v.GoodsReceiptId
+              WHERE v.RevisionId=@DocumentId AND r.BusinessId=@BusinessId;
+            ELSE IF @DocumentType=N'GoodsReceiptCostDocument'
+              SELECT @Resolved=r.CostCenterId FROM purchasing.GoodsReceiptCostDocuments d
+              JOIN dbo.GoodsReceipts r ON r.GoodsReceiptId=d.GoodsReceiptId
+              WHERE d.CostDocumentId=@DocumentId AND r.BusinessId=@BusinessId;
             ELSE IF @DocumentType=N'Expense'
               SELECT @Resolved=CostCenterId FROM dbo.Expenses WHERE ExpenseId=@DocumentId AND BusinessId=@BusinessId;
             ELSE IF @DocumentType=N'ExpenseCancellation'
@@ -751,49 +772,18 @@ public sealed partial class SqlAccountingPostingProcessor(
               UPDATE dbo.AccountingPostingJobs SET ResolvedCostCenterId=@Resolved
                 WHERE SourceDocumentId=@DocumentId AND SourceDocumentType=@DocumentType AND BusinessId=@BusinessId
                   AND ResolvedCostCenterId IS NULL;
-              SELECT @Resolved; RETURN;
             END;
-            SET @Resolved=(
-              SELECT TOP(1) assignment.CostCenterId
-              FROM dbo.AccountingCostCenterAssignments assignment
-              INNER JOIN dbo.AccountingCostCenters center
-                ON center.CostCenterId=assignment.CostCenterId
-               AND center.TenantId=assignment.TenantId AND center.IsActive=1
-              WHERE assignment.TenantId=@TenantId
-                AND assignment.BusinessId=@BusinessId AND assignment.IsActive=1
-                AND assignment.OperationKind IN (@OperationKind,N'All')
-              ORDER BY CASE WHEN assignment.OperationKind=@OperationKind THEN 0 ELSE 1 END);
-            IF @Resolved IS NULL
-              SELECT @Resolved=CostCenterId FROM dbo.AccountingCostCenters
-               WHERE TenantId=@TenantId AND IsDefault=1 AND IsActive=1;
-            UPDATE dbo.AccountingPostingJobs SET ResolvedCostCenterId=@Resolved
-             WHERE SourceDocumentId=@DocumentId AND SourceDocumentType=@DocumentType
-               AND BusinessId=@BusinessId AND ResolvedCostCenterId IS NULL;
             SELECT @Resolved;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", source.TenantId);
         command.Parameters.AddWithValue("@BusinessId", source.BusinessId);
         command.Parameters.AddWithValue("@DocumentId", source.DocumentId);
         command.Parameters.AddWithValue("@DocumentType", source.DocumentType);
-        command.Parameters.AddWithValue("@OperationKind", operationKind);
+        command.Parameters.AddWithValue("@ClosureId", (object?)closureId ?? DBNull.Value);
         command.Parameters.AddWithValue("@ExplicitCenter", (object?)explicitCenter ?? DBNull.Value);
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is Guid id ? id : null;
     }
-
-    private static string OperationKind(string documentType) => documentType switch
-    {
-        "SalesInvoice" or "ServiceInvoice" or "SalesReceipt" or "SalesReturn" or
-            "SalesDebitNote" or "ReceivablePayment" => "Sales",
-        "GoodsReceipt" or "GoodsReceiptCostDocument" or "GoodsReceiptCostRevision" or "PurchaseReturn" or
-            "PayablePayment" => "Purchasing",
-        "Expense" => "Expenses",
-        InventoryDocumentTypes.StockCount or InventoryDocumentTypes.Adjustment or
-            InventoryDocumentTypes.Damage or InventoryDocumentTypes.Conversion or
-            InventoryDocumentTypes.Production or
-            InventoryDocumentTypes.TransferReceipt => "Inventory",
-        _ => "All"
-    };
 
     private static async Task<FinancialFacts> LoadInvoiceFactsAsync(
         SqlConnection connection,
@@ -2315,13 +2305,12 @@ public sealed partial class SqlAccountingPostingProcessor(
         CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand("""
-            SELECT d.DocumentNumber,d.Direction,d.Amount,
-                   r.CounterpartAccountingCategory,r.CounterpartAccountId,account.AccountId
+            SELECT d.DocumentNumber,d.Direction,d.Amount,account.AccountId
             FROM dbo.CashMovementDocuments d
-            INNER JOIN dbo.BusinessReasons r
-              ON r.BusinessId=d.BusinessId AND r.ReasonId=d.ReasonId
-            OUTER APPLY accounting.CashReasonPostingAccount(@TenantId,d.BusinessId,
-                CONVERT(date,d.OccurredAt),NULL,r.CounterpartAccountId) account
+            JOIN dbo.Businesses b ON b.BusinessId=d.BusinessId AND b.TenantId=@TenantId
+            JOIN reference.Options side ON side.CatalogCode=N'accounting-balance-side'
+              AND side.Code=CASE WHEN d.Direction=N'In' THEN N'Credit' ELSE N'Debit' END
+            OUTER APPLY accounting.CashConceptAccount(@TenantId,d.CounterpartAccountId,side.OptionId) account
             WHERE d.DocumentId=@DocumentId AND d.BusinessId=@BusinessId
               AND d.DocumentType=@DocumentType;
             """, connection, transaction);
@@ -2333,15 +2322,12 @@ public sealed partial class SqlAccountingPostingProcessor(
         if (!await reader.ReadAsync(cancellationToken))
             throw new InvalidOperationException(
                 "The cash movement was not found for accounting.");
-        var hasExplicitAccount = !reader.IsDBNull(4);
-        if (hasExplicitAccount ? reader.IsDBNull(5) : reader.IsDBNull(3))
+        if (reader.IsDBNull(3))
             return FinancialFactsResult.Pending(
-                "CashReasonMappingMissing",
-                "Configura una cuenta del PUC válida en el motivo del movimiento de caja.");
+                "CashConceptAccountUnavailable",
+                "La contrapartida registrada para el concepto de caja ya no está disponible.");
         return FinancialFactsResult.Ready(FinancialFacts.CashMovement(
-            reader.GetString(0), reader.GetString(1) == "In", reader.GetDecimal(2),
-            hasExplicitAccount ? null : reader.GetString(3),
-            hasExplicitAccount ? reader.GetGuid(5) : null));
+            reader.GetString(0), reader.GetString(1) == "In", reader.GetDecimal(2), reader.GetGuid(3)));
     }
 
     private static async Task<FinancialFactsResult> LoadAccountAdjustmentFactsAsync(
@@ -3072,7 +3058,7 @@ public sealed partial class SqlAccountingPostingProcessor(
             }
             if (IsCashMovement)
             {
-                var counterpart = CashCounterpartAccountId ?? accounts[Settlements.Single().Category];
+                var counterpart = CashCounterpartAccountId ?? throw new InvalidOperationException("Falta la contrapartida de caja.");
                 if (CashIsIn)
                 {
                     yield return new(accounts[AccountingCategories.Cash], Total, 0,
@@ -3319,9 +3305,9 @@ public sealed partial class SqlAccountingPostingProcessor(
             new($"Recaudo de cartera {number}", partyId, 0, 0, total, 0, settlements, false, false, false, true,
                 AdditionalDirectLines: positions);
         public static FinancialFacts CashMovement(
-            string number, bool isIn, decimal amount, string? counterpart, Guid? counterpartAccountId) =>
+            string number, bool isIn, decimal amount, Guid counterpartAccountId) =>
             new($"{(isIn ? "Ingreso" : "Egreso")} de caja {number}", null, 0, 0,
-                amount, 0, counterpart is null ? [] : [(counterpart, amount)],
+                amount, 0, [],
                 false, false, false, false, IsCashMovement: true, CashIsIn: isIn, CashCounterpartAccountId: counterpartAccountId);
         public static FinancialFacts RestaurantTip(
             string description, string? paymentCategory, decimal amount, bool reverse, Guid? paymentAccountId = null) =>

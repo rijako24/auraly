@@ -29,9 +29,9 @@ public sealed partial class ExpenseCaptureTests
         var previous=profileResponse.StatusCode==HttpStatusCode.NotFound?null:
             await profileResponse.Content.ReadFromJsonAsync<CounterpartyTaxProfileView>();
         var date=new DateTimeOffset(2026,9,30,12,0,0,TimeSpan.FromHours(-5));
-        var request=new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,null,null,
+        var request=new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,null,fixture.BusinessId,
             Guid.NewGuid().ToString("N"),date,date.AddDays(30),"COP","Retención puntual",0m,0m,null,null,
-            Lines:[new ExpenseLineInput(expenseAccount.AccountId,null,null,"Servicio",100m,null,"CapitalizedCost",null)],
+            Lines:[new ExpenseLineInput(expenseAccount.AccountId,null,fixture.BusinessId,"Servicio",100m,null,"CapitalizedCost",null)],
             WithholdingAdjustments:[new(Guid.Empty,"Manual",100m,1m,"Retención revisada",Guid.NewGuid(),
                 WithholdingKinds.IncomeTax,"Retención puntual",1m,null,manualAccount.AccountId)]);
         await using var connection=new SqlConnection(fixture.ConnectionString);

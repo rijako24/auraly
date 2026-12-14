@@ -6,6 +6,7 @@ CREATE TABLE [dbo].[Businesses] (
     [Address] NVARCHAR(500) NOT NULL,
     [Phone] NVARCHAR(50) NOT NULL,
     [RestaurantOrdersWhatsAppNumber] VARCHAR(16) NULL,
+    [OrderCostCenterId] UNIQUEIDENTIFIER NULL,
     [OrderSalesWarehouseId] UNIQUEIDENTIFIER NULL,
     [Email] NVARCHAR(200) NOT NULL,
     [Website] NVARCHAR(500) NOT NULL,
@@ -21,6 +22,7 @@ CREATE TABLE [dbo].[Businesses] (
     CONSTRAINT [FK_Businesses_Tenants] FOREIGN KEY ([TenantId])
         REFERENCES [dbo].[Tenants] ([TenantId])
         ON DELETE NO ACTION,
+    CONSTRAINT [FK_Businesses_OrderCostCenter] FOREIGN KEY ([TenantId],[OrderCostCenterId]) REFERENCES [dbo].[AccountingCostCenters]([TenantId],[CostCenterId]),
     CONSTRAINT [FK_Businesses_OrderSalesWarehouse] FOREIGN KEY ([BusinessId],[OrderSalesWarehouseId])
         REFERENCES [dbo].[Warehouses] ([BusinessId],[WarehouseId]),
     CONSTRAINT [UQ_Businesses_Business_Tenant] UNIQUE ([BusinessId],[TenantId]),

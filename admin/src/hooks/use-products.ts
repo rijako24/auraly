@@ -26,15 +26,6 @@ export function useProductCategories(includeInactive = false, enabled = true) {
   });
 }
 
-export function useCreateProductCategory() {
-  const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (request: import("@/services/api/products").ProductCategoryPayload) =>
-      productsApi.createCategory(businessId!, request),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["product-categories", businessId] }),
-  });
-}
 export function useProductConfiguration(productId?: string) {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   return useQuery({

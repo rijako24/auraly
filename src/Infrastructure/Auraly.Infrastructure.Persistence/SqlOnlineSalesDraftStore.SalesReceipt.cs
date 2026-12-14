@@ -75,8 +75,11 @@ public sealed partial class SqlOnlineSalesDraftStore
 
         DemandActiveVersion(state, request.ExpectedVersion);
         if (state.SourceOrderId is Guid sourceOrderId)
-            await DemandOrderAsync(connection, transaction, user, state.BusinessId,
+        {
+            var (_, orderCenter) = await DemandOrderAsync(connection, transaction, user, state.BusinessId,
                 sourceOrderId, state.WorkSessionId, state.OrderRecoveryClaimId, ct);
+            request = request with { CostCenterId = orderCenter };
+        }
         await DemandCustomerAllowsSalesReceiptAsync(
             connection, transaction, state.BusinessId, state.CustomerId, ct);
         var draft = await ReadDraftAsync(connection, transaction, draftId, ct);

@@ -26,8 +26,8 @@ public sealed partial class AccountingVoucherDraftTests
         var documentId = Guid.NewGuid();
         var draft = new SaveVoucherDraftRequest(documentId, AccountingManualDocumentTypes.ManualVoucher,
             occurredAt, "MANUAL_VOUCHER", "Asiento de prueba", null,
-            [new(debit.AccountId, fixture.SupplierPartyId, null, "Gasto", 100m, 0m, LineId: Guid.NewGuid()),
-             new(credit.AccountId, fixture.SupplierPartyId, null, "Contrapartida", 0m, 100m, LineId: Guid.NewGuid())],
+            [new(debit.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 100m, 0m, LineId: Guid.NewGuid()),
+             new(credit.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida", 0m, 100m, LineId: Guid.NewGuid())],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4,
             VoucherTypeCode: "Accounting");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{documentId:D}";
@@ -41,8 +41,8 @@ public sealed partial class AccountingVoucherDraftTests
 
         var forged = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
             occurredAt.AddDays(1), "MANUAL_VOUCHER", "Anulación adulterada",
-            [new(debit.AccountId, fixture.SupplierPartyId, null, "Gasto", 0m, 101m),
-             new(credit.AccountId, fixture.SupplierPartyId, null, "Contrapartida", 101m, 0m)],
+            [new(debit.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 0m, 101m),
+             new(credit.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida", 101m, 0m)],
             fixture.SupplierPartyId, ReversesDocumentId: documentId);
         using (var denied = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers", forged))
             Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);

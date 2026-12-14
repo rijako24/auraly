@@ -38,13 +38,13 @@ public sealed partial class ReceivablesVerticalSliceTests
         var todayId=Guid.NewGuid();
         rows.Add(new(todayId,customerId,null,siteId,$"TODAY-{todayId:N}",issued,dueToday,100,counterpart,null));
         using(var imported=await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
-            new ImportPreexistingReceivablesRequest(fixture.BusinessId,rows)))
+            new ImportPreexistingReceivablesRequest(fixture.BusinessId,rows, CostCenterId: fixture.BusinessId)))
             Assert.True(imported.IsSuccessStatusCode,await imported.Content.ReadAsStringAsync());
         var allocations=new List<CustomerPaymentAllocationRequest> {new(paidId,100)};
         if(overdue>0) allocations.Add(new(rows[0].ReceivableId,1));
         var amount=allocations.Sum(value=>value.Amount);
         var payment=new ConfirmCustomerPaymentRequest(Guid.NewGuid(),fixture.BusinessId,customerId,null,dueToday,"COP",null,
-            allocations,[new("Cash",amount,amount)]);
+            allocations,[new("Cash",amount,amount)], CostCenterId: fixture.BusinessId);
         using(var paid=await SendAsync(client,"/api/commerce/v1/receivable-payments/confirm",payment,payment.PaymentId.ToString("N")))
             Assert.True(paid.IsSuccessStatusCode,await paid.Content.ReadAsStringAsync());
 

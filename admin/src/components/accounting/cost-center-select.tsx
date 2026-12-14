@@ -40,8 +40,25 @@ export function useCostCenterLabels(selectedIds: readonly (string | null | undef
   return query;
 }
 
+// One bounded lookup for the form, never per line. Only the unfiltered active
+// catalog can establish that a choice is unambiguous.
+export function useSingleActiveCostCenter(tenantId: string | null | undefined, enabled = true,
+  loadPage: (query: AccountingCostCenterQuery) => Promise<AccountingCostCenterPage> = accountingApi.costCenterPage) {
+  const query = useQuery({
+    queryKey: ["accounting-cost-center-options", tenantId, "sole-active"],
+    enabled: !!tenantId && enabled,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: () => loadPage({ isActive: true, page: 1, pageSize: 1 }),
+  });
+  const sole = enabled && !query.isFetching && query.isSuccess && query.data.totalCount === 1
+    ? query.data.items[0] : undefined;
+  return { ...query, sole };
+}
+
 export function CostCenterSelect({ value, onChange, selected, selectedName, ariaLabel, disabled = false,
-  includeInactive = false, excludeId, emptyLabel = "Automático", tenantIdOverride, loadPage, wrapLabels = false, className }: {
+  includeInactive = false, excludeId, emptyLabel, tenantIdOverride, loadPage, wrapLabels = false, className }: {
   value: string | null;
   onChange: (id: string | null, row?: AccountingCostCenter) => void;
   selected?: AccountingCostCenter;
@@ -62,18 +79,18 @@ export function CostCenterSelect({ value, onChange, selected, selectedName, aria
   const option = (row: AccountingCostCenter) => ({ value: row.costCenterId, label: `${row.code} · ${row.name}${row.isActive ? "" : " (inactivo)"}` });
   return <PagedEntitySelect<AccountingCostCenter>
     queryKey={["accounting-cost-center-options", tenantId, includeInactive]}
-    value={value ?? "__automatic__"}
+    value={value ?? (emptyLabel ? "__all__" : "")}
     selectedOption={selected ? option(selected) : value ? { value, label: selectedName ?? "Consultando centro seleccionado…" } : null}
-    leadingOptions={[{ value: "__automatic__", label: emptyLabel }]}
+    leadingOptions={emptyLabel ? [{ value: "__all__", label: emptyLabel }] : undefined}
     disabled={disabled || !tenantId}
     wrapLabels={wrapLabels}
     className={className}
     ariaLabel={ariaLabel}
-    placeholder={emptyLabel}
+    placeholder={emptyLabel ?? "Selecciona un centro de costo"}
     searchPlaceholder="Buscar centro por código o nombre…"
     onChange={(id, _, row) => {
       if (row) client.setQueryData(["accounting-cost-center", tenantId, row.costCenterId], row);
-      onChange(id === "__automatic__" ? null : id, row);
+      onChange(id === "__all__" ? null : id, row);
     }}
     loadPage={(search, page, pageSize) => (loadPage ?? accountingApi.costCenterPage)({ search, page, pageSize, isActive: includeInactive ? undefined : true })}
     getOption={row => row.costCenterId === excludeId ? null : option(row)}

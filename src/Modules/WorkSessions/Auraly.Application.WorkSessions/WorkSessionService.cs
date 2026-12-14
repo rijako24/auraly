@@ -88,15 +88,11 @@ public interface IWorkSessionStore
         string? direction,
         CancellationToken cancellationToken);
 
-    Task<CashMovementReasonView> UpsertCashReasonAsync(
-        WorkSessionIdentity identity,
-        CashMovementReasonDefinition reason,
-        CancellationToken cancellationToken);
-
     Task<CashMovementReasonDefinition?> FindCashReasonAsync(
         WorkSessionIdentity identity,
         Guid businessId,
         Guid reasonId,
+        Guid documentId,
         CancellationToken cancellationToken);
 
     Task<CashMovementAcceptance> AcceptCashMovementAsync(
@@ -505,10 +501,9 @@ public sealed class WorkSessionService(
         string? direction,
         CancellationToken cancellationToken = default)
     {
-        if (direction is not null || !identity.Permissions.Contains(WorkSessionPermissionCodes.ConfigureCashReasons))
             Demand(identity, WorkSessionPermissionCodes.Read);
         if (identity.BusinessId is { } scope && scope != businessId)
-            throw new WorkSessionForbiddenException("Selecciona la sede para consultar sus motivos de caja.");
+            throw new WorkSessionForbiddenException("Selecciona la sede para consultar sus conceptos de caja.");
         return ListCashReasonsCoreAsync(
             identity, businessId, direction, cancellationToken);
     }
@@ -539,40 +534,6 @@ public sealed class WorkSessionService(
                 "Selecciona una entrada o una salida de dinero.");
         return store.ListCashReasonsAsync(
             identity, businessId, normalizedDirection, cancellationToken);
-    }
-
-    public Task<CashMovementReasonView> UpsertCashReasonAsync(
-        WorkSessionIdentity identity,
-        UpsertCashMovementReasonRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        Demand(identity, WorkSessionPermissionCodes.ConfigureCashReasons);
-        if (identity.BusinessId is { } scope && scope != request.BusinessId)
-            throw new WorkSessionForbiddenException("Selecciona la sede para editar sus motivos de caja.");
-        if (!Enum.TryParse<CashMovementDirection>(
-                request.Direction, ignoreCase: false, out var direction))
-            throw new WorkSessionValidationException(
-                "Selecciona una entrada o una salida de dinero.");
-        try
-        {
-            var reason = CashMovementReasonDefinition.Create(
-                request.ReasonId,
-                request.BusinessId,
-                request.Code,
-                request.Name,
-                direction,
-                request.CounterpartAccountingCategory,
-                request.DefaultCostCenterId,
-                request.RequiresReference,
-                request.IsActive,
-                request.CounterpartAccountId);
-            return store.UpsertCashReasonAsync(
-                identity, reason, cancellationToken);
-        }
-        catch (CashMovementRuleException exception)
-        {
-            throw new WorkSessionValidationException(exception.Message);
-        }
     }
 
     public async Task<CashMovementAcceptance> ConfirmCashMovementAsync(
@@ -611,9 +572,13 @@ public sealed class WorkSessionService(
             identity,
             request.BusinessId,
             request.ReasonId,
+            request.DocumentId,
             cancellationToken)
             ?? throw new WorkSessionValidationException(
-                "El motivo del movimiento de caja no existe o está inactivo.");
+                "El concepto de caja no existe o está inactivo.");
+        if (request.ExpectedDirection is not null && request.ExpectedDirection != reason.Direction.ToString() ||
+            request.ExpectedAccountId is not null && request.ExpectedAccountId != reason.CounterpartAccountId)
+            throw new WorkSessionConflictException("El concepto de caja cambió. Actualiza el catálogo antes de continuar.");
         CashMovement movement;
         try
         {
@@ -638,6 +603,7 @@ public sealed class WorkSessionService(
             idempotencyKey.Trim(),
             movement,
             cancellationToken);
+        if (acceptance.IdempotentReplay) return acceptance;
         await signalPublisher.PublishAsync(
             new DocumentProcessingSignal(
                 acceptance.MovementId,

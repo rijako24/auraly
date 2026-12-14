@@ -503,8 +503,7 @@ export type PosCashMovementReason = {
   name: string;
   direction: PosCashMovementDirection;
   counterpartAccountingCategory: string | null;
-  defaultCostCenterId: string | null;
-  defaultCostCenterName: string | null;
+  effectiveAccountId?: string | null;
   accountCode: string | null;
   accountName: string | null;
   isAccountingConfigured: boolean;
@@ -515,6 +514,8 @@ export type PosCashMovementReason = {
 export type PosCashMovementInput = {
   documentId: string;
   reasonId: string;
+  expectedAccountId?: string | null;
+  expectedDirection?: PosCashMovementDirection;
   amount: number;
   occurredAt: string;
   reference: string | null;

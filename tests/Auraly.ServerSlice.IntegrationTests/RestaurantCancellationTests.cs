@@ -64,7 +64,7 @@ public sealed class RestaurantCancellationTests(ServerSliceFixture fixture)
             SendRestaurantPendingResult sent;
             using (var response = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 2)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId)))
             {
                 response.EnsureSuccessStatusCode();
                 sent = (await response.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!;
@@ -160,7 +160,7 @@ public sealed class RestaurantCancellationTests(ServerSliceFixture fixture)
             SendRestaurantPendingResult secondRound;
             using (var response = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), draft.Account.Version + 1)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), draft.Account.Version + 1, CostCenterId: fixture.BusinessId)))
             {
                 response.EnsureSuccessStatusCode();
                 secondRound = (await response.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!;
@@ -211,7 +211,16 @@ public sealed class RestaurantCancellationTests(ServerSliceFixture fixture)
                 cancellation = (await approved.Content.ReadFromJsonAsync<RestaurantCancellation>())!;
             }
             Assert.Equal("Approved", cancellation.Status);
-            Assert.NotNull(await DamageIdAsync(preparedId));
+            var damageId = Assert.IsType<Guid>(await DamageIdAsync(preparedId));
+            await using (var connection = new SqlConnection(fixture.ConnectionString))
+            {
+                await connection.OpenAsync();
+                await using var center = new SqlCommand(
+                    "SELECT CostCenterId FROM dbo.InventoryOperations WHERE InventoryOperationId=@Id AND BusinessId=@Business", connection);
+                center.Parameters.AddWithValue("@Id", damageId);
+                center.Parameters.AddWithValue("@Business", fixture.BusinessId);
+                Assert.Equal(fixture.BusinessId, await center.ExecuteScalarAsync());
+            }
             using (var replay = await admin.PutAsJsonAsync(
                 $"/api/commerce/v1/restaurant/cancellations/{preparedId}/resolution",
                 new ResolveRestaurantCancellation(true, cancellation.RowVersion)))
@@ -262,7 +271,7 @@ public sealed class RestaurantCancellationTests(ServerSliceFixture fixture)
             using (var sentReplacement = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
                 new SendRestaurantPendingRequest(Guid.NewGuid(),
-                    draft.Account.Version)))
+                    draft.Account.Version, CostCenterId: fixture.BusinessId)))
                 sentReplacement.EnsureSuccessStatusCode();
             using (var device = fixture.CreateClient())
             using (var claim = new HttpRequestMessage(HttpMethod.Post,

@@ -108,13 +108,14 @@ public sealed partial class SqlWorkSessionStore(
             var openedAt = timeProvider.GetUtcNow();
             await using var insert = new SqlCommand("""
                 INSERT dbo.WorkSessions
-                  (WorkSessionId,TenantId,BusinessId,WarehouseId,UserId,DeviceId,
+                  (WorkSessionId,TenantId,BusinessId,WarehouseId,UserId,DeviceId,CostCenterId,
                    OpenedAt,LastActivityAt,Status)
                 VALUES
-                  (@WorkSessionId,@TenantId,@BusinessId,NULL,@UserId,@DeviceId,
+                  (@WorkSessionId,@TenantId,@BusinessId,NULL,@UserId,@DeviceId,@Center,
                    @OpenedAt,@OpenedAt,N'Open');
                 """, connection, transaction);
             insert.Parameters.AddWithValue("@WorkSessionId", workSessionId);
+            insert.Parameters.AddWithValue("@Center", (object?)request.CostCenterId ?? DBNull.Value);
             insert.Parameters.AddWithValue("@TenantId", identity.TenantId);
             insert.Parameters.AddWithValue("@BusinessId", request.BusinessId);
             insert.Parameters.AddWithValue("@UserId", identity.UserId);
@@ -200,7 +201,7 @@ public sealed partial class SqlWorkSessionStore(
                 connection,
                 transaction,
                 identity,
-                new OpenWorkSessionRequest(request.BusinessId, DeviceId: deviceId),
+                new OpenWorkSessionRequest(request.BusinessId, DeviceId: deviceId, CostCenterId: request.CostCenterId),
                 cancellationToken);
             var existing = await ReadByExactIdAsync(
                 connection, transaction, identity, request.WorkSessionId,
@@ -223,13 +224,14 @@ public sealed partial class SqlWorkSessionStore(
 
             await using var insert = new SqlCommand("""
                 INSERT dbo.WorkSessions
-                  (WorkSessionId,TenantId,BusinessId,WarehouseId,UserId,DeviceId,
+                  (WorkSessionId,TenantId,BusinessId,WarehouseId,UserId,DeviceId,CostCenterId,
                    OpenedAt,LastActivityAt,Status)
                 VALUES
-                  (@WorkSessionId,@TenantId,@BusinessId,NULL,@UserId,@DeviceId,
+                  (@WorkSessionId,@TenantId,@BusinessId,NULL,@UserId,@DeviceId,@Center,
                    @OpenedAt,@OpenedAt,N'Open');
                 """, connection, transaction);
             insert.Parameters.AddWithValue("@WorkSessionId", request.WorkSessionId);
+            insert.Parameters.AddWithValue("@Center", (object?)request.CostCenterId ?? DBNull.Value);
             insert.Parameters.AddWithValue("@TenantId", identity.TenantId);
             insert.Parameters.AddWithValue("@BusinessId", request.BusinessId);
             insert.Parameters.AddWithValue("@UserId", identity.UserId);
@@ -593,7 +595,10 @@ public sealed partial class SqlWorkSessionStore(
                        SELECT 1 FROM dbo.EnrolledDevices d
                        WHERE d.DeviceId=@DeviceId AND d.TenantId=b.TenantId
                          AND d.IsActive=1
-                   ) THEN 1 ELSE 0 END
+                   ) THEN 1 ELSE 0 END,
+                   CASE WHEN EXISTS (SELECT 1 FROM dbo.AccountingCostCenters c
+                     WHERE c.CostCenterId=@Center AND c.TenantId=b.TenantId AND c.IsActive=1)
+                     THEN 1 ELSE 0 END
             FROM dbo.AppUsers u
             INNER JOIN dbo.Businesses b
               ON b.BusinessId=@BusinessId AND b.TenantId=@TenantId AND b.IsActive=1
@@ -602,6 +607,7 @@ public sealed partial class SqlWorkSessionStore(
         command.Parameters.AddWithValue("@UserId", identity.UserId);
         command.Parameters.AddWithValue("@TenantId", identity.TenantId);
         command.Parameters.AddWithValue("@BusinessId", request.BusinessId);
+        command.Parameters.AddWithValue("@Center", (object?)request.CostCenterId ?? DBNull.Value);
         command.Parameters.AddWithValue(
             "@DeviceId", (object?)request.DeviceId ?? DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -611,6 +617,8 @@ public sealed partial class SqlWorkSessionStore(
         if (reader.GetInt32(2) != 1)
             throw new WorkSessionForbiddenException(
                 "The enrolled device is not active in the authenticated tenant.");
+        if (reader.GetInt32(3) != 1)
+            throw new WorkSessionValidationException("Selecciona un centro de costo activo para abrir la sesión.");
         return new ScopeNames(reader.GetString(0), reader.GetString(1).Trim());
     }
 
@@ -949,7 +957,7 @@ public sealed partial class SqlWorkSessionStore(
             FROM
             (
                 SELECT document.DocumentId,document.Direction,document.DocumentNumber,
-                       reason.Name ReasonName,document.Amount,document.OccurredAt,
+                       document.ConceptName ReasonName,document.Amount,document.OccurredAt,
                        LTRIM(RTRIM(CONCAT(users.FirstName,N' ',users.LastName))) ResponsibleName,
                        document.Reference,document.Notes,
                        CAST(NULL AS uniqueidentifier) WorkSessionMovementId,
@@ -958,9 +966,6 @@ public sealed partial class SqlWorkSessionStore(
                 INNER JOIN dbo.WorkSessions session
                   ON session.WorkSessionId=document.WorkSessionId
                  AND session.BusinessId=document.BusinessId
-                INNER JOIN dbo.CashMovementReasons reason
-                  ON reason.BusinessId=document.BusinessId
-                 AND reason.ReasonId=document.ReasonId
                 INNER JOIN dbo.AppUsers users
                   ON users.UserId=document.ConfirmedByUserId
                  AND users.TenantId=session.TenantId

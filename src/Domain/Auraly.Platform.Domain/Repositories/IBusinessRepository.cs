@@ -16,6 +16,7 @@ public interface IBusinessRepository
     Task<Business> CreateAsync(Business business);
     Task<Business> UpdateAsync(Business business);
     Task<int> CountActiveForTenantAsync(Guid tenantId, IReadOnlyCollection<Guid>? ids, CancellationToken ct);
+    Task<bool> IsActiveOrderCenterAsync(Guid tenantId, Guid centerId, CancellationToken ct);
     Task<BusinessOrderWarehouse?> FindOrderSalesWarehouseAsync(Guid businessId, Guid warehouseId, CancellationToken ct);
     Task<(IReadOnlyList<BusinessOrderWarehouse> Items, int TotalCount)> GetOrderSalesWarehousesAsync(
         Guid businessId, string search, int skip, int take, CancellationToken ct);

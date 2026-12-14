@@ -28,8 +28,6 @@ public interface IAccountingStore
     Task<bool> IsAccountingEnabledAsync(Guid tenantId, CancellationToken cancellationToken);
     Task<BankAccountView> SaveBankAccountAsync(AccountingUserIdentity user, SaveBankAccountRequest request, CancellationToken cancellationToken);
     Task<AccountingCostCenterPage> ListCostCentersAsync(AccountingUserIdentity user, AccountingCostCenterQuery query, CancellationToken cancellationToken);
-    Task<IReadOnlyList<AccountingCostCenterAssignmentView>> ListCostCenterAssignmentsAsync(AccountingUserIdentity user, CancellationToken cancellationToken);
-    Task<AccountingCostCenterAssignmentView> SaveCostCenterAssignmentAsync(AccountingUserIdentity user, SaveAccountingCostCenterAssignmentRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<AccountingPeriodView>> ListPeriodsAsync(AccountingUserIdentity user, CancellationToken cancellationToken);
     Task<IReadOnlyList<AccountingMappingView>> ListMappingsAsync(AccountingUserIdentity user, CancellationToken cancellationToken);
     Task<IReadOnlyList<AccountingCategoryDefinition>> ListCategoryDefinitionsAsync(AccountingUserIdentity user, CancellationToken cancellationToken);
@@ -227,24 +225,6 @@ public sealed partial class AccountingService(
         Demand(user, AccountingPermissionCodes.BankReconciliationClose);
         ValidateText(request.Reason ?? "", 500, "Motivo de reapertura");
         return bankReconciliations.ReopenAsync(user, reconciliationId, request, cancellationToken);
-    }
-    public Task<IReadOnlyList<AccountingCostCenterAssignmentView>> ListCostCenterAssignmentsAsync(
-        AccountingUserIdentity user, CancellationToken cancellationToken = default)
-    {
-        Demand(user, AccountingPermissionCodes.Read);
-        return store.ListCostCenterAssignmentsAsync(user, cancellationToken);
-    }
-
-    public Task<AccountingCostCenterAssignmentView> SaveCostCenterAssignmentAsync(
-        AccountingUserIdentity user, SaveAccountingCostCenterAssignmentRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        Demand(user, AccountingPermissionCodes.Configure);
-        if (request.AssignmentId == Guid.Empty || request.BusinessId != user.BusinessId ||
-            request.CostCenterId == Guid.Empty ||
-            !AccountingCostCenterOperationKinds.IsValid(request.OperationKind))
-            throw new AccountingValidationException("La asignación del centro de costo no es válida.");
-        return store.SaveCostCenterAssignmentAsync(user, request, cancellationToken);
     }
     public async Task<AccountingManualDocumentAcceptance> ConfirmAccountAdjustmentAsync(
         AccountingUserIdentity user, ConfirmAccountAdjustmentRequest request,
@@ -467,8 +447,7 @@ public sealed partial class AccountingService(
         var canRead = user.Permissions.Contains(AccountingPermissionCodes.Read) ||
             user.Permissions.Contains(AccountingPermissionCodes.ManualCreate);
         if (!canRead && !(query.ExpenseOnly && (user.Permissions.Contains(ExpensePermissionCodes.Create) || user.Permissions.Contains(ExpensePermissionCodes.Configure))) &&
-            !(query.LiabilityOnly && user.Permissions.Contains(Auraly.Commerce.Taxation.Contracts.TaxationPermissionCodes.ManageWithholdingRules)) &&
-            !(query.CashReasonOnly && user.Permissions.Contains(WorkSessionPermissionCodes.ConfigureCashReasons)))
+            !(query.LiabilityOnly && user.Permissions.Contains(Auraly.Commerce.Taxation.Contracts.TaxationPermissionCodes.ManageWithholdingRules)))
             throw new AccountingForbiddenException("No tienes permiso para consultar estas cuentas.");
         if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.Search?.Length > 160)
             throw new AccountingValidationException("La página o la búsqueda de cuentas no es válida.");
@@ -538,12 +517,15 @@ public sealed partial class AccountingService(
         if (!user.Permissions.Contains(AccountingPermissionCodes.Read) &&
             !user.Permissions.Contains(Auraly.Commerce.Payroll.Contracts.PayrollPermissionCodes.Manage) &&
             !user.Permissions.Contains(Auraly.Commerce.Payroll.Contracts.PayrollPermissionCodes.Calculate) &&
+            !user.Permissions.Contains("restaurant.attend") &&
+            !user.Permissions.Contains(Auraly.Contracts.Sales.ServiceInvoicePermissionCodes.Issue) &&
+            !user.Permissions.Contains(Auraly.Contracts.Purchasing.PurchasingPermissionCodes.CreateGoodsReceipts) &&
+            !user.Permissions.Contains(Auraly.Contracts.Purchasing.PurchasingPermissionCodes.CreatePurchaseOrders) &&
             !user.Permissions.Contains(Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCreate) &&
             !user.Permissions.Contains(AccountingPermissionCodes.ManualCreate) &&
             !user.Permissions.Contains(ExpensePermissionCodes.Create) &&
             !user.Permissions.Contains(ExpensePermissionCodes.Configure) &&
-            !user.Permissions.Contains(Auraly.Contracts.Inventory.InventoryPermissionCodes.ManageReasons) &&
-            !user.Permissions.Contains(Auraly.Contracts.WorkSessions.WorkSessionPermissionCodes.ConfigureCashReasons))
+            !user.Permissions.Contains(Auraly.Contracts.Inventory.InventoryPermissionCodes.ManageReasons))
             throw new AccountingForbiddenException("No tienes permiso para consultar centros de costo.");
         if (query.Page < 1 || query.Page > 1_000_000 || query.PageSize is < 1 or > 100 ||
             query.Search?.Length > 160 || query.SortBy is not ("code" or "name") ||

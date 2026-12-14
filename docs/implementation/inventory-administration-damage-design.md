@@ -64,6 +64,14 @@ Los tipos de operación siguen el catálogo `inventory-operation-type` existente
 No quedan diccionarios locales para nombres de documentos, movimientos,
 motivos ni estados, ni separación automática de sus códigos en inglés. Una etiqueta ausente produce un error explícito.
 
+En Configuración → Maestros → Motivos se administran solo operaciones de
+inventario. La captura no solicita cuenta PUC ni categoría de contrapartida.
+La plantilla de la operación aporta la categoría al crear y la edición
+conserva la existente. La cuenta se resuelve al contabilizar según la
+configuración vigente en la fecha del movimiento. En ajustes, averías y
+conversiones se captura el centro en el documento. Las entradas y salidas de
+dinero se administran en Contabilidad → Conceptos contables.
+
 El lector de movimientos aplica filtros, orden estable y paginación antes de
 enriquecer la página con sus etiquetas. El historial agrega cantidades y valores
 de las líneas únicamente para los documentos de la página y por conjunto,

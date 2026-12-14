@@ -26,8 +26,8 @@ public sealed partial class AccountingVoucherDraftTests
         var capture = new VoucherFiscalCapture([new(lineId, 100m, null, "CapitalizedCost")]);
         var request = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
             new(2026, 9, 30, 10, 0, 0, TimeSpan.FromHours(-5)), "MANUAL_VOUCHER", "Soporte en preparación", null,
-            [new(account.AccountId, fixture.SupplierPartyId, null, "Base de adquisición", 100m, 0, LineId: lineId),
-             new(account.AccountId, fixture.SupplierPartyId, null, "Contrapartida en preparación", 0, 100m, LineId: Guid.NewGuid())],
+            [new(account.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Base de adquisición", 100m, 0, LineId: lineId),
+             new(account.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida en preparación", 0, 100m, LineId: Guid.NewGuid())],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "SupportDocument",
             FiscalCapture: capture);
         using var client = fixture.CreateAdminClient(user.Permissions.ToArray());

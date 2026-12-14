@@ -32,7 +32,7 @@ public sealed partial class PayablesVerticalSliceTests
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, $"CONTADO-{Guid.NewGuid():N}", at, at, true, at, "COP", "Compra de contado, pago separado",
-            [new(1, productId, "Compra de contado", 1m, 10_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+            [new(1, productId, "Compra de contado", 1m, 10_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             using var response = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm", receipt, receipt.DocumentId.ToString("N"));
@@ -75,9 +75,9 @@ public sealed partial class PayablesVerticalSliceTests
             var sourceId = Guid.NewGuid();
             var capture = new SaveVoucherDraftRequest(sourceId, AccountingManualDocumentTypes.ManualVoucher, at,
                 "MANUAL_VOUCHER", "Pago de compra de contado", "CONTADO",
-                [new(position.AccountId, fixture.SupplierPartyId, null, "Cancelar obligación", amount, 0,
+                [new(position.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Cancelar obligación", amount, 0,
                     LineId: Guid.NewGuid(), ExistingPosition: new("Payable", payableId)),
-                 new(cash.AccountId, fixture.SupplierPartyId, null, "Salida de caja", 0, amount, LineId: Guid.NewGuid())],
+                 new(cash.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Salida de caja", 0, amount, LineId: Guid.NewGuid())],
                 null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Disbursement", WorkSessionId: sessionId);
             var path = $"/api/commerce/v1/accounting/manual/drafts/{sourceId}";
             VoucherDraftView? saved = null;
@@ -93,7 +93,7 @@ public sealed partial class PayablesVerticalSliceTests
             var nativePaidAt = at.AddHours(10.5).ToUniversalTime();
             Assert.True(nativePaidAt.Date > at.Date);
             var payment = new ConfirmSupplierPaymentRequest(sourceId, fixture.BusinessId, fixture.SupplierId, nativePaidAt,
-                "COP", "Pago de compra de contado", [new(payableId, amount)], [new("Cash", amount, amount)], sessionId);
+                "COP", "Pago de compra de contado", [new(payableId, amount)], [new("Cash", amount, amount)], sessionId, CostCenterId: fixture.BusinessId);
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 using var response = fromVoucher
@@ -175,8 +175,8 @@ public sealed partial class PayablesVerticalSliceTests
             var id = Guid.NewGuid();
             var capture = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher, at.AddDays(1),
                 "MANUAL_VOUCHER", "Desaplicar conservando el dinero real", "DESAPLICAR",
-                [new(advance.AccountId, fixture.SupplierPartyId, null, "Anticipo conservado", amount, 0, LineId: Guid.NewGuid()),
-                 new(position.AccountId, fixture.SupplierPartyId, null, "Reabrir obligación", 0, amount, LineId: Guid.NewGuid(),
+                [new(advance.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Anticipo conservado", amount, 0, LineId: Guid.NewGuid()),
+                 new(position.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Reabrir obligación", 0, amount, LineId: Guid.NewGuid(),
                     ExistingPosition: new("Payable", payableId, originalTransaction))],
                 null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
             using var response = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{id}", capture);
@@ -394,7 +394,7 @@ public sealed partial class PayablesVerticalSliceTests
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, $"MANUAL-{Guid.NewGuid():N}", at, at, true, at.AddDays(30), "COP", null,
-            [new(1, productId, "Compra para pagar desde cuentas", 1m, 10_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+            [new(1, productId, "Compra para pagar desde cuentas", 1m, 10_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm", receipt, receipt.DocumentId.ToString("N")))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var payableId = await ScalarAsync<Guid>("SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id", receipt.DocumentId);
@@ -408,9 +408,9 @@ public sealed partial class PayablesVerticalSliceTests
         foreach (var amount in new[] { 100m, 200m })
         {
             var group = Guid.NewGuid();
-            lines.Add(new(position.AccountId, fixture.SupplierPartyId, null, "Abono a la compra", amount, 0,
+            lines.Add(new(position.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Abono a la compra", amount, 0,
                 LineId: Guid.NewGuid(), ExistingPosition: new("Payable", payableId), FinancialGroupId: group));
-            lines.Add(new(cash.AccountId, null, null, "Salida de caja", 0, amount, LineId: Guid.NewGuid(),
+            lines.Add(new(cash.AccountId, null, fixture.BusinessId, "Salida de caja", 0, amount, LineId: Guid.NewGuid(),
                 FinancialGroupId: group, PaymentEvidence: new(TenderedAmount: amount)));
         }
         var capture = new SaveVoucherDraftRequest(documentId, AccountingManualDocumentTypes.ManualVoucher, at.AddDays(1),
@@ -437,9 +437,9 @@ public sealed partial class PayablesVerticalSliceTests
             using (var response = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}", capture with
             {
                 DocumentId = unclassifiedId, VoucherTypeCode = "Accounting", WorkSessionId = null,
-                Lines = [new(unclassified[0], fixture.SupplierPartyId, null, "Gasto", 60, 0, LineId: Guid.NewGuid()),
-                    new(unclassified[2], fixture.SupplierPartyId, null, "Otros deudores", 40, 0, LineId: Guid.NewGuid()),
-                    new(unclassified[1], fixture.SupplierPartyId, null, "Contrapartida por clasificar", 0, 100, LineId: Guid.NewGuid())]
+                Lines = [new(unclassified[0], fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 60, 0, LineId: Guid.NewGuid()),
+                    new(unclassified[2], fixture.SupplierPartyId, fixture.BusinessId, "Otros deudores", 40, 0, LineId: Guid.NewGuid()),
+                    new(unclassified[1], fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida por clasificar", 0, 100, LineId: Guid.NewGuid())]
             }))
             {
                 response.EnsureSuccessStatusCode();
@@ -563,7 +563,7 @@ public sealed partial class PayablesVerticalSliceTests
         }
         Assert.Equal(9_700m, await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Payables WHERE PayableId=@Id", payableId));
         var collision = new ConfirmSupplierPaymentRequest(payments[0].PaymentId, fixture.BusinessId, fixture.SupplierId,
-            at.AddDays(1), "COP", null, [new(payableId, 100m)], [new("Cash", 100m, 100m)]);
+            at.AddDays(1), "COP", null, [new(payableId, 100m)], [new("Cash", 100m, 100m)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/payable-payments/confirm", collision, collision.PaymentId.ToString("N")))
         {
             Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);

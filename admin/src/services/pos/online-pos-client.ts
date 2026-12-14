@@ -375,19 +375,16 @@ export async function loadSalesWorkspaceOptions(): Promise<SalesWorkspaceOption[
   }
 }
 
-function openOnlineWorkSession(businessId: string, warehouseId: string) {
+function openOnlineWorkSession(businessId: string, warehouseId: string, costCenterId: string | null | undefined) {
   return request<{ workSessionId: string }>("/api/commerce/v1/work-sessions/current", {
     method: "POST",
     headers: { "X-Business-Id": businessId },
-    body: JSON.stringify({ businessId, warehouseId, deviceId: null }),
+    body: JSON.stringify({ businessId, warehouseId, costCenterId, deviceId: null }),
   });
 }
 
-export async function selectSalesWorkspace(
-  option: SalesWorkspaceOption,
-  change = false,
-): Promise<SalesWorkspaceContext> {
-  const selected = await request<Omit<
+export function selectSalesLocation(option: SalesWorkspaceOption, change = false) {
+  return request<Omit<
     SalesWorkspaceContext,
     "workSessionId" | "fiscalReadyForOnlineSales" | "fiscalReadyForEnrollment" |
     "hasDianDocumentQuota" | "fiscalWarningMessages"
@@ -403,7 +400,14 @@ export async function selectSalesWorkspace(
       }),
     },
   );
-  const session = await openOnlineWorkSession(selected.businessId, selected.warehouseId);
+}
+
+export async function selectSalesWorkspace(
+  option: SalesWorkspaceOption,
+  change = false,
+): Promise<SalesWorkspaceContext> {
+  const selected = await selectSalesLocation(option, change);
+  const session = await openOnlineWorkSession(selected.businessId, selected.warehouseId, selected.costCenterId);
   rememberSalesCostCenter(selected);
   const scope = currentPosStorageScope();
   const storageKey = posWorkspaceStorageKey(scope.tenantId, scope.userId);
@@ -478,7 +482,7 @@ export class OnlinePosClient implements PosClient {
   }
 
   async openWorkSession() {
-    const session = await openOnlineWorkSession(this.context.businessId, this.context.warehouseId);
+    const session = await openOnlineWorkSession(this.context.businessId, this.context.warehouseId, this.context.costCenterId);
     this.context.workSessionId = session.workSessionId;
     return session;
   }

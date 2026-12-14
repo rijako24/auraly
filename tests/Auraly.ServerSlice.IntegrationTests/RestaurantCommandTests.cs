@@ -54,7 +54,7 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
                 new AddRestaurantAccountItemRequest(additionId,
                     fixture.ProductId, 2, 1)))
                 added.EnsureSuccessStatusCode();
-            var request = new SendRestaurantPendingRequest(Guid.NewGuid(), 2);
+            var request = new SendRestaurantPendingRequest(Guid.NewGuid(), 2, CostCenterId: fixture.BusinessId);
 
             RestaurantCommandConfiguration configuration;
             using (var read = await admin.GetAsync(
@@ -71,6 +71,13 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
 
 
             fixture.DrainSynchronizationMessages();
+            foreach (var invalid in new Guid?[] { null, Guid.NewGuid() })
+            {
+                using var rejected = await waiter.PostAsJsonAsync(
+                    $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
+                    request with { CostCenterId = invalid });
+                Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            }
             SendRestaurantPendingResult first;
             using (var sent = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
@@ -79,6 +86,10 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
                 sent.EnsureSuccessStatusCode();
                 first = (await sent.Content.ReadFromJsonAsync<SendRestaurantPendingResult>())!;
             }
+            using (var changedCenter = await waiter.PostAsJsonAsync(
+                $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
+                request with { CostCenterId = Guid.NewGuid() }))
+                Assert.Equal(HttpStatusCode.Conflict, changedCenter.StatusCode);
             Assert.Equal(3, first.Draft.Account.Version);
             var firstAddition = Assert.Single(first.Draft.Additions);
             Assert.Equal("Sent", firstAddition.Status);
@@ -147,7 +158,7 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
             }
             using (var nothingLeft = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 3)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 3, CostCenterId: fixture.BusinessId)))
                 Assert.Equal(HttpStatusCode.Conflict, nothingLeft.StatusCode);
             using (var immutable = await waiter.PutAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/additions/{additionId}/quantity",
@@ -169,7 +180,7 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
                 added.EnsureSuccessStatusCode();
             using (var partial = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 5, firstPendingId)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 5, firstPendingId, CostCenterId: fixture.BusinessId)))
             {
                 partial.EnsureSuccessStatusCode();
                 var sentOne = (await partial.Content
@@ -184,7 +195,7 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
             Assert.Equal((2, 2, 2), await CountsAsync(account.AccountId));
             using (var remainder = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 6)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 6, CostCenterId: fixture.BusinessId)))
             {
                 remainder.EnsureSuccessStatusCode();
                 var sentRest = (await remainder.Content
@@ -296,7 +307,7 @@ public sealed class RestaurantCommandTests(ServerSliceFixture fixture)
                 noted.EnsureSuccessStatusCode();
             using (var sent = await waiter.PostAsJsonAsync(
                 $"/api/commerce/v1/restaurant/accounts/{account.AccountId}/commands",
-                new SendRestaurantPendingRequest(Guid.NewGuid(), 11)))
+                new SendRestaurantPendingRequest(Guid.NewGuid(), 11, CostCenterId: fixture.BusinessId)))
                 sent.EnsureSuccessStatusCode();
             using (var board = await kitchen.GetAsync(
                 $"/api/commerce/v1/restaurant/command-cards?stationId={stationId}"))

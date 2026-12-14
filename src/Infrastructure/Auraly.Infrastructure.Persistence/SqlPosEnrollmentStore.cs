@@ -55,7 +55,7 @@ public sealed class SqlPosEnrollmentStore(
               ON w.BusinessId=b.BusinessId AND w.IsActive=1 AND w.UseForSales=1
             LEFT JOIN dbo.AccountingCostCenters center ON center.CostCenterId=@CostCenterId AND center.TenantId=b.TenantId AND center.IsActive=1
             WHERE b.TenantId=@TenantId AND b.BusinessId=@BusinessId
-              AND (@CostCenterId IS NULL OR center.CostCenterId IS NOT NULL)
+              AND center.CostCenterId IS NOT NULL
               AND w.WarehouseId=@WarehouseId AND b.IsActive=1;
             """;
         await using var connection = connections.Create();

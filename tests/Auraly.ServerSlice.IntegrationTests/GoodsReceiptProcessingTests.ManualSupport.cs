@@ -74,7 +74,7 @@ public sealed partial class GoodsReceiptProcessingTests
             var vatLineId = Guid.NewGuid();
             var retentionLineId = Guid.NewGuid();
             var fiscalLines = new List<ManualVoucherLineRequest> {
-                new(expense.AccountId, fixture.SupplierPartyId, null, "Servicio adquirido", 10_000m, 0, lineId) };
+                new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Servicio adquirido", 10_000m, 0, lineId) };
             var net = 10_000m;
             var capture = new VoucherFiscalCapture([new(lineId, 10_000m, null, "CapitalizedCost")]);
             if (withTaxes)
@@ -110,11 +110,11 @@ public sealed partial class GoodsReceiptProcessingTests
                 temporaryRule = (await ruleResponse.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
                 capture = new([new(lineId, 10_000m, taxId, "DeductibleInputVat", vatLineId, concept)],
                     [new(retentionLineId, temporaryRule.RuleId)]);
-                fiscalLines.Add(new(vat.AccountId, fixture.SupplierPartyId, null, "IVA descontable", 1_900m, 0, vatLineId));
-                fiscalLines.Add(new(retention.AccountId, fixture.SupplierPartyId, null, "Retención", 0, 250m, retentionLineId));
+                fiscalLines.Add(new(vat.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "IVA descontable", 1_900m, 0, vatLineId));
+                fiscalLines.Add(new(retention.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Retención", 0, 250m, retentionLineId));
                 net = 11_650m;
             }
-            fiscalLines.Add(new(payable.AccountId, fixture.SupplierPartyId, null, "Obligación", 0, net,
+            fiscalLines.Add(new(payable.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Obligación", 0, net,
                 payableLineId, DueDate: at.AddDays(30), PartySiteId: alternateSiteId));
             var raw = new ConfirmManualAccountingVoucherRequest(documentId, fixture.BusinessId, at,
                 "MANUAL_VOUCHER", "Adquisición directa", fiscalLines,
@@ -124,7 +124,7 @@ public sealed partial class GoodsReceiptProcessingTests
                 foreach (var count in new[] { 1, 100, 499 })
                 {
                     var bases = Enumerable.Range(0, count).Select(index => new ManualVoucherLineRequest(expense.AccountId,
-                        fixture.SupplierPartyId, null, $"Servicio {index + 1}", 1m, 0, Guid.NewGuid())).ToArray();
+                        fixture.SupplierPartyId, fixture.BusinessId, $"Servicio {index + 1}", 1m, 0, Guid.NewGuid())).ToArray();
                     var volume = raw with { Lines = [.. bases, fiscalLines[^1] with { Credit = count }],
                         FiscalCapture = new(bases.Select(line => new VoucherFiscalAcquisition(line.LineId!.Value, 1m, null, "CapitalizedCost")).ToArray()) };
                     Assert.True((await accounting.PreviewFiscalVoucherAsync(identity, volume)).CanConfirm);

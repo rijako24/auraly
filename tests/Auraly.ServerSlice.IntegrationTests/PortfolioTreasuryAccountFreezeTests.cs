@@ -23,14 +23,14 @@ public sealed partial class PayablesVerticalSliceTests
         var receipt = new ConfirmGoodsReceiptRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
             fixture.SupplierId, $"CASH-FREEZE-{Guid.NewGuid():N}", date, date, true, date.AddDays(30), "COP", null,
             [new(1, product, "Compra para verificar caja aceptada", 1m, 10_000m, 0m, "00", 0m,
-                PurchasingTaxTreatments.NotApplicable)]);
+                PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var response = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm", receipt, receipt.DocumentId.ToString("N")))
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var positionId = await ScalarAsync<Guid>("SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id", receipt.DocumentId);
         await PortfolioTreasuryAccountFreezeScenario.AssertAsync(fixture, client, false, positionId, date,
             id => SendAsync(client, "/api/commerce/v1/payable-payments/confirm",
                 new ConfirmSupplierPaymentRequest(id, fixture.BusinessId, fixture.SupplierId, date.AddDays(1), "COP",
-                    "Pago aceptado antes de cambiar caja", [new(positionId, 100m)], [new("Cash", 100m, 100m)]), id.ToString("N")), missingAccount);
+                    "Pago aceptado antes de cambiar caja", [new(positionId, 100m)], [new("Cash", 100m, 100m)], CostCenterId: fixture.BusinessId), id.ToString("N")), missingAccount);
     }
 }
 
@@ -50,12 +50,12 @@ public sealed partial class ReceivablesVerticalSliceTests
         using (var imported = await client.PostAsJsonAsync("/api/commerce/v1/receivables/preexisting/import",
             new ImportPreexistingReceivablesRequest(fixture.BusinessId,
                 [new(positionId, customerId, null, null, $"CASH-FREEZE-{positionId:N}", date, date.AddDays(30),
-                    10_000m, await AccountIdByCodeAsync("413595"), null)])))
+                    10_000m, await AccountIdByCodeAsync("413595"), null)], CostCenterId: fixture.BusinessId)))
             Assert.True(imported.IsSuccessStatusCode, await imported.Content.ReadAsStringAsync());
         await PortfolioTreasuryAccountFreezeScenario.AssertAsync(fixture, client, true, positionId, date,
             id => SendAsync(client, "/api/commerce/v1/receivable-payments/confirm",
                 new ConfirmCustomerPaymentRequest(id, fixture.BusinessId, customerId, null, date.AddDays(1), "COP",
-                    "Recaudo aceptado antes de cambiar caja", [new(positionId, 100m)], [new("Cash", 100m, 100m)]), id.ToString("N")), missingAccount);
+                    "Recaudo aceptado antes de cambiar caja", [new(positionId, 100m)], [new("Cash", 100m, 100m)], CostCenterId: fixture.BusinessId), id.ToString("N")), missingAccount);
     }
 }
 

@@ -23,18 +23,17 @@ public static class ExpenseDocumentTypes
 public sealed record ExpenseUserIdentity(Guid UserId, Guid TenantId, Guid BusinessId, IReadOnlySet<string> Permissions);
 
 public sealed record SaveExpenseConceptRequest(Guid ConceptId, Guid BusinessId, string Name,
-    Guid ExpenseAccountId, Guid? DefaultCostCenterId, string? WithholdingConceptCode, bool IsActive);
+    Guid ExpenseAccountId, string? WithholdingConceptCode, bool IsActive);
 
 public sealed record ExpenseConceptView(Guid ConceptId, Guid BusinessId, string Code, string Name,
     Guid ExpenseAccountId, string ExpenseAccountCode, string ExpenseAccountName,
-    Guid? DefaultCostCenterId, string? DefaultCostCenterName, string? WithholdingConceptCode, bool IsActive);
+    string? WithholdingConceptCode, bool IsActive);
 public sealed record ExpenseConceptOption(Guid ConceptId, string Code, string Name);
 public sealed record ExpenseConceptOptionPage(IReadOnlyList<ExpenseConceptOption> Items, int Page, int PageSize, int TotalCount)
 { public int TotalPages => (int)Math.Ceiling(TotalCount / (decimal)PageSize); }
 
 public sealed record ExpenseWorkspaceOptions(IReadOnlyList<ExpenseConceptView> Concepts,
     IReadOnlyList<ExpenseSupplierOption> Suppliers, IReadOnlyList<ExpenseAccountOption> ExpenseAccounts,
-    IReadOnlyList<ExpenseCostCenterOption> CostCenters,
     IReadOnlyList<ExpensePurchaseEvidenceOption> PurchaseEvidenceTypes,
     IReadOnlyList<ExpenseTaxOption>? Taxes = null,
     IReadOnlyList<ExpensePurchaseEvidenceOption>? TaxTreatments = null,
@@ -42,7 +41,6 @@ public sealed record ExpenseWorkspaceOptions(IReadOnlyList<ExpenseConceptView> C
 public sealed record ExpenseTaxOption(Guid TaxProfileId, string Name, decimal Rate);
 public sealed record ExpenseSupplierOption(Guid SupplierId, string Identification, string Name);
 public sealed record ExpenseAccountOption(Guid AccountId, string Code, string Name);
-public sealed record ExpenseCostCenterOption(Guid CostCenterId, string Code, string Name, bool IsDefault);
 public sealed record ExpensePurchaseEvidenceOption(string Code, string Label, string Description);
 
 public sealed record ConfirmExpenseRequest(Guid ExpenseId, Guid BusinessId, Guid SupplierId, Guid? ConceptId,

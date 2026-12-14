@@ -125,6 +125,7 @@ export interface GoodsReceiptDraft {
   referencedCostDocuments?: GoodsReceiptVoucherCost[] | null;
   draftId: string;
   businessId: string;
+  costCenterId?: string | null;
   warehouseId: string | null;
   supplierId: string | null;
   partySiteId?: string | null;
@@ -159,6 +160,7 @@ export interface GoodsReceiptDetail {
   documentId: string;
   documentNumber: string;
   status: Exclude<GoodsReceiptStatus, "Draft">;
+  costCenterId?: string | null;
   warehouseId: string;
   warehouseName: string;
   supplierId: string;
@@ -208,6 +210,7 @@ export interface SaveGoodsReceiptDraftRequest {
   referencedCostDocuments?: GoodsReceiptVoucherCost[] | null;
   draftId: string;
   businessId: string;
+  costCenterId?: string | null;
   warehouseId: string | null;
   supplierId: string | null;
   partySiteId: string | null;
@@ -377,6 +380,7 @@ export const goodsReceiptsApi = {
   confirm: (request: {
     financialDiscount?: GoodsReceiptFinancialDiscount | null;
     referencedCostDocuments?: GoodsReceiptVoucherCost[] | null;
+  costCenterId?: string | null;
     documentId: string; businessId: string; warehouseId: string; supplierId: string; partySiteId: string|null;
     supplierInvoiceNumber: string | null; supplierInvoiceDate: string | null;
     receivedAt: string; createsPayable: boolean; dueDate: string | null;

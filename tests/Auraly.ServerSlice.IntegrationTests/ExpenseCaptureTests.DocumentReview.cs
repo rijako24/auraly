@@ -37,9 +37,9 @@ public sealed partial class ExpenseCaptureTests
             var actor = new ExpenseUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
                 new HashSet<string> { ExpensePermissionCodes.Read, ExpensePermissionCodes.Create, TaxationPermissionCodes.ManageWithholdingRules });
             var date = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.FromHours(-5));
-            var request = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null, null,
+            var request = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null, fixture.BusinessId,
                 Guid.NewGuid().ToString("N"), date, date.AddDays(30), "COP", "Revisión del soporte", 0, 0, null, null,
-                Lines: [new(account.AccountId, null, null, "Servicio revisado", 100m, null, "CapitalizedCost", null)]);
+                Lines: [new(account.AccountId, null, fixture.BusinessId, "Servicio revisado", 100m, null, "CapitalizedCost", null)]);
             var incomplete = await service.PreviewAsync(actor, request);
             Assert.False(incomplete.CanConfirm);
             Assert.NotNull(incomplete.Withholding.ReviewBasisHash);

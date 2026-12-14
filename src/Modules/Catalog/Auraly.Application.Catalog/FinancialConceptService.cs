@@ -14,6 +14,8 @@ public sealed class FinancialConceptService(IFinancialConceptStore store)
             throw new CatalogForbiddenException("No tiene permiso para configurar conceptos financieros.");
         query=ValidateQuery(user,query);
         var value=request with { Code=request.Code?.Trim()??"",Name=request.Name?.Trim()??"" };
+        if(value.CashRequiresReference && !value.UseForCashMovements)
+            throw new CatalogValidationException("El soporte de caja requiere habilitar el concepto para movimientos de dinero.");
         if(value.FinancialConceptId==Guid.Empty||value.AccountId==Guid.Empty||value.SideOptionId==Guid.Empty||
             value.Code.Length is <1 or >64||value.Name.Length is <1 or >160||value.SortOrder is <0 or >9999||
             value.RowVersion is {Length:not 8})

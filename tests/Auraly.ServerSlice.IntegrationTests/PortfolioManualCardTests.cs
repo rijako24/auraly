@@ -53,16 +53,16 @@ public sealed class PortfolioManualCardTests(ServerSliceFixture fixture)
         var partyId = fixture.SupplierPartyId; // Also exercises collections for a party without a Customer role.
         var opened = await SaveAndSendAsync(new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Obligación para la tarjeta", "OBL-CARD",
-            [new(control.AccountId, partyId, null, "Obligación", supplier ? 0 : 1_000m, supplier ? 1_000m : 0,
+            [new(control.AccountId, partyId, fixture.BusinessId, "Obligación", supplier ? 0 : 1_000m, supplier ? 1_000m : 0,
                 "OBL-CARD", Guid.NewGuid(), DueDate: at.AddDays(30)),
-             new(counterpart.AccountId, partyId, null, "Contrapartida", supplier ? 1_000m : 0, supplier ? 0 : 1_000m, LineId: Guid.NewGuid())],
+             new(counterpart.AccountId, partyId, fixture.BusinessId, "Contrapartida", supplier ? 1_000m : 0, supplier ? 0 : 1_000m, LineId: Guid.NewGuid())],
             null, null, MainPartyId: partyId, PayloadVersion: 4, VoucherTypeCode: "Accounting"));
         var positionId = Assert.Single(opened.FinancialEffects!.Positions).PositionId;
         var request = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Tarjeta desde el auxiliar", "CARD-PAY",
-            [new(control.AccountId, partyId, null, "Abono", supplier ? 200m : 0, supplier ? 0 : 200m,
+            [new(control.AccountId, partyId, fixture.BusinessId, "Abono", supplier ? 200m : 0, supplier ? 0 : 200m,
                 LineId: Guid.NewGuid(), ExistingPosition: new(supplier ? "Payable" : "Receivable", positionId)),
-             new(card.AccountId, partyId, null, "Cuenta de tarjeta", supplier ? 0 : 200m, supplier ? 200m : 0,
+             new(card.AccountId, partyId, fixture.BusinessId, "Cuenta de tarjeta", supplier ? 0 : 200m, supplier ? 200m : 0,
                 "CARD-REF", Guid.NewGuid(), PaymentEvidence: new("Visa", "CARD-APPROVAL"))],
             null, null, MainPartyId: partyId, PayloadVersion: 4, VoucherTypeCode: supplier ? "Disbursement" : "Accounting",
             WorkSessionId: await fixture.OpenWebWorkSessionAsync());
@@ -107,7 +107,7 @@ public sealed class PortfolioManualCardTests(ServerSliceFixture fixture)
             var nativeId = Guid.NewGuid();
             var native = new ConfirmSupplierPaymentRequest(nativeId, fixture.BusinessId, fixture.SupplierId, at,
                 "COP", "Misma cuenta desde cuentas por pagar", [new(positionId, 200m)],
-                [new(method, 200m, Reference: "CARD-REF", CardFranchiseCode: "Visa", ApprovalNumber: "CARD-APPROVAL")], request.WorkSessionId);
+                [new(method, 200m, Reference: "CARD-REF", CardFranchiseCode: "Visa", ApprovalNumber: "CARD-APPROVAL")], request.WorkSessionId, CostCenterId: fixture.BusinessId);
             await SendNativeAsync();
             await AssertNotPaidAsync(); // No fabricated default bank/card auxiliary.
             await SetMappingAsync(null, card.AccountId);

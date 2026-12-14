@@ -77,7 +77,7 @@ public class BusinessesController : ControllerBase
         Guid businessId, [FromBody] UpdateBusinessRequest request, CancellationToken ct)
     {
         var changesOrderSettings = request.RestaurantOrdersWhatsAppNumber is not null ||
-            request.OrderSalesWarehouseId is not null || request.ClearOrderSalesWarehouse;
+            request.OrderCostCenterId is not null || request.OrderSalesWarehouseId is not null || request.ClearOrderSalesWarehouse;
         if (changesOrderSettings && !await HasBusinessPermissionAsync(businessId, "businesses.update", ct))
             return Forbid();
         return Ok(await _businessService.UpdateAsync(

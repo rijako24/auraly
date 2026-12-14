@@ -42,7 +42,6 @@ public sealed class ExpenseSupplierSelectionTests(ServerSliceFixture fixture)
         Assert.NotEmpty(legacy.Suppliers);
         Assert.NotEmpty(legacy.ExpenseAccounts);
         Assert.Equal(legacy.Concepts, compact.Concepts);
-        Assert.Equal(legacy.CostCenters, compact.CostCenters);
     }
 
     [Fact]

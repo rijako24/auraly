@@ -35,8 +35,8 @@ public sealed partial class ExpenseCaptureTests
             "5196", "Expense", "General", "Debit");
         var at = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
         var expense = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null,
-            null, Guid.NewGuid().ToString("N"), at, at.AddDays(30), "COP", "Gasto con anulación aceptada",
-            0, 0, null, null, Lines: [new(account.AccountId, null, null, "Servicio", 1_000m, null,
+            fixture.BusinessId, Guid.NewGuid().ToString("N"), at, at.AddDays(30), "COP", "Gasto con anulación aceptada",
+            0, 0, null, null, Lines: [new(account.AccountId, null, fixture.BusinessId, "Servicio", 1_000m, null,
                 PurchasingTaxTreatments.CapitalizedCost, null)]);
         using var previewResponse = await client.PostAsJsonAsync("/api/commerce/v1/expenses/preview", expense);
         previewResponse.EnsureSuccessStatusCode();
@@ -58,10 +58,10 @@ public sealed partial class ExpenseCaptureTests
             var isApplication = direction == "CreditApplication";
             var money = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at.AddDays(1),
                 "MANUAL_VOUCHER", "Dinero anterior a la anulación", "PAGO-ANTES-ANULACION",
-                [new(isApplication ? advance.AccountId : position.AccountId, fixture.SupplierPartyId, null,
+                [new(isApplication ? advance.AccountId : position.AccountId, fixture.SupplierPartyId, fixture.BusinessId,
                     "Destino del dinero", 200m, 0, LineId: Guid.NewGuid(),
                     ExistingPosition: isApplication ? null : new("Payable", payableId)),
-                 new(cash.AccountId, fixture.SupplierPartyId, null, "Salida real", 0, 200m, LineId: Guid.NewGuid())],
+                 new(cash.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Salida real", 0, 200m, LineId: Guid.NewGuid())],
                 null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Disbursement");
             var moneyDraft = await SaveAsync(money);
             using var moneyResponse = await client.PostAsJsonAsync(DraftPath(money.DocumentId) + "/send", new SendVoucherDraftRequest(moneyDraft.RowVersion));
@@ -82,12 +82,12 @@ public sealed partial class ExpenseCaptureTests
             competingDraft = await SaveAsync(money with { DocumentId = Guid.NewGuid(), VoucherTypeCode = "Accounting",
                 OccurredAt = DateTimeOffset.UtcNow,
                 Lines = isApplication
-                    ? [new(position.AccountId, fixture.SupplierPartyId, null, "Cruzar obligación", 1m, 0,
+                    ? [new(position.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Cruzar obligación", 1m, 0,
                            LineId: Guid.NewGuid(), ExistingPosition: new("Payable", payableId)),
-                       new(advance.AccountId, fixture.SupplierPartyId, null, "Usar saldo a favor", 0, 1m,
+                       new(advance.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Usar saldo a favor", 0, 1m,
                            LineId: Guid.NewGuid(), ExistingPosition: new("SupplierCredit", creditId!.Value))]
-                    : [new(advance.AccountId, fixture.SupplierPartyId, null, "Conservar dinero", 1m, 0, LineId: Guid.NewGuid()),
-                       new(position.AccountId, fixture.SupplierPartyId, null, "Reabrir obligación", 0, 1m,
+                    : [new(advance.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Conservar dinero", 1m, 0, LineId: Guid.NewGuid()),
+                       new(position.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Reabrir obligación", 0, 1m,
                            LineId: Guid.NewGuid(), ExistingPosition: new("Payable", payableId, originalTransactionId))] });
         }
         using var scope = fixture.CreateScope();
@@ -97,7 +97,7 @@ public sealed partial class ExpenseCaptureTests
             new(fixture.UserId, fixture.TenantId, fixture.BusinessId, new HashSet<string> { ExpensePermissionCodes.Cancel }),
             expense.ExpenseId, new(Guid.NewGuid(), "Anular gasto antes de otro movimiento"), default);
         var adjustment = new ConfirmAccountAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId, "Payable", payableId,
-            direction, 1m, account.AccountId, null, DateTimeOffset.UtcNow, "ACCOUNT_ADJUSTMENT", "Movimiento competidor");
+            direction, 1m, account.AccountId, fixture.BusinessId, DateTimeOffset.UtcNow, "ACCOUNT_ADJUSTMENT", "Movimiento competidor");
         using var response = competingDraft is null
             ? await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/account-adjustments", adjustment)
             : await client.PostAsJsonAsync(DraftPath(competingDraft.DocumentId) + "/send", new SendVoucherDraftRequest(competingDraft.RowVersion));
@@ -186,8 +186,8 @@ public sealed partial class ExpenseCaptureTests
         var cash = await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture, client);
         var at = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
         var expense = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null,
-            null, Guid.NewGuid().ToString("N"), at, at.AddDays(30), "COP", "Servicio con aplicación restituida",
-            0, 0, null, null, Lines: [new(account.AccountId, null, null, "Servicio", 1_000m, null,
+            fixture.BusinessId, Guid.NewGuid().ToString("N"), at, at.AddDays(30), "COP", "Servicio con aplicación restituida",
+            0, 0, null, null, Lines: [new(account.AccountId, null, fixture.BusinessId, "Servicio", 1_000m, null,
                 PurchasingTaxTreatments.CapitalizedCost, null)]);
         using var previewResponse = await client.PostAsJsonAsync("/api/commerce/v1/expenses/preview", expense);
         Assert.True(previewResponse.IsSuccessStatusCode, await previewResponse.Content.ReadAsStringAsync());
@@ -202,10 +202,10 @@ public sealed partial class ExpenseCaptureTests
         var sessionId = await fixture.OpenWebWorkSessionAsync();
         var moneyCapture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at.AddDays(1),
             "MANUAL_VOUCHER", "Dinero real que se conserva", "PAGO-GASTO",
-            [new(creditApplication ? advance.AccountId : position.AccountId, fixture.SupplierPartyId, null,
+            [new(creditApplication ? advance.AccountId : position.AccountId, fixture.SupplierPartyId, fixture.BusinessId,
                 "Destino del dinero", 400m, 0, LineId: Guid.NewGuid(),
                 ExistingPosition: creditApplication ? null : new("Payable", payableId)),
-             new(cash.AccountId, fixture.SupplierPartyId, null, "Salida real", 0, 400m, LineId: Guid.NewGuid())],
+             new(cash.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Salida real", 0, 400m, LineId: Guid.NewGuid())],
             null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Disbursement", WorkSessionId: sessionId);
         var money = await SaveAndSendAsync(moneyCapture);
         Guid? originalCreditId = null;
@@ -216,9 +216,9 @@ public sealed partial class ExpenseCaptureTests
         {
             originalCreditId = Assert.Single(money.FinancialEffects!.Positions).PositionId;
             var crossing = moneyCapture with { DocumentId = Guid.NewGuid(), VoucherTypeCode = "Accounting", WorkSessionId = null,
-                Lines = [new(position.AccountId, fixture.SupplierPartyId, null, "Aplicar anticipo", 400m, 0,
+                Lines = [new(position.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Aplicar anticipo", 400m, 0,
                     LineId: Guid.NewGuid(), ExistingPosition: new("Payable", payableId)),
-                 new(advance.AccountId, fixture.SupplierPartyId, null, "Crédito original", 0, 400m,
+                 new(advance.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Crédito original", 0, 400m,
                     LineId: Guid.NewGuid(), ExistingPosition: new("SupplierCredit", originalCreditId.Value))] };
             appliedTransactionId = Assert.Single((await SaveAndSendAsync(crossing)).FinancialEffects!.CreditApplications).EffectId;
         }
@@ -230,9 +230,9 @@ public sealed partial class ExpenseCaptureTests
         }
         var restoration = moneyCapture with { DocumentId = Guid.NewGuid(), VoucherTypeCode = "Accounting", WorkSessionId = null,
             OccurredAt = at.AddDays(2), Description = "Restituir la aplicación conservando el dinero",
-            Lines = [new(advance.AccountId, fixture.SupplierPartyId, null, "Anticipo conservado", restoredAmount, 0,
+            Lines = [new(advance.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Anticipo conservado", restoredAmount, 0,
                 LineId: Guid.NewGuid(), ExistingPosition: originalCreditId is { } creditId ? new("SupplierCredit", creditId) : null),
-             new(position.AccountId, fixture.SupplierPartyId, null, "Reabrir obligación", 0, restoredAmount,
+             new(position.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Reabrir obligación", 0, restoredAmount,
                 LineId: Guid.NewGuid(), ExistingPosition: new("Payable", payableId, appliedTransactionId))] };
         var restored = await SaveAndSendAsync(restoration);
         var preservedCreditId = originalCreditId ?? Assert.Single(restored.FinancialEffects!.Positions).PositionId;

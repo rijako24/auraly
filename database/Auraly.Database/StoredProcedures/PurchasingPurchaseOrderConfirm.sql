@@ -3,6 +3,7 @@ CREATE PROCEDURE [purchasing].[PurchaseOrderConfirm]
     @BusinessId UNIQUEIDENTIFIER,
     @UserId UNIQUEIDENTIFIER,
     @PurchaseOrderId UNIQUEIDENTIFIER,
+    @CostCenterId UNIQUEIDENTIFIER,
     @WarehouseId UNIQUEIDENTIFIER,
     @SupplierId UNIQUEIDENTIFIER,
     @OrderedAt DATETIMEOFFSET(7),
@@ -34,6 +35,9 @@ BEGIN
 
     IF NOT EXISTS(SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
         THROW 51200,'Business is outside the tenant.',1;
+    IF NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters WITH(HOLDLOCK)
+                  WHERE TenantId=@TenantId AND CostCenterId=@CostCenterId AND IsActive=1)
+        THROW 51201,N'Selecciona un centro de costo activo de la empresa.',1;
     IF NOT EXISTS(SELECT 1 FROM dbo.Warehouses WHERE WarehouseId=@WarehouseId AND BusinessId=@BusinessId AND IsActive=1 AND IsSystem=0 AND UseForGoodsReceipts=1)
         THROW 51201,'Warehouse is invalid.',1;
     IF NOT EXISTS(SELECT 1 FROM dbo.Suppliers WHERE SupplierId=@SupplierId AND TenantId=@TenantId AND IsActive=1)
@@ -69,10 +73,10 @@ BEGIN
     WHEN NOT MATCHED THEN INSERT(DocumentSeriesId,NextConsecutive,UpdatedAt) VALUES(@SeriesId,@Consecutive+1,@Now);
 
     INSERT purchasing.PurchaseOrders
-        (PurchaseOrderId,BusinessId,WarehouseId,SupplierId,DocumentSeriesId,DocumentNumber,DocumentPrefix,
+        (PurchaseOrderId,BusinessId,CostCenterId,WarehouseId,SupplierId,DocumentSeriesId,DocumentNumber,DocumentPrefix,
          DocumentSeriesCode,DocumentConsecutive,IdempotencyKey,PayloadHash,OrderedAt,ExpectedAt,CurrencyCode,
          Notes,NetAmount,TaxAmount,GrandTotal,Status,ConfirmedByUserId,ConfirmedAt,UpdatedAt)
-    VALUES(@PurchaseOrderId,@BusinessId,@WarehouseId,@SupplierId,@SeriesId,@DocumentNumber,@Prefix,@SeriesCode,
+    VALUES(@PurchaseOrderId,@BusinessId,@CostCenterId,@WarehouseId,@SupplierId,@SeriesId,@DocumentNumber,@Prefix,@SeriesCode,
         @Consecutive,@IdempotencyKey,@PayloadHash,@OrderedAt,@ExpectedAt,@CurrencyCode,@Notes,@NetAmount,@TaxAmount,
         @GrandTotal,N'Open',@UserId,@Now,@Now);
 

@@ -62,10 +62,10 @@ public sealed partial class AccountingVerticalSliceTests
                 description = "Conciliación de deuda antigua", rowVersion = (string?)null,
                 lines = new object[]
                 {
-                    new { accountId, partyId = fixture.SupplierPartyId,
+                    new { costCenterId = fixture.BusinessId, accountId, partyId = fixture.SupplierPartyId,
                         description = "Deuda después del abono histórico", debit = receivable ? 1500m : 0m, credit = receivable ? 0m : 1500m,
                         existingPosition = new { subledgerKind = kind, subledgerId = payableId } },
-                    new { accountId = equity.AccountId, description = "Contrapartida de apertura", debit = receivable ? 0m : 1500m, credit = receivable ? 1500m : 0m }
+                    new { costCenterId = fixture.BusinessId, accountId = equity.AccountId, description = "Contrapartida de apertura", debit = receivable ? 0m : 1500m, credit = receivable ? 1500m : 0m }
                 }
             });
             Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
@@ -315,9 +315,9 @@ public sealed partial class AccountingVerticalSliceTests
                 await arrange.ExecuteNonQueryAsync();
             }
             var lines = positions.Select(position => new AccountingOpeningBalanceLineRequest(accountId,
-                fixture.SupplierPartyId, null, "Obligación anterior", 0, 1,
+                fixture.SupplierPartyId, fixture.BusinessId, "Obligación anterior", 0, 1,
                 ExistingPosition: new("Payable", position.Id))).ToList();
-            lines.Add(new(equity.AccountId, null, null, "Contrapartida", positions.Length, 0));
+            lines.Add(new(equity.AccountId, null, fixture.BusinessId, "Contrapartida", positions.Length, 0));
             using var scope = fixture.CreateScope();
             var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
             AccountingOpeningBalanceView saved;

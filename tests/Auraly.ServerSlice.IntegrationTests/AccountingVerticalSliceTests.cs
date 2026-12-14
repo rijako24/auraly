@@ -58,8 +58,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var request = new SaveAccountingOpeningBalanceRequest(Guid.NewGuid(), fixture.BusinessId,
             new DateOnly(2026, 1, 1).AddDays(count), "COP", "  Apertura por conjunto  ", null,
             Enumerable.Range(1, count).Select(index => index % 2 == 1
-                ? new AccountingOpeningBalanceLineRequest(debit.AccountId, fixture.SupplierPartyId, null, $"  Deudora {index}  ", index, 0)
-                : new AccountingOpeningBalanceLineRequest(credit.AccountId, null, null, $"  Acreedora {index}  ", 0, index)).ToArray());
+                ? new AccountingOpeningBalanceLineRequest(debit.AccountId, fixture.SupplierPartyId, fixture.BusinessId, $"  Deudora {index}  ", index, 0)
+                : new AccountingOpeningBalanceLineRequest(credit.AccountId, null, fixture.BusinessId, $"  Acreedora {index}  ", 0, index)).ToArray());
         AccountingOpeningBalanceView saved;
         using (var counter = new InventoryBalanceProcessingTests.CommandCounter(new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog))
         {
@@ -105,8 +105,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         }
         var saved = await service.SaveOpeningBalanceAsync(user, new(Guid.NewGuid(), fixture.BusinessId,
             new(2026, 10, 23), "COP", "Compatibilidad de precisión", null, [
-                new(account.AccountId, null, null, "Débito", captured, 0),
-                new(account.AccountId, null, null, "Crédito", 0, captured)]));
+                new(account.AccountId, null, fixture.BusinessId, "Débito", captured, 0),
+                new(account.AccountId, null, fixture.BusinessId, "Crédito", 0, captured)]));
         Assert.Equal(previous, saved.DebitTotal);
         Assert.Equal(previous, saved.CreditTotal);
     }
@@ -136,8 +136,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             var credit = accounts.First(account => account.AllowsPosting && account.IsActive && account.AccountType == "Equity" && !account.RequiresParty);
             var request = new SaveAccountingOpeningBalanceRequest(Guid.NewGuid(), fixture.BusinessId,
                 new(2026, 10, 22), "COP", "Captura que debe conservarse", null, [
-                    new(debit.AccountId, fixture.SupplierPartyId, null, "Saldo deudor", 100, 0),
-                    new(credit.AccountId, null, null, "Contrapartida", 0, 100)]);
+                    new(debit.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Saldo deudor", 100, 0),
+                    new(credit.AccountId, null, fixture.BusinessId, "Contrapartida", 0, 100)]);
             var saved = await service.SaveOpeningBalanceAsync(user, request);
             foreach (var invalid in new[] {
                 request.Lines[0] with { AccountId = Guid.NewGuid() },
@@ -598,7 +598,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             fixture.SupplierId, $"NEG-{Guid.NewGuid():N}", receivedAt.AddDays(-1),
             receivedAt, true, receivedAt.AddDays(29), "COP", "Reposición de saldo negativo",
             [new GoodsReceiptLineRequest(1, productId, "Producto inventariable", 2m,
-                6_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                6_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var message = CreateGoodsReceiptMessage(receipt,
                    $"negative-cost-{receipt.DocumentId:N}"))
         using (var response = await accounting.SendAsync(message))
@@ -627,7 +627,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             receivedAt.AddMinutes(1), true, receivedAt.AddDays(29), "COP",
             "Entrada que vuelve a existencia positiva",
             [new GoodsReceiptLineRequest(1, productId, "Producto inventariable", 2m,
-                6_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                6_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var message = CreateGoodsReceiptMessage(crossingReceipt,
                    $"negative-cost-{crossingReceipt.DocumentId:N}"))
         using (var response = await accounting.SendAsync(message))
@@ -680,7 +680,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             receivedAt.AddMinutes(2), true, receivedAt.AddDays(29), "COP",
             "Entrada con costo menor que el conservado",
             [new GoodsReceiptLineRequest(1, productId, "Producto inventariable", 1m,
-                4_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                4_000m, 0m, "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using (var message = CreateGoodsReceiptMessage(cheaperReceipt,
                    $"negative-cost-{cheaperReceipt.DocumentId:N}"))
         using (var response = await accounting.SendAsync(message))
@@ -734,7 +734,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                 [new GoodsReceiptCostLineRequest(
                     1, PurchaseCostKinds.Freight, "Flete de reposición", 1_000m,
                     0m, "00", 0m, 0m, PurchasingTaxTreatments.NotApplicable,
-                    PurchaseCostTreatments.Capitalize, PurchaseCostAllocationMethods.Value)])]);
+                    PurchaseCostTreatments.Capitalize, PurchaseCostAllocationMethods.Value)])], CostCenterId: fixture.BusinessId);
         using (var message = CreateGoodsReceiptMessage(receiptWithFreight,
                    $"negative-freight-{receiptWithFreight.DocumentId:N}"))
         using (var response = await accounting.SendAsync(message))
@@ -757,153 +757,30 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
     }
 
     [Fact]
-    public async Task Automatic_cost_center_is_required_frozen_and_auditable_on_every_entry_line()
+    public async Task Centers_require_current_versions_and_cannot_disable_an_order_assignment()
     {
-        using var accounting = fixture.CreateAdminClient(
-            AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
-            AccountingPermissionCodes.Activate);
-        using (var defaults = await accounting.PutAsync(
-                   "/api/commerce/v1/accounting/defaults", null))
-            defaults.EnsureSuccessStatusCode();
-        using (var activate = await accounting.PostAsJsonAsync(
-                   "/api/commerce/v1/accounting/activate",
-                   new ActivateAccountingRequest(
-                       new DateOnly(2026, 1, 1), "COP", "ZeroDeclared")))
-            activate.EnsureSuccessStatusCode();
-
-        var centerId = Guid.NewGuid();
-        var assignmentId = Guid.NewGuid();
-        using (var create = await accounting.PostAsJsonAsync(
-                   "/api/commerce/v1/accounting/cost-centers",
-                   new CreateCostCenterRequest(centerId, fixture.TenantId,
-                       $"AUTO-{centerId:N}"[..13], "Centro automático prueba", null, false)))
-            Assert.Equal(HttpStatusCode.Created, create.StatusCode);
-        using (var assign = await accounting.PutAsJsonAsync(
-                   "/api/commerce/v1/accounting/cost-center-assignments",
-                   new SaveAccountingCostCenterAssignmentRequest(
-                       assignmentId, fixture.BusinessId, centerId,
-                       AccountingCostCenterOperationKinds.All, true)))
-            Assert.True(assign.IsSuccessStatusCode,
-                await assign.Content.ReadAsStringAsync());
-
-        var invoice = WithUblSnapshot(fixture.CreateValidRequest(9_919));
-        await SetWarehouseNegativeSalesPolicyAsync(false);
-        try
-        {
-            using var upload = fixture.CreateUploadMessage(invoice);
-            using var response = await fixture.CreateClient().SendAsync(upload);
-            Assert.True(response.IsSuccessStatusCode,
-                await response.Content.ReadAsStringAsync());
-            await AssertBalancedAsync(invoice.DocumentId);
-
-            Assert.Equal(centerId, await ScalarAsync<Guid>(
-                "SELECT ResolvedCostCenterId FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id",
-                invoice.DocumentId));
-            Assert.Equal(0, await ScalarAsync<int>("""
-                SELECT COUNT(*) FROM dbo.AccountingEntryLines line
-                INNER JOIN dbo.AccountingEntries entry ON entry.EntryId=line.EntryId
-                WHERE entry.SourceDocumentId=@Id AND
-                  (line.CostCenterId IS NULL OR line.CostCenterId<>(
-                     SELECT ResolvedCostCenterId FROM dbo.AccountingPostingJobs
-                     WHERE SourceDocumentId=@Id) OR
-                   line.CostCenterCodeSnapshot IS NULL OR line.CostCenterNameSnapshot IS NULL)
-                """, invoice.DocumentId));
-        }
-        finally
-        {
-            await SetWarehouseNegativeSalesPolicyAsync(true);
-            using var disable = await accounting.PutAsJsonAsync(
-                "/api/commerce/v1/accounting/cost-center-assignments",
-                new SaveAccountingCostCenterAssignmentRequest(
-                    assignmentId, fixture.BusinessId, centerId,
-                    AccountingCostCenterOperationKinds.All, false,
-                    await RuleVersionAsync(accounting, assignmentId)));
-            disable.EnsureSuccessStatusCode();
-
-            using var deactivate = await accounting.PutAsJsonAsync(
-                $"/api/commerce/v1/accounting/cost-centers/{centerId:D}/status",
-                new SetAccountingCostCenterStatusRequest(false, await CenterVersionAsync(accounting, centerId)));
-            deactivate.EnsureSuccessStatusCode();
-            Assert.False((await deactivate.Content.ReadFromJsonAsync<AccountingCostCenterView>())!.IsActive);
-
-            using var reactivate = await accounting.PutAsJsonAsync(
-                $"/api/commerce/v1/accounting/cost-centers/{centerId:D}/status",
-                new SetAccountingCostCenterStatusRequest(true, await CenterVersionAsync(accounting, centerId)));
-            reactivate.EnsureSuccessStatusCode();
-
-            var defaultCenterId = await ScalarAsync<Guid>("""
-                SELECT CostCenterId FROM dbo.AccountingCostCenters
-                WHERE TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@Id) AND IsDefault=1 AND IsActive=1
-                """, fixture.BusinessId);
-            using var rejectDefault = await accounting.PutAsJsonAsync(
-                $"/api/commerce/v1/accounting/cost-centers/{defaultCenterId:D}/status",
-                new SetAccountingCostCenterStatusRequest(false, await CenterVersionAsync(accounting, defaultCenterId)));
-            Assert.Equal(HttpStatusCode.BadRequest, rejectDefault.StatusCode);
-        }
+        using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure);
+        const string path = "/api/commerce/v1/accounting/cost-centers";
+        var id = Guid.NewGuid();
+        using var create = await client.PostAsJsonAsync(path, new CreateCostCenterRequest(
+            id, fixture.TenantId, $"C-{id:N}"[..16], "Centro de ventas"));
+        create.EnsureSuccessStatusCode();
+        var version = await CenterVersionAsync(client, id);
+        var rename = new UpdateCostCenterRequest($"C-{id:N}"[..16], "Ventas", true, version);
+        using var updated = await client.PutAsJsonAsync($"{path}/{id}", rename);
+        updated.EnsureSuccessStatusCode();
+        using var stale = await client.PutAsJsonAsync($"{path}/{id}", rename);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var deactivate = await client.PutAsJsonAsync($"{path}/{fixture.BusinessId}/status",
+            new SetAccountingCostCenterStatusRequest(false, await CenterVersionAsync(client, fixture.BusinessId)));
+        Assert.Equal(HttpStatusCode.BadRequest, deactivate.StatusCode);
+        using var obsolete = await client.GetAsync("/api/commerce/v1/accounting/cost-center-assignments");
+        Assert.Equal(HttpStatusCode.NotFound, obsolete.StatusCode);
     }
 
     private static async Task<string> CenterVersionAsync(HttpClient client, Guid id) =>
         (await client.GetFromJsonAsync<AccountingCostCenterPage>(
             $"/api/commerce/v1/accounting/cost-centers?costCenterId={id:D}&pageSize=1"))!.Items.Single().RowVersion;
-
-    private static async Task<string> RuleVersionAsync(HttpClient client, Guid id) =>
-        (await client.GetFromJsonAsync<AccountingCostCenterAssignmentView[]>(
-            "/api/commerce/v1/accounting/cost-center-assignments"))!.Single(row => row.AssignmentId == id).RowVersion;
-
-    [Fact]
-    public async Task Cost_center_edits_enforce_versions_dependencies_cycles_and_replace_default_atomically()
-    {
-        using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure);
-        using (var defaults = await client.PutAsync("/api/commerce/v1/accounting/defaults", null)) defaults.EnsureSuccessStatusCode();
-        var original = (await client.GetFromJsonAsync<AccountingCostCenterPage>("/api/commerce/v1/accounting/cost-centers?isDefault=true&isActive=true&pageSize=1"))!.Items.Single();
-        var parentId = Guid.NewGuid(); var childId = Guid.NewGuid(); var ruleId = Guid.NewGuid();
-        foreach (var request in new[] {
-            new CreateCostCenterRequest(parentId, fixture.TenantId, $"P-{parentId:N}"[..16], "Administración", null, false),
-            new CreateCostCenterRequest(childId, fixture.TenantId, $"H-{childId:N}"[..16], "Proyecto", parentId, false) })
-        {
-            using var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers", request);
-            response.EnsureSuccessStatusCode();
-        }
-        var parentVersion = await CenterVersionAsync(client, parentId);
-        using (var dependency = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{parentId}/status", new SetAccountingCostCenterStatusRequest(false, parentVersion)))
-        {
-            Assert.Equal(HttpStatusCode.BadRequest, dependency.StatusCode);
-            Assert.Contains("Centro hijo", await dependency.Content.ReadAsStringAsync());
-        }
-        using (var cycle = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{parentId}", new UpdateCostCenterRequest("CYCLE", "Ciclo", childId, false, true, parentVersion)))
-            Assert.Equal(HttpStatusCode.BadRequest, cycle.StatusCode);
-        var rule = new SaveAccountingCostCenterAssignmentRequest(ruleId, fixture.BusinessId, childId, "Inventory", true);
-        using (var create = await client.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments", rule)) create.EnsureSuccessStatusCode();
-        var ruleVersion = await RuleVersionAsync(client, ruleId);
-        using (var edit = await client.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments", rule with { OperationKind = "Expenses", RowVersion = ruleVersion })) edit.EnsureSuccessStatusCode();
-        using (var stale = await client.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments", rule with { RowVersion = ruleVersion }))
-            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-        var rules = (await client.GetFromJsonAsync<AccountingCostCenterAssignmentView[]>("/api/commerce/v1/accounting/cost-center-assignments"))!;
-        Assert.Single(rules, row => row.AssignmentId == ruleId);
-        Assert.DoesNotContain(rules, row => row.CostCenterId == childId && row.OperationKind == "Inventory");
-        using (var dependency = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{childId}/status", new SetAccountingCostCenterStatusRequest(false, await CenterVersionAsync(client, childId))))
-            Assert.Equal(HttpStatusCode.BadRequest, dependency.StatusCode);
-        var replacement = new UpdateCostCenterRequest($"NEW-{parentId:N}"[..16], "Centro predeterminado elegido", null, true, true, parentVersion);
-        try
-        {
-            using (var replace = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{parentId}", replacement)) replace.EnsureSuccessStatusCode();
-            var centers = (await client.GetFromJsonAsync<AccountingCostCenterPage>("/api/commerce/v1/accounting/cost-centers?isDefault=true&isActive=true&pageSize=1"))!.Items;
-            Assert.Equal(parentId, Assert.Single(centers, row => row.IsActive && row.IsDefault).CostCenterId);
-            using (var stale = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{parentId}", replacement))
-                Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-            using var forbidden = fixture.CreateAdminClient(AccountingPermissionCodes.Read);
-            using (var denied = await forbidden.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{parentId}", replacement))
-                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        }
-        finally
-        {
-            using var restore = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{original.CostCenterId}", new UpdateCostCenterRequest(original.Code, original.Name, original.ParentCostCenterId, true, true, await CenterVersionAsync(client, original.CostCenterId)));
-            restore.EnsureSuccessStatusCode();
-            var currentRule = (await client.GetFromJsonAsync<AccountingCostCenterAssignmentView[]>("/api/commerce/v1/accounting/cost-center-assignments"))!.Single(row => row.AssignmentId == ruleId);
-            using var disable = await client.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments", rule with { OperationKind=currentRule.OperationKind, IsActive=false, RowVersion=currentRule.RowVersion });
-            disable.EnsureSuccessStatusCode();
-        }
-    }
 
     [Fact]
     public async Task Pending_voucher_freezes_before_period_validation_and_reclassification_keeps_account_balance()
@@ -915,12 +792,11 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var centerA = Guid.NewGuid(); var centerB = Guid.NewGuid();
         foreach (var id in new[] {centerA, centerB})
         {
-            using var create = await client.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers", new CreateCostCenterRequest(id, fixture.TenantId, $"R-{id:N}"[..16], "Reclasificación", null, false));
+            using var create = await client.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers", new CreateCostCenterRequest(id, fixture.TenantId, $"R-{id:N}"[..16], "Reclasificación"));
             create.EnsureSuccessStatusCode();
         }
         var accounts = (await client.GetFromJsonAsync<AccountingAccountView[]>("/api/commerce/v1/accounting/accounts"))!;
         var account = accounts.Single(row => row.Code == "311505");
-        var originalDefault = (await client.GetFromJsonAsync<AccountingCostCenterPage>("/api/commerce/v1/accounting/cost-centers?isDefault=true&isActive=true&pageSize=1"))!.Items.Single();
         var voucher = new ConfirmManualAccountingVoucherRequest(Guid.NewGuid(), fixture.BusinessId,
             new DateTimeOffset(2026,8,20,12,0,0,TimeSpan.FromHours(-5)), "AJUSTE", "Reclasificar centro",
             [new(account.AccountId,null,centerA,"Mismo auxiliar",125m,0),new(account.AccountId,null,centerB,"Mismo auxiliar",0,125m)]);
@@ -936,8 +812,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
             for(var attempt=0; attempt<100 && await PostingStatusAsync(voucher.VoucherId,AccountingManualDocumentTypes.ManualVoucher) != AccountingPostingStatuses.PendingConfiguration; attempt++) await Task.Delay(100);
             Assert.Equal("OpenPeriodMissing", await ScalarAsync<string>("SELECT LastErrorCode FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id", voucher.VoucherId));
-            Assert.Equal(originalDefault.CostCenterId, await ScalarAsync<Guid>("SELECT ResolvedCostCenterId FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id", voucher.VoucherId));
-            var replacement = new UpdateCostCenterRequest($"NEW-{centerA:N}"[..16], "Nuevo predeterminado", null,true,true,await CenterVersionAsync(client,centerA));
+            Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(ResolvedCostCenterId) FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id", voucher.VoucherId));
+            var replacement = new UpdateCostCenterRequest($"NEW-{centerA:N}"[..16], "Centro renombrado", true,await CenterVersionAsync(client,centerA));
             using var replace = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{centerA}",replacement);
             replace.EnsureSuccessStatusCode();
             using var disable = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{centerB}/status",new SetAccountingCostCenterStatusRequest(false,await CenterVersionAsync(client,centerB)));
@@ -947,7 +823,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             using var retry=await client.PostAsync($"/api/commerce/v1/accounting/postings/{voucher.VoucherId}/retry",null);
             Assert.True(retry.IsSuccessStatusCode,await retry.Content.ReadAsStringAsync());
             await AssertBalancedAsync(voucher.VoucherId);
-            Assert.Equal(originalDefault.CostCenterId, await ScalarAsync<Guid>("SELECT ResolvedCostCenterId FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id",voucher.VoucherId));
+            Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(ResolvedCostCenterId) FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id", voucher.VoucherId));
             var entry=(await client.GetFromJsonAsync<AccountingEntryView>($"/api/commerce/v1/accounting/entries/by-document/{voucher.VoucherId}"))!;
             Assert.Contains(entry.Lines,line=>line.CostCenterId==centerA && line.Debit==125);
             Assert.Contains(entry.Lines,line=>line.CostCenterId==centerB && line.Credit==125);
@@ -960,19 +836,17 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             }
             Assert.Equal(0m,entry.DebitTotal-entry.CreditTotal);
             // A later range includes the previous posted balance with the same filter.
-            var later=voucher with {VoucherId=Guid.NewGuid(),OccurredAt=voucher.OccurredAt.AddDays(1),Lines=[new(account.AccountId,null,centerA,"Ajuste posterior",10m,0),new(account.AccountId,null,null,"Contrapartida automática",0,10m)]};
+            var later=voucher with {VoucherId=Guid.NewGuid(),OccurredAt=voucher.OccurredAt.AddDays(1),Lines=[new(account.AccountId,null,centerA,"Ajuste posterior",10m,0),new(account.AccountId,null,fixture.BusinessId,"Contrapartida",0,10m)]};
             using var acceptedLater=await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers",later);
             acceptedLater.EnsureSuccessStatusCode();
             await AssertBalancedAsync(later.VoucherId);
-            var filtered=(await client.GetFromJsonAsync<AccountMovementRow[]>($"/api/commerce/v1/accounting/reports/account-movements?accountCode={account.Code}&from=2026-08-21&to=2026-08-31&costCenterId={centerA}"))!;
-            Assert.Equal(135m,filtered.First().Balance);
-            Assert.Equal(125m,filtered.Last().Balance);
+            var filtered=(await client.GetFromJsonAsync<AccountMovementPage>($"/api/commerce/v1/accounting/reports/account-movements?page=1&accountCode={account.Code}&from=2026-08-21&to=2026-08-31&costCenterId={centerA}"))!;
+            Assert.Equal(135m, Assert.Single(filtered.Items).Balance);
+            Assert.Equal(125m, Assert.Single(filtered.Accounts).OpeningBalance);
         }
         finally
         {
             period.Parameters["@Status"].Value="Open";await period.ExecuteNonQueryAsync();
-            using var restore=await client.PutAsJsonAsync($"/api/commerce/v1/accounting/cost-centers/{originalDefault.CostCenterId}",new UpdateCostCenterRequest(originalDefault.Code,originalDefault.Name,originalDefault.ParentCostCenterId,true,true,await CenterVersionAsync(client,originalDefault.CostCenterId)));
-            restore.EnsureSuccessStatusCode();
         }
     }
 
@@ -1031,7 +905,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             var request = new SettleDispatchRequest(
                 invoice.CommercialSnapshot.PayableAmount - 1_000m,
                 "Faltante entregado por el transportador", $"settle-{dispatchId:N}",
-                CashDifferencePaymentMethodId:cashForm.PaymentMethodId);
+                CashDifferencePaymentMethodId:cashForm.PaymentMethodId,CostCenterId:fixture.BusinessId);
             using var settle = await accounting.PostAsJsonAsync(
                 $"/api/commerce/v1/dispatches/{dispatchId:D}/settle", request);
             Assert.True(settle.IsSuccessStatusCode,
@@ -1188,13 +1062,9 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         Assert.Contains(settlementConfiguration.BankAccounts,
             account => account.BankAccountId == bankAccountId && account.IsPrimary);
 
-        var laterCenterId=Guid.NewGuid(); var laterRuleId=Guid.NewGuid();
+        var laterCenterId=Guid.NewGuid();
         using(var center=await accounting.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(laterCenterId,fixture.TenantId,$"L-{laterCenterId:N}"[..16],"Ventas futuras",null,false))) center.EnsureSuccessStatusCode();
-        var laterRule=new SaveAccountingCostCenterAssignmentRequest(laterRuleId,fixture.BusinessId,laterCenterId,"Sales",true);
-        using(var rule=await accounting.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments",laterRule)) rule.EnsureSuccessStatusCode();
-        try
-        {
+            new CreateCostCenterRequest(laterCenterId,fixture.TenantId,$"L-{laterCenterId:N}"[..16],"Ventas futuras"))) center.EnsureSuccessStatusCode();
         var webSessionId = await fixture.OpenWebWorkSessionAsync();
         var salesReturn = new ConfirmSalesReturnRequest(
             Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId, request.DocumentId,
@@ -1226,13 +1096,6 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         Assert.Equal(await ScalarAsync<Guid>("SELECT ResolvedCostCenterId FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id",request.DocumentId),
             await ScalarAsync<Guid>("SELECT ResolvedCostCenterId FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id",salesReturn.ReturnId));
         Assert.NotEqual(laterCenterId,await ScalarAsync<Guid>("SELECT ResolvedCostCenterId FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id",salesReturn.ReturnId));
-        }
-        finally
-        {
-            using var disable=await accounting.PutAsJsonAsync("/api/commerce/v1/accounting/cost-center-assignments",
-                laterRule with {IsActive=false,RowVersion=await RuleVersionAsync(accounting,laterRuleId)});
-            disable.EnsureSuccessStatusCode();
-        }
     }
 
     [Fact]
@@ -1437,8 +1300,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var request = new SaveAccountingOpeningBalanceRequest(
             batchId, fixture.BusinessId, effectiveOn, "COP", "Asiento de apertura certificado", null,
             [
-                new(debitAccount.AccountId, supplierPartyId, null, "Saldo inicial del proveedor", 125_000m, 0m),
-                new(creditAccount.AccountId, null, null, "Patrimonio inicial", 0m, 125_000m)
+                new(debitAccount.AccountId, supplierPartyId, fixture.BusinessId, "Saldo inicial del proveedor", 125_000m, 0m),
+                new(creditAccount.AccountId, null, fixture.BusinessId, "Patrimonio inicial", 0m, 125_000m)
             ]);
         using (var save = await accounting.PutAsJsonAsync(
                    "/api/commerce/v1/accounting/opening-balances", request))
@@ -1662,7 +1525,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             Assert.True(defaults.IsReady);
             Assert.True(defaults.AccountCount >= 43);
             Assert.Equal(63, defaults.MappingCount);
-            Assert.True(defaults.HasDefaultCostCenter);
+            Assert.True(defaults.HasActiveCostCenter);
             Assert.True(defaults.HasOpenPeriod);
         }
 
@@ -1718,7 +1581,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                     fixture.BusinessId,
                     fixture.WarehouseId,
                     null,
-                    10_000m));
+                    10_000m, CostCenterId: fixture.BusinessId));
             openResponse.EnsureSuccessStatusCode();
             var session = await openResponse.Content.ReadFromJsonAsync<WorkSessionView>()
                 ?? throw new InvalidOperationException("The work session response is empty.");
@@ -1740,7 +1603,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                     cashDocumentId, fixture.BusinessId, session.WorkSessionId,
                     reason.ReasonId, 5_000m,
                     new DateTimeOffset(2026, 8, 1, 10, 0, 0, TimeSpan.FromHours(-5)),
-                    "Ingreso de prueba", null, null))
+                    "Ingreso de prueba", null, fixture.BusinessId))
             };
             cashRequest.Headers.Add("Idempotency-Key", $"cash-{cashDocumentId:N}");
             using var cashResponse = await cashier.SendAsync(cashRequest);
@@ -1776,7 +1639,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             using var secondOpenResponse = await cashier.PostAsJsonAsync(
                 "/api/commerce/v1/work-sessions/current",
                 new OpenWorkSessionRequest(
-                    fixture.BusinessId, fixture.WarehouseId, null, 10_000m));
+                    fixture.BusinessId, fixture.WarehouseId, null, 10_000m, CostCenterId: fixture.BusinessId));
             secondOpenResponse.EnsureSuccessStatusCode();
             var secondSession = await secondOpenResponse.Content
                 .ReadFromJsonAsync<WorkSessionView>()
@@ -1892,7 +1755,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var receivableAdjustment = new ConfirmAccountAdjustmentRequest(
             receivableDebitId, fixture.BusinessId, AccountingSubledgerKinds.Receivable,
             receivableId, AccountingAdjustmentDirections.Increase, 500m,
-            otherIncomeAccountId, null,
+            otherIncomeAccountId, fixture.BusinessId,
             new DateTimeOffset(2026, 8, 1, 8, 30, 0, TimeSpan.FromHours(-5)),
             "ND-CLIENTE", "Mayor valor a cargo del cliente");
         using (var response = await accounting.PostAsJsonAsync(
@@ -1940,7 +1803,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                     2, nonStockProductId, "Servicio no inventariable", 2m,
                     10_000m, 0m, "01", 19m,
                     PurchasingTaxTreatments.CapitalizedCost)
-            ]);
+            ], CostCenterId: fixture.BusinessId);
         var receiptKey = $"accounting-receipt-{receipt.DocumentId:N}";
         using (var message = CreateGoodsReceiptMessage(receipt, receiptKey))
         using (var response = await accounting.SendAsync(message))
@@ -1969,7 +1832,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var adjustment = new ConfirmAccountAdjustmentRequest(
             adjustmentId, fixture.BusinessId, AccountingSubledgerKinds.Payable,
             payableId, AccountingAdjustmentDirections.Increase, 2_000m,
-            expenseAccountId, null, receivedAt.AddMinutes(1), "ND-PROVEEDOR",
+            expenseAccountId, fixture.BusinessId, receivedAt.AddMinutes(1), "ND-PROVEEDOR",
             "Mayor valor reconocido al proveedor");
         using (var response = await accounting.PostAsJsonAsync(
                    "/api/commerce/v1/accounting/manual/account-adjustments", adjustment))
@@ -2025,9 +1888,9 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             voucherId, fixture.BusinessId, receivedAt.AddMinutes(2), "AJUSTE",
             "Comprobante manual balanceado",
             [
-                new ManualVoucherLineRequest(expenseAccountId, null, null,
+                new ManualVoucherLineRequest(expenseAccountId, null, fixture.BusinessId,
                     "Debito del ajuste", 750m, 0m),
-                new ManualVoucherLineRequest(counterpartAccountId, null, null,
+                new ManualVoucherLineRequest(counterpartAccountId, null, fixture.BusinessId,
                     "Credito del ajuste", 0m, 750m)
             ]);
         using (var response = await accounting.PostAsJsonAsync(
@@ -2048,9 +1911,9 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                        VoucherId = Guid.NewGuid(),
                        Lines =
                        [
-                           new ManualVoucherLineRequest(expenseAccountId, null, null,
+                           new ManualVoucherLineRequest(expenseAccountId, null, fixture.BusinessId,
                                "Debito", 100m, 0m),
-                           new ManualVoucherLineRequest(counterpartAccountId, null, null,
+                           new ManualVoucherLineRequest(counterpartAccountId, null, fixture.BusinessId,
                                "Credito no balanceado", 0m, 99m)
                        ]
                    }))
@@ -2131,15 +1994,13 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         }
         var expenseAccount = Assert.Single(
             expenseOptions.ExpenseAccounts, account => account.Code == "519595");
-        var expenseCenter = Assert.Single(
-            expenseOptions.CostCenters, center => center.IsDefault);
         var expenseConceptId = Guid.NewGuid();
         using (var conceptResponse = await expenseUser.PutAsJsonAsync(
                    $"/api/commerce/v1/expenses/concepts/{expenseConceptId:D}",
                    new SaveExpenseConceptRequest(
                        expenseConceptId, fixture.BusinessId, "Servicios operativos",
                        expenseAccount.AccountId,
-                       expenseCenter.CostCenterId, "MERCANCIA", true)))
+                       "MERCANCIA", true)))
             Assert.Equal(HttpStatusCode.OK, conceptResponse.StatusCode);
 
         var expenseId = Guid.NewGuid();
@@ -2148,7 +2009,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                {
                    Content = JsonContent.Create(new ConfirmExpenseRequest(
                        expenseId, fixture.BusinessId, fixture.SupplierId,
-                       expenseConceptId, null, $"GASTO-{Guid.NewGuid():N}",
+                       expenseConceptId, fixture.BusinessId, $"GASTO-{Guid.NewGuid():N}",
                        receivedAt.AddHours(3), receivedAt.AddDays(30), "COP",
                        "Servicio con retenciones y centro de costo", 100_000m,
                        19_000m, "11001", null))
@@ -2216,7 +2077,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                 1, fixture.ProductId, "Mercancia con retenciones", 10m,
                 10_000m, 0m, "01", 19m,
                 PurchasingTaxTreatments.DeductibleInputVat)],
-            WithholdingConceptCode: "MERCANCIA");
+            WithholdingConceptCode: "MERCANCIA", CostCenterId: fixture.BusinessId);
         using (var previewResponse = await accounting.PostAsJsonAsync(
                    "/api/commerce/v1/goods-receipts/withholding-preview",
                    new PreviewGoodsReceiptWithholdingRequest(
@@ -2595,7 +2456,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         {
             var partialPayment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
                 fixture.SupplierId, receivedAt.AddDays(1), "COP", "Abono antes de anular gasto",
-                [new(expensePayableId, 40_000m)], [new(SupplierPaymentMethods.Cash, 40_000m, 40_000m)]);
+                [new(expensePayableId, 40_000m)], [new(SupplierPaymentMethods.Cash, 40_000m, 40_000m)], CostCenterId: fixture.BusinessId);
             using var paymentMessage = new HttpRequestMessage(HttpMethod.Post,
                 "/api/commerce/v1/payable-payments/confirm")
                 { Content = JsonContent.Create(partialPayment) };
@@ -2688,7 +2549,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
 
         var fullyPaidExpenseId = Guid.NewGuid();
         var fullyPaidExpense = new ConfirmExpenseRequest(fullyPaidExpenseId, fixture.BusinessId,
-            fixture.SupplierId, expenseConceptId, null, $"GASTO-{Guid.NewGuid():N}",
+            fixture.SupplierId, expenseConceptId, fixture.BusinessId, $"GASTO-{Guid.NewGuid():N}",
             receivedAt.AddHours(4), receivedAt.AddDays(30), "COP",
             "Servicio pagado antes de anular", 100_000m, 19_000m, "11001", null);
         using (var expenseMessage = new HttpRequestMessage(HttpMethod.Post,
@@ -2705,7 +2566,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             var fullPayment = new ConfirmSupplierPaymentRequest(Guid.NewGuid(), fixture.BusinessId,
                 fixture.SupplierId, receivedAt.AddDays(1), "COP", "Pago total antes de anular gasto",
                 [new(fullyPaidPayableId, 112_650m)],
-                [new(SupplierPaymentMethods.Cash, 112_650m, 112_650m)]);
+                [new(SupplierPaymentMethods.Cash, 112_650m, 112_650m)], CostCenterId: fixture.BusinessId);
             using var paymentMessage = new HttpRequestMessage(HttpMethod.Post,
                 "/api/commerce/v1/payable-payments/confirm")
                 { Content = JsonContent.Create(fullPayment) };
@@ -2747,7 +2608,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             "Entrada valorizada para ventas contables",
             [new GoodsReceiptLineRequest(1, fixture.ProductId,
                 "Inventario valorizado", quantityToValue, 5_000m, 0m,
-                "00", 0m, PurchasingTaxTreatments.NotApplicable)]);
+                "00", 0m, PurchasingTaxTreatments.NotApplicable)], CostCenterId: fixture.BusinessId);
         using var purchasing = fixture.CreateAdminClient(
             PurchasingPermissionCodes.CreateGoodsReceipts,
             PurchasingPermissionCodes.ConfirmGoodsReceipts);
@@ -2870,7 +2731,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                 Guid.NewGuid(), fixture.BusinessId,
                 AccountingSubledgerKinds.Receivable, receivableId,
                 AccountingAdjustmentDirections.Decrease, creditNoteAmount,
-                salesReturnsAccountId, null,
+                salesReturnsAccountId, fixture.BusinessId,
                 new DateTimeOffset(2026, 8, 10, 11, index, 0,
                     TimeSpan.FromHours(-5)),
                 $"NC-ACUM-{index + 1:D2}",
@@ -3471,11 +3332,11 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             new DateTimeOffset(2026, 9, 5, 12, 0, 0, TimeSpan.FromHours(-5)),
             "MANUAL_VOUCHER", "Liquidación operador de tarjetas", "OP-1",
             [
-                new(bankLedgerId, null, null, "Abono neto al banco", 11_543m, 0m,
+                new(bankLedgerId, null, fixture.BusinessId, "Abono neto al banco", 11_543m, 0m,
                     Reference: "OP-1", LineId: Guid.NewGuid()),
-                new(expense, null, null, "Comisión soportada", 357m, 0m,
+                new(expense, null, fixture.BusinessId, "Comisión soportada", 357m, 0m,
                     LineId: Guid.NewGuid()),
-                new(cardAccount.AccountId, null, null,
+                new(cardAccount.AccountId, null, fixture.BusinessId,
                     "Cancelación del cobro bruto", 0m, grossCardPayment,
                     Reference: "CARD-11900", LineId: Guid.NewGuid(),
                     PaymentEvidence: new("Visa", "APP-CARD"))
@@ -3760,7 +3621,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         }
         var center = Guid.NewGuid();
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/cost-centers",
-            new CreateCostCenterRequest(center, fixture.TenantId, "PRINCIPAL", "Operacion principal", null, true)))
+            new CreateCostCenterRequest(center, fixture.TenantId, "PRINCIPAL", "Operacion principal")))
             Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var period = Guid.NewGuid();
         using (var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/periods",

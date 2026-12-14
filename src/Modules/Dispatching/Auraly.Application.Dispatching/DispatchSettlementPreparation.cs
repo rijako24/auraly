@@ -22,7 +22,7 @@ public sealed record DispatchReturnWork(Guid ReturnId, Guid SourceDocumentId, Gu
     string ReasonCode, IReadOnlyList<DispatchReturnLine> Lines, bool ReverseUncollected, IReadOnlyList<Guid> ChargeIds);
 
 public sealed record DispatchPaymentWork(Guid PaymentId, Guid SourceDocumentId, Guid CustomerId,
-    Guid ReceivableId, string PaymentKeyMethod, IReadOnlyList<CustomerPaymentTenderRequest> Payments);
+    Guid ReceivableId, string PaymentKeyMethod, IReadOnlyList<CustomerPaymentTenderRequest> Payments, Guid? CostCenterId = null);
 
 public sealed record DispatchSettlementPrerequisite(Guid DocumentId, string DocumentType);
 public sealed record DispatchFinancialWork(DocumentProcessingSignal Signal, bool Replay);
@@ -120,6 +120,6 @@ public sealed class DispatchSettlementPreparation(
             new ConfirmCustomerPaymentRequest(item.PaymentId, operation.BusinessId, item.CustomerId, null,
                 operation.RequestedAt, "COP", $"Recaudo del despacho {operation.DispatchNumber}.",
                 [new CustomerPaymentAllocationRequest(item.ReceivableId, item.Payments.Sum(payment => payment.Amount))],
-                item.Payments), token);
+                item.Payments, CostCenterId: item.CostCenterId), token);
     }
 }

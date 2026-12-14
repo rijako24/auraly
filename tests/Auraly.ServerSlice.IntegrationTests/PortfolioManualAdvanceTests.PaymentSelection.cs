@@ -39,9 +39,9 @@ public sealed partial class PortfolioManualAdvanceTests
         var siteId = (Guid)(await siteCommand.ExecuteScalarAsync())!;
         var opening = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Obligaciones para selección", null,
-            [.. Enumerable.Range(1, 100).Select(index => new VoucherDraftLine(debt.AccountId, party, null, $"Factura {index}",
+            [.. Enumerable.Range(1, 100).Select(index => new VoucherDraftLine(debt.AccountId, party, fixture.BusinessId, $"Factura {index}",
                 supplier ? 0 : 1_000, supplier ? 1_000 : 0, $"MENU-{index}", Guid.NewGuid(), DueDate: at.AddDays(30), PartySiteId: siteId)),
-             new(counterpart.AccountId, party, null, "Contrapartida", supplier ? 100_000 : 0, supplier ? 0 : 100_000, LineId: Guid.NewGuid())],
+             new(counterpart.AccountId, party, fixture.BusinessId, "Contrapartida", supplier ? 100_000 : 0, supplier ? 0 : 100_000, LineId: Guid.NewGuid())],
             null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var opened = await SendReceiptScenarioAsync(client, opening);
         var ids = opened.FinancialEffects!.Positions.Select(position => position.PositionId).ToArray();
@@ -100,10 +100,10 @@ public sealed partial class PortfolioManualAdvanceTests
         var amounts = new[] { 125m, 75m };
         var payment = new SaveVoucherDraftRequest(paymentId, AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Pago de las dos seleccionadas", null,
-            [.. page.Items.Select((position, index) => new VoucherDraftLine(position.AccountId, position.PartyId, null,
+            [.. page.Items.Select((position, index) => new VoucherDraftLine(position.AccountId, position.PartyId, fixture.BusinessId,
                 position.DocumentNumber, supplier ? amounts[index] : 0, supplier ? 0 : amounts[index], position.DocumentNumber,
                 Guid.NewGuid(), ExistingPosition: new(kind, position.SubledgerId), FinancialGroupId: paymentId, PartySiteId: position.PartySiteId)),
-             new(cash.AccountId, party, null, "Dinero", supplier ? 0 : 200, supplier ? 200 : 0, LineId: Guid.NewGuid(), FinancialGroupId: paymentId)],
+             new(cash.AccountId, party, fixture.BusinessId, "Dinero", supplier ? 0 : 200, supplier ? 200 : 0, LineId: Guid.NewGuid(), FinancialGroupId: paymentId)],
             null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: supplier ? "Disbursement" : "CashReceipt");
         var paid = await SendReceiptScenarioAsync(client, payment);
         using var replay = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{paymentId}/send", new SendVoucherDraftRequest(paid.RowVersion));
