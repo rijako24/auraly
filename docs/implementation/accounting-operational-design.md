@@ -1620,6 +1620,13 @@ lookup, timezone default or historical transaction rewrite is introduced.
   prevalece el del pedido, incluso si cambió la configuración de la sede.
   La pérdida de una comanda del pedido conserva ese centro tanto en PED
   como en la bodega de venta.
+- Las comandas de mesa conservan el centro de la caja que envió la ronda.
+  La aprobación procesa el inventario dentro de su transacción. Después del
+  commit entrega cada pérdida al observador documental existente (máximo una
+  por bodega de origen, dos en total). La misma fila de outbox habilita el
+  respaldo habitual a los dos minutos si se interrumpe la entrega. Una
+  resolución repetida devuelve el resultado sin emitir señales ni consumos.
+  El motor contable comprueba el trabajo pendiente antes de generar el asiento.
 - La captura manual de facturas de servicios registra el centro seleccionado
   en el documento de venta y en la identidad del comando de emisión.
 - Orden y recepción de compra, incluidos borradores, conservan el centro del
@@ -1646,7 +1653,7 @@ borradores y contratos sin asignación. Resolverlos o registrar las decisiones
 explícitas antes de habilitar el nuevo flujo. Conservar identificadores y comparar
 saldos de diario por empresa, cuenta y centro antes y después.
 
-El publicador ejecuta `Scripts/Releases/0.1.1-rc90/pre.sql` en su transacción
+El publicador ejecuta `Scripts/Releases/0.1.1-rc91/pre.sql` en su transacción
 antes de generar el plan del DACPAC. Guarda las reglas anteriores en auditoría.
 Las claves nuevas se nombran para que DacFx compruebe cada relación agregada
 sin revalidar toda la tabla. En particular, la excepción histórica de sesiones

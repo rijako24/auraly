@@ -158,7 +158,7 @@ public sealed class SqlDocumentProcessingJobStore(
                       AND Type NOT LIKE N'doc.send.%'
                     ORDER BY OccurredAt,MessageId
                   )
-                  UPDATE source SET RecoveryAvailableAt=DATEADD(minute,2,@EffectiveCompletedAt);
+                  UPDATE source SET RecoveryAvailableAt=DATEADD(minute,@RecoveryDelayMinutes,@EffectiveCompletedAt);
                 END;
                 SELECT @Updated;
                 """, session.Connection, session.Transaction);
@@ -169,6 +169,7 @@ public sealed class SqlDocumentProcessingJobStore(
             command.Parameters.AddWithValue("@ProcessingSequence", session.ProcessingSequence);
             command.Parameters.AddWithValue("@PreviousSequence", session.ProcessingSequence - 1);
             command.Parameters.AddWithValue("@CompletedAt", completedAt);
+            command.Parameters.AddWithValue("@RecoveryDelayMinutes", SqlDocumentContinuationOutbox.RecoveryDelayMinutes);
             command.Parameters.AddWithValue("@RecoverContinuations",
                 configuration.GetValue("Auraly:DocumentProcessing:DurableContinuation:Enabled", false));
             if (await command.ExecuteScalarAsync(cancellationToken) is not 2)

@@ -1,10 +1,12 @@
 using System.Data;
 using System.Text.Json;
+using Auraly.Application.DocumentProcessing;
 using Auraly.Application.Sales;
 using Auraly.Application.Inventory;
 using Auraly.Contracts.Inventory;
 using Auraly.Contracts.Sales;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging;
 
 namespace Auraly.Infrastructure.Persistence;
 
@@ -209,10 +211,11 @@ public sealed partial class SqlRestaurantAccountStore
         if (request.Approve && current.Status != "Confirmed")
             throw new RestaurantAccountConflictException(
                 "La estación debe confirmar la preparación antes de aprobar.");
-        Guid? inventoryDocumentId = null;
+        // A table has one origin. An order can consume both reserved and unreserved stock.
+        var losses = new List<DocumentProcessingSignal>(2);
         if (request.Approve && current.OrderId.HasValue)
         {
-            inventoryDocumentId = await ResolveOrderCommandStockAsync(connection, transaction, actor, current, now, ct);
+            await ResolveOrderCommandStockAsync(connection, transaction, actor, current, losses, now, ct);
         }
         else if (request.Approve)
         {
@@ -255,8 +258,8 @@ public sealed partial class SqlRestaurantAccountStore
                     throw new RestaurantAccountConflictException(
                         "La tirilla está saliendo. Reintenta cuando termine la impresión.");
             }
-            inventoryDocumentId = await RegisterCancellationLossAsync(connection, transaction, actor, current,
-                account!.WarehouseId, costCenterId, now, ct);
+            await RegisterCancellationLossAsync(connection, transaction, actor, current,
+                account!.WarehouseId, costCenterId, losses, now, ct);
             await using var correction = new SqlCommand("""
                 UPDATE sales.RestaurantAccountAdditions
                 SET Quantity=CASE WHEN Quantity=@Quantity THEN Quantity
@@ -320,7 +323,7 @@ public sealed partial class SqlRestaurantAccountStore
             command.Parameters.AddWithValue("@UserId", actor.UserId);
             command.Parameters.AddWithValue("@Status", request.Approve ? "Approved" : "Rejected");
             command.Parameters.Add("@InventoryDocumentId", SqlDbType.UniqueIdentifier)
-                .Value = (object?)inventoryDocumentId ?? DBNull.Value;
+                .Value = (object?)losses.FirstOrDefault()?.DocumentId ?? DBNull.Value;
             command.Parameters.Add("@Version", SqlDbType.Binary, 8)
                 .Value = Convert.FromBase64String(request.RowVersion);
             command.Parameters.Add("@Now", SqlDbType.DateTimeOffset).Value = now;
@@ -346,16 +349,30 @@ public sealed partial class SqlRestaurantAccountStore
             actor, cancellationId, ct) ?? throw new InvalidDataException(
                 "La resolución desapareció.");
         await transaction.CommitAsync(ct);
+        // Inventory was completed in this transaction, so no worker will observe its commit.
+        foreach (var loss in losses)
+        {
+            try
+            {
+                await completion.ObserveAsync(loss, CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                logger.LogWarning(error,
+                    "Loss {DocumentId} committed for business {BusinessId}. Continuation remains in the document outbox.",
+                    loss.DocumentId, loss.BusinessId);
+            }
+        }
         await synchronization.DispatchPendingAsync(actor.TenantId,
             actor.BusinessId, CancellationToken.None);
         return result;
     }
 
-    private async Task<Guid?> RegisterCancellationLossAsync(SqlConnection connection, SqlTransaction transaction,
+    private async Task RegisterCancellationLossAsync(SqlConnection connection, SqlTransaction transaction,
         RestaurantAccountActor actor, RestaurantCancellation cancellation, Guid warehouseId, Guid? costCenterId,
-        DateTimeOffset now, CancellationToken ct, bool allowOrdersWarehouse = false)
+        List<DocumentProcessingSignal> losses, DateTimeOffset now, CancellationToken ct, bool allowOrdersWarehouse = false)
     {
-        if (cancellation.ConsumedComponents is not { Count: > 0 } components) return null;
+        if (cancellation.ConsumedComponents is not { Count: > 0 } components) return;
         var documentId = Guid.NewGuid();
         var identity = new InventoryUserIdentity(actor.UserId, actor.TenantId, actor.BusinessId,
             new HashSet<string>(StringComparer.Ordinal) { InventoryPermissionCodes.Damage });
@@ -366,14 +383,14 @@ public sealed partial class SqlRestaurantAccountStore
         try
         {
             var key = $"restaurant-cancellation:{cancellation.CancellationId:N}" + (allowOrdersWarehouse ? ":ped" : "");
-            await inventoryOperations.ConfirmDamageAtomicallyAsync(identity, key,
+            var accepted = await inventoryOperations.ConfirmDamageAtomicallyAsync(identity, key,
                 damage, connection, transaction, ct, allowOrdersWarehouse);
+            losses.Add(new(accepted.MovementId, actor.BusinessId, accepted.DocumentId, accepted.DocumentType));
         }
         catch (Exception error) when (error is InventoryValidationException or InventoryConflictException)
         {
             throw new RestaurantAccountConflictException($"No se pudo registrar la pérdida de inventario: {error.Message}");
         }
-        return documentId;
     }
 
     public async Task<IReadOnlyList<RestaurantCancellation>> CancellationsAsync(

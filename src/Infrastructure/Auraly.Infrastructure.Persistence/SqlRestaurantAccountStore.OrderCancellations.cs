@@ -1,4 +1,5 @@
 using System.Data;
+using Auraly.Application.DocumentProcessing;
 using Auraly.Application.Inventory;
 using Auraly.Application.Sales;
 using Auraly.Contracts.Inventory;
@@ -94,8 +95,9 @@ public sealed partial class SqlRestaurantAccountStore
         return stock;
     }
 
-    private async Task<Guid?> ResolveOrderCommandStockAsync(SqlConnection connection, SqlTransaction transaction,
-        RestaurantAccountActor actor, RestaurantCancellation cancellation, DateTimeOffset now, CancellationToken ct)
+    private async Task ResolveOrderCommandStockAsync(SqlConnection connection, SqlTransaction transaction,
+        RestaurantAccountActor actor, RestaurantCancellation cancellation, List<DocumentProcessingSignal> losses,
+        DateTimeOffset now, CancellationToken ct)
     {
         var stock = await ReadOrderCancellationStockAsync(connection, transaction, actor, cancellation, ct);
         var consumed = (cancellation.ConsumedComponents ?? []).ToDictionary(component => component.ProductId, component => component.Quantity);
@@ -120,11 +122,10 @@ public sealed partial class SqlRestaurantAccountStore
                     new(Guid.NewGuid(), actor.BusinessId, stock.OrdersWarehouseId, stock.SourceWarehouseId, now,
                         "WAREHOUSE_TRANSFER", $"Devolución por anulación del pedido {stock.OrderNumber}", returned), connection, transaction, ct);
             }
-            var reservedDocument = await RegisterCancellationLossAsync(connection, transaction, actor,
-                cancellation with { ConsumedComponents = reservedLoss }, stock.OrdersWarehouseId, stock.CostCenterId, now, ct, allowOrdersWarehouse: true);
-            var originDocument = await RegisterCancellationLossAsync(connection, transaction, actor,
-                cancellation with { ConsumedComponents = originLoss }, stock.SourceWarehouseId, stock.CostCenterId, now, ct);
-            return reservedDocument ?? originDocument;
+            await RegisterCancellationLossAsync(connection, transaction, actor,
+                cancellation with { ConsumedComponents = reservedLoss }, stock.OrdersWarehouseId, stock.CostCenterId, losses, now, ct, allowOrdersWarehouse: true);
+            await RegisterCancellationLossAsync(connection, transaction, actor,
+                cancellation with { ConsumedComponents = originLoss }, stock.SourceWarehouseId, stock.CostCenterId, losses, now, ct);
         }
         catch (Exception error) when (error is InventoryValidationException or InventoryConflictException)
         {

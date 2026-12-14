@@ -19,6 +19,7 @@ internal sealed record DocumentContinuationDelivery(Guid MessageId, DocumentCont
 
 public sealed class SqlDocumentContinuationOutbox(SqlServerConnectionFactory connections, TimeProvider time)
 {
+    internal const int RecoveryDelayMinutes = 2;
     private const string Scope = """
         job.JobId=@MovementId AND job.BusinessId=@BusinessId AND job.DocumentId=@DocumentId
         AND job.DocumentType=@DocumentType AND job.Status=N'Completed'

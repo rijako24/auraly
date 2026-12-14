@@ -1,16 +1,20 @@
 using System.Data;
 using System.Text.Json;
+using Auraly.Application.DocumentProcessing;
 using Auraly.Application.Sales;
 using Auraly.BuildingBlocks.Application.Synchronization;
 using Auraly.Contracts.Sales;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging;
 
 namespace Auraly.Infrastructure.Persistence;
 
 public sealed partial class SqlRestaurantAccountStore(
     SqlServerConnectionFactory connections,
     IPosSynchronizationOutboxDispatcher synchronization,
-    SqlInventoryOperationStore inventoryOperations)
+    SqlInventoryOperationStore inventoryOperations,
+    IDocumentProcessingCompletionObserver completion,
+    ILogger<SqlRestaurantAccountStore> logger)
     : IRestaurantAccountStore
 {
     public async Task<RestaurantAccount> OpenAsync(RestaurantAccountActor actor,

@@ -23,7 +23,7 @@ BEGIN
         THROW 51322,N'Hay sedes sin centro de costo inequívoco. Revisa las asignaciones antes de continuar.',1;
 
     INSERT dbo.AuditLogs(TenantId,Action,EntityType,EntityId,OldValues)
-    SELECT t.TenantId,N'CostCenters.ExplicitCutover',N'AccountingCostCenter',N'0.1.1-rc90',
+    SELECT t.TenantId,N'CostCenters.ExplicitCutover',N'AccountingCostCenter',N'0.1.1-rc91',
         (SELECT
           (SELECT c.* FROM dbo.AccountingCostCenters c WHERE c.TenantId=t.TenantId FOR JSON PATH) centers,
           (SELECT a.* FROM dbo.AccountingCostCenterAssignments a WHERE a.TenantId=t.TenantId FOR JSON PATH) assignments,
