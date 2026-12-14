@@ -257,7 +257,9 @@ public sealed partial class AccountingVerticalSliceTests
             await PostAsync<DispatchExecutionDetail>($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/settle", approval);
             await reporting.ProcessAsync(settlement, DispatchAccountingDocumentTypes.CashDifference, fixture.BusinessId, 1, default);
             Assert.Equal(collected, await ScalarAsync<decimal>("SELECT CollectedAmount FROM reporting.SalesReportDocuments WHERE DocumentId=@Id", sale));
-            Assert.Equal(0m, await ScalarAsync<decimal>("SELECT CreditAmount FROM reporting.SalesReportDocuments WHERE DocumentId=@Id", sale));
+            // The sales projection retains the original document and the
+            // applied return as separate facts. Portfolio is already zero.
+            Assert.Equal(returnTotal, await ScalarAsync<decimal>("SELECT CreditAmount FROM reporting.SalesReportDocuments WHERE DocumentId=@Id", sale));
             Assert.Equal(finalMethod, await ScalarAsync<string>("SELECT MethodCode FROM reporting.SalesReportPaymentFacts WHERE SourceDocumentId=@Id AND MovementType=N'Payment'", sale));
             Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.CustomerPaymentApplications application JOIN dbo.Receivables debt ON debt.ReceivableId=application.ReceivableId WHERE debt.SourceDocumentId=@Id", sale));
             Assert.Equal(collected, await ScalarAsync<decimal>("SELECT COALESCE(SUM(Debit-Credit),0) FROM dbo.AccountingEntryLines WHERE AccountId=@Id", finalForm.AccountId));
@@ -273,6 +275,9 @@ public sealed partial class AccountingVerticalSliceTests
                 await AssertBalancedAsync(returnId);
                 Assert.Equal(1, await CountAsync("AccountingEntries", "SourceDocumentId", returnId));
                 Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@Id AND DocumentType=N'SalesReturn'", returnId));
+                await reporting.ProcessAsync(returnId, "SalesReturn", fixture.BusinessId, 1, default);
+                Assert.Equal(-returnTotal, await ScalarAsync<decimal>("SELECT Amount FROM reporting.SalesReportPaymentFacts WHERE SourceDocumentId=@Id AND MovementType=N'CreditApplication'", returnId));
+                Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM reporting.SalesReportPaymentFacts WHERE SourceDocumentId=@Id AND MovementType=N'Refund'", returnId));
             }
             Assert.Equal(originalSession, await ScalarAsync<string>("SELECT (SELECT * FROM dbo.WorkSessionMovements WHERE WorkSessionId=@Id ORDER BY WorkSessionMovementId FOR JSON PATH,INCLUDE_NULL_VALUES)", billingSession));
             // The native receivable payment owns the journal. With no cash

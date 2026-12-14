@@ -88,7 +88,8 @@ test(declared ? "despacho completa un recaudo después de la declaración y cons
     await returns.getByRole("spinbutton",{name:"Cantidad devuelta de Aceite de coco"}).fill("1");
     await returns.getByRole("button",{name:"Aplicar devolución"}).click();
   }
-  await expect(dialog.getByText(/Importe.*80\.000/)).toBeVisible();
+  if (declared) await expect(dialog.getByText(/Importe.*80\.000/)).toBeVisible();
+  else await expect(dialog.getByText("A recibir",{exact:true}).locator("..")).toContainText(/80\.000/);
   for (const width of [1366, 820, 390]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
