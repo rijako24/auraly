@@ -1,15 +1,19 @@
 using System.Net;
 using System.Net.Http.Json;
+using Auraly.Application.DocumentProcessing;
 using Auraly.Contracts.Sales;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Auraly.ServerSlice.IntegrationTests;
 
 [Collection(ServerSliceCollection.Name)]
 public sealed class RestaurantCancellationTests(ServerSliceFixture fixture)
 {
-    [Fact]
-    public async Task Sent_cancellation_requires_station_and_supervisor_and_never_restocks_prepared_loss()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sent_cancellation_requires_station_and_supervisor_and_never_restocks_prepared_loss(bool loseAck)
     {
         var waiterId = Guid.NewGuid();
         var waiterPartyId = Guid.NewGuid();
@@ -203,12 +207,24 @@ public sealed class RestaurantCancellationTests(ServerSliceFixture fixture)
                 new ResolveRestaurantCancellation(true, cancellation.RowVersion)))
                 Assert.Equal(HttpStatusCode.Conflict, changedAfterConfirmation.StatusCode);
             await SetProductStockModeAsync(true);
-            using (var approved = await admin.PutAsJsonAsync(
-                $"/api/commerce/v1/restaurant/cancellations/{preparedId}/resolution",
-                new ResolveRestaurantCancellation(true, cancellation.RowVersion)))
+            using var scope = fixture.CreateScope();
+            var transport = scope.ServiceProvider.GetRequiredService<TestAccountingProcessingSignalPublisher>();
+            if (loseAck)
             {
+                transport.Pause();
+                transport.LoseNextAcknowledgement();
+            }
+            try
+            {
+                using var approved = await admin.PutAsJsonAsync(
+                    $"/api/commerce/v1/restaurant/cancellations/{preparedId}/resolution",
+                    new ResolveRestaurantCancellation(true, cancellation.RowVersion));
                 approved.EnsureSuccessStatusCode();
                 cancellation = (await approved.Content.ReadFromJsonAsync<RestaurantCancellation>())!;
+            }
+            finally
+            {
+                if (loseAck) transport.Resume();
             }
             Assert.Equal("Approved", cancellation.Status);
             var damageId = Assert.IsType<Guid>(await DamageIdAsync(preparedId));
@@ -226,6 +242,44 @@ public sealed class RestaurantCancellationTests(ServerSliceFixture fixture)
                 new ResolveRestaurantCancellation(true, cancellation.RowVersion)))
                 replay.EnsureSuccessStatusCode();
             Assert.Equal(1, await CountDamageMovementsAsync(preparedId));
+            if (loseAck)
+            {
+                Assert.Single(transport.Drain(), signal => signal.DocumentId == damageId);
+                await using var connection = new SqlConnection(fixture.ConnectionString);
+                await connection.OpenAsync();
+                await using var pending = new SqlCommand("""
+                    SELECT j.JobId FROM dbo.ServerOutboxMessages m
+                    JOIN dbo.DocumentProcessingJobs j ON j.DocumentId=m.DocumentId AND j.DocumentType=m.DocumentType
+                    WHERE m.DocumentId=@Damage AND m.Type=N'inventory.operation.processed'
+                      AND m.ProcessedAt IS NULL AND m.RecoveryAvailableAt IS NOT NULL
+                      AND m.LastError IS NOT NULL AND j.Status=N'Completed';
+                    """, connection);
+                pending.Parameters.AddWithValue("@Damage", damageId);
+                var job = Assert.IsType<Guid>(await pending.ExecuteScalarAsync());
+                await scope.ServiceProvider.GetRequiredService<DocumentProcessingWorker>()
+                    .ProcessOneAsync(new(job, fixture.BusinessId, damageId, "Damage"));
+                Assert.Equal(1, await CountDamageMovementsAsync(preparedId));
+            }
+            await using (var connection = new SqlConnection(fixture.ConnectionString))
+            {
+                await connection.OpenAsync();
+                await using var continuation = new SqlCommand("""
+                    SELECT m.AttemptCount,m.ProcessedAt,m.RecoveryAvailableAt,j.Status,e.DebitTotal,e.CreditTotal
+                    FROM dbo.ServerOutboxMessages m
+                    LEFT JOIN dbo.AccountingPostingJobs j ON j.SourceDocumentId=m.DocumentId AND j.SourceDocumentType=m.DocumentType
+                    LEFT JOIN dbo.AccountingEntries e ON e.SourceDocumentId=m.DocumentId AND e.SourceDocumentType=m.DocumentType
+                    WHERE m.DocumentId=@Damage AND m.Type=N'inventory.operation.processed';
+                    """, connection);
+                continuation.Parameters.AddWithValue("@Damage", damageId);
+                await using var reader = await continuation.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(loseAck ? 2 : 1, reader.GetInt32(0));
+                Assert.False(reader.IsDBNull(1));
+                Assert.True(reader.IsDBNull(2));
+                Assert.Equal("Posted", reader.IsDBNull(3) ? "Missing" : reader.GetString(3));
+                Assert.True(reader.GetDecimal(4) > 0);
+                Assert.Equal(reader.GetDecimal(4), reader.GetDecimal(5));
+            }
             Assert.Equal(0, await CountAveEntriesAsync(preparedId));
             var afterFull = await kitchen.GetFromJsonAsync<RestaurantCommandBoardPage>(
                 "/api/commerce/v1/restaurant/command-cards?state=Cancelled");

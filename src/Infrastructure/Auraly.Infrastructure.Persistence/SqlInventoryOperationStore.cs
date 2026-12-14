@@ -1299,7 +1299,8 @@ public sealed class SqlInventoryOperationStore(
         processingSessions.Set(connection, transaction, context, acceptance.MovementId, acceptance.ProcessingSequence);
         try
         {
-            await processor.HandleAsync(document, cancellationToken);
+            await processor.HandleAsync(document, cancellationToken,
+                recoverInlineLoss: document.DocumentType == InventoryDocumentTypes.Damage);
         }
         finally
         {

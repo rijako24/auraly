@@ -16,7 +16,8 @@ public sealed class SqlInventoryOperationProcessor(
     SqlInventoryLedgerWriter inventoryWriter,
     TimeProvider timeProvider)
 {
-    public async Task HandleAsync(ConfirmedDocument document, CancellationToken cancellationToken)
+    public async Task HandleAsync(ConfirmedDocument document, CancellationToken cancellationToken,
+        bool recoverInlineLoss = false)
     {
         var operation = InventoryOperationContractSerializer.Deserialize(document.Payload);
         if (operation.DocumentId != document.DocumentId.Value || operation.BusinessId != document.BusinessId.Value || operation.TenantId != document.TenantId.Value || operation.DocumentType != document.DocumentType)
@@ -73,7 +74,7 @@ public sealed class SqlInventoryOperationProcessor(
             InventoryDocumentTypes.Damage => await ProcessDamageAsync(session, operation, balances, cancellationToken),
             _ => throw new InvalidOperationException($"Unsupported inventory operation '{operation.DocumentType}'.")
         };
-        await InsertOutboxAsync(session, operation, document.Payload, cancellationToken);
+        await InsertOutboxAsync(session, operation, document.Payload, cancellationToken, recoverInlineLoss);
         await MarkProcessedAsync(session, operation, totalValueChange, cancellationToken);
         if ((operation.DocumentType is InventoryDocumentTypes.StockCount or
                 InventoryDocumentTypes.Adjustment or InventoryDocumentTypes.Damage or
@@ -544,10 +545,24 @@ public sealed class SqlInventoryOperationProcessor(
 
     private sealed record LineResult(int LineNumber, decimal Cost, decimal Value);
 
-    private async Task InsertOutboxAsync(SqlDocumentProcessingSessionAccessor.Session session,InventoryOperationDocumentPayload operation,string payload,CancellationToken cancellationToken)
+    private async Task InsertOutboxAsync(SqlDocumentProcessingSessionAccessor.Session session,
+        InventoryOperationDocumentPayload operation, string payload, CancellationToken cancellationToken,
+        bool recoverInlineLoss = false)
     {
-        const string sql="INSERT dbo.ServerOutboxMessages(MessageId,DocumentId,DocumentType,Type,Payload,OccurredAt) VALUES(@Id,@DocumentId,@DocumentType,N'inventory.operation.processed',@Payload,@Now);";
-        await using var command=new SqlCommand(sql,session.Connection,session.Transaction);command.Parameters.AddWithValue("@Id",ids.NewId());command.Parameters.AddWithValue("@DocumentId",operation.DocumentId);command.Parameters.AddWithValue("@DocumentType",operation.DocumentType);command.Parameters.AddWithValue("@Payload",payload);command.Parameters.AddWithValue("@Now",timeProvider.GetUtcNow());await command.ExecuteNonQueryAsync(cancellationToken);
+        const string sql = """
+            INSERT dbo.ServerOutboxMessages(MessageId,DocumentId,DocumentType,Type,Payload,OccurredAt,RecoveryAvailableAt)
+            VALUES(@Id,@DocumentId,@DocumentType,N'inventory.operation.processed',@Payload,@Now,@RecoveryAt);
+            """;
+        var now = timeProvider.GetUtcNow();
+        await using var command = new SqlCommand(sql, session.Connection, session.Transaction);
+        command.Parameters.AddWithValue("@Id", ids.NewId());
+        command.Parameters.AddWithValue("@DocumentId", operation.DocumentId);
+        command.Parameters.AddWithValue("@DocumentType", operation.DocumentType);
+        command.Parameters.AddWithValue("@Payload", payload);
+        command.Parameters.AddWithValue("@Now", now);
+        command.Parameters.Add("@RecoveryAt", SqlDbType.DateTimeOffset).Value = recoverInlineLoss
+            ? now.AddMinutes(SqlDocumentContinuationOutbox.RecoveryDelayMinutes) : DBNull.Value;
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task MarkProcessedAsync(SqlDocumentProcessingSessionAccessor.Session session,InventoryOperationDocumentPayload operation,decimal total,CancellationToken cancellationToken)

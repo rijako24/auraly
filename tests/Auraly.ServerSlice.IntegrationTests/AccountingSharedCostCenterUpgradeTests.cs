@@ -262,7 +262,7 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
         async Task RemoveRulesAsync()
         {
             await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-            await fixture.ApplyReleaseScriptAsync("0.1.1-rc90", "pre.sql", connection, transaction);
+            await fixture.ApplyReleaseScriptAsync("0.1.1-rc91", "pre.sql", connection, transaction);
             await transaction.CommitAsync();
         }
         var blocked = await Assert.ThrowsAsync<SqlException>(RemoveRulesAsync);
