@@ -242,10 +242,27 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
             INSERT dbo.Businesses(BusinessId,TenantId,Name,Description,Address,Phone,Email,Website)
               VALUES(NEWID(),'a0a10000-0000-0000-0000-000000000000',N'Sede sin asignación de prueba',N'',N'',N'',N'',N'');
             """, connection)) await legacy.ExecuteNonQueryAsync();
+        // Historical platform sessions predate the owner-tenant rule. Recreate
+        // one closed row without granting any exception to new writes.
+        var oldSession = Guid.NewGuid();
+        await using (var session = new SqlCommand("""
+            ALTER TABLE dbo.WorkSessions DROP CONSTRAINT FK_WorkSessions_CostCenter;
+            ALTER TABLE dbo.WorkSessions DROP COLUMN CostCenterId;
+            ALTER TABLE dbo.WorkSessions NOCHECK CONSTRAINT FK_WorkSessions_UserTenant;
+            INSERT dbo.WorkSessions(WorkSessionId,TenantId,BusinessId,UserId,OpenedAt,LastActivityAt,ClosedAt,Status)
+              SELECT TOP(1) @Session,TenantId,BusinessId,@User,SYSUTCDATETIME(),SYSUTCDATETIME(),SYSUTCDATETIME(),N'Closed'
+              FROM dbo.Businesses WHERE TenantId='a0a10000-0000-0000-0000-000000000000' ORDER BY BusinessId;
+            ALTER TABLE dbo.WorkSessions CHECK CONSTRAINT FK_WorkSessions_UserTenant;
+            """, connection))
+        {
+            session.Parameters.AddWithValue("@Session", oldSession);
+            session.Parameters.AddWithValue("@User", fixture.UserId);
+            await session.ExecuteNonQueryAsync();
+        }
         async Task RemoveRulesAsync()
         {
             await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-            await fixture.ApplyReleaseScriptAsync("0.1.1-rc89", "pre.sql", connection, transaction);
+            await fixture.ApplyReleaseScriptAsync("0.1.1-rc90", "pre.sql", connection, transaction);
             await transaction.CommitAsync();
         }
         var blocked = await Assert.ThrowsAsync<SqlException>(RemoveRulesAsync);
@@ -270,6 +287,18 @@ public sealed class AccountingSharedCostCenterUpgradeTests(ServerSliceFixture fi
             WHERE b.TenantId='a0a10000-0000-0000-0000-000000000000' AND c.BusinessId=b.BusinessId AND c.Name<>N'Centro de prueba';
             """, connection)) Assert.Equal(5, (int)(await check.ExecuteScalarAsync())!);
         await fixture.ReapplySchemaAsync();
+        await using (var verifySession = new SqlCommand("""
+            SELECT COUNT(*) FROM dbo.WorkSessions s
+            WHERE s.WorkSessionId=@Session AND s.Status=N'Closed' AND s.UserId=@User AND s.CostCenterId IS NULL
+              AND EXISTS(SELECT 1 FROM sys.foreign_keys WHERE object_id=OBJECT_ID(N'dbo.FK_WorkSessions_UserTenant') AND is_disabled=0)
+              AND EXISTS(SELECT 1 FROM sys.foreign_keys WHERE object_id=OBJECT_ID(N'dbo.FK_WorkSessions_CostCenter')
+                AND is_disabled=0 AND is_not_trusted=0);
+            """, connection))
+        {
+            verifySession.Parameters.AddWithValue("@Session", oldSession);
+            verifySession.Parameters.AddWithValue("@User", fixture.UserId);
+            Assert.Equal(1, (int)(await verifySession.ExecuteScalarAsync())!);
+        }
         await AssertHistoryUnchangedAsync();
         using var replay = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/vouchers", voucher);
         replay.EnsureSuccessStatusCode();
