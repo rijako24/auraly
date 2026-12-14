@@ -243,7 +243,7 @@ export function DeliveryDialog({dispatchId,document,administrative=false,onClose
           {!administrative&&hasCredit&&creditAvailable>0&&<Label className="flex items-start gap-3 rounded-xl border p-4"><Checkbox checked={collectCredit} onCheckedChange={value=>{setKeepCurrent(false);setCollectCredit(value===true);setPaymentMethod(value===true?"Cash":invoiceToCollect>0?"Cash":null);setForm(null);setCapture(null);}}/><span>Recaudar saldo de crédito<strong className="mt-1 block">{money.format(creditToCollect)}</strong><small className="mt-1 block font-normal text-muted-foreground">Se aplica al saldo de cartera al validar el cierre. Los abonos anteriores se conservan.</small></span></Label>}
           {immediateAmount>0?<>
             {administrative ? <>
-              <p className="text-sm text-muted-foreground">Importe <strong className="text-foreground">{money.format(immediateAmount)}</strong></p>
+              <p className="text-sm text-muted-foreground">Importe por conciliar <strong className="text-foreground">{money.format(immediateAmount)}</strong></p>
               <Field label="Tipo de pago">
                 <Select value={paymentMethod ?? ""} onValueChange={value=>selectType(value as "Cash"|"Transfer"|"DebitCard"|"CreditCard")}>
                   <SelectTrigger aria-label="Tipo de pago"><SelectValue placeholder="Selecciona el tipo de pago"/></SelectTrigger>

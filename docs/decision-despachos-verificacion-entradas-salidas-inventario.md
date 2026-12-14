@@ -2519,6 +2519,15 @@ espera a que se aplique una corrección de caja pendiente de ese documento.
 
 Las devoluciones marcadas se muestran abiertas al inicio de la revisión y se
 tramitan al liquidar, mediante el motor existente de devoluciones de venta.
+Para una factura emitida a cartera, seleccionar el medio registra la
+instrucción del recaudo. La factura conserva el valor emitido. Si hubo
+devolución, el motor la aplica a la obligación antes de aplicar el recaudo
+en el medio elegido. El comprobante de recaudo es el único origen del
+movimiento de efectivo o banco. El neto de la fila, el conteo del
+transportador y el cierre son importes de conciliación. Un reintento de la
+liquidación devuelve el resultado existente sin duplicar los movimientos.
+Los gastos se registran con su concepto y centro de costo, y reducen el
+efectivo esperado del despacho sin modificar el total de las facturas.
 
 El rol Despacho combina permisos de pedidos, despachos y liquidación.
 La lectura administrativa de todos los despachos exige el permiso de alcance

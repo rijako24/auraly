@@ -24,9 +24,13 @@ public sealed partial class AccountingVerticalSliceTests
     [InlineData("DebitCard", "CreditCard", false)]
     [InlineData("CreditCard", "Cash", false)]
     [InlineData("Transfer", "DebitCard", false)]
+    [InlineData("Transfer", "Cash", false, true)]
     public async Task Order_invoiced_as_home_delivery_credit_changes_money_and_reporting_only_after_dispatch_reconciliation(
-        string driverMethod, string finalMethod, bool useQueue)
+        string driverMethod, string finalMethod, bool useQueue, bool partialReturn = false)
     {
+        const decimal invoiceTotal = 10000m;
+        var returnTotal = partialReturn ? 2000m : 0m;
+        var collected = invoiceTotal - returnTotal;
         using var admin = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
             AccountingPermissionCodes.Activate, CatalogPermissionCodes.Read, CatalogPermissionCodes.Update,
             DispatchPermissionCodes.Create, DispatchPermissionCodes.Read, DispatchPermissionCodes.Prepare,
@@ -73,7 +77,7 @@ public sealed partial class AccountingVerticalSliceTests
         var sale = Assert.Single(batch.Results, item => item.OrderId == firstOrder).DocumentId!.Value;
         var otherSale = Assert.Single(batch.Results, item => item.OrderId == secondOrder).DocumentId!.Value;
         await AssertBalancedAsync(sale); await AssertBalancedAsync(otherSale);
-        Assert.Equal(10000m, await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id", sale));
+        Assert.Equal(invoiceTotal, await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id", sale));
         Assert.Equal(creditForm.PaymentMethodId, await ScalarAsync<Guid>("SELECT CreditPaymentMethodId FROM dbo.SalesDocuments WHERE DocumentId=@Id", sale));
         using var scope = fixture.CreateScope();
         var reporting = scope.ServiceProvider.GetRequiredService<Auraly.Infrastructure.Persistence.SqlSalesReportingProcessor>();
@@ -103,12 +107,21 @@ public sealed partial class AccountingVerticalSliceTests
             $"/api/commerce/v1/dispatches/{dispatch.DispatchId}/execution?review=true"))!;
         Assert.False(administrativeReview.IsAssignedDriver);
         var source = Assert.Single(execution.Documents);
+        DispatchDeliveryReturnInput[] returns = [];
+        if (partialReturn)
+        {
+            var reason = (await driver.GetFromJsonAsync<DispatchReasonOption[]>(
+                "/api/commerce/v1/dispatches/delivery-reasons?type=DeliveryReturn"))!.First();
+            var soldLine = Assert.Single(source.Lines);
+            returns = [new(soldLine.OriginalLineNumber, soldLine.Quantity / 5, "Sellable", reason.Code, reason.Name)];
+        }
         var card = driverMethod is "DebitCard" or "CreditCard";
-        var deliveryCommand = new RecordDispatchDeliveryRequest(source.DispatchSourceDocumentId, "Delivered", null, null, null, null,
-            DateTimeOffset.UtcNow, Guid.NewGuid().ToString("N"), [new("CreditAdvance", driverMethod, 10000,
+        var deliveryCommand = new RecordDispatchDeliveryRequest(source.DispatchSourceDocumentId, partialReturn ? "PartiallyDelivered" : "Delivered",
+            partialReturn ? "Devolución de mercancía" : null, null, null, null,
+            DateTimeOffset.UtcNow, Guid.NewGuid().ToString("N"), [new("CreditAdvance", driverMethod, collected,
                 driverMethod == "Transfer" ? "TRF-DRIVER" : null, null, initialForm.PaymentMethodId, initialForm.Version,
                 card ? franchise : null, card ? "APR-DRIVER" : null),
-                new("CreditDocument", null, 0, null, "https://qa.invalid/factura-firmada.png")], []);
+                new("CreditDocument", null, 0, null, "https://qa.invalid/factura-firmada.png")], returns);
         var registerUrl = $"/api/commerce/v1/dispatches/{dispatch.DispatchId}/delivery-results";
         using (var unauthorized = await driver.PutAsJsonAsync(registerUrl + "?review=true", deliveryCommand))
             Assert.Equal(HttpStatusCode.Forbidden, unauthorized.StatusCode);
@@ -149,7 +162,7 @@ public sealed partial class AccountingVerticalSliceTests
         if (afterDeclaration)
         {
             Assert.Equal("Entregado en ruta", Assert.Single(execution.Documents).Notes);
-            Assert.Equal(10000m, execution.Settlement!.DepositTotal);
+            Assert.Equal(collected, execution.Settlement!.DepositTotal);
             Assert.Equal(0m, execution.Settlement.RemainingCreditTotal);
             Assert.Equal(0m, execution.Settlement.BalanceDifference);
             var receipt = await PostAsync<DispatchClosureReceiptView>(
@@ -164,8 +177,8 @@ public sealed partial class AccountingVerticalSliceTests
         if (!afterDeclaration)
         {
             using var closed = await driver.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/close-route",
-                new CloseDispatchRouteRequest(driverMethod == "Cash" ? 10000 : 0, null, Guid.NewGuid().ToString("N"),
-                    card ? 10000 : 0, 0));
+                new CloseDispatchRouteRequest(driverMethod == "Cash" ? collected : 0, null, Guid.NewGuid().ToString("N"),
+                    card ? collected : 0, 0));
             Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
             execution = (await closed.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!;
         }
@@ -181,6 +194,7 @@ public sealed partial class AccountingVerticalSliceTests
         Assert.Null(payment.CorrectionReason);
         Assert.NotNull(payment.CorrectedAt);
         Assert.Equal(driverMethod, payment.OriginalPaymentMethod);
+        Assert.Equal(collected, payment.Amount);
         Assert.Equal(before, await BeforeApprovalAsync());
         if (finalMethod != "Cash")
         {
@@ -188,7 +202,7 @@ public sealed partial class AccountingVerticalSliceTests
             Assert.True(verified.IsSuccessStatusCode, await verified.Content.ReadAsStringAsync());
         }
         Assert.Equal(before, await BeforeApprovalAsync());
-        var approval = new SettleDispatchRequest(finalMethod == "Cash" ? 10000 : 0, null, Guid.NewGuid().ToString("N"), CostCenterId: fixture.BusinessId);
+        var approval = new SettleDispatchRequest(finalMethod == "Cash" ? collected : 0, null, Guid.NewGuid().ToString("N"), CostCenterId: fixture.BusinessId);
         DispatchSettlementHostedService? worker = null;
         if (useQueue)
             await CompleteThroughQueueAsync();
@@ -216,12 +230,24 @@ public sealed partial class AccountingVerticalSliceTests
             await reporting.ProcessAsync(settlement, DispatchAccountingDocumentTypes.CashDifference, fixture.BusinessId, 1, default);
             await PostAsync<DispatchExecutionDetail>($"/api/commerce/v1/dispatches/{dispatch.DispatchId}/settle", approval);
             await reporting.ProcessAsync(settlement, DispatchAccountingDocumentTypes.CashDifference, fixture.BusinessId, 1, default);
-            Assert.Equal(10000m, await ScalarAsync<decimal>("SELECT CollectedAmount FROM reporting.SalesReportDocuments WHERE DocumentId=@Id", sale));
+            Assert.Equal(collected, await ScalarAsync<decimal>("SELECT CollectedAmount FROM reporting.SalesReportDocuments WHERE DocumentId=@Id", sale));
             Assert.Equal(0m, await ScalarAsync<decimal>("SELECT CreditAmount FROM reporting.SalesReportDocuments WHERE DocumentId=@Id", sale));
             Assert.Equal(finalMethod, await ScalarAsync<string>("SELECT MethodCode FROM reporting.SalesReportPaymentFacts WHERE SourceDocumentId=@Id AND MovementType=N'Payment'", sale));
             Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.CustomerPaymentApplications application JOIN dbo.Receivables debt ON debt.ReceivableId=application.ReceivableId WHERE debt.SourceDocumentId=@Id", sale));
-            Assert.Equal(10000m, await ScalarAsync<decimal>("SELECT COALESCE(SUM(Debit-Credit),0) FROM dbo.AccountingEntryLines WHERE AccountId=@Id", finalForm.AccountId));
+            Assert.Equal(collected, await ScalarAsync<decimal>("SELECT COALESCE(SUM(Debit-Credit),0) FROM dbo.AccountingEntryLines WHERE AccountId=@Id", finalForm.AccountId));
             Assert.Equal(20000m, await ScalarAsync<decimal>("SELECT COALESCE(SUM(Debit-Credit),0) FROM dbo.AccountingEntryLines WHERE AccountId=@Id", creditAccount.AccountId));
+            Assert.Equal(invoiceTotal, await ScalarAsync<decimal>("SELECT PayableAmount FROM dbo.SalesDocuments WHERE DocumentId=@Id", sale));
+            Assert.Equal(1, await CountAsync("AccountingEntries", "SourceDocumentId", sale));
+            Assert.Equal(1, await CountAsync("AccountingEntries", "SourceDocumentId", customerPayment));
+            Assert.Equal(returnTotal, await ScalarAsync<decimal>("SELECT COALESCE(SUM(TotalAmount),0) FROM dbo.SalesReturns WHERE OriginalDocumentId=@Id", sale));
+            Assert.Equal(partialReturn ? 1 : 0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.SalesReturns WHERE OriginalDocumentId=@Id", sale));
+            if (partialReturn)
+            {
+                var returnId = await ScalarAsync<Guid>("SELECT ReturnId FROM dbo.SalesReturns WHERE OriginalDocumentId=@Id", sale);
+                await AssertBalancedAsync(returnId);
+                Assert.Equal(1, await CountAsync("AccountingEntries", "SourceDocumentId", returnId));
+                Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@Id AND DocumentType=N'SalesReturn'", returnId));
+            }
             Assert.Equal(originalSession, await ScalarAsync<string>("SELECT (SELECT * FROM dbo.WorkSessionMovements WHERE WorkSessionId=@Id ORDER BY WorkSessionMovementId FOR JSON PATH,INCLUDE_NULL_VALUES)", billingSession));
             // The native receivable payment owns the journal. With no cash
             // difference the dispatch completion must not create another one.
@@ -293,6 +319,7 @@ public sealed partial class AccountingVerticalSliceTests
         Task<string> BeforeApprovalAsync() => ScalarAsync<string>("""
             SELECT (SELECT
               (SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id) Debt,
+              (SELECT COUNT(*) FROM dbo.SalesReturns WHERE OriginalDocumentId=@Id) Returns,
               (SELECT COUNT(*) FROM dbo.CustomerPaymentApplications a JOIN dbo.Receivables d ON d.ReceivableId=a.ReceivableId
                 JOIN dbo.CustomerPayments payment ON payment.PaymentId=a.PaymentId AND payment.Status=N'Processed'
                 WHERE d.SourceDocumentId=@Id) Applications,

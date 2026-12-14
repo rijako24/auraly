@@ -5,6 +5,7 @@ test("la revisión aprueba con Gastos, rechaza sin descontar y reutiliza el resu
   test.setTimeout(120_000);
   const tenantId="11111111-1111-1111-1111-111111111111",businessId="22222222-2222-2222-2222-222222222222";
   const dispatchId="44444444-4444-4444-4444-444444444444",conceptId="55555555-5555-5555-5555-555555555555",supplierId="66666666-6666-6666-6666-666666666666";
+  const costCenter={costCenterId:"99999999-9999-9999-9999-999999999999",code:"RUTA",name:"Gastos de ruta",isActive:true};
   const user={userId:"33333333-3333-3333-3333-333333333333",tenantId,tenantKey:"@test",username:"receiver",firstName:"Receptor",lastName:"Prueba",roles:[],permissions:["dispatches.read","dispatches.read-all","dispatches.settle","expenses.read","expenses.create"]};
   await page.context().addCookies([{name:"auth_token",value:"e2e",url:baseURL!,httpOnly:true}]);
   await page.addInitScript(({user,businessId})=>{localStorage.setItem("selected_tenant_id",user.tenantId);localStorage.setItem("selected_business_id",businessId);localStorage.setItem("auth-state",JSON.stringify({state:{isAuthenticated:true,user},version:0}))},{user,businessId});
@@ -22,6 +23,7 @@ test("la revisión aprueba con Gastos, rechaza sin descontar y reutiliza el resu
     else if(path.endsWith("/execution-context/access"))body={tenantId,businessId,roles:[],permissions:user.permissions};
     else if(path.endsWith("/closures/inbox"))body={items:[{closureId:"closure",type:"Dispatch",cashClosure:null,dispatchClosure:{dispatchId,dispatchNumber:dispatch.dispatchNumber,businessId,businessName:"Sede",driverName:"Transportador",closedAt:"2026-11-17T17:00:00Z",openedAt:"2026-11-17T12:00:00Z",status:"PendingReview",expectedCash:50000,declaredCash:49000,cashReceived:null,difference:-1000}}],page:1,pageSize:50,totalItems:1};
     else if(path.endsWith("/execution")){reads++;body=execution;}
+    else if(path.endsWith("/accounting/cost-centers"))body={items:[costCenter],page:1,pageSize:1,totalCount:1,totalPages:1};
     else if(path.endsWith("/expenses/options")){options++;body={concepts:[{conceptId,businessId,code:"PEAJE",name:"Peaje",expenseAccountId:"account",expenseAccountCode:"519595",expenseAccountName:"Peajes",defaultCostCenterId:null,defaultCostCenterName:null,withholdingConceptCode:null,isActive:true}],suppliers:[],expenseAccounts:[],costCenters:[],taxes:[],taxTreatments:[{code:"CapitalizedCost",label:"Mayor valor del gasto"}],withholdingConceptCodes:[],purchaseEvidenceTypes:[{code:"InternalReceiptVoucher",label:"Comprobante interno"}]};}
     else if(path.replace(/\/$/,"").endsWith("/payment-methods")){const usage=url.searchParams.get("usage");expect(["SupplierPayments","Receipts"]).toContain(usage);if(usage==="SupplierPayments")expenseCashReads++;expect(url.searchParams.get("methodCode")).toBe("Cash");body={items:[cash],page:1,pageSize:10,totalCount:1,totalPages:1};}
     else if(path.endsWith("/parties/site-options"))body={items:[{partyId:supplierId,roleId:supplierId,supplierId,partySiteId:"88888888-8888-8888-8888-888888888888",siteName:"Principal",displayName:"Proveedor de peajes",identification:"900123456",isPrimary:true,supplierPurchaseEvidencePolicy:"InternalReceiptVoucher",supplierDefaultPaymentDueDays:0}],page:1,pageSize:20,totalCount:1,totalPages:1};
@@ -38,7 +40,8 @@ test("la revisión aprueba con Gastos, rechaza sin descontar y reutiliza el resu
   await approval.getByRole("combobox",{name:"Seleccionar proveedor y sede"}).click();await page.getByRole("option").filter({hasText:"Proveedor de peajes"}).click();
   await expect(approval.getByRole("button",{name:"Confirmar gasto",exact:true})).toBeEnabled();
   await approval.getByRole("button",{name:"Confirmar gasto",exact:true}).click();await expect(approval).toHaveCount(0);
-  expect(confirmation).toMatchObject({dispatchId,dispatchExpenseId:"report-approve",dispatchCashPaymentMethodId:cash.paymentMethodId,dispatchCashPaymentMethodVersion:3});
+  expect(confirmation).toMatchObject({dispatchId,dispatchExpenseId:"report-approve",dispatchCashPaymentMethodId:cash.paymentMethodId,dispatchCashPaymentMethodVersion:3,
+    costCenterId:costCenter.costCenterId,lines:[expect.objectContaining({conceptId,costCenterId:costCenter.costCenterId})]});
   expect(confirmations).toBe(1);expect(options).toBe(1);expect(previews).toBe(1);expect(reads).toBe(1);expect(expenseCashReads).toBe(1);
   await expect(review).toContainText("Gasto aceptado, pendiente de procesamiento");await expect(review.getByRole("button",{name:"Aceptar liquidación",exact:true})).toBeDisabled();
   await review.getByRole("button",{name:"Rechazar",exact:true}).click();const rejection=page.getByRole("dialog",{name:"Rechazar gasto del despacho",exact:true});
