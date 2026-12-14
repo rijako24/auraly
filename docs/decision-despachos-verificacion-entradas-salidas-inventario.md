@@ -2513,7 +2513,8 @@ original de la declaración queda congelado.
 Antes de declarar el cierre, Despachos puede usar los mismos formularios y
 comandos de la app del transportador para registrar el resultado de entrega,
 los productos devueltos y los gastos del recorrido. El selector de medio de
-pago por separado conserva el resultado de entrega. El registro del gasto
+pago muestra las opciones de recaudo con independencia del medio de emisión.
+La edición del medio por separado conserva el resultado de entrega. El registro del gasto
 crea un reporte pendiente en el flujo existente de aprobación.
 El cierre conserva los valores declarados y no contabiliza el reporte. Al
 aprobarlo desde la revisión de la liquidación se crea un único documento en

@@ -125,11 +125,12 @@ export function DeliveryDialog({dispatchId,document,administrative=false,payment
   const multiplePaymentForms=new Set(recordedPayments.map(payment=>JSON.stringify([payment.paymentMethodId,payment.paymentMethod,payment.reference,payment.cardFranchiseCode,payment.approvalNumber]))).size>1;
   const recordedPayment=multiplePaymentForms?null:recordedPayments[0]??null;
   const [collectCredit,setCollectCredit]=useState(recordedPayments.some(payment=>payment.applicationType==="CreditAdvance")||
-    paymentOnly&&!keepCurrent&&(document.creditCollectibleAmount??0)>0);
+    administrative&&!keepCurrent&&(document.creditCollectibleAmount??0)>0);
   const isCredit=!collectCredit&&(document.creditAmount>=document.documentTotal||previouslyCollected&&hasCredit);
   const canCaptureMoney=!previouslyCollected||hasCredit&&collectCredit;
   const recordedReturns=new globalThis.Map(document.returns.map(line=>[line.originalLineNumber,line]));
-  const initialMethod=paymentOnly||keepCurrent?null:recordedPayment?.paymentMethod==="Deposit"?"Transfer":recordedPayment?.paymentMethod??(isCredit?null:"Cash");
+  const initialMethod=paymentOnly||keepCurrent?null:recordedPayment?.paymentMethod==="Deposit"?"Transfer":
+    recordedPayment?.paymentMethod??(administrative||isCredit?null:"Cash");
   const [status,setStatus]=useState<"Delivered"|"NotDelivered">(document.deliveryStatus==="NotDelivered"?"NotDelivered":"Delivered");
   const [paymentMethod,setPaymentMethod]=useState<"Cash"|"Transfer"|"DebitCard"|"CreditCard"|null>(initialMethod);
   const tenant=useTenantContextStore(state=>state.selectedTenantId);
@@ -150,7 +151,6 @@ export function DeliveryDialog({dispatchId,document,administrative=false,payment
   const [capture,setCapture]=useState<{card?:CardPaymentDetails;transfer?:TransferPaymentDetails;form?:PaymentMethod|null}|null>(null);
   const captureForm=capture?.form===undefined?form:capture.form;
   const card=paymentMethod==="DebitCard"||paymentMethod==="CreditCard";
-  const paymentTypes=useReferenceOptions("payment-method",!isCredit&&canCaptureMoney);
   const franchises=useReferenceOptions("card-franchise",Boolean(capture?.card));
   const selectForm=(selected:PaymentMethod)=>{
     if(selected.paymentMethodId===form?.paymentMethodId)return;
@@ -158,6 +158,7 @@ export function DeliveryDialog({dispatchId,document,administrative=false,payment
   };
   const selectType=(code:"Cash"|"Transfer"|"DebitCard"|"CreditCard")=>{
     setKeepCurrent(false);
+    if(administrative&&hasCredit&&(document.creditCollectibleAmount??0)>0)setCollectCredit(true);
     if(code===paymentMethod){if(code==="DebitCard"||code==="CreditCard")setCapture({card:{franchiseCode:franchise,approvalNumber:approval}});else if(code==="Transfer")setCapture({transfer:{reference:paymentReference,notes:""}});return;}
     setPaymentMethod(code);setForm(null);setCapture(code==="Transfer"?{form:null,transfer:{reference:"",notes:""}}:code!=="Cash"?{form:null,card:{franchiseCode:"",approvalNumber:""}}:null);setPaymentReference("");setFranchise("");setApproval("");setDepositProof(null);setDepositEvidenceUrl(null);
   };
@@ -189,6 +190,8 @@ export function DeliveryDialog({dispatchId,document,administrative=false,payment
   const invoiceToCollect=hasCredit?Math.max(0,(document.uncollectedPaymentAmount??0)-Math.max(0,returnedTotal-creditAvailable)):
     previouslyCollected?0:Math.min(net,Math.max(0,document.documentTotal-document.creditAmount));
   const immediateAmount=invoiceToCollect+(collectCredit?creditToCollect:0);
+  const offerPaymentSelection=immediateAmount>0||administrative&&keepCurrent&&creditToCollect>0;
+  const paymentTypes=useReferenceOptions("payment-method",!isCredit&&canCaptureMoney||administrative&&offerPaymentSelection);
   const selectedReturns=Object.values(returns).filter(value=>Number(value)>0).length;
   const deliveryStatus=status==="NotDelivered"?"NotDelivered":selectedReturns>0?"PartiallyDelivered":"Delivered";
   useEffect(()=>{if(status==="NotDelivered"&&!reason&&reasons.data?.[0])setReason(reasons.data[0].name)},[status,reason,reasons.data]);
@@ -243,9 +246,9 @@ export function DeliveryDialog({dispatchId,document,administrative=false,payment
         {status==="NotDelivered"&&<Field label="Motivo"><Select value={reason} onValueChange={setReason}><SelectTrigger className="h-12 rounded-xl"><SelectValue placeholder={reasons.isLoading?"Cargando motivos…":"Selecciona el motivo"}/></SelectTrigger><SelectContent>{reasons.data?.map(item=><SelectItem key={item.dispatchReasonId} value={item.name}>{item.name}</SelectItem>)}</SelectContent></Select>{reasons.isError&&<p className="text-xs text-red-700">No fue posible cargar los motivos de no entrega.</p>}</Field>}
         {deliveryStatus!=="NotDelivered"&&<>
           {!paymentOnly&&<section className="flex flex-col items-stretch gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><strong className="block">Devolución de productos</strong><small className="text-muted-foreground">{selectedReturns?`${selectedReturns} producto(s) · ${money.format(returnedTotal)}`:"La entrega no tiene devoluciones"}</small></span><Button type="button" className="min-h-11 shrink-0" variant={selectedReturns?"secondary":"outline"} onClick={()=>setReturnsOpen(true)}>{selectedReturns?<><PackageX className="mr-2 h-4 w-4"/>Editar</>:<><Plus className="mr-2 h-4 w-4"/>Agregar devolución</>}</Button></section>}
-          {!paymentOnly&&hasCredit&&creditAvailable>0&&<Label className="flex items-start gap-3 rounded-xl border p-4"><Checkbox checked={collectCredit} onCheckedChange={value=>{setKeepCurrent(false);setCollectCredit(value===true);setPaymentMethod(value===true?"Cash":invoiceToCollect>0?"Cash":null);setForm(null);setCapture(null);}}/><span>Recaudar saldo de crédito<strong className="mt-1 block">{money.format(creditToCollect)}</strong><small className="mt-1 block font-normal text-muted-foreground">Se aplica al liquidar el despacho. Los abonos anteriores se conservan.</small></span></Label>}
-          {immediateAmount>0?<>
-            {administrative ? <>
+          {!administrative&&hasCredit&&creditAvailable>0&&<Label className="flex items-start gap-3 rounded-xl border p-4"><Checkbox checked={collectCredit} onCheckedChange={value=>{setKeepCurrent(false);setCollectCredit(value===true);setPaymentMethod(value===true?"Cash":invoiceToCollect>0?"Cash":null);setForm(null);setCapture(null);}}/><span>Recaudar saldo de crédito<strong className="mt-1 block">{money.format(creditToCollect)}</strong><small className="mt-1 block font-normal text-muted-foreground">Se aplica al saldo de cartera al validar el cierre. Los abonos anteriores se conservan.</small></span></Label>}
+          {offerPaymentSelection?<>
+            {paymentOnly ? <>
               {paymentOnly&&<p className="text-sm text-muted-foreground">Importe por conciliar <strong className="text-foreground">{money.format(immediateAmount)}</strong></p>}
               <Field label="Tipo de pago">
                 <Select value={paymentMethod ?? ""} onValueChange={value=>selectType(value as "Cash"|"Transfer"|"DebitCard"|"CreditCard")}>
@@ -254,7 +257,7 @@ export function DeliveryDialog({dispatchId,document,administrative=false,payment
                     .map(option=><SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent>
                 </Select>
               </Field>
-            </> : <Field label={keepCurrent?"Registrar un recaudo":`Pago recibido · ${money.format(immediateAmount)}`}><div className="grid grid-cols-2 gap-3">{paymentTypes.data?.filter(option=>["Cash","Transfer","DebitCard","CreditCard"].includes(option.code)).map(option=><PaymentButton key={option.code} active={paymentMethod===option.code} icon={option.code==="Cash"?Banknote:option.code==="Transfer"?ReceiptText:CreditCard} title={option.label} onClick={()=>selectType(option.code as "Cash"|"Transfer"|"DebitCard"|"CreditCard")}/>)}</div></Field>}
+            </> : <Field label={administrative?"Medio de pago":keepCurrent?"Registrar un recaudo":`Pago recibido · ${money.format(immediateAmount)}`}><div className="grid grid-cols-2 gap-3">{paymentTypes.data?.filter(option=>["Cash","Transfer","DebitCard","CreditCard"].includes(option.code)).map(option=><PaymentButton key={option.code} active={paymentMethod===option.code} icon={option.code==="Cash"?Banknote:option.code==="Transfer"?ReceiptText:CreditCard} title={option.label} onClick={()=>selectType(option.code as "Cash"|"Transfer"|"DebitCard"|"CreditCard")}/>)}</div></Field>}
             {paymentMethod==="Cash"&&(resolvingOriginal?<p role="status" className="text-sm text-muted-foreground">Cargando la forma de pago registrada…</p>:<PaymentMethodSelect key={paymentMethod} tenantId={tenant} businessId={business??""} usage="Receipts" methodCode={paymentMethod}
               className="min-h-11" wrapLabels autoSelectSingle={!recordedPayment?.paymentMethodId||selectedForm!==undefined} value={form?.paymentMethodId??""} name={form?.name} ariaLabel="Forma de pago de la entrega" onChange={selectForm}/>)}
             {originalForm.isError&&selectedForm===undefined&&<p role="alert" className="text-sm text-destructive">No fue posible consultar la forma registrada. <button type="button" className="underline" onClick={()=>void originalForm.refetch()}>Reintentar</button></p>}
