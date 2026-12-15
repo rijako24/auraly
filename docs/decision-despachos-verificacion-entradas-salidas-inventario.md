@@ -2557,6 +2557,10 @@ La liquidación identifica las facturas a crédito por el saldo de la factura y
 el resultado de entrega. Los abonos previos permanecen separados del recaudo
 del recorrido. Los soportes históricos siguen asociados a su entrega.
 
+El release valida el cálculo de cartera después de publicar el DACPAC y antes
+de publicar la API y Admin. Si se revierte la aplicación, este cálculo sigue
+siendo válido para las entregas ya confirmadas.
+
 El bloque Gastos del despacho registra el concepto, centro de costo, importe y
 soporte. El concepto aporta la cuenta. La app del transportador conserva la
 captura existente y el revisor completa el centro en la aprobación de esos
