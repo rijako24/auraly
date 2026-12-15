@@ -335,6 +335,10 @@ public sealed partial class AccountingVerticalSliceTests
             Assert.Equal(0m,declaration.BalanceDifference);
         }
         var declaredId = await ScalarAsync<Guid>("SELECT DispatchSettlementId FROM dispatch.Closures WHERE DispatchId=@Id", dispatch.DispatchId);
+        var documentAfterCorrection = Assert.Single((await admin.GetFromJsonAsync<DispatchDetail>(
+            $"/api/commerce/v1/dispatches/{dispatch.DispatchId}?includeLines=false"))!.Documents);
+        Assert.True(documentAfterCorrection.HasRecordedPayment);
+        Assert.Equal(new[] { finalForm.Name }, documentAfterCorrection.PaymentForms);
         Assert.Equal(0, await CountAsync("AccountingPostingJobs","SourceDocumentId",declaredId));
         Assert.Equal(before, await BeforeApprovalAsync());
         if (finalMethod != "Cash")
