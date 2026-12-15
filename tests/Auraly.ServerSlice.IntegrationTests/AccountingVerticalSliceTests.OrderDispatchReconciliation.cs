@@ -512,7 +512,30 @@ public sealed partial class AccountingVerticalSliceTests
         Assert.Equal("Pending", expense.ApprovalStatus);
         using var close = await driver.PostAsJsonAsync(url + "/close-route", new CloseDispatchRouteRequest(7000, null, Guid.NewGuid().ToString("N"), 0, 20000));
         Assert.True(close.IsSuccessStatusCode, await close.Content.ReadAsStringAsync());
-        var closed = (await admin.GetFromJsonAsync<DispatchExecutionDetail>(url + "/execution?review=true"))!;
+        // Keep the receivable and the closure locked until the review finishes.
+        // The response must read committed versions, even on a serializable pooled session.
+        DispatchExecutionDetail closed;
+        await using (var writer = new SqlConnection(fixture.ConnectionString))
+        {
+            await writer.OpenAsync();
+            await using var transaction = (SqlTransaction)await writer.BeginTransactionAsync();
+            await using var hold = new SqlCommand("""
+                SET NOCOUNT ON;
+                UPDATE dbo.Receivables SET OutstandingAmount=OutstandingAmount-1 WHERE SourceDocumentId=@Sale;
+                IF @@ROWCOUNT<>1 THROW 51000, 'Expected one receivable.', 1;
+                UPDATE dbo.WorkSessionClosures SET DispatchReviewNotes=N'Revisión sin confirmar'
+                WHERE WorkSessionClosureId=(SELECT DispatchSettlementId FROM dispatch.Closures WHERE DispatchId=@Id);
+                IF @@ROWCOUNT<>1 THROW 51000, 'Expected one closure.', 1;
+                """, writer, transaction);
+            hold.Parameters.AddWithValue("@Sale", first);
+            hold.Parameters.AddWithValue("@Id", id);
+            await hold.ExecuteNonQueryAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            closed = (await admin.GetFromJsonAsync<DispatchExecutionDetail>(url + "/execution?review=true", timeout.Token))!;
+            Assert.Equal(7000m, closed.Settlement!.DeclaredCash);
+            Assert.Null(closed.Settlement.ReviewNotes);
+            await transaction.RollbackAsync();
+        }
         Assert.Equal("PendingReview", closed.Settlement!.Status);
         Assert.Equal(2000, closed.Settlement.ReturnTotal);
         var settle = new SettleDispatchRequest(7000, null, Guid.NewGuid().ToString("N"));

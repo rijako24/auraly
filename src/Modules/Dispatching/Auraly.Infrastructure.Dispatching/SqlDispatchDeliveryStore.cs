@@ -32,9 +32,11 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
         var linkedReturns=new List<DispatchLinkedReturn>();
         // Authorize first. Opening a delivery needs one round trip, even for a
         // document with payments, prior returns and multiple product lines.
+        // SqlClient restores the pooled session's isolation after each parameterized
+        // batch. Each read must avoid taking range locks against the settlement worker.
         await using(var command=new SqlCommand($"""
           SET NOCOUNT ON;
-          SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+          SET TRANSACTION ISOLATION LEVEL SNAPSHOT;
           SELECT route.DispatchId,route.DispatchNumber,route.ScheduledDate,route.DriverName,route.VehiclePlate,route.Status,route.RowVersion,
             CONVERT(bit,CASE WHEN route.DriverUserId=@UserId THEN 1 ELSE 0 END),closed.Status
           FROM dbo.Dispatches route LEFT JOIN dispatch.Closures closed ON @SourceId IS NOT NULL AND closed.DispatchId=route.DispatchId
@@ -134,6 +136,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             return documents.Count==0?null:new(id,number,date,driver,plate,status,documents,[],null,rowVersion){IsAssignedDriver=isAssignedDriver,ClosureStatus=closureStatus};
         var expenses=new List<DispatchExpenseDetail>();
         await using(var command=new SqlCommand("""
+            SET TRANSACTION ISOLATION LEVEL SNAPSHOT;
             SELECT report.DispatchExpenseId,report.Category,report.Amount,report.Description,report.EvidenceUrl,
               report.ApprovalStatus,report.ApprovedAmount,report.ExpenseConceptId,report.AcceptedExpenseId,
               report.OccurredAt,expense.Status,center.CostCenterId,center.Name
@@ -151,6 +154,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
 
         DispatchSettlementSummary? settlement=null;
         await using(var command=new SqlCommand("""
+          SET TRANSACTION ISOLATION LEVEL SNAPSHOT;
           SELECT closed.ExpectedCash,closed.DeclaredCash,closed.CashDifference,closed.DepositTotal,closed.CreditDocumentTotal,closed.CreditAdvanceTotal,closed.ReturnTotal,
             CASE WHEN operation.Status=N'NeedsAttention' THEN N'Attention' ELSE closed.Status END,
             closed.ReceivedBy,closed.ReceivedAt,closed.CashReceived,closed.DeclaredCard,closed.DeclaredTransfer,closed.TransporterClosedBy,closed.TransporterClosedAt,(SELECT PreviouslyCollectedTotal FROM dispatch.PaymentTotals(@Id)),
