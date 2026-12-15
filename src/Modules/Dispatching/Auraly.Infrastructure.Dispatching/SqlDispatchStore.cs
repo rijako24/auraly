@@ -256,21 +256,31 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
               ORDER BY source.DocumentNumberSnapshot,source.SourceDocumentId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY;
             SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
             {BilledFormsSql}
-            WITH Forms AS (
+            SELECT payment.DispatchDeliveryPaymentId INTO #DispatchFormPaymentIds
+            FROM #DispatchFormPage page
+            JOIN dbo.DispatchDeliveryPayments payment ON payment.DispatchSourceDocumentId=page.DispatchSourceDocumentId AND payment.DispatchId=@Id
+            WHERE payment.ApplicationType=N'InvoicePayment' OR
+              (payment.ApplicationType=N'CreditAdvance' AND NOT EXISTS (
+                 SELECT 1 FROM #BillingCreditCollections paid WHERE paid.DocumentId=page.SourceDocumentId AND paid.FullyPaid=1));
+
+            CREATE TABLE #DispatchRecordedForms(DispatchSourceDocumentId uniqueidentifier NOT NULL,
+              Name nvarchar(160) COLLATE DATABASE_DEFAULT NULL);
+            -- Both the flag and the names read the same results. Only expand
+            -- EffectivePayments if there is an eligible payment on the page.
+            IF EXISTS(SELECT 1 FROM #DispatchFormPaymentIds)
+              INSERT #DispatchRecordedForms(DispatchSourceDocumentId,Name)
               SELECT DISTINCT payment.DispatchSourceDocumentId,COALESCE(payment.FormName,
                 CASE payment.MethodCode WHEN N'Cash' THEN N'Efectivo' WHEN N'Transfer' THEN N'Transferencia'
                   WHEN N'Deposit' THEN N'Consignación'
-                  WHEN N'DebitCard' THEN N'Tarjeta débito' WHEN N'CreditCard' THEN N'Tarjeta crédito' END) Name
-              FROM dispatch.EffectivePayments(@Id) payment JOIN #DispatchFormPage page ON page.DispatchSourceDocumentId=payment.DispatchSourceDocumentId
-              WHERE payment.ApplicationType=N'InvoicePayment' OR
-                (payment.ApplicationType=N'CreditAdvance' AND NOT EXISTS (
-                   SELECT 1 FROM #BillingCreditCollections paid WHERE paid.DocumentId=page.SourceDocumentId AND paid.FullyPaid=1))
-            )
+                  WHEN N'DebitCard' THEN N'Tarjeta débito' WHEN N'CreditCard' THEN N'Tarjeta crédito' END)
+              FROM #DispatchFormPaymentIds eligible
+              JOIN dispatch.EffectivePayments(@Id) payment ON payment.PaymentId=eligible.DispatchDeliveryPaymentId;
+
             SELECT source.DispatchSourceDocumentId,source.SourceDocumentId,source.SourceDocumentType,source.DocumentNumberSnapshot,
               source.CustomerId,source.CustomerNameSnapshot,source.DeliveryAddressSnapshot,source.SellerNameSnapshot,source.DocumentTotalSnapshot,source.Status,
               sale.WarehouseId,warehouse.Name,sale.FiscalNumber,sale.IssuedAt,
-              CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM Forms WHERE Forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId) THEN 1 ELSE 0 END),
-              (SELECT Name FROM Forms WHERE Forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND Name IS NOT NULL ORDER BY Name FOR JSON PATH),
+              CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM #DispatchRecordedForms forms WHERE forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId) THEN 1 ELSE 0 END),
+              (SELECT Name FROM #DispatchRecordedForms forms WHERE forms.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND Name IS NOT NULL ORDER BY Name FOR JSON PATH),
               (SELECT DISTINCT Name FROM #BilledForms WHERE DocumentId=sale.DocumentId ORDER BY Name FOR JSON PATH),
               (SELECT DISTINCT Name FROM #BilledForms WHERE DocumentId=sale.DocumentId AND CashSession=1 ORDER BY Name FOR JSON PATH),
               COALESCE(delivery.ReturnTotal,0),sale.CreditAmount
@@ -325,29 +335,40 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
           FormName nvarchar(160) COLLATE DATABASE_DEFAULT,MethodCode nvarchar(32) COLLATE DATABASE_DEFAULT,FullyPaid bit NOT NULL);
         IF @CreditIds<>N'[]'
         BEGIN
+          SELECT credit.DocumentId,credit.WorkSessionId,credit.Amount,credit.FormName,credit.MethodCode
+          INTO #DispatchCreditFacts
+          FROM accounting.SaleCreditCollectionFacts(@TenantId,@BusinessId,@CreditIds) credit;
+
           INSERT #BillingCreditCollections(DocumentId,Amount,FormName,MethodCode,FullyPaid)
           SELECT credit.DocumentId,credit.Amount,credit.FormName,credit.MethodCode,
             CONVERT(bit,CASE WHEN SUM(credit.Amount) OVER(PARTITION BY credit.DocumentId)>=sale.CreditAmount THEN 1 ELSE 0 END)
-          FROM accounting.SaleCreditCollectionFacts(@TenantId,@BusinessId,@CreditIds) credit
+          FROM #DispatchCreditFacts credit
           JOIN dbo.SalesDocuments sale ON sale.DocumentId=credit.DocumentId AND sale.WorkSessionId=credit.WorkSessionId
             AND sale.BusinessId=@BusinessId;
         END;
-        SELECT sale.DocumentId,CONVERT(bit,CASE WHEN sale.CollectionMode=N'Session' THEN 1 ELSE 0 END) CashSession,
-          CASE WHEN sale.CollectionMode=N'Dispatch' THEN effective.Uncollected END Uncollected,
-          COALESCE(NULLIF(effective.EffectiveFormName,N''),NULLIF(payment.PaymentMethodName,N''),
-            CASE COALESCE(effective.EffectiveMethodCode,payment.MethodCode)
-              WHEN N'Credit' THEN N'Crédito' WHEN N'Cash' THEN N'Efectivo' WHEN N'Transfer' THEN N'Transferencia'
-              WHEN N'Deposit' THEN N'Consignación' WHEN N'Card' THEN N'Tarjeta' WHEN N'DebitCard' THEN N'Tarjeta débito'
-              WHEN N'CreditCard' THEN N'Tarjeta crédito' ELSE payment.MethodCode END) Name
-        INTO #BilledForms
-        FROM #DispatchFormPage page JOIN dbo.SalesDocuments sale ON sale.DocumentId=page.SourceDocumentId AND sale.BusinessId=@BusinessId
-        JOIN dbo.SalesPayments payment ON payment.DocumentId=sale.DocumentId
-        OUTER APPLY(SELECT facts.Amount-facts.ReversedUncollectedAmount Uncollected,
-            CASE WHEN facts.CollectedOutsideDispatch=1 AND facts.EffectivePaymentRecorded=1 THEN facts.EffectiveFormName END EffectiveFormName,
-            CASE WHEN facts.CollectedOutsideDispatch=1 AND facts.EffectivePaymentRecorded=1 THEN facts.EffectiveMethodCode END EffectiveMethodCode
-          FROM accounting.SalePaymentPostingFacts(@TenantId,@BusinessId,sale.DocumentId) facts
-          WHERE facts.PaymentNumber=payment.PaymentNumber) effective
-        UNION ALL
+
+        CREATE TABLE #BilledForms(DocumentId uniqueidentifier NOT NULL,CashSession bit NOT NULL,
+          Uncollected decimal(38,3) NULL,Name nvarchar(160) COLLATE DATABASE_DEFAULT NULL);
+        IF EXISTS(SELECT 1 FROM #DispatchFormPage page JOIN dbo.SalesPayments payment ON payment.DocumentId=page.SourceDocumentId)
+        BEGIN
+          INSERT #BilledForms(DocumentId,CashSession,Uncollected,Name)
+          SELECT sale.DocumentId,CONVERT(bit,CASE WHEN sale.CollectionMode=N'Session' THEN 1 ELSE 0 END),
+            CASE WHEN sale.CollectionMode=N'Dispatch' THEN effective.Uncollected END,
+            COALESCE(NULLIF(effective.EffectiveFormName,N''),NULLIF(payment.PaymentMethodName,N''),
+              CASE COALESCE(effective.EffectiveMethodCode,payment.MethodCode)
+                WHEN N'Credit' THEN N'Crédito' WHEN N'Cash' THEN N'Efectivo' WHEN N'Transfer' THEN N'Transferencia'
+                WHEN N'Deposit' THEN N'Consignación' WHEN N'Card' THEN N'Tarjeta' WHEN N'DebitCard' THEN N'Tarjeta débito'
+                WHEN N'CreditCard' THEN N'Tarjeta crédito' ELSE payment.MethodCode END)
+          FROM #DispatchFormPage page JOIN dbo.SalesDocuments sale ON sale.DocumentId=page.SourceDocumentId AND sale.BusinessId=@BusinessId
+          JOIN dbo.SalesPayments payment ON payment.DocumentId=sale.DocumentId
+          OUTER APPLY(SELECT facts.Amount-facts.ReversedUncollectedAmount Uncollected,
+              CASE WHEN facts.CollectedOutsideDispatch=1 AND facts.EffectivePaymentRecorded=1 THEN facts.EffectiveFormName END EffectiveFormName,
+              CASE WHEN facts.CollectedOutsideDispatch=1 AND facts.EffectivePaymentRecorded=1 THEN facts.EffectiveMethodCode END EffectiveMethodCode
+            FROM accounting.SalePaymentPostingFacts(@TenantId,@BusinessId,sale.DocumentId) facts
+            WHERE facts.PaymentNumber=payment.PaymentNumber) effective;
+        END;
+
+        INSERT #BilledForms(DocumentId,CashSession,Uncollected,Name)
         SELECT DocumentId,1,NULL,COALESCE(NULLIF(FormName,N''),MethodCode) FROM #BillingCreditCollections
         UNION ALL
         SELECT sale.DocumentId,0,NULL,COALESCE(NULLIF(sale.CreditPaymentMethodName,N''),N'Crédito')

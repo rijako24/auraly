@@ -2440,6 +2440,12 @@ con `includeLines=false` y conserva el encabezado, los totales del manifiesto y
 los medios de pago actuales de la página. La petición se resuelve con dos
 comandos SQL, encabezado y página de documentos. El detalle completo conserva
 la paginación de líneas y faltantes para los consumidores que la solicitan.
+La descripción y la marca de recaudo comparten el resultado de los pagos
+efectivos de la página. Los hechos contables del crédito se materializan antes
+de calcular si quedó pagado y los hechos de pagos de venta sólo se consultan
+cuando hay pagos de venta en la página. El detalle de entrega reutiliza esta
+misma lectura de medios facturados. Estas etapas son temporales dentro del lote
+SQL y conservan las fuentes contables y el número de viajes.
 
 El selector de documentos deja fija la cabecera de resultados con la acción
 «Seleccionar todos» y mantiene espacio para la lista cuando el filtro queda
