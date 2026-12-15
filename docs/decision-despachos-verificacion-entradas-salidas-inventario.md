@@ -2443,7 +2443,9 @@ la paginación de líneas y faltantes para los consumidores que la solicitan.
 
 El selector de documentos deja fija la cabecera de resultados con la acción
 «Seleccionar todos» y mantiene espacio para la lista cuando el filtro queda
-vacío. Las opciones de documento imprimible se muestran juntas cuando el usuario
+vacío. El contador conserva la selección al cambiar filtros o página. El
+despacho acumula los lotes agregados y concentra allí la lista revisable.
+Las opciones de documento imprimible se muestran juntas cuando el usuario
 tiene acceso a más de una; el formato de papel se elige aparte. Ambas acciones
 reutilizan sus contratos existentes.
 

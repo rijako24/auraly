@@ -418,6 +418,12 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
   await expect(dialog.getByRole("checkbox",{name:"Seleccionar CV-100"})).toBeEnabled();
   await dialog.getByRole("checkbox",{name:"Seleccionar CV-100"}).check();
   await expect(dialog.getByText("1 seleccionado",{exact:false})).toBeVisible();
+  await search.fill("Sin coincidencias");
+  await expect(available.getByText("No hay ventas pendientes de asignar en este rango.")).toBeVisible();
+  await expect(dialog.getByText("1 seleccionado",{exact:true})).toBeVisible();
+  await search.clear();
+  await expect(dialog.getByRole("checkbox",{name:"Seleccionar CV-100"})).toBeChecked();
+  await expect(dialog.getByText("Documentos seleccionados",{exact:true})).toHaveCount(0);
   await page.screenshot({path:testInfo.outputPath("despacho-filtros-contraidos.png"),fullPage:true});
   await dialog.getByRole("button",{name:/Filtros/}).click();
   await dialog.getByRole("combobox",{name:"Seleccionar vendedor"}).click();
@@ -457,7 +463,6 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
   await expect(dialog.getByRole("checkbox",{name:"Seleccionar CV-100"})).toBeDisabled();
   await dialog.getByRole("button",{name:/Seleccionar todos los documentos/}).click();
   await expect(dialog.getByText("1 seleccionado",{exact:false})).toBeVisible();
-  await expect(dialog.getByRole("list",{name:"Documentos seleccionados"})).toContainText("2.500,75");
   expect(selectionQueries).toHaveLength(2);
   expect(selectionQueries[1].get("from")).toBe("2026-11-15");
   expect(selectionQueries[1].get("documentType")).toBe("SalesReceipt");

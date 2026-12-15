@@ -257,8 +257,7 @@ function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:
         </CollapsibleContent>
       </Collapsible>
       {!rangeValid&&<p role="alert" className="text-sm text-destructive">Selecciona un rango válido: la fecha desde no puede ser posterior a la fecha hasta.</p>}
-      <div className="grid flex-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3 lg:min-h-72 lg:grid-cols-[minmax(0,1fr)_17rem] lg:grid-rows-[minmax(0,1fr)]">
-      <section className="flex min-h-72 min-w-0 flex-col rounded-xl border lg:min-h-0" aria-label="Documentos disponibles para despacho">
+      <section className="flex min-h-72 min-w-0 flex-1 flex-col rounded-xl border" aria-label="Documentos disponibles para despacho">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
           <span className="text-sm font-medium">Documentos disponibles</span>
           <Button type="button" variant="outline" size="sm" onClick={()=>void selectAll()}
@@ -267,7 +266,7 @@ function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:
             {selectingAll?"Seleccionando…":"Seleccionar todos"}
           </Button>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col lg:overflow-y-auto">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {rangeValid&&candidates.isLoading&&<p role="status" className="m-auto p-6 text-center text-muted-foreground">Cargando documentos…</p>}
         {rangeValid&&candidates.isError&&<p role="alert" className="m-auto p-4 text-center text-sm text-destructive">No fue posible consultar los documentos. <button type="button" className="underline" onClick={()=>void candidates.refetch()}>Reintentar</button></p>}
         {candidates.data?.items.map(item=>{
@@ -288,18 +287,6 @@ function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:
         </div>
         {Boolean(candidates.data?.totalCount)&&<DataTablePagination className="shrink-0 border-t px-3 py-2 sm:px-3 sm:py-2" pageIndex={page-1} pageSize={pageSize} pageCount={candidates.data?.totalPages??0} totalItems={candidates.data?.totalCount??0} onPageChange={index=>setPage(index+1)} onPageSizeChange={size=>{setPageSize(size);setPage(1)}}/>}
       </section>
-      <details open className="order-first min-w-0 self-start rounded-xl border bg-muted/20 lg:order-none">
-        <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Documentos seleccionados</summary>
-        {selected.size===0?<p className="px-3 pb-3 text-sm text-muted-foreground">Los documentos seleccionados se acumulan al cambiar los filtros.</p>:
-          <ul aria-label="Documentos seleccionados" className="max-h-44 divide-y overflow-y-auto border-t lg:max-h-80">
-            {[...selected.values()].map(item=><li key={item.documentId} className="flex items-center gap-2 px-3 py-2 text-sm">
-              <div className="min-w-0 flex-1"><DocumentNumbers internalNumber={item.documentNumber} fiscalNumber={item.fiscalNumber}/><p className="break-words text-muted-foreground">{item.customerName}</p><span className="tabular-nums">{dispatchDraftMoney.format(item.documentTotal)}</span></div>
-              <Button type="button" variant="ghost" size="icon" className="shrink-0" disabled={selectingAll}
-                aria-label={`Quitar ${item.documentNumber} de la selección`} onClick={()=>toggle(item)}><X className="size-4"/></Button>
-            </li>)}
-          </ul>}
-      </details>
-      </div>
       </div>
       <DialogFooter className="shrink-0 flex-col gap-2 border-t pt-3 sm:flex-row"><span role="status" className="mr-auto self-center text-sm text-muted-foreground">{selected.size} {selected.size===1?"seleccionado":"seleccionados"} {selected.size>0&&<button type="button" disabled={selectingAll} className="ml-2 underline" onClick={()=>setSelected(new Map())}>Limpiar selección</button>}</span><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={selectingAll||selected.size===0} onClick={()=>onAdd(selected)}>Agregar seleccionados</Button></DialogFooter>
     </DialogContent>
