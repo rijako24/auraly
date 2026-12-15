@@ -81,8 +81,9 @@ public sealed partial class AccountingVerticalSliceTests
                     using var accepted=await admin.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/settle",request);
                     Assert.True(accepted.IsSuccessStatusCode,await accepted.Content.ReadAsStringAsync());
                 }
-                var deadline=DateTimeOffset.UtcNow.AddSeconds(30);
-                while(await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id",sale.DocumentId)!=0&&DateTimeOffset.UtcNow<deadline)await Task.Delay(50);
+                // Clearing the receivable precedes the final settlement movement.
+                // Stopping the worker there can strand the shared business sequence.
+                await WaitForDispatchAccountingAsync(settlement, dispatch);
                 Assert.Equal(0,await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id",sale.DocumentId));
                 await using var verify=new SqlCommand("""
                     SELECT tender.MethodCode,tender.PaymentMethodId,tender.CardFranchiseCode,tender.ApprovalNumber,tender.Reference
