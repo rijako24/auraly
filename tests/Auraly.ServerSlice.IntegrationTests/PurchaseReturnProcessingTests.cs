@@ -1,3 +1,5 @@
+using System.Data;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using Auraly.Application.Purchasing;
@@ -106,6 +108,9 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
     [Fact]
     public async Task One_and_twenty_return_lines_share_one_inventory_batch_and_constant_round_trips()
     {
+        static bool IsAuthorization(SqlCommand command) =>
+            command.CommandType == CommandType.StoredProcedure && command.CommandText == "dbo.ExecutionAccessResolve";
+
         var commands = new List<int>();
         foreach (var lineCount in new[] { 1, 20 })
         {
@@ -116,10 +121,15 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
             };
             var database = new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog;
             using var client = CreateReturnClient();
-            using (var count = new InventoryBalanceProcessingTests.CommandCounter(database))
+            using (var activity = new Activity("purchase-return-batch-measurement").SetIdFormat(ActivityIdFormat.W3C).Start())
+            using (var authorization = new InventoryBalanceProcessingTests.CommandCounter(database, activity.TraceId,
+                commandFilter: IsAuthorization))
+            using (var count = new InventoryBalanceProcessingTests.CommandCounter(database, activity.TraceId,
+                commandFilter: command => !IsAuthorization(command)))
             {
-                using var response = await SendAsync(client, request, request.ReturnId.ToString("N"));
+                using var response = await SendAsync(client, request, request.ReturnId.ToString("N"), activity.Id);
                 Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+                Assert.InRange(authorization.Count, 0, 1);
                 commands.Add(count.Count);
             }
             Assert.Equal(6m * lineCount, await InventoryAsync(receipt.ProductId, "QuantityOnHand"));
@@ -140,7 +150,7 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
             Assert.Equal(0, replayCount.Count);
             Assert.Equal(6m * lineCount, await InventoryAsync(receipt.ProductId, "QuantityOnHand"));
         }
-        output.WriteLine("Devolución completa de una/veinte líneas: {0}/{1} comandos SQL.", commands[0], commands[1]);
+        output.WriteLine("Operación de devolución de una/veinte líneas: {0}/{1} comandos SQL.", commands[0], commands[1]);
         Assert.True(commands[0] > 0, "Se requiere evidencia del camino SQL real.");
         Assert.True(commands[1] <= commands[0], $"Una línea: {commands[0]} SQL; veinte: {commands[1]} SQL.");
     }
@@ -445,11 +455,13 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         "QualityIssue","Devolución verificada",[new PurchaseReturnLineRequest(1,quantity)]);
 
     private static Task<HttpResponseMessage> SendAsync(HttpClient client,
-        ConfirmPurchaseReturnRequest request,string key)
+        ConfirmPurchaseReturnRequest request,string key,string? traceParent = null)
     {
         var message=new HttpRequestMessage(HttpMethod.Post,
             "/api/commerce/v1/purchase-returns/confirm") { Content=JsonContent.Create(request) };
-        message.Headers.Add("Idempotency-Key",key);return client.SendAsync(message);
+        message.Headers.Add("Idempotency-Key",key);
+        if (traceParent is not null) message.Headers.Add("traceparent", traceParent);
+        return client.SendAsync(message);
     }
 
     private async Task<decimal> InventoryAsync(Guid productId,string column)
