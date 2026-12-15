@@ -201,6 +201,7 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
                 source.CustomerId,source.CustomerNameSnapshot,source.DeliveryAddressSnapshot,source.SellerNameSnapshot,source.DocumentTotalSnapshot,source.Status
               INTO #DispatchFormPage FROM dbo.DispatchSourceDocuments source WHERE source.DispatchId=@Id AND {documentFilter}
               ORDER BY source.DocumentNumberSnapshot,source.SourceDocumentId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY;
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
             {BilledFormsSql}
             WITH Forms AS (
               SELECT DISTINCT payment.DispatchSourceDocumentId,COALESCE(payment.FormName,
@@ -261,7 +262,6 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
     // A receipt corrected in Facturas or at cash reconciliation changes the
     // billed tender only after posting. Route payments have their own source.
     internal const string BilledFormsSql = """
-        SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
         DECLARE @CreditIds nvarchar(max)=(SELECT sale.DocumentId
           FROM #DispatchFormPage page JOIN dbo.SalesDocuments sale ON sale.DocumentId=page.SourceDocumentId
           WHERE sale.BusinessId=@BusinessId AND sale.CreditAmount>0 FOR JSON PATH);
