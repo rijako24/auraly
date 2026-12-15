@@ -2607,9 +2607,12 @@ en ambas vistas. Un abono ordinario de cartera reduce el saldo disponible
 sin reclasificar la factura. El saldo disponible se valida de nuevo al guardar.
 Si la corrección ya cubrió todo el crédito, la entrega muestra la forma
 vigente y descarta la propuesta de recaudo anterior al confirmar que se
-mantiene la forma actual. La lectura de formas y recaudos usa `READ COMMITTED`
-para evitar que una conexión reutilizada conserve bloqueos de rango durante
-la contabilización. Las escrituras conservan sus controles transaccionales.
+mantiene la forma actual. El listado usa `READ COMMITTED`. En el detalle de
+ejecución cada comando de lectura (entregas, gastos y resumen de cierre) usa
+`SNAPSHOT` por sentencia. Así una conexión reutilizada con aislamiento
+serializable puede leer versiones confirmadas mientras el motor contabiliza,
+sin bloquear la cartera ni los trabajos contables al responder a Liquidar.
+Las escrituras conservan sus controles transaccionales.
 En línea, abrir una entrega en Despachos o Mis despachos hace una consulta
 con `sourceId` y actualiza la fila con esa respuesta. Así se ven correcciones
 aplicadas desde que se abrió la lista sin descargar de nuevo todo el recorrido.
