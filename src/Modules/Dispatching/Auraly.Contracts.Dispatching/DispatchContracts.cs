@@ -89,12 +89,17 @@ public sealed record DispatchQuery(int Page = 1, int PageSize = 25, string? Sear
 public sealed record DispatchListItem(Guid DispatchId, string DispatchNumber, DateOnly ScheduledDate, string DriverName, string? VehiclePlate, string Status, int DocumentCount, int LineCount, decimal ExpectedQuantity, decimal VerifiedQuantity, decimal ShortageQuantity, DateTimeOffset UpdatedAt, string RowVersion);
 public sealed record DispatchPage(IReadOnlyCollection<DispatchListItem> Items, int Page, int PageSize, int TotalCount, int TotalPages);
 
-public sealed record DispatchCandidateQuery(int Page = 1, int PageSize = 50, string? Search = null, string? DocumentType = null, DateOnly? From = null, DateOnly? To = null, Guid? WarehouseId = null, int DateRangeVersion = 1, Guid? RouteId = null);
+public sealed record DispatchCandidateQuery(int Page = 1, int PageSize = 50, string? Search = null, string? DocumentType = null, DateOnly? From = null, DateOnly? To = null, Guid? WarehouseId = null, int DateRangeVersion = 1, Guid? RouteId = null, Guid? SellerId = null, Guid? CustomerId = null);
+public sealed record DispatchCandidateSelectionItem(Guid DocumentId, string DocumentNumber, string? FiscalNumber,
+    string CustomerName, string SellerName, DateTimeOffset IssuedAt, decimal DocumentTotal);
 public sealed record DispatchCandidateDocument(Guid DocumentId, string DocumentType, string DocumentNumber, DateTimeOffset IssuedAt, Guid WarehouseId, string WarehouseName, Guid? CustomerId, string CustomerName, string? DeliveryAddress, string SellerName, int LineCount, decimal PendingQuantity, decimal DocumentTotal)
 {
     public string? FiscalNumber { get; init; }
 }
-public sealed record DispatchCandidatePage(IReadOnlyCollection<DispatchCandidateDocument> Items, int Page, int PageSize, int TotalCount, int TotalPages);
+public sealed record DispatchCandidatePage(IReadOnlyCollection<DispatchCandidateDocument> Items, int Page, int PageSize, int TotalCount, int TotalPages)
+{
+    public int MaximumDocuments => DispatchLimits.MaximumDocuments;
+}
 
 public sealed record CreateDispatchRequest(Guid BusinessId, DateOnly ScheduledDate, string DriverName, string? VehiclePlate, Guid? DriverCarrierId, string? Notes, IReadOnlyCollection<Guid> SourceDocumentIds);
 public sealed record AddDispatchDocumentsRequest(IReadOnlyCollection<Guid> SourceDocumentIds, string RowVersion);

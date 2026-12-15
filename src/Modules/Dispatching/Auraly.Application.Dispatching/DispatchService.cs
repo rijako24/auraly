@@ -7,6 +7,7 @@ public interface IDispatchStore
 {
     Task<DispatchPage> PageAsync(DispatchActorIdentity actor, DispatchQuery query, CancellationToken ct);
     Task<DispatchCandidatePage> CandidatesAsync(DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct);
+    Task<IReadOnlyCollection<DispatchCandidateSelectionItem>> CandidateSelectionAsync(DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct);
     Task<DispatchDetail?> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, DispatchDetailQuery? query = null);
     Task<DispatchMutationResult> CreateAsync(DispatchActorIdentity actor, Guid dispatchId, CreateDispatchRequest request, string? vehiclePlate, string? notes, DateTimeOffset now, CancellationToken ct);
     Task<DispatchMutationResult> AddDocumentsAsync(DispatchActorIdentity actor, Guid dispatchId, IReadOnlyCollection<Guid> documentIds, byte[] rowVersion, DateTimeOffset now, CancellationToken ct);
@@ -28,14 +29,23 @@ public sealed class DispatchService(IDispatchStore store, IAuralyIdGenerator ids
 
     public Task<DispatchCandidatePage> CandidatesAsync(DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct)
     {
+        var filters = ValidateCandidateQuery(actor, query);
+        Page(filters.Page, filters.PageSize);
+        return store.CandidatesAsync(actor, filters, ct);
+    }
+
+    public Task<IReadOnlyCollection<DispatchCandidateSelectionItem>> CandidateSelectionAsync(DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct) =>
+        store.CandidateSelectionAsync(actor, ValidateCandidateQuery(actor, query), ct);
+
+    private static DispatchCandidateQuery ValidateCandidateQuery(DispatchActorIdentity actor, DispatchCandidateQuery query)
+    {
         Require(actor, DispatchPermissionCodes.AttachDocuments);
-        Page(query.Page, query.PageSize);
         if (query.DocumentType is not null && query.DocumentType is not ("SalesInvoice" or "SalesReceipt"))
             throw new DispatchValidationException("Solo se pueden despachar facturas y comprobantes de venta.");
         if (query.DateRangeVersion is not (1 or 2) || query.To < query.From ||
             query.DateRangeVersion == 2 && (!query.From.HasValue || !query.To.HasValue))
             throw new DispatchValidationException("Selecciona un rango de fechas válido para los documentos.");
-        return store.CandidatesAsync(actor, query with { Search = Text(query.Search, 160) }, ct);
+        return query with { Search = Text(query.Search, 160) };
     }
 
     public async Task<DispatchDetail> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, DispatchDetailQuery? query = null)

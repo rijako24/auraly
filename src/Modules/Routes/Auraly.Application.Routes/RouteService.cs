@@ -39,13 +39,13 @@ public sealed class RouteService(
         return store.PageAsync(actor, query with { Search = query.Search?.Trim() }, ct);
     }
 
-    public Task<SalesRoutePage> DispatchFilterOptionsAsync(RouteActorIdentity actor, int page, int pageSize, string? search, CancellationToken ct)
+    public Task<SalesRoutePage> DispatchFilterOptionsAsync(RouteActorIdentity actor, int page, int pageSize, string? search, Guid? sellerId, CancellationToken ct)
     {
         Require(actor, "dispatches.create");
         if(page<1 || pageSize is <1 or >100 || (long)(page-1)*pageSize>int.MaxValue)
             throw new RouteValidationException("La página o el tamaño de página están fuera del rango permitido.");
         if(search?.Length>160)throw new RouteValidationException("La búsqueda no puede superar 160 caracteres.");
-        return store.PageAsync(actor,new(page,pageSize,search?.Trim(),IsActive:true),ct,includeAllSellers:true);
+        return store.PageAsync(actor,new(page,pageSize,search?.Trim(),SellerId:sellerId,IsActive:true),ct,includeAllSellers:true);
     }
 
     public async Task<SalesRouteDetail> GetAsync(RouteActorIdentity actor, Guid routeId, CancellationToken ct)

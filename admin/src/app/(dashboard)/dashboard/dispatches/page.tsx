@@ -3,8 +3,8 @@
 import { DocumentNumbers } from "@/components/documents/document-numbers";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
-import { ArrowRight, ArrowUpDown, Download, PackageCheck, Pencil, Plus, RotateCcw, Truck, XCircle, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, ArrowUpDown, Download, PackageCheck, Pencil, Plus, RotateCcw, Truck, X, XCircle, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { ReportViewer } from "@/components/reports/report-viewer";
 import { DispatchPrintButton } from "@/components/dispatching/dispatch-print-button";
@@ -22,16 +22,21 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
+import { PartyRoleSelect } from "@/components/parties/party-role-select";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useCreateDispatch, useDispatchCandidates, useDispatchDetail, useDispatches, useDispatchKey, useDispatchTransition } from "@/hooks/use-dispatches";
-import { dispatchesApi, type DispatchStatus, type DispatchCandidate, type DeliveryDocument, type DispatchDetail, type DispatchExecution } from "@/services/api/dispatches";
+import { dispatchesApi, type DispatchStatus, type DispatchCandidateFilters, type DispatchCandidateSelectionItem, type DeliveryDocument, type DispatchDetail, type DispatchExecution } from "@/services/api/dispatches";
 import { useBusinessDates } from "@/hooks/use-business-dates";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 
 const statusLabels:Record<DispatchStatus,string>={Draft:"Preparado",Prepared:"Preparado",InVerification:"Preparado",Verified:"Preparado",Released:"Listo para salir",InDelivery:"En ruta",PendingSettlement:"Por liquidar",SettlementProcessing:"Procesando liquidación",SettlementAttention:"Requiere atención",Closed:"Liquidado",Cancelled:"Cancelado"};
 const money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"COP",maximumFractionDigits:0});
+const dispatchDraftMoney = new Intl.NumberFormat("es-CO", {
+  style:"currency", currency:"COP", minimumFractionDigits:0, maximumFractionDigits:2,
+});
+const addedDocumentColumns = "md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(5rem,0.9fr)_2.25rem]";
 
 export default function DispatchesPage(){
   const businessId=useBusinessContextStore(state=>state.selectedBusinessId);
@@ -51,83 +56,248 @@ export default function DispatchesPage(){
     <div className="grid gap-3 md:hidden">{query.data?.items.map(item=><button type="button" key={item.dispatchId} onClick={()=>openItem(item)} className="rounded-2xl border bg-card p-4 text-left shadow-sm"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><strong className="block truncate">{item.dispatchNumber}</strong><p className="mt-1 truncate text-sm text-muted-foreground">{item.driverName}{item.vehiclePlate?` · ${item.vehiclePlate}`:""}</p></div><Status value={item.status}/></div><div className="mt-3 flex items-center justify-between border-t pt-3 text-sm"><span>{item.documentCount} documentos</span><ArrowRight className="h-4 w-4 text-muted-foreground"/></div></button>)}</div>
     <div className="hidden overflow-x-auto rounded-2xl border bg-card md:block"><table className="w-full text-sm"><thead className="border-b bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground"><tr>{[["Despacho","number"],["Programado","scheduled"],["Transportador","driver"],["Documentos","documents"],["Estado","status"]].map(([label,key])=><th key={key} scope="col" aria-sort={orderBy===`${key}-asc`?"ascending":orderBy===`${key}-desc`?"descending":"none"} className="px-4 py-3 text-left font-semibold"><button type="button" className="inline-flex items-center gap-1.5" onClick={()=>{setOrderBy(`${key}-${orderBy===`${key}-asc`?"desc":"asc"}`);setPage(1)}}>{label}<ArrowUpDown className="size-3.5" aria-hidden/></button></th>)}</tr></thead><tbody>{query.isLoading?<tr><td colSpan={5} className="p-10 text-center">Cargando…</td></tr>:query.data?.items.map(item=><tr key={item.dispatchId} onClick={()=>openItem(item)} className="cursor-pointer border-b hover:bg-muted/40"><td className="px-4 py-3 font-semibold">{item.dispatchNumber}</td><td className="px-4 py-3">{item.scheduledDate}</td><td className="px-4 py-3">{item.driverName}<small className="block text-muted-foreground">{item.vehiclePlate??"Sin placa"}</small></td><td className="px-4 py-3">{item.documentCount} · {item.lineCount} líneas</td><td className="px-4 py-3"><Status value={item.status}/></td></tr>)}</tbody></table></div>
     <DataTablePagination pageIndex={Math.max(0,(query.data?.page??page)-1)} pageSize={query.data?.pageSize??pageSize} pageCount={query.data?.totalPages??0} totalItems={query.data?.totalCount??0} onPageChange={index=>setPage(index+1)} onPageSizeChange={size=>{setPageSize(size);setPage(1)}}/>
-    {createOpen&&timeZone&&<CreateDispatch businessId={businessId} onClose={()=>setCreateOpen(false)} onCreated={id=>{setCreateOpen(false);setSelectedId(id)}}/>}
+    {createOpen&&timeZone&&<CreateDispatch key={businessId} businessId={businessId} onClose={()=>setCreateOpen(false)} onCreated={id=>{setCreateOpen(false);setSelectedId(id)}}/>}
     <DispatchWorkspace key={selectedId??"none"} id={selectedId} permissions={permissions} onClose={()=>setSelectedId(undefined)}/>
   </div>;
 }
 
 function CreateDispatch({businessId,onClose,onCreated}:{businessId:string;onClose:()=>void;onCreated:(id:string)=>void}) {
-  const {today,formatDateTime}=useBusinessDates(businessId);
-  const [filtersOpen,setFiltersOpen]=useState(false);
+  const {today,formatDate}=useBusinessDates(businessId);
   const create=useCreateDispatch();
-  const [routeId,setRouteId]=useState("none"),[routeName,setRouteName]=useState("");
-  const tenantId=useAuthStore(state=>state.user?.tenantId);
   const [date,setDate]=useState(today);
   const [driverCarrierId,setDriverCarrierId]=useState("none"),[driver,setDriver]=useState("");
   const [plate,setPlate]=useState(""),[notes,setNotes]=useState("");
+  const [added,setAdded]=useState<Map<string,DispatchCandidateSelectionItem>>(new Map());
+  const dispatchTotal=useMemo(()=>Array.from(added.values()).reduce((total,item)=>total+item.documentTotal,0),[added]);
+  const [pickerOpen,setPickerOpen]=useState(false);
+  const pickerButton=useRef<HTMLButtonElement>(null);
+  const remove=(documentId:string)=>setAdded(current=>{
+    const next=new Map(current);
+    next.delete(documentId);
+    return next;
+  });
+  const submit=async()=>{
+    if(added.size===0||driverCarrierId==="none"||!driver.trim()||!date){toast.error("Selecciona el transportador, la fecha del despacho y al menos un documento.");return;}
+    try{
+      const result=await create.mutateAsync({businessId,scheduledDate:date,
+        driverName:driver,vehiclePlate:plate||null,driverCarrierId,
+        notes:notes||null,sourceDocumentIds:[...added.keys()]});
+      onCreated(result.dispatchId);
+    }catch(error){toast.error(message(error,"No fue posible crear el despacho."));}
+  };
+  return <Dialog open onOpenChange={value=>!value&&onClose()}>
+    <DialogContent className="flex h-[94dvh] max-h-[94dvh] w-[calc(100%-1rem)] max-w-6xl flex-col overflow-hidden">
+      <DialogHeader className="shrink-0"><DialogTitle>Nuevo despacho de mercancía</DialogTitle><DialogDescription>Agrupa ventas procesadas y asigna el transportador responsable del despacho.</DialogDescription></DialogHeader>
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
+        <div className="grid shrink-0 gap-3 md:grid-cols-3">
+          <Field label="Transportador"><DispatchDriverSelect value={driverCarrierId} name={driver} onChange={(value,name)=>{setDriverCarrierId(value);setDriver(name)}}/></Field>
+          <div className="space-y-1"><Label htmlFor="dispatch-date">Fecha del despacho</Label><DatePicker id="dispatch-date" value={date} today={today()} onChange={setDate}/></div>
+          <Field label="Placa" htmlFor="dispatch-plate"><Input id="dispatch-plate" value={plate} onChange={event=>setPlate(event.target.value.toUpperCase())}/></Field>
+          <div className="md:col-span-3"><Field label="Notas" htmlFor="dispatch-notes"><Input id="dispatch-notes" value={notes} onChange={event=>setNotes(event.target.value)}/></Field></div>
+        </div>
+        <section aria-label="Documentos agregados" className="flex min-h-36 flex-1 flex-col overflow-hidden rounded-xl border">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+            <h3 className="text-sm font-medium">Documentos agregados <span className="text-muted-foreground">({added.size})</span></h3>
+            <Button ref={pickerButton} type="button" variant="outline" size="sm" disabled={create.isPending} onClick={()=>setPickerOpen(true)}>
+              <Plus className="mr-1.5 size-4"/>Agregar documentos
+            </Button>
+          </div>
+          {added.size===0?<p className="px-3 py-4 text-sm text-muted-foreground">Aún no hay documentos agregados.</p>:
+          <ul className="min-h-0 flex-1 divide-y overflow-y-auto">
+            <li aria-hidden="true" className={`sticky top-0 z-10 hidden items-center gap-3 bg-card px-3 py-2 text-xs font-medium text-muted-foreground md:grid ${addedDocumentColumns}`}>
+              <span>Documento</span><span>Cliente</span><span>Vendedor</span><span>Fecha de emisión</span><span className="text-right">Valor</span>
+            </li>
+            {[...added.values()].map(item=>{
+              const issuedDate=formatDate(item.issuedAt);
+              return <li key={item.documentId} className={`flex items-center gap-3 px-3 py-2 text-sm md:grid ${addedDocumentColumns}`}>
+                <div className="min-w-0 flex-1 break-words">
+                  <DocumentNumbers internalNumber={item.documentNumber} fiscalNumber={item.fiscalNumber}/>
+                  <div className="text-muted-foreground md:hidden">
+                    <p>{item.customerName}</p>
+                    <p className="text-xs">{item.sellerName} · {issuedDate}</p>
+                  </div>
+                </div>
+                <span className="hidden break-words md:block">{item.customerName}</span>
+                <span className="hidden break-words text-muted-foreground md:block">{item.sellerName}</span>
+                <time dateTime={item.issuedAt} className="hidden text-muted-foreground md:block">{issuedDate}</time>
+                <span className="text-right font-medium tabular-nums">{dispatchDraftMoney.format(item.documentTotal)}</span>
+                <Button type="button" variant="ghost" size="icon" className="shrink-0" disabled={create.isPending}
+                  aria-label={`Quitar ${item.documentNumber} del despacho`} onClick={()=>remove(item.documentId)}><X className="size-4"/></Button>
+              </li>;
+            })}
+          </ul>}
+        </section>
+      </div>
+      <DialogFooter className="shrink-0 flex-col sm:items-center">
+        <div role="status" aria-label="Total del despacho" className="flex items-baseline justify-between gap-3 sm:mr-auto">
+          <span className="text-sm text-muted-foreground">Total del despacho</span>
+          <strong className="text-lg tabular-nums">{dispatchDraftMoney.format(dispatchTotal)}</strong>
+        </div>
+        <Button variant="outline" disabled={create.isPending} onClick={onClose}>Cancelar</Button>
+        <Button disabled={create.isPending||added.size===0||driverCarrierId==="none"||!date} onClick={submit}>Crear despacho</Button>
+      </DialogFooter>
+      {pickerOpen&&<DispatchDocumentPicker businessId={businessId} added={added} onClose={()=>setPickerOpen(false)} onRestoreFocus={()=>pickerButton.current?.focus()}
+        onAdd={items=>{setAdded(new Map([...added,...items]));setPickerOpen(false)}}/>}
+    </DialogContent>
+  </Dialog>;
+}
+
+function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:{
+  businessId:string;
+  added:ReadonlyMap<string,DispatchCandidateSelectionItem>;
+  onClose:()=>void;
+  onRestoreFocus:()=>void;
+  onAdd:(items:ReadonlyMap<string,DispatchCandidateSelectionItem>)=>void;
+}){
+  const {today,formatDateTime}=useBusinessDates(businessId);
+  const tenantId=useAuthStore(state=>state.user?.tenantId);
+  const [filtersOpen,setFiltersOpen]=useState(false);
+  const [routeId,setRouteId]=useState("none"),[routeName,setRouteName]=useState("");
+  const [sellerId,setSellerId]=useState(""),[customerId,setCustomerId]=useState("");
   const [search,setSearch]=useState(""),[type,setType]=useState("all"),[page,setPage]=useState(1),[pageSize,setPageSize]=useState(10);
+  const [searchDraft,setSearchDraft]=useState("");
   const [from,setFrom]=useState(today),[to,setTo]=useState(today);
-  const [selected,setSelected]=useState<Map<string,DispatchCandidate>>(new Map());
+  const [selected,setSelected]=useState<Map<string,DispatchCandidateSelectionItem>>(new Map());
+  const [selectingAll,setSelectingAll]=useState(false);
+  const selectionRequest=useRef<AbortController | null>(null);
+  useEffect(()=>()=>{
+    selectionRequest.current?.abort();
+    selectionRequest.current=null;
+  },[]);
   const rangeValid=Boolean(from&&to&&from<=to);
-  const candidates=useDispatchCandidates({page,pageSize,
-    search:search||undefined,documentType:type==="all"?undefined:type,from,to,dateRangeVersion:2,routeId:routeId==="none"?undefined:routeId},rangeValid);
+  const filters:DispatchCandidateFilters={
+    search:search||undefined,documentType:type==="all"?undefined:type,from,to,dateRangeVersion:2,
+    routeId:routeId==="none"?undefined:routeId,sellerId:sellerId||undefined,customerId:customerId||undefined,
+  };
+  const candidates=useDispatchCandidates({page,pageSize,...filters},rangeValid);
+  const candidatesPending=searchDraft.trim()!==search||candidates.isFetching;
+  const filterCount=[type!=="all",from!==today()||to!==today(),routeId!=="none",Boolean(sellerId),Boolean(customerId)].filter(Boolean).length;
+  const selectionLimit=candidates.data?.maximumDocuments;
+  const resetPage=()=>{
+    selectionRequest.current?.abort();
+    setPage(1);
+  };
+  const changeRoute=(value:string,name:string)=>{
+    setRouteId(value);
+    setRouteName(name);
+    resetPage();
+  };
   const changeRange=(value:string,end:boolean)=>{
     if(end)setTo(value);else setFrom(value);
-    setPage(1);setSelected(new Map());
+    resetPage();
   };
-  const toggle=(item:DispatchCandidate)=>{
+  const toggle=(item:DispatchCandidateSelectionItem)=>{
+    if(added.has(item.documentId))return;
+    if(!selected.has(item.documentId)&&selectionLimit!==undefined&&added.size+selected.size>=selectionLimit){
+      toast.error(`Un despacho admite hasta ${selectionLimit} documentos.`);
+      return;
+    }
     setSelected(current=>{
       const next=new Map(current);
       if(next.has(item.documentId))next.delete(item.documentId);else next.set(item.documentId,item);
       return next;
     });
   };
-  const submit=async()=>{
-    if(selected.size===0||driverCarrierId==="none"||!driver.trim()||!rangeValid||!date){toast.error("Selecciona el transportador, las fechas y al menos un documento.");return;}
+  const selectAll=async()=>{
+    if(selectionRequest.current||!rangeValid||candidatesPending)return;
+    const controller=new AbortController();
+    selectionRequest.current=controller;
+    setSelectingAll(true);
     try{
-      const result=await create.mutateAsync({businessId,scheduledDate:date,
-        driverName:driver,vehiclePlate:plate||null,driverCarrierId,
-        notes:notes||null,sourceDocumentIds:[...selected.keys()]});
-      onCreated(result.dispatchId);
-    }catch(error){toast.error(message(error,"No fue posible crear el despacho."));}
+      const matches=await dispatchesApi.candidateSelection(filters,controller.signal);
+      if(controller.signal.aborted)return;
+      const merged=new Map(selected);
+      for(const item of matches)if(!added.has(item.documentId))merged.set(item.documentId,item);
+      if(selectionLimit!==undefined&&added.size+merged.size>selectionLimit){
+        toast.error(`La selección superaría el máximo de ${selectionLimit} documentos. Acota los filtros o quita documentos del despacho.`);
+        return;
+      }
+      setSelected(merged);
+      if(merged.size===selected.size)toast.info("Estos filtros no encontraron documentos nuevos para agregar.");
+    }catch(error){
+      if(!controller.signal.aborted)toast.error(message(error,"No fue posible seleccionar todos los documentos."));
+    }finally{
+      if(selectionRequest.current===controller){
+        selectionRequest.current=null;
+        setSelectingAll(false);
+      }
+    }
   };
   return <Dialog open onOpenChange={value=>!value&&onClose()}>
-    <DialogContent className="flex h-[94dvh] max-h-[94dvh] w-[calc(100%-1rem)] max-w-6xl flex-col overflow-hidden">
-      <DialogHeader><DialogTitle>Nuevo despacho de mercancía</DialogTitle><DialogDescription>Agrupa ventas procesadas y asigna el transportador responsable del despacho.</DialogDescription></DialogHeader>
+    <DialogContent className="z-[1003] flex h-[90dvh] max-h-[90dvh] w-[calc(100%-1rem)] max-w-5xl flex-col overflow-hidden" overlayClassName="z-[1002] bg-black/45"
+      onCloseAutoFocus={event=>{event.preventDefault();onRestoreFocus()}}>
+      <DialogHeader><DialogTitle>Agregar documentos</DialogTitle><DialogDescription>Selecciona las ventas que quieres agregar al despacho.</DialogDescription></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-      <div className="grid gap-3 md:grid-cols-3">
-        <Field label="Transportador"><DispatchDriverSelect value={driverCarrierId} name={driver} onChange={(value,name)=>{setDriverCarrierId(value);setDriver(name)}}/></Field>
-        <div className="space-y-1"><Label htmlFor="dispatch-date">Fecha del despacho</Label><DatePicker id="dispatch-date" value={date} today={today()} onChange={setDate}/></div>
-        <Field label="Placa" htmlFor="dispatch-plate"><Input id="dispatch-plate" value={plate} onChange={event=>setPlate(event.target.value.toUpperCase())}/></Field>
-        <div className="md:col-span-3"><Field label="Notas" htmlFor="dispatch-notes"><Input id="dispatch-notes" value={notes} onChange={event=>setNotes(event.target.value)}/></Field></div>
-      </div>
       <Collapsible open={filtersOpen} onOpenChange={setFiltersOpen} className="space-y-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end"><ServerSearchInput className="min-w-0 flex-1" value={search} onSearch={value=>{setSearch(value);setPage(1)}} isSearching={candidates.isFetching} placeholder="Buscar factura o cliente"/>
-          <div className="min-w-0 sm:w-56"><Field label="Ruta"><PagedEntitySelect queryKey={["sales-routes",tenantId,businessId,"dispatch-filter"]} value={routeId}
-              selectedOption={routeId!=="none"?{value:routeId,label:routeName}:null} leadingOptions={[{value:"none",label:"Todas las rutas"}]}
-              loadPage={(search,page,pageSize)=>dispatchesApi.routeOptions({page,pageSize,search:search||undefined})}
-              getOption={item=>({value:item.routeId,label:item.name,description:item.code})}
-              onChange={(value,option)=>{setRouteId(value);setRouteName(option.label);setPage(1)}} ariaLabel="Ruta de los clientes"/></Field></div>
-          <CollapsibleTrigger asChild><Button variant="outline"><SlidersHorizontal className="mr-2 h-4 w-4"/>Filtros{(type!=="all"||from!==today()||to!==today())&&<Badge className="ml-2" variant="secondary">{[type!=="all",from!==today()||to!==today()].filter(Boolean).length}</Badge>}<ChevronDown className={`ml-2 h-4 w-4 ${filtersOpen?"rotate-180":""}`}/></Button></CollapsibleTrigger>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end"><ServerSearchInput className="min-w-0 flex-1" value={search}
+          onDraftChange={value=>{setSearchDraft(value);if(value.trim()!==search)selectionRequest.current?.abort()}}
+          onSearch={value=>{setSearch(value);resetPage()}} isSearching={candidates.isFetching} placeholder="Buscar factura o cliente"/>
+          <CollapsibleTrigger asChild><Button variant="outline"><SlidersHorizontal className="mr-2 h-4 w-4"/>Filtros{filterCount>0&&<Badge className="ml-2" variant="secondary">{filterCount}</Badge>}<ChevronDown className={`ml-2 h-4 w-4 ${filtersOpen?"rotate-180":""}`}/></Button></CollapsibleTrigger>
         </div>
         <CollapsibleContent aria-label="Filtros de documentos del despacho" className="space-y-2 rounded-xl border bg-muted/20 p-3">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <Field label="Documentos desde" htmlFor="dispatch-documents-from"><DatePicker id="dispatch-documents-from" value={from} today={today()} onChange={value=>changeRange(value,false)}/></Field>
             <Field label="Documentos hasta" htmlFor="dispatch-documents-to"><DatePicker id="dispatch-documents-to" value={to} today={today()} onChange={value=>changeRange(value,true)}/></Field>
-            <Field label="Tipo de documento"><Select value={type} onValueChange={value=>{setType(value);setPage(1)}}><SelectTrigger aria-label="Tipo de documento del despacho"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="all">Facturas y comprobantes</SelectItem><SelectItem value="SalesInvoice">Facturas</SelectItem><SelectItem value="SalesReceipt">Comprobantes de venta</SelectItem></SelectContent></Select></Field>
+            <Field label="Tipo de documento"><Select value={type} onValueChange={value=>{setType(value);resetPage()}}><SelectTrigger aria-label="Tipo de documento del despacho"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="all">Facturas y comprobantes</SelectItem><SelectItem value="SalesInvoice">Facturas electrónicas</SelectItem><SelectItem value="SalesReceipt">Comprobantes de venta</SelectItem></SelectContent></Select></Field>
+            <Field label="Vendedor"><PartyRoleSelect role="Seller" value={sellerId} leadingOptions={[{value:"",label:"Todos los vendedores"}]}
+              onChange={value=>{if(value!==sellerId){setSellerId(value);changeRoute("none","")}}}/></Field>
+            <Field label="Ruta"><PagedEntitySelect queryKey={["sales-routes",tenantId,businessId,"dispatch-filter",sellerId]} value={routeId}
+              selectedOption={routeId!=="none"?{value:routeId,label:routeName}:null} leadingOptions={[{value:"none",label:"Todas las rutas"}]}
+              loadPage={(search,page,pageSize)=>dispatchesApi.routeOptions({page,pageSize,search:search||undefined,sellerId:sellerId||undefined})}
+              getOption={item=>({value:item.routeId,label:item.name,description:item.code})}
+              onChange={(value,option)=>changeRoute(value,option.label)} onClear={routeId!=="none"?()=>changeRoute("none",""):undefined}
+              ariaLabel="Ruta de los clientes"/></Field>
+            <Field label="Cliente"><PartyRoleSelect role="Customer" value={customerId} leadingOptions={[{value:"",label:"Todos los clientes"}]}
+              onChange={value=>{setCustomerId(value);resetPage()}}/></Field>
           </div>
         </CollapsibleContent>
       </Collapsible>
       {!rangeValid&&<p role="alert" className="text-sm text-destructive">Selecciona un rango válido: la fecha desde no puede ser posterior a la fecha hasta.</p>}
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_17rem]">
+      <div className="min-w-0 space-y-2">
       <div className="rounded-xl border" aria-label="Documentos disponibles para despacho">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+          <span className="text-sm font-medium">Documentos disponibles</span>
+          <Button type="button" variant="outline" size="sm" onClick={()=>void selectAll()}
+            disabled={selectingAll||candidatesPending||!rangeValid||!candidates.data?.totalCount}
+            aria-label="Seleccionar todos los documentos de los filtros">
+            {selectingAll?"Seleccionando…":"Seleccionar todos"}
+          </Button>
+        </div>
         {candidates.isLoading&&<p className="p-6 text-center text-muted-foreground">Cargando documentos…</p>}
         {candidates.isError&&<p role="alert" className="p-4 text-sm text-red-700">No fue posible consultar los documentos. <button type="button" className="underline" onClick={()=>void candidates.refetch()}>Reintentar</button></p>}
-        {candidates.data?.items.map(item=><label key={item.documentId} className="flex cursor-pointer gap-3 border-b p-3 hover:bg-muted/40"><Checkbox checked={selected.has(item.documentId)} disabled={create.isPending} onCheckedChange={()=>toggle(item)}/><span className="min-w-0 flex-1"><DocumentNumbers internalNumber={item.documentNumber} fiscalNumber={item.fiscalNumber}/><strong className="block">{item.customerName}</strong><small className="block text-muted-foreground">{item.documentType==="SalesInvoice"?"Factura":"Comprobante de venta"} · {formatDateTime(item.issuedAt)} · {item.warehouseName} · {item.sellerName} · {item.lineCount} líneas</small></span><span className="font-semibold">{money.format(item.documentTotal)}</span></label>)}
+        {candidates.data?.items.map(item=>{
+          const alreadyAdded=added.has(item.documentId);
+          return <label key={item.documentId} className="flex cursor-pointer gap-3 border-b p-3 hover:bg-muted/40">
+            <Checkbox aria-label={`Seleccionar ${item.documentNumber}`} checked={alreadyAdded||selected.has(item.documentId)}
+              disabled={selectingAll||candidatesPending||alreadyAdded} onCheckedChange={()=>toggle(item)}/>
+            <span className="min-w-0 flex-1">
+              <DocumentNumbers internalNumber={item.documentNumber} fiscalNumber={item.fiscalNumber}/>
+              <strong className="block">{item.customerName}</strong>
+              <small className="block text-muted-foreground">{item.documentType==="SalesInvoice"?"Factura electrónica":"Comprobante de venta"} · {formatDateTime(item.issuedAt)} · {item.warehouseName} · {item.sellerName} · {item.lineCount} líneas</small>
+              {alreadyAdded&&<small className="text-muted-foreground">Ya agregado al despacho</small>}
+            </span>
+            <span className="font-semibold tabular-nums">{dispatchDraftMoney.format(item.documentTotal)}</span>
+          </label>;
+        })}
         {rangeValid&&!candidates.isLoading&&!candidates.isError&&!candidates.data?.items.length&&<p className="p-8 text-center text-muted-foreground">No hay ventas pendientes de asignar en este rango.</p>}
       </div>
       <DataTablePagination pageIndex={page-1} pageSize={pageSize} pageCount={candidates.data?.totalPages??0} totalItems={candidates.data?.totalCount??0} onPageChange={index=>setPage(index+1)} onPageSizeChange={size=>{setPageSize(size);setPage(1)}}/>
       </div>
-      <DialogFooter className="flex-col gap-2 sm:flex-row"><span className="mr-auto self-center text-sm text-muted-foreground">{selected.size} seleccionados {selected.size>0&&<button type="button" className="ml-2 underline" onClick={()=>{setSelected(new Map());setPage(1)}}>Limpiar selección</button>}</span><Button variant="outline" disabled={create.isPending} onClick={onClose}>Cancelar</Button><Button disabled={create.isPending||selected.size===0||driverCarrierId==="none"||!rangeValid} onClick={submit}>Crear despacho</Button></DialogFooter>
+      <details open className="order-first min-w-0 rounded-xl border bg-muted/20 lg:order-none">
+        <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Documentos seleccionados</summary>
+        {selected.size===0?<p className="px-3 pb-3 text-sm text-muted-foreground">Los documentos seleccionados se acumulan al cambiar los filtros.</p>:
+          <ul aria-label="Documentos seleccionados" className="max-h-44 divide-y overflow-y-auto border-t lg:max-h-80">
+            {[...selected.values()].map(item=><li key={item.documentId} className="flex items-center gap-2 px-3 py-2 text-sm">
+              <div className="min-w-0 flex-1"><DocumentNumbers internalNumber={item.documentNumber} fiscalNumber={item.fiscalNumber}/><p className="break-words text-muted-foreground">{item.customerName}</p><span className="tabular-nums">{dispatchDraftMoney.format(item.documentTotal)}</span></div>
+              <Button type="button" variant="ghost" size="icon" className="shrink-0" disabled={selectingAll}
+                aria-label={`Quitar ${item.documentNumber} de la selección`} onClick={()=>toggle(item)}><X className="size-4"/></Button>
+            </li>)}
+          </ul>}
+      </details>
+      </div>
+      </div>
+      <DialogFooter className="flex-col gap-2 sm:flex-row"><span role="status" className="mr-auto self-center text-sm text-muted-foreground">{selected.size} {selected.size===1?"seleccionado":"seleccionados"} {selected.size>0&&<button type="button" disabled={selectingAll} className="ml-2 underline" onClick={()=>setSelected(new Map())}>Limpiar selección</button>}</span><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={selectingAll||selected.size===0} onClick={()=>onAdd(selected)}>Agregar seleccionados</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }

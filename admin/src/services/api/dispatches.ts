@@ -6,7 +6,10 @@ export type DeliveryStatus = "Pending" | "Delivered" | "PartiallyDelivered" | "N
 export interface DispatchListItem { dispatchId:string;dispatchNumber:string;scheduledDate:string;driverName:string;vehiclePlate:string|null;status:DispatchStatus;documentCount:number;lineCount:number;expectedQuantity:number;verifiedQuantity:number;shortageQuantity:number;updatedAt:string;rowVersion:string; }
 export interface DispatchPage { items:DispatchListItem[];page:number;pageSize:number;totalCount:number;totalPages:number; }
 export interface DispatchCandidate { fiscalNumber?:string|null; documentId:string;documentType:"SalesInvoice"|"SalesReceipt";documentNumber:string;issuedAt:string;warehouseId:string;warehouseName:string;customerId:string|null;customerName:string;deliveryAddress:string|null;sellerName:string;lineCount:number;pendingQuantity:number;documentTotal:number; }
-export interface DispatchCandidatePage { items:DispatchCandidate[];page:number;pageSize:number;totalCount:number;totalPages:number; }
+export interface DispatchCandidatePage { items:DispatchCandidate[];page:number;pageSize:number;totalCount:number;totalPages:number;maximumDocuments:number; }
+export type DispatchCandidateSelectionItem = Pick<DispatchCandidate,
+  "documentId" | "documentNumber" | "fiscalNumber" | "customerName" | "sellerName" | "issuedAt" | "documentTotal">;
+export interface DispatchCandidateFilters { search?:string;documentType?:string;from:string;to:string;dateRangeVersion:2;warehouseId?:string;routeId?:string;sellerId?:string;customerId?:string; }
 export interface DispatchDocument { creditAmount?:number; issuedAt?:string; paymentForms?:string[]; issuedPaymentForms?:string[]; cashSessionPaymentForms?:string[]; hasRecordedPayment?:boolean; returnTotal?:number; fiscalNumber?:string|null; dispatchSourceDocumentId:string;sourceDocumentId:string;documentType:string;documentNumber:string;customerId:string|null;customerName:string;deliveryAddress:string|null;sellerName:string;documentTotal:number;status:string;warehouseId:string;warehouseName:string; }
 export interface DispatchLine { dispatchLineId:string;dispatchSourceDocumentId:string;sourceLineNumber:number;productId:string;productCode:string;description:string;assignedQuantity:number;verifiedQuantity:number;shortageQuantity:number;status:string;rowVersion:string; }
 export interface DispatchDetailQuery { documentSearch?:string; documentPage:number;documentPageSize:number;linePage?:number;linePageSize?:number; }
@@ -71,9 +74,11 @@ async function offlineExpense(id:string,request:DispatchExpenseInput) { if(typeo
 export const dispatchesApi = {
   paymentCorrections: (id:string,documentId:string) => apiClient.get<DeliveryPayment[]>(`/commerce/v1/dispatches/${id}/documents/${documentId}/payment-corrections`),
   page: (params:{page?:number;pageSize?:number;search?:string;status?:string;from?:string;to?:string;mine?:boolean;orderBy?:string}) => apiClient.get<DispatchPage>("/commerce/v1/dispatches",withPagedDefaults(params)),
-  routeOptions: (params:{page:number;pageSize:number;search?:string}) => apiClient.get<import("./routes").SalesRoutePage>("/commerce/v1/dispatches/options",params),
+  routeOptions: (params:{page:number;pageSize:number;search?:string;sellerId?:string}) => apiClient.get<import("./routes").SalesRoutePage>("/commerce/v1/dispatches/options",params),
   reasons: (type:"NotDelivered"|"DeliveryReturn") => apiClient.get<DispatchReasonOption[]>("/commerce/v1/dispatches/delivery-reasons",{type}),
-  candidates: (params:{page?:number;pageSize?:number;search?:string;documentType?:string;from?:string;to?:string;warehouseId?:string;dateRangeVersion?:number;routeId?:string}) => apiClient.get<DispatchCandidatePage>("/commerce/v1/dispatches/candidates",withPagedDefaults(params)),
+  candidates: (params:DispatchCandidateFilters & {page:number;pageSize:number}, signal?:AbortSignal) => apiClient.get<DispatchCandidatePage>("/commerce/v1/dispatches/candidates",withPagedDefaults({...params}),{signal}),
+  candidateSelection: (params:DispatchCandidateFilters, signal:AbortSignal) =>
+    apiClient.get<DispatchCandidateSelectionItem[]>("/commerce/v1/dispatches/candidates/selection",{...params},{signal}),
   detail: (id:string,query:DispatchDetailQuery) => apiClient.get<DispatchDetail>(`/commerce/v1/dispatches/${id}`,{...query}),
   execution: cachedExecution,
   reviewExecution: (id:string) => apiClient.get<DispatchExecution>(`/commerce/v1/dispatches/${id}/execution`,{review:true},{cache:"no-store"}),

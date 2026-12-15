@@ -76,20 +76,22 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
         return new(items,query.Page,query.PageSize,total,total==0?0:(int)Math.Ceiling(total/(decimal)query.PageSize));
     }
 
-    public async Task<DispatchCandidatePage> CandidatesAsync(DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct)
+    private const string CandidateCustomerNameSql =
+        "COALESCE(NULLIF(p.DisplayName,N''),NULLIF(p.LegalName,N''),CASE WHEN s.CustomerId IS NULL THEN N'Consumidor final' END,s.CustomerIdentification)";
+    private const string CandidateSellerNameSql =
+        "COALESCE(NULLIF(s.SellerNameSnapshot,N''),NULLIF(CONCAT(seller.FirstName,N' ',seller.LastName),N' '),N'Sin vendedor')";
+
+    private static string CandidateSourceSql(int dateRangeVersion)
     {
-        await using var connection = connections.Create();
-        await connection.OpenAsync(ct);
-        var dates = query.DateRangeVersion == 2
+        var dates = dateRangeVersion == 2
             ? "AND s.IssuedAt>=@From AND s.IssuedAt<@To"
             : "AND (@From IS NULL OR CAST(s.IssuedAt AS date)>=@From) AND (@To IS NULL OR CAST(s.IssuedAt AS date)<=@To)";
-        var source = $"""
+        return $"""
           FROM dbo.SalesDocuments s
           JOIN dbo.Businesses business ON business.BusinessId=s.BusinessId AND business.TenantId=@TenantId
           JOIN dbo.Warehouses w ON w.WarehouseId=s.WarehouseId AND w.BusinessId=s.BusinessId
           LEFT JOIN dbo.Customers c ON c.CustomerId=s.CustomerId
           LEFT JOIN dbo.Parties p ON p.PartyId=c.PartyId
-          LEFT JOIN dbo.AppUsers seller ON seller.UserId=s.SoldByUserId
           {SaleReturnBalanceSql}
           WHERE s.BusinessId=@BusinessId AND s.ProcessingStatus=N'Completed' AND s.DocumentType IN(N'SalesInvoice',N'SalesReceipt')
             AND remaining.Total>0 AND EXISTS(SELECT 1 FROM dbo.SalesDocumentLines line
@@ -97,25 +99,36 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
                 FROM dbo.SalesReturnLines returned WHERE returned.OriginalDocumentId=line.DocumentId
                   AND returned.OriginalLineNumber=line.LineNumber),0))
             AND (@DocumentType IS NULL OR s.DocumentType=@DocumentType) AND (@WarehouseId IS NULL OR s.WarehouseId=@WarehouseId)
+            AND (@SellerId IS NULL OR s.SellerIdSnapshot=@SellerId) AND (@CustomerId IS NULL OR s.CustomerId=@CustomerId)
             AND (@RouteId IS NULL OR EXISTS(SELECT 1 FROM dbo.SalesRouteStops stop
               JOIN dbo.SalesRoutes route ON route.RouteId=stop.RouteId AND route.BusinessId=@BusinessId AND route.IsActive=1
               WHERE stop.RouteId=@RouteId AND stop.PartySiteId=s.CustomerPartySiteId AND stop.IsActive=1))
             {dates}
-            AND (@Search IS NULL OR s.DocumentNumber LIKE '%'+@Search+'%' OR s.CustomerIdentification LIKE '%'+@Search+'%' OR p.DisplayName LIKE '%'+@Search+'%')
+            AND (@Search IS NULL OR s.DocumentNumber LIKE '%'+@Search+'%' OR s.FiscalNumber LIKE '%'+@Search+'%'
+              OR s.CustomerIdentification LIKE '%'+@Search+'%' OR p.DisplayName LIKE '%'+@Search+'%')
             AND NOT EXISTS(SELECT 1 FROM dbo.DispatchSourceDocuments ds INNER JOIN dbo.Dispatches d ON d.DispatchId=ds.DispatchId WHERE ds.SourceDocumentId=s.DocumentId AND d.Status<>N'Cancelled')
           """;
+    }
+
+    public async Task<DispatchCandidatePage> CandidatesAsync(DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct)
+    {
+        await using var connection = connections.Create();
+        await connection.OpenAsync(ct);
+        var source = CandidateSourceSql(query.DateRangeVersion);
         await using var command = new SqlCommand($"""
           SELECT COUNT(*) {source};
           WITH Selected AS (
             SELECT s.DocumentId,s.DocumentType,s.DocumentNumber,s.FiscalNumber,s.IssuedAt,s.WarehouseId,w.Name WarehouseName,
-              s.CustomerId,COALESCE(NULLIF(p.DisplayName,N''),NULLIF(p.LegalName,N''),CASE WHEN s.CustomerId IS NULL THEN N'Consumidor final' END,s.CustomerIdentification) CustomerName,
-              p.PartyId,COALESCE(NULLIF(CONCAT(seller.FirstName,N' ',seller.LastName),N' '),N'Sin vendedor') SellerName,remaining.Total PayableAmount
+              s.CustomerId,{CandidateCustomerNameSql} CustomerName,p.PartyId,s.SellerNameSnapshot,s.SoldByUserId,remaining.Total PayableAmount
             {source}
             ORDER BY s.IssuedAt DESC,s.DocumentNumber,s.DocumentId OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY
           )
           SELECT s.DocumentId,s.DocumentType,s.DocumentNumber,s.IssuedAt,s.WarehouseId,s.WarehouseName,
-            s.CustomerId,COALESCE(delivery.CustomerNameSnapshot,s.CustomerName),COALESCE(delivery.DeliveryAddressSnapshot,address.AddressLine),s.SellerName,lines.LineCount,lines.Quantity,s.PayableAmount,s.FiscalNumber
+            s.CustomerId,COALESCE(delivery.CustomerNameSnapshot,s.CustomerName),COALESCE(delivery.DeliveryAddressSnapshot,address.AddressLine),
+            {CandidateSellerNameSql},
+            lines.LineCount,lines.Quantity,s.PayableAmount,s.FiscalNumber
           FROM Selected s
+          LEFT JOIN dbo.AppUsers seller ON seller.UserId=s.SoldByUserId
           {RestaurantDeliverySql}
           OUTER APPLY(SELECT TOP(1) site.AddressLine FROM dbo.PartySites site WHERE site.PartyId=s.PartyId AND site.IsActive=1 ORDER BY site.IsPrimary DESC,site.CreatedAt,site.PartySiteId) address
           CROSS APPLY(SELECT COUNT(*) LineCount,COALESCE(SUM(l.Quantity-COALESCE(returned.Quantity,0)),0) Quantity
@@ -124,13 +137,62 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
             WHERE l.DocumentId=s.DocumentId AND l.Quantity>COALESCE(returned.Quantity,0)) lines
           ORDER BY s.IssuedAt DESC,s.DocumentNumber,s.DocumentId;
           """, connection);
+        await BindCandidateFiltersAsync(command, actor, query, ct);
+        command.Parameters.AddWithValue("@Skip", checked((query.Page - 1) * query.PageSize));
+        command.Parameters.AddWithValue("@Take", query.PageSize);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        var total = reader.GetInt32(0);
+        await reader.NextResultAsync(ct);
+        var items = new List<DispatchCandidateDocument>();
+        while (await reader.ReadAsync(ct)) items.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2),
+            reader.GetDateTimeOffset(3), reader.GetGuid(4), reader.GetString(5), NullableGuid(reader, 6), reader.GetString(7),
+            NullableString(reader, 8), reader.GetString(9), reader.GetInt32(10), reader.GetDecimal(11), reader.GetDecimal(12)){FiscalNumber=NullableString(reader,13)});
+        return new(items, query.Page, query.PageSize, total, total == 0 ? 0 : (int)Math.Ceiling(total / (decimal)query.PageSize));
+    }
+
+    public async Task<IReadOnlyCollection<DispatchCandidateSelectionItem>> CandidateSelectionAsync(
+        DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct)
+    {
+        await using var connection = connections.Create();
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand($"""
+          WITH Selected AS (
+            SELECT TOP (@Limit) s.DocumentId,s.DocumentNumber,s.FiscalNumber,s.IssuedAt,
+              {CandidateCustomerNameSql} CustomerName,s.SellerNameSnapshot,s.SoldByUserId,remaining.Total
+            {CandidateSourceSql(query.DateRangeVersion)}
+            ORDER BY s.IssuedAt DESC,s.DocumentNumber,s.DocumentId
+          )
+          SELECT s.DocumentId,s.DocumentNumber,s.FiscalNumber,COALESCE(delivery.CustomerNameSnapshot,s.CustomerName),
+            {CandidateSellerNameSql},s.IssuedAt,s.Total
+          FROM Selected s
+          LEFT JOIN dbo.AppUsers seller ON seller.UserId=s.SoldByUserId
+          {RestaurantDeliverySql}
+          ORDER BY s.IssuedAt DESC,s.DocumentNumber,s.DocumentId;
+          """, connection);
+        await BindCandidateFiltersAsync(command, actor, query, ct);
+        command.Parameters.AddWithValue("@Limit", DispatchLimits.MaximumDocuments + 1);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var selected = new List<DispatchCandidateSelectionItem>();
+        while (await reader.ReadAsync(ct))
+        {
+            if (selected.Count == DispatchLimits.MaximumDocuments)
+                throw new DispatchValidationException($"La búsqueda supera el máximo de {DispatchLimits.MaximumDocuments} documentos por despacho. Acota los filtros.");
+            selected.Add(new(reader.GetGuid(0), reader.GetString(1), NullableString(reader, 2), reader.GetString(3),
+                reader.GetString(4), reader.GetDateTimeOffset(5), reader.GetDecimal(6)));
+        }
+        return selected;
+    }
+
+    private static async Task BindCandidateFiltersAsync(SqlCommand command, DispatchActorIdentity actor, DispatchCandidateQuery query, CancellationToken ct)
+    {
         Scope(command, actor);
         command.Parameters.AddWithValue("@Search", (object?)query.Search ?? DBNull.Value);
         command.Parameters.AddWithValue("@DocumentType", (object?)query.DocumentType ?? DBNull.Value);
-        command.Parameters.AddWithValue("@WarehouseId", (object?)query.WarehouseId ?? DBNull.Value);
-        command.Parameters.AddWithValue("@RouteId", (object?)query.RouteId ?? DBNull.Value);
-        command.Parameters.AddWithValue("@Skip", checked((query.Page - 1) * query.PageSize));
-        command.Parameters.AddWithValue("@Take", query.PageSize);
+        command.Parameters.Add("@WarehouseId", SqlDbType.UniqueIdentifier).Value = (object?)query.WarehouseId ?? DBNull.Value;
+        command.Parameters.Add("@RouteId", SqlDbType.UniqueIdentifier).Value = (object?)query.RouteId ?? DBNull.Value;
+        command.Parameters.Add("@SellerId", SqlDbType.UniqueIdentifier).Value = (object?)query.SellerId ?? DBNull.Value;
+        command.Parameters.Add("@CustomerId", SqlDbType.UniqueIdentifier).Value = (object?)query.CustomerId ?? DBNull.Value;
         if (query.DateRangeVersion == 2)
         {
             if (!await SqlBusinessLocalDates.BindSourceDateRangeAsync(command, actor.TenantId, actor.BusinessId,
@@ -142,15 +204,6 @@ public sealed class SqlDispatchStore(DispatchingSqlConnectionFactory connections
             command.Parameters.AddWithValue("@From", query.From.HasValue ? query.From.Value.ToDateTime(TimeOnly.MinValue) : DBNull.Value);
             command.Parameters.AddWithValue("@To", query.To.HasValue ? query.To.Value.ToDateTime(TimeOnly.MinValue) : DBNull.Value);
         }
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-        var total = reader.GetInt32(0);
-        await reader.NextResultAsync(ct);
-        var items = new List<DispatchCandidateDocument>();
-        while (await reader.ReadAsync(ct)) items.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2),
-            reader.GetDateTimeOffset(3), reader.GetGuid(4), reader.GetString(5), NullableGuid(reader, 6), reader.GetString(7),
-            NullableString(reader, 8), reader.GetString(9), reader.GetInt32(10), reader.GetDecimal(11), reader.GetDecimal(12)){FiscalNumber=NullableString(reader,13)});
-        return new(items, query.Page, query.PageSize, total, total == 0 ? 0 : (int)Math.Ceiling(total / (decimal)query.PageSize));
     }
 
     private sealed record DispatchPaymentFormName(string Name);

@@ -10,6 +10,7 @@ import { shouldShowServerSearchSpinner } from "./server-search-state";
 export function ServerSearchInput({
   value,
   onSearch,
+  onDraftChange,
   isSearching = false,
   placeholder = "Buscar...",
   className,
@@ -18,6 +19,7 @@ export function ServerSearchInput({
 }: {
   value: string;
   onSearch: (value: string) => void;
+  onDraftChange?: (value: string) => void;
   isSearching?: boolean;
   placeholder?: string;
   className?: string;
@@ -62,7 +64,10 @@ export function ServerSearchInput({
       <Input
         autoComplete="off"
         value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          onDraftChange?.(event.target.value);
+        }}
         placeholder={placeholder}
         className={cn("pl-9 pr-9", inputClassName)}
       />

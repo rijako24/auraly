@@ -30,9 +30,17 @@ public static class DispatchingApi
 
         group.MapGet("/candidates", async (ClaimsPrincipal principal, int page, int pageSize,
             string? search, string? documentType, DateOnly? from, DateOnly? to, Guid? warehouseId, int? dateRangeVersion, Guid? routeId,
+            Guid? sellerId, Guid? customerId,
             DispatchService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.CandidatesAsync(principal.ToDispatchIdentity(),
-                new(page == 0 ? 1 : page, pageSize == 0 ? 50 : pageSize, search, documentType, from, to, warehouseId, dateRangeVersion ?? 1, routeId), ct), Results.Ok));
+                new(page == 0 ? 1 : page, pageSize == 0 ? 50 : pageSize, search, documentType, from, to, warehouseId, dateRangeVersion ?? 1, routeId, sellerId, customerId), ct), Results.Ok));
+
+        group.MapGet("/candidates/selection", async (ClaimsPrincipal principal,
+            string? search, string? documentType, DateOnly? from, DateOnly? to, Guid? warehouseId, int? dateRangeVersion, Guid? routeId,
+            Guid? sellerId, Guid? customerId, DispatchService service, CancellationToken ct) =>
+            await ExecuteAsync(() => service.CandidateSelectionAsync(principal.ToDispatchIdentity(),
+                new(Search: search, DocumentType: documentType, From: from, To: to, WarehouseId: warehouseId,
+                    DateRangeVersion: dateRangeVersion ?? 1, RouteId: routeId, SellerId: sellerId, CustomerId: customerId), ct), Results.Ok));
 
         group.MapGet("/{dispatchId:guid}", async (ClaimsPrincipal principal, Guid dispatchId,
             int? documentPage, int? documentPageSize, int? linePage, int? linePageSize, string? documentSearch,
