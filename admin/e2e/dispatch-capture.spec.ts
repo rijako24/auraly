@@ -420,7 +420,7 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
   await expect(dialog.getByText("1 seleccionado",{exact:false})).toBeVisible();
   await search.fill("Sin coincidencias");
   await expect(available.getByText("No hay ventas pendientes de asignar en este rango.")).toBeVisible();
-  await expect(dialog.getByText("1 seleccionado",{exact:true})).toBeVisible();
+  await expect(dialog.getByRole("status")).toContainText("1 seleccionado");
   await search.clear();
   await expect(dialog.getByRole("checkbox",{name:"Seleccionar CV-100"})).toBeChecked();
   await expect(dialog.getByText("Documentos seleccionados",{exact:true})).toHaveCount(0);
