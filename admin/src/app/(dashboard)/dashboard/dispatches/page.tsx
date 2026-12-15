@@ -4,7 +4,7 @@ import { DocumentNumbers } from "@/components/documents/document-numbers";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ArrowUpDown, Download, PackageCheck, Pencil, Plus, RotateCcw, Truck, X, XCircle, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { ArrowRight, ArrowUpDown, Download, Loader2, PackageCheck, Pencil, Plus, RotateCcw, Truck, X, XCircle, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { ReportViewer } from "@/components/reports/report-viewer";
 import { DispatchPrintButton } from "@/components/dispatching/dispatch-print-button";
@@ -85,7 +85,7 @@ function CreateDispatch({businessId,onClose,onCreated}:{businessId:string;onClos
       onCreated(result.dispatchId);
     }catch(error){toast.error(message(error,"No fue posible crear el despacho."));}
   };
-  return <Dialog open onOpenChange={value=>!value&&onClose()}>
+  return <Dialog open onOpenChange={value=>!value&&!create.isPending&&onClose()}>
     <DialogContent className="flex h-[94dvh] max-h-[94dvh] w-[calc(100%-1rem)] max-w-6xl flex-col overflow-hidden">
       <DialogHeader className="shrink-0"><DialogTitle>Nuevo despacho de mercancía</DialogTitle><DialogDescription>Agrupa ventas procesadas y asigna el transportador responsable del despacho.</DialogDescription></DialogHeader>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
@@ -133,8 +133,12 @@ function CreateDispatch({businessId,onClose,onCreated}:{businessId:string;onClos
           <span className="text-sm text-muted-foreground">Total del despacho</span>
           <strong className="text-lg tabular-nums">{dispatchDraftMoney.format(dispatchTotal)}</strong>
         </div>
+        <span role="status" className="sr-only">{create.isPending?"Creando despacho…":""}</span>
         <Button variant="outline" disabled={create.isPending} onClick={onClose}>Cancelar</Button>
-        <Button disabled={create.isPending||added.size===0||driverCarrierId==="none"||!date} onClick={submit}>Crear despacho</Button>
+        <Button disabled={create.isPending||added.size===0||driverCarrierId==="none"||!date} onClick={submit}>
+          {create.isPending&&<Loader2 aria-hidden="true" className="mr-2 size-4 motion-safe:animate-spin"/>}
+          {create.isPending?"Creando despacho…":"Crear despacho"}
+        </Button>
       </DialogFooter>
       {pickerOpen&&<DispatchDocumentPicker businessId={businessId} added={added} onClose={()=>setPickerOpen(false)} onRestoreFocus={()=>pickerButton.current?.focus()}
         onAdd={items=>{setAdded(new Map([...added,...items]));setPickerOpen(false)}}/>}
@@ -227,9 +231,9 @@ function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:
     <DialogContent className="z-[1003] flex h-[90dvh] max-h-[90dvh] w-[calc(100%-1rem)] max-w-5xl flex-col overflow-hidden" overlayClassName="z-[1002] bg-black/45"
       onCloseAutoFocus={event=>{event.preventDefault();onRestoreFocus()}}>
       <DialogHeader><DialogTitle>Agregar documentos</DialogTitle><DialogDescription>Selecciona las ventas que quieres agregar al despacho.</DialogDescription></DialogHeader>
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-      <Collapsible open={filtersOpen} onOpenChange={setFiltersOpen} className="space-y-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end"><ServerSearchInput className="min-w-0 flex-1" value={search}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+      <Collapsible open={filtersOpen} onOpenChange={setFiltersOpen} className="shrink-0 space-y-3">
+        <div className="flex items-center gap-2"><ServerSearchInput className="min-w-0 flex-1" value={search}
           onDraftChange={value=>{setSearchDraft(value);if(value.trim()!==search)selectionRequest.current?.abort()}}
           onSearch={value=>{setSearch(value);resetPage()}} isSearching={candidates.isFetching} placeholder="Buscar factura o cliente"/>
           <CollapsibleTrigger asChild><Button variant="outline"><SlidersHorizontal className="mr-2 h-4 w-4"/>Filtros{filterCount>0&&<Badge className="ml-2" variant="secondary">{filterCount}</Badge>}<ChevronDown className={`ml-2 h-4 w-4 ${filtersOpen?"rotate-180":""}`}/></Button></CollapsibleTrigger>
@@ -253,10 +257,9 @@ function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:
         </CollapsibleContent>
       </Collapsible>
       {!rangeValid&&<p role="alert" className="text-sm text-destructive">Selecciona un rango válido: la fecha desde no puede ser posterior a la fecha hasta.</p>}
-      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_17rem]">
-      <div className="min-w-0 space-y-2">
-      <div className="rounded-xl border" aria-label="Documentos disponibles para despacho">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+      <div className="grid flex-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3 lg:min-h-72 lg:grid-cols-[minmax(0,1fr)_17rem] lg:grid-rows-[minmax(0,1fr)]">
+      <section className="flex min-h-72 min-w-0 flex-col rounded-xl border lg:min-h-0" aria-label="Documentos disponibles para despacho">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
           <span className="text-sm font-medium">Documentos disponibles</span>
           <Button type="button" variant="outline" size="sm" onClick={()=>void selectAll()}
             disabled={selectingAll||candidatesPending||!rangeValid||!candidates.data?.totalCount}
@@ -264,27 +267,28 @@ function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:
             {selectingAll?"Seleccionando…":"Seleccionar todos"}
           </Button>
         </div>
-        {candidates.isLoading&&<p className="p-6 text-center text-muted-foreground">Cargando documentos…</p>}
-        {candidates.isError&&<p role="alert" className="p-4 text-sm text-red-700">No fue posible consultar los documentos. <button type="button" className="underline" onClick={()=>void candidates.refetch()}>Reintentar</button></p>}
+        <div className="flex min-h-0 flex-1 flex-col lg:overflow-y-auto">
+        {rangeValid&&candidates.isLoading&&<p role="status" className="m-auto p-6 text-center text-muted-foreground">Cargando documentos…</p>}
+        {rangeValid&&candidates.isError&&<p role="alert" className="m-auto p-4 text-center text-sm text-destructive">No fue posible consultar los documentos. <button type="button" className="underline" onClick={()=>void candidates.refetch()}>Reintentar</button></p>}
         {candidates.data?.items.map(item=>{
           const alreadyAdded=added.has(item.documentId);
-          return <label key={item.documentId} className="flex cursor-pointer gap-3 border-b p-3 hover:bg-muted/40">
+          return <label key={item.documentId} className="flex shrink-0 cursor-pointer gap-3 border-b p-3 last:border-b-0 hover:bg-muted/40">
             <Checkbox aria-label={`Seleccionar ${item.documentNumber}`} checked={alreadyAdded||selected.has(item.documentId)}
               disabled={selectingAll||candidatesPending||alreadyAdded} onCheckedChange={()=>toggle(item)}/>
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 flex-1 break-words">
               <DocumentNumbers internalNumber={item.documentNumber} fiscalNumber={item.fiscalNumber}/>
               <strong className="block">{item.customerName}</strong>
               <small className="block text-muted-foreground">{item.documentType==="SalesInvoice"?"Factura electrónica":"Comprobante de venta"} · {formatDateTime(item.issuedAt)} · {item.warehouseName} · {item.sellerName} · {item.lineCount} líneas</small>
               {alreadyAdded&&<small className="text-muted-foreground">Ya agregado al despacho</small>}
             </span>
-            <span className="font-semibold tabular-nums">{dispatchDraftMoney.format(item.documentTotal)}</span>
+            <span className="shrink-0 font-semibold tabular-nums">{dispatchDraftMoney.format(item.documentTotal)}</span>
           </label>;
         })}
-        {rangeValid&&!candidates.isLoading&&!candidates.isError&&!candidates.data?.items.length&&<p className="p-8 text-center text-muted-foreground">No hay ventas pendientes de asignar en este rango.</p>}
-      </div>
-      <DataTablePagination pageIndex={page-1} pageSize={pageSize} pageCount={candidates.data?.totalPages??0} totalItems={candidates.data?.totalCount??0} onPageChange={index=>setPage(index+1)} onPageSizeChange={size=>{setPageSize(size);setPage(1)}}/>
-      </div>
-      <details open className="order-first min-w-0 rounded-xl border bg-muted/20 lg:order-none">
+        {rangeValid&&!candidates.isLoading&&!candidates.isError&&!candidates.data?.items.length&&<p className="m-auto p-6 text-center text-muted-foreground">No hay ventas pendientes de asignar en este rango.</p>}
+        </div>
+        {Boolean(candidates.data?.totalCount)&&<DataTablePagination className="shrink-0 border-t px-3 py-2 sm:px-3 sm:py-2" pageIndex={page-1} pageSize={pageSize} pageCount={candidates.data?.totalPages??0} totalItems={candidates.data?.totalCount??0} onPageChange={index=>setPage(index+1)} onPageSizeChange={size=>{setPageSize(size);setPage(1)}}/>}
+      </section>
+      <details open className="order-first min-w-0 self-start rounded-xl border bg-muted/20 lg:order-none">
         <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Documentos seleccionados</summary>
         {selected.size===0?<p className="px-3 pb-3 text-sm text-muted-foreground">Los documentos seleccionados se acumulan al cambiar los filtros.</p>:
           <ul aria-label="Documentos seleccionados" className="max-h-44 divide-y overflow-y-auto border-t lg:max-h-80">
@@ -297,7 +301,7 @@ function DispatchDocumentPicker({businessId,added,onClose,onAdd,onRestoreFocus}:
       </details>
       </div>
       </div>
-      <DialogFooter className="flex-col gap-2 sm:flex-row"><span role="status" className="mr-auto self-center text-sm text-muted-foreground">{selected.size} {selected.size===1?"seleccionado":"seleccionados"} {selected.size>0&&<button type="button" disabled={selectingAll} className="ml-2 underline" onClick={()=>setSelected(new Map())}>Limpiar selección</button>}</span><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={selectingAll||selected.size===0} onClick={()=>onAdd(selected)}>Agregar seleccionados</Button></DialogFooter>
+      <DialogFooter className="shrink-0 flex-col gap-2 border-t pt-3 sm:flex-row"><span role="status" className="mr-auto self-center text-sm text-muted-foreground">{selected.size} {selected.size===1?"seleccionado":"seleccionados"} {selected.size>0&&<button type="button" disabled={selectingAll} className="ml-2 underline" onClick={()=>setSelected(new Map())}>Limpiar selección</button>}</span><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={selectingAll||selected.size===0} onClick={()=>onAdd(selected)}>Agregar seleccionados</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }
@@ -311,7 +315,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
   const {formatDate, formatDateTime, timeZone} = useBusinessDates();
   const [documentPage,setDocumentPage]=useState(1),[documentPageSize,setDocumentPageSize]=useState(10);
   const [documentSearch, setDocumentSearch] = useState("");
-  const detail=useDispatchDetail(id,true,{documentPage,documentPageSize,documentSearch:documentSearch||undefined}),transition=useDispatchTransition();
+  const detail=useDispatchDetail(id,true,{documentPage,documentPageSize,documentSearch:documentSearch||undefined,includeLines:false}),transition=useDispatchTransition();
   const value=detail.data;
   const readyToRelease=Boolean(value&&["Draft","Prepared","InVerification","Verified"].includes(value.status));
   const [viewer,setViewer]=useState<{title:string;description:string;fileName:string;rows:ReturnType<typeof buildDispatchReportRows>;columns:ReturnType<typeof dispatchReportColumns>}|null>(null);
@@ -368,7 +372,7 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
                 salesAvailable={canReprint && Boolean(value.summary?.documentCount)}/>}
           </div>}
         </div>
-        <DialogDescription className="sr-only">Datos, documentos y verificación del despacho.</DialogDescription>
+        <DialogDescription className="sr-only">Datos y documentos del despacho.</DialogDescription>
         {value && <>
           <dl className="grid grid-cols-2 gap-x-5 gap-y-3 text-sm sm:grid-cols-[2fr_1fr_1fr_1fr]">
             <div><dt className="text-muted-foreground">Transportador</dt><dd className="break-words font-semibold">{value.driverName}</dd></div>
@@ -379,6 +383,9 @@ function DispatchWorkspace({id,permissions,onClose}:{id?:string;permissions:Set<
           {value.notes && <p className="line-clamp-2 break-words text-sm text-muted-foreground" title={value.notes}>{value.notes}</p>}
         </>}
       </DialogHeader>
+      {detail.isLoading && <p role="status" className="flex items-center gap-2 px-4 py-3 text-sm text-muted-foreground">
+        <Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin"/>Cargando documentos del despacho…
+      </p>}
       {detail.isError && <p role="alert" className="px-4 text-sm text-destructive">No fue posible abrir el despacho. <Button variant="outline" onClick={() => void detail.refetch()}>Reintentar</Button></p>}
       {value && <>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-2 sm:px-0">

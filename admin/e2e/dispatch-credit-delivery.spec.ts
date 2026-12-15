@@ -17,7 +17,7 @@ for(const scenario of creditScenarios){
     await page.context().addCookies([{name:"auth_token",value:"e2e",url:baseURL!,httpOnly:true}]);
     await page.addInitScript(({user,businessId})=>{localStorage.setItem("selected_tenant_id",user.tenantId);localStorage.setItem("selected_business_id",businessId);localStorage.setItem("auth-state",JSON.stringify({state:{isAuthenticated:true,user},version:0}))},{user,businessId});
     const dispatch={dispatchId:"dispatch-credit",dispatchNumber:"DSP-CREDITO",scheduledDate:"2026-11-17",driverName:"Transportador",status:"InDelivery",documentCount:1,lineCount:1,expectedQuantity:1,verifiedQuantity:1,shortageQuantity:0,rowVersion:"AAAAAAAAAAA="};
-    const document={dispatchSourceDocumentId:"source",sourceDocumentId:"sale",documentType:scenario.name==="comprobante pagado"?"SalesReceipt":"SalesInvoice",documentNumber:"FV-CREDITO",customerName:"Cliente a crédito",documentTotal:50000,creditAmount:scenario.credit,creditCollectibleAmount:scenario.collect?30000:scenario.credit,uncollectedPaymentAmount:scenario.keep&&scenario.credit===0?50000:0,collectionMode:scenario.keep?"Dispatch":"Session",sequence:1,deliveryStatus:"Pending",payments:[],returns:[],lines:[],notes:null};
+    const document={dispatchSourceDocumentId:"source",sourceDocumentId:"sale",documentType:scenario.name==="comprobante pagado"?"SalesReceipt":"SalesInvoice",documentNumber:"FV-CREDITO",customerName:"Cliente a crédito",documentTotal:50000,creditAmount:scenario.credit,creditCollectibleAmount:scenario.collect?30000:scenario.credit,uncollectedPaymentAmount:0,collectionMode:"Session",sequence:1,deliveryStatus:"Pending",payments:[],returns:[],lines:[],notes:null};
     const execution={...dispatch,documents:[document],expenses:[],settlement:null,isAssignedDriver:scenario.assigned!==false};
     let moneyCatalogReads=0,uploads=0;const submissions:DeliveryResultInput[]=[];
     await page.route("**/api/**",async route=>{
@@ -38,8 +38,8 @@ for(const scenario of creditScenarios){
     });
     await page.setViewportSize({width:scenario.width??390,height:844});await page.goto("/dashboard/deliveries");await page.getByRole("button",{name:/DSP-CREDITO/}).click();await page.getByRole("button",{name:"Entregar",exact:true}).click();
     const delivery=page.getByRole("dialog",{name:"Confirmar entrega",exact:true});
-    const keepCurrent=!!scenario.keep||scenario.credit>0&&!scenario.notDelivered&&!scenario.collect;
-    const canChooseTender=scenario.credit>0||!!scenario.keep;
+    const keepCurrent=scenario.credit>0&&!scenario.notDelivered&&!scenario.collect;
+    const canChooseTender=scenario.credit>0;
     await expect(delivery.getByRole("checkbox",{name:/Recaudar saldo de crédito/})).toHaveCount(0);
     await expect(delivery.getByRole("button",{name:"Efectivo",exact:true})).toHaveCount(canChooseTender?1:0);
     await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toHaveCount(0);
@@ -48,10 +48,12 @@ for(const scenario of creditScenarios){
       await expect(delivery.getByRole("button",{name:/^(Efectivo|Transferencia|Tarjeta débito|Tarjeta crédito)$/})).toHaveCount(0);
     }
     const confirm=delivery.getByRole("button",{name:"Confirmar entrega",exact:true});
+    const keep=delivery.getByRole("button",{name:"Mantener forma de pago actual",exact:true});
+    await expect(delivery.getByText("Factura firmada por el cliente",{exact:true})).toHaveCount(0);
+    await expect(keep).toHaveCount(canChooseTender?1:0);
     if(scenario.notDelivered){await delivery.getByRole("button",{name:"No se entregó",exact:true}).click();await expect(confirm).toBeEnabled();}
-    else if(scenario.credit>0){await expect(confirm).toBeDisabled();await delivery.locator('input[type="file"]').setInputFiles({name:"firmada.png",mimeType:"image/png",buffer:Buffer.from("firma de prueba")});await expect(confirm).toBeDisabled();}
+    else if(scenario.credit>0) await expect(confirm).toBeDisabled();
     if(keepCurrent){
-      const keep=delivery.getByRole("button",{name:"Mantener forma de pago actual",exact:true});
       await keep.click();
       await expect(keep).toHaveAttribute("aria-pressed","true");
       await expect(confirm).toBeEnabled();
@@ -71,18 +73,20 @@ for(const scenario of creditScenarios){
         await editor.getByLabel(/aprobación/i).fill("APR-REAL");
       }
       if(scenario.collect!=="Cash")await editor.getByRole("button",{name:/^Guardar/}).click();
+      await expect(delivery.getByText("Factura firmada por el cliente",{exact:true})).toHaveCount(0);
+      if(scenario.collect!=="Cash") await expect(delivery.getByText(/Foto del comprobante de tarjeta|Foto de la transferencia/)).toBeVisible();
       await expect(confirm).toBeEnabled();
       expect(await delivery.evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
       await page.screenshot({path:test.info().outputPath(`credit-delivery-${scenario.collect}-${scenario.width}.png`)});
     }
-    await confirm.click();await expect(delivery).toHaveCount(0);expect(submissions).toHaveLength(1);if(!canChooseTender)expect(moneyCatalogReads).toBe(0);expect(uploads).toBe(scenario.notDelivered||scenario.credit===0?0:1);
+    await confirm.click();await expect(delivery).toHaveCount(0);expect(submissions).toHaveLength(1);if(!canChooseTender)expect(moneyCatalogReads).toBe(0);expect(uploads).toBe(0);
     if(keepCurrent){
       expect(submissions[0].payments).toContainEqual({applicationType:"KeepCurrent",paymentMethod:null,amount:0,reference:null,evidenceUrl:null});
       expect(submissions[0].payments.filter(payment=>payment.amount>0)).toHaveLength(0);
     }else if(scenario.collect){
-      expect(submissions[0].payments).toHaveLength(2);
+      expect(submissions[0].payments).toHaveLength(1);
       expect(submissions[0].payments).toContainEqual(expect.objectContaining({applicationType:"CreditAdvance",amount:30000,paymentMethod:scenario.collect,paymentMethodId:`${scenario.collect}-2`}));
-    }else expect(submissions[0].payments).toEqual(scenario.notDelivered||scenario.credit===0?[]:[{applicationType:"CreditDocument",paymentMethod:null,amount:0,reference:null,evidenceUrl:"https://qa.invalid/factura-firmada.png"}]);
+    }else expect(submissions[0].payments).toEqual([]);
     expect(submissions[0].deliveryStatus).toBe(scenario.notDelivered?"NotDelivered":"Delivered");
     await expect(page.getByRole("button",{name:"Cerrar despacho",exact:true})).toHaveCount(scenario.assigned===false?0:1);
   });

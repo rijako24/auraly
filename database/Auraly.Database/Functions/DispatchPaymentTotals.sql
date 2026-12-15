@@ -10,8 +10,7 @@ AS RETURN
           SUM(CASE WHEN MethodCode IN(N'DebitCard',N'CreditCard') THEN Amount ELSE 0 END) CardTotal,
           SUM(CASE WHEN ApplicationType=N'CreditAdvance' THEN Amount ELSE 0 END) AdvanceTotal,
           SUM(CASE WHEN ApplicationType=N'InvoicePayment' THEN Amount ELSE 0 END) InvoicePayments,
-          MAX(CASE WHEN ApplicationType=N'CreditDocument' THEN 1 ELSE 0 END) HasCreditDocument
-          ,MAX(CASE WHEN ApplicationType=N'KeepCurrent' THEN 1 ELSE 0 END) HasKeptCurrent
+          MAX(CASE WHEN ApplicationType=N'KeepCurrent' THEN 1 ELSE 0 END) HasKeptCurrent
         FROM dispatch.EffectivePayments(@DispatchId)
         GROUP BY DispatchSourceDocumentId
     ), linkedReturns AS
@@ -31,11 +30,11 @@ AS RETURN
           COALESCE(payment.CardTotal,0) CardTotal,COALESCE(payment.AdvanceTotal,0) AdvanceTotal,
           COALESCE(delivery.ReturnTotal,0) ReturnTotal,
           CASE WHEN delivery.DeliveryStatus=N'NotDelivered' THEN source.DocumentTotalSnapshot ELSE 0 END UndeliveredTotal,
-          CASE WHEN payment.HasCreditDocument=1 THEN credit.RemainingAfterReturn-payment.AdvanceTotal ELSE 0 END RemainingCreditTotal,
+          CASE WHEN credit.IsDeliveredCredit=1 THEN credit.RemainingAfterReturn-COALESCE(payment.AdvanceTotal,0) ELSE 0 END RemainingCreditTotal,
           CASE WHEN (sale.CollectionMode=N'Session' OR payment.HasKeptCurrent=1) AND delivery.DeliveryStatus IN(N'Delivered',N'PartiallyDelivered')
             THEN CASE WHEN previouslyPaid.Amount>COALESCE(payment.InvoicePayments,0)
               THEN previouslyPaid.Amount-COALESCE(payment.InvoicePayments,0) ELSE 0 END ELSE 0 END
-            + CASE WHEN payment.HasCreditDocument=1 THEN credit.PreviouslyCollected ELSE 0 END PreviouslyCollectedTotal
+            + CASE WHEN credit.IsDeliveredCredit=1 THEN credit.PreviouslyCollected ELSE 0 END PreviouslyCollectedTotal
         FROM dbo.DispatchSourceDocuments source
         JOIN dbo.SalesDocuments sale ON sale.DocumentId=source.SourceDocumentId
         LEFT JOIN dbo.Receivables receivable ON receivable.BusinessId=sale.BusinessId
@@ -44,7 +43,8 @@ AS RETURN
         LEFT JOIN payments payment ON payment.DispatchSourceDocumentId=source.DispatchSourceDocumentId
         LEFT JOIN linkedReturns linked ON linked.OriginalDocumentId=source.SourceDocumentId
         LEFT JOIN dbo.DispatchDeliveryEvents delivery ON delivery.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND delivery.IsCurrent=1
-        CROSS APPLY(SELECT
+        CROSS APPLY(SELECT CASE WHEN source.CreditAmountSnapshot>0
+          AND delivery.DeliveryStatus IN(N'Delivered',N'PartiallyDelivered') THEN 1 ELSE 0 END IsDeliveredCredit,
           CASE WHEN receivable.OutstandingAmount>COALESCE(delivery.ReturnTotal,0)
             THEN receivable.OutstandingAmount-COALESCE(delivery.ReturnTotal,0) ELSE 0 END RemainingAfterReturn,
           CASE WHEN source.CreditAmountSnapshot>receivable.OutstandingAmount THEN

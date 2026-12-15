@@ -43,10 +43,10 @@ public static class DispatchingApi
                     DateRangeVersion: dateRangeVersion ?? 1, RouteId: routeId, SellerId: sellerId, CustomerId: customerId), ct), Results.Ok));
 
         group.MapGet("/{dispatchId:guid}", async (ClaimsPrincipal principal, Guid dispatchId,
-            int? documentPage, int? documentPageSize, int? linePage, int? linePageSize, string? documentSearch,
+            int? documentPage, int? documentPageSize, int? linePage, int? linePageSize, string? documentSearch, bool? includeLines,
             DispatchService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.GetAsync(principal.ToDispatchIdentity(), dispatchId, ct,
-                new(documentPage ?? 1, documentPageSize ?? 10, linePage ?? 1, linePageSize ?? 10, documentSearch)), Results.Ok));
+                new(documentPage ?? 1, documentPageSize ?? 10, linePage ?? 1, linePageSize ?? 10, documentSearch, includeLines ?? true)), Results.Ok));
 
         group.MapGet("/{dispatchId:guid}/report", async (ClaimsPrincipal principal, Guid dispatchId,
             bool includePrices, DispatchService service, CancellationToken ct) =>

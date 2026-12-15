@@ -305,7 +305,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 throw new DispatchValidationException("Solo se puede cambiar el medio del saldo de cartera de la factura.");
             if (administrative && request.DeliveryStatus==DeliveryStatuses.NotDelivered && recordedInvoiceAmount>0)
                 throw new DispatchValidationException("Esta entrega tiene un pago confirmado. Conserva su resultado y registra los productos devueltos.");
-            var signed=request.Payments.Count(x=>x.ApplicationType==DeliveryPaymentApplications.CreditDocument);
+            var legacyCreditEvidence=request.Payments.Any(x=>x.ApplicationType==DeliveryPaymentApplications.CreditDocument);
             if(credit>0)
             {
                 var invoiceAmount = administrative?recordedInvoiceAmount:
@@ -314,18 +314,18 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 var pendingInvoice = Math.Max(0, uncollectedAmount - Math.Max(0, returnTotal - creditOutstanding));
                 var pendingCredit = Math.Max(0, creditAvailable - returnTotal);
                 if(request.DeliveryStatus!=DeliveryStatuses.NotDelivered &&
-                    (signed!=1 || !keepCurrent&&invoiceAmount!=pendingInvoice || advanceAmount>0 &&
+                    (!keepCurrent&&invoiceAmount!=pendingInvoice || advanceAmount>0 &&
                         (advanceAmount!=pendingCredit || creditAvailable!=creditOutstanding)))
-                    throw new DispatchValidationException("Confirma el soporte del crédito y recauda sólo su saldo disponible actual, conservando los abonos anteriores. Espera las aplicaciones pendientes antes de recaudarlo.");
+                    throw new DispatchValidationException("Recauda sólo el saldo disponible actual, conservando los abonos anteriores. Espera las aplicaciones pendientes antes de recaudarlo.");
             }
             else if(collectionMode=="Session")
             {
-                if(signed>0 || money!=0) throw new DispatchValidationException("La venta ya fue pagada en su sesión original. Confirma la entrega sin registrar otro recaudo.");
+                if(legacyCreditEvidence || money!=0) throw new DispatchValidationException("La venta ya fue pagada en su sesión original. Confirma la entrega sin registrar otro recaudo.");
             }
             else
             {
                 var invoiceMoney=administrative?recordedInvoiceAmount:money;
-                if(signed>0||request.Payments.Any(x=>x.ApplicationType==DeliveryPaymentApplications.CreditAdvance))
+                if(legacyCreditEvidence||request.Payments.Any(x=>x.ApplicationType==DeliveryPaymentApplications.CreditAdvance))
                     throw new DispatchValidationException("Una factura de contado no puede registrarse como una venta a crédito.");
                 if(!keepCurrent&&request.DeliveryStatus!=DeliveryStatuses.NotDelivered&&invoiceMoney!=due)
                     throw new DispatchValidationException("Los pagos y la mercancía devuelta deben cubrir exactamente el valor de la factura entregada.");
@@ -373,6 +373,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 WHERE payment.DispatchSourceDocumentId=@DocumentId AND payment.Amount<>adjusted.Amount;
               END;
               DELETE dbo.DispatchDeliveryPayments WHERE DispatchSourceDocumentId=@DocumentId
+                AND ApplicationType<>N'CreditDocument'
                 AND (@Administrative=0 OR ApplicationType<>N'InvoicePayment')
                 AND (@RecordedDeliveryId IS NULL OR ApplicationType=N'KeepCurrent' OR @ReplacePayment=1 AND ApplicationType=N'CreditAdvance')
                 AND (@KeepReviewedPayments=0 OR ApplicationType NOT IN(N'InvoicePayment',N'CreditAdvance'));
@@ -400,6 +401,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 Reference nvarchar(120),EvidenceUrl nvarchar(1000),PaymentMethodId uniqueidentifier,PaymentMethodVersion int,
                 CardFranchiseCode nvarchar(40),ApprovalNumber nvarchar(80))
               WHERE (@RecordedDeliveryId IS NULL OR ApplicationType IN(N'InvoicePayment',N'CreditAdvance',N'KeepCurrent'))
+                AND ApplicationType<>N'CreditDocument'
                 AND (@Administrative=0 OR ApplicationType<>N'InvoicePayment')
                 AND (@KeepReviewedPayments=0 OR ApplicationType NOT IN(N'InvoicePayment',N'CreditAdvance'));
               IF @RecordedDeliveryId IS NULL INSERT dbo.DispatchDeliveryReturns(DispatchDeliveryReturnId,BusinessId,DispatchId,DispatchSourceDocumentId,
@@ -619,7 +621,10 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
               FOR JSON PATH);
             DECLARE @Hash varbinary(32)=HASHBYTES('SHA2_256',CONVERT(varchar(max),@Snapshot COLLATE Latin1_General_100_CI_AS_SC_UTF8));
             DECLARE @SalesCount bigint=(SELECT COUNT_BIG(*) FROM dbo.DispatchSourceDocuments WHERE DispatchId=@Id);
-            DECLARE @CreditCount int=(SELECT COUNT(*) FROM dbo.DispatchDeliveryPayments WHERE DispatchId=@Id AND ApplicationType=N'CreditDocument');
+            DECLARE @CreditCount int=(SELECT COUNT(*) FROM dbo.DispatchSourceDocuments source
+              JOIN dbo.DispatchDeliveryEvents delivery ON delivery.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND delivery.IsCurrent=1
+              WHERE source.DispatchId=@Id AND source.CreditAmountSnapshot>0
+                AND delivery.DeliveryStatus IN(N'Delivered',N'PartiallyDelivered'));
             DECLARE @ReturnCount bigint=(SELECT COUNT_BIG(DISTINCT DispatchSourceDocumentId) FROM dbo.DispatchDeliveryReturns WHERE DispatchId=@Id);
             DECLARE @Other decimal(19,4)=-@Undelivered,@Net decimal(19,4)=@DispatchTotal-@Returns-@Undelivered;
             EXEC worksessions.ClosureAccept @Closure,@Session,@TenantId,@BusinessId,@UserId,@Key,

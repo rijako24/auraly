@@ -209,9 +209,10 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
         }
         if (value.ApplicationType == DeliveryPaymentApplications.CreditDocument)
         {
+            // Older clients can replay this evidence. New deliveries do not persist it.
             if (value.Amount != 0 || value.PaymentMethod is not null || value.PaymentMethodId.HasValue || value.PaymentMethodVersion.HasValue
                 || value.CardFranchiseCode is not null || value.ApprovalNumber is not null || string.IsNullOrWhiteSpace(value.EvidenceUrl))
-                throw new DispatchValidationException("Una entrega a crédito requiere la factura firmada; el documento a crédito no puede registrarse como dinero recibido.");
+                throw new DispatchValidationException("El soporte histórico de crédito sólo admite una referencia de evidencia sin importe.");
             return;
         }
         if (value.ApplicationType is not (DeliveryPaymentApplications.InvoicePayment or DeliveryPaymentApplications.CreditAdvance) || value.Amount <= 0)

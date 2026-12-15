@@ -106,7 +106,7 @@ public sealed record AddDispatchDocumentsRequest(IReadOnlyCollection<Guid> Sourc
 public sealed record DispatchTransitionRequest(string RowVersion, string IdempotencyKey);
 
 public sealed record DispatchMutationResult(Guid DispatchId, string DispatchNumber, string Status, int DocumentCount, int LineCount, decimal ExpectedQuantity, decimal VerifiedQuantity, decimal ShortageQuantity, string RowVersion, DispatchLineDetail? UpdatedLine = null, int PendingLineCount = 0, bool HasClosure = false);
-public sealed record DispatchDetailQuery(int DocumentPage = 1, int DocumentPageSize = 10, int LinePage = 1, int LinePageSize = 10, string? DocumentSearch = null);
+public sealed record DispatchDetailQuery(int DocumentPage = 1, int DocumentPageSize = 10, int LinePage = 1, int LinePageSize = 10, string? DocumentSearch = null, bool IncludeLines = true);
 public sealed record DispatchDocumentDetail(Guid DispatchSourceDocumentId, Guid SourceDocumentId, string DocumentType, string DocumentNumber, Guid? CustomerId, string CustomerName, string? DeliveryAddress, string SellerName, decimal DocumentTotal, string Status, Guid WarehouseId, string WarehouseName)
 {
     public bool HasRecordedPayment { get; init; }
