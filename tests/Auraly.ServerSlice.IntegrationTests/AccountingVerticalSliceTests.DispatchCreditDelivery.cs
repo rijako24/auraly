@@ -61,24 +61,23 @@ public sealed partial class AccountingVerticalSliceTests
             await using var connection=new SqlConnection(fixture.ConnectionString);await connection.OpenAsync();
             await ResetSeededDispatchForDeliveryAsync(connection,dispatch);
             using var driver=fixture.CreateUserClient(fixture.UserId,DispatchPermissionCodes.ExecuteDeliveries);
-            var signed=new DispatchDeliveryPaymentInput("CreditDocument",null,0,null,"https://qa.invalid/factura-firmada.png");
             var request=new RecordDispatchDeliveryRequest(source,"Delivered",null,null,null,null,
-                new DateTimeOffset(2026,11,17,16,0,0,TimeSpan.Zero),Guid.NewGuid().ToString("N"),[signed],[]);
+                new DateTimeOffset(2026,11,17,16,0,0,TimeSpan.Zero),Guid.NewGuid().ToString("N"),[],[]);
             var url=$"/api/commerce/v1/dispatches/{dispatch}/delivery-results";
             foreach(var application in new[]{"CreditAdvance","InvoicePayment"})
             {
-                using var attempted=await driver.PutAsJsonAsync(url,request with{Payments=[signed,new(application,"Cash",1000,null,null)]});
+                using var attempted=await driver.PutAsJsonAsync(url,request with{Payments=[new(application,"Cash",1000,null,null)]});
                 Assert.Equal(HttpStatusCode.BadRequest,attempted.StatusCode);Assert.Contains("saldo disponible actual",await attempted.Content.ReadAsStringAsync());
             }
             using(var notDelivered=await driver.PutAsJsonAsync(url,request with{DeliveryStatus="NotDelivered",Reason="Cliente ausente",Payments=[],IdempotencyKey=Guid.NewGuid().ToString("N")}))
                 Assert.True(notDelivered.IsSuccessStatusCode,await notDelivered.Content.ReadAsStringAsync());
             Assert.Equal(remaining,await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Receivables WHERE SourceDocumentId=@Id",sale.DocumentId));
-            if(keepCurrent)request=request with{Payments=[signed,new("KeepCurrent",null,0,null,null)]};
+            if(keepCurrent)request=request with{Payments=[new("KeepCurrent",null,0,null,null)]};
             if(form is not null)
             {
                 var card=method is "DebitCard" or "CreditCard";
                 var franchise=card?(await admin.GetFromJsonAsync<ReferenceOption[]>("/api/commerce/v1/reference-options/card-franchise"))!.First().Code:null;
-                request=request with {Payments=[signed,new("CreditAdvance",method,convergeForms?remaining/2:remaining,method=="Transfer"?"TRF-CREDITO":null,null,
+                request=request with {Payments=[new("CreditAdvance",method,convergeForms?remaining/2:remaining,method=="Transfer"?"TRF-CREDITO":null,null,
                     form.PaymentMethodId,form.Version,franchise,card?"APR-CREDITO":null)]};
                 if(secondForm is not null)request=request with{Payments=[..request.Payments,new("CreditAdvance",method,remaining/2,null,null,secondForm.PaymentMethodId,secondForm.Version,franchise,card?"APR-SECOND":null)]};
             }
@@ -87,8 +86,8 @@ public sealed partial class AccountingVerticalSliceTests
                 Assert.True(delivered.IsSuccessStatusCode,await delivered.Content.ReadAsStringAsync());
                 var execution=(await delivered.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!;
                 var payments=Assert.Single(execution.Documents).Payments;
-                var payment=Assert.Single(payments,item=>item.ApplicationType=="CreditDocument");Assert.Null(payment.PaymentMethod);Assert.Equal(0,payment.Amount);
-                Assert.Equal(form is null?keepCurrent?2:1:convergeForms?3:2,payments.Count);
+                Assert.DoesNotContain(payments,payment=>payment.ApplicationType=="CreditDocument");
+                Assert.Equal(form is null?keepCurrent?1:0:convergeForms?2:1,payments.Count);
             }
             var cash=method=="Cash"?remaining:0;
             using(var closed=await driver.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/close-route",new CloseDispatchRouteRequest(cash,null,Guid.NewGuid().ToString("N"),

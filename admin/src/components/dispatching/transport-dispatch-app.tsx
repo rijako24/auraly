@@ -221,9 +221,7 @@ function DeliveryFields({dispatchId,document,administrative=false,onClose,onSave
   const [franchise,setFranchise]=useState(recordedPayment?.cardFranchiseCode??"");
   const [approval,setApproval]=useState(recordedPayment?.approvalNumber??"");
   const [depositEvidenceUrl,setDepositEvidenceUrl]=useState(recordedPayment?.evidenceUrl??null);
-  const signedEvidenceUrl=document.payments.find(payment=>payment.applicationType==="CreditDocument")?.evidenceUrl??null;
   const depositReadUrl=depositEvidenceUrl===recordedPayment?.evidenceUrl?recordedPayment?.evidenceReadUrl??depositEvidenceUrl:depositEvidenceUrl;
-  const signedReadUrl=document.payments.find(payment=>payment.applicationType==="CreditDocument")?.evidenceReadUrl??signedEvidenceUrl;
   const [capture,setCapture]=useState<{card?:CardPaymentDetails;transfer?:TransferPaymentDetails;form?:PaymentMethod|null}|null>(null);
   const captureForm=capture?.form===undefined?form:capture.form;
   const card=paymentMethod==="DebitCard"||paymentMethod==="CreditCard";
@@ -252,7 +250,7 @@ function DeliveryFields({dispatchId,document,administrative=false,onClose,onSave
     setCapture(null);
   };
   const [reason,setReason]=useState(document.reason??""),[notes,setNotes]=useState(document.notes??"");
-  const [depositProof,setDepositProof]=useState<File|null>(null),[signedProof,setSignedProof]=useState<File|null>(null),[returns,setReturns]=useState<Record<number,string>>(()=>Object.fromEntries(document.returns.map(line=>[line.originalLineNumber,String(line.quantity)])));
+  const [depositProof,setDepositProof]=useState<File|null>(null),[returns,setReturns]=useState<Record<number,string>>(()=>Object.fromEntries(document.returns.map(line=>[line.originalLineNumber,String(line.quantity)])));
   const [returnsOpen,setReturnsOpen]=useState(false);
   const [returnReason,setReturnReason]=useState<DispatchReasonOption|null>(null);
   const returnReasons=useQuery({queryKey:["dispatches",tenant,business,"reasons","DeliveryReturn"],
@@ -290,10 +288,9 @@ function DeliveryFields({dispatchId,document,administrative=false,onClose,onSave
       return [{originalLineNumber:line.originalLineNumber,quantity,inventoryDisposition:saved?.inventoryDisposition??"Sellable" as const,
         reasonCode:code,reasonDescription:description}];
     });
-    let depositUrl:string|null=depositEvidenceUrl,signedUrl:string|null=signedEvidenceUrl;
+    let depositUrl=depositEvidenceUrl;
     const upload=administrative?dispatchesApi.uploadReviewEvidence:dispatchesApi.uploadEvidence;
     if(deliveryStatus!=="NotDelivered"&&depositProof)depositUrl=(await upload(dispatchId,depositProof)).url;
-    if(deliveryStatus!=="NotDelivered"&&signedProof)signedUrl=(await upload(dispatchId,signedProof)).url;
     const payments:DeliveryResultInput["payments"]=[];
     if(!administrative&&keepCurrent&&!keptTender)payments.push({applicationType:"KeepCurrent",paymentMethod:null,amount:0,reference:null,evidenceUrl:null});
     if(deliveryStatus!=="NotDelivered"){
@@ -317,7 +314,6 @@ function DeliveryFields({dispatchId,document,administrative=false,onClose,onSave
         if(!administrative&&invoiceToCollect>0)payments.push({...details,applicationType:"InvoicePayment",amount:invoiceToCollect});
         if(creditToCollect>0)payments.push({...details,applicationType:"CreditAdvance",amount:creditToCollect});
       }
-      if(document.creditAmount>0)payments.push({applicationType:"CreditDocument",paymentMethod:null,amount:0,reference:null,evidenceUrl:signedUrl});
     }
     const position=administrative?null:await currentPosition();
     const expectedPaymentCorrectionAt = document.payments.reduce<string | undefined>((latest, payment) =>
@@ -330,7 +326,7 @@ function DeliveryFields({dispatchId,document,administrative=false,onClose,onSave
   },onSuccess:updated=>{toast.success("Resultado de entrega guardado");onSaved(updated)},
     onError:error=>toast.error(errorMessage(error,"No fue posible guardar la entrega."))});
   const paymentRequired=!keepCurrent&&canSelectPayment;
-  const invalid=(!administrative&&multiplePaymentForms)||keepCurrent&&splitAmountChanged||status==="NotDelivered"&&!reason.trim()||paymentRequired&&(!paymentMethod||!form||card&&(!franchise||!approval.trim())||paymentMethod==="Transfer"&&!paymentReference.trim())||hasCredit&&deliveryStatus!=="NotDelivered"&&!signedProof&&!signedEvidenceUrl;
+  const invalid=(!administrative&&multiplePaymentForms)||keepCurrent&&splitAmountChanged||status==="NotDelivered"&&!reason.trim()||paymentRequired&&(!paymentMethod||!form||card&&(!franchise||!approval.trim())||paymentMethod==="Transfer"&&!paymentReference.trim());
   const paymentMethodField=<div className="space-y-2"><Label>{card?"Tarjeta o datáfono":"Forma de transferencia"}</Label>{resolvingOriginal&&capture?.form===undefined?<p role="status" className="text-sm text-muted-foreground">Cargando la forma registrada…</p>:<PaymentMethodSelect tenantId={tenant} businessId={business??""} usage="Receipts" methodCode={paymentMethod??undefined}
     className="min-h-11" wrapLabels autoSelectSingle={!recordedPayment?.paymentMethodId||selectedForm!==undefined||capture?.form!==undefined}
     value={captureForm?.paymentMethodId??""} name={captureForm?.name} ariaLabel="Forma de pago de la entrega"
@@ -360,9 +356,7 @@ function DeliveryFields({dispatchId,document,administrative=false,onClose,onSave
             {paymentMethod&&paymentMethod!=="Cash"&&<PhotoInput label={card?"Foto del comprobante de tarjeta (opcional)":"Foto de la transferencia (opcional)"} file={depositProof} onChange={setDepositProof}/>}
             {depositEvidenceUrl&&!depositProof&&<a className="block text-sm font-semibold text-teal-700" href={depositReadUrl??undefined} target="_blank" rel="noreferrer">Ver soporte guardado</a>}
           </>:deliveryStatus!=="NotDelivered"&&<p className="rounded-2xl border p-4 text-sm">{returnedTotal>0?"Sin importe por recaudar después de la devolución.":"Sin saldo disponible para recaudar."}</p>}
-          {deliveryStatus!=="NotDelivered"&&document.creditAmount>0&&<><PhotoInput label="Factura firmada por el cliente" file={signedProof} onChange={setSignedProof}/>
-            {signedReadUrl&&!signedProof&&<a className="block text-sm font-semibold text-teal-700" href={signedReadUrl} target="_blank" rel="noreferrer">Ver factura firmada guardada</a>}</>}
-        <Button type="button" aria-pressed={keepCurrent} variant={keepCurrent?"secondary":"outline"} className="min-h-14 w-full whitespace-normal rounded-xl px-4 py-3 text-left" onClick={()=>{setKeepCurrent(true);setPaymentMethod(null);setForm(undefined);setCapture(null);setDepositProof(null);}}>Mantener forma de pago actual</Button>
+        {hasCredit&&canSelectPayment&&<Button type="button" aria-pressed={keepCurrent} variant={keepCurrent?"secondary":"outline"} className="min-h-14 w-full whitespace-normal rounded-xl px-4 py-3 text-left" onClick={()=>{setKeepCurrent(true);setPaymentMethod(null);setForm(undefined);setCapture(null);setDepositProof(null);}}>Mantener forma de pago actual</Button>}
         <Field label="Observaciones"><Textarea rows={2} className="min-h-20 resize-y" value={notes} onChange={event=>setNotes(event.target.value)} placeholder="Novedades de la entrega (opcional)" maxLength={500}/></Field>
       </div>
       <DialogFooter className="sticky -bottom-6 -mx-6 -mb-6 border-t bg-background px-6 py-4"><Button className="min-h-11" variant="outline" disabled={mutation.isPending} onClick={onClose}>Cancelar</Button><Button className="min-h-11 bg-teal-600 hover:bg-teal-700" disabled={mutation.isPending||invalid} onClick={()=>mutation.mutate()}>{mutation.isPending?"Guardando…":"Confirmar entrega"}</Button></DialogFooter>

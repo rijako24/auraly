@@ -1575,16 +1575,10 @@ si posteriormente hace falta, requiere su propia decisión de autorización y
 trazabilidad, dentro de este mismo propietario. El botón Liquidar no crea otro
 cierre si ya existe la declaración.
 
-Precisión del usuario durante la verificación: una venta ya facturada a crédito
-conserva esa condición bloqueada en la entrega. El transportador confirma la
-entrega y la factura firmada; no recibe allí anticipos ni cambia el medio de pago.
-El recaudo posterior pertenece a Cartera/Recibo de caja. También se conserva esa
-condición si la venta tenía una parte pagada al facturar: no se cobra otra vez ese
-importe. No se consulta el catálogo monetario para ese formulario. Una visita no
-entregada registra su motivo sin exigir una firma. Los recaudos previamente
-aceptados conservan su evidencia y procesamiento; la nueva captura no los borra
-al editar una entrega. La prueba de conservación de esos registros históricos no
-representa el recorrido nuevo de una entrega a crédito sin recaudo.
+Una visita no entregada registra su motivo. Los recaudos previamente aceptados
+conservan su evidencia y procesamiento al editar una entrega. Las reglas de
+captura de recaudo y conservación del medio se describen en el flujo vigente
+de Despachos y Mis despachos más adelante en este documento.
 
 La presentación muestra únicamente «Crédito» en el botón deshabilitado; la
 restricción es de comportamiento, no un sufijo «bloqueado» en su nombre. Las
@@ -2441,6 +2435,24 @@ idempotente existente y actualiza la fila y resumen devueltos por éste, sin GET
 posterior del manifiesto. El consecutivo nuevo usa `DocumentSeries` y el
 asignador operacional existente, con prefijo DSP; no renumera históricos.
 
+La grilla administrativa actual sólo muestra documentos. Usa el detalle canónico
+con `includeLines=false` y conserva el encabezado, los totales del manifiesto y
+los medios de pago actuales de la página. La petición se resuelve con dos
+comandos SQL, encabezado y página de documentos. El detalle completo conserva
+la paginación de líneas y faltantes para los consumidores que la solicitan.
+
+El selector de documentos deja fija la cabecera de resultados con la acción
+«Seleccionar todos» y mantiene espacio para la lista cuando el filtro queda
+vacío. El contador conserva la selección al cambiar filtros o página. El
+despacho acumula los lotes agregados y concentra allí la lista revisable.
+Las opciones de documento imprimible se muestran juntas cuando el usuario
+tiene acceso a más de una; el formato de papel se elige aparte. Ambas acciones
+reutilizan sus contratos existentes.
+
+Al crear el despacho se indica primero que se está guardando. Al recibir el
+resultado se abre el detalle y su indicador permanece hasta cargar la primera
+página de documentos.
+
 Evidencia local: `DispatchCaptureTests` y los cuatro casos de medios de
 `DispatchDeliveryPaymentsTests.Native_delivery_persists_its_form_and_support_once_and_rejects_stale_or_foreign_requests`
 pasan diez casos sin omisiones. Sobre 2.000 documentos / 6.000 líneas, candidatos
@@ -2537,6 +2549,14 @@ pago muestra las opciones de recaudo con independencia del medio de emisión.
 La app del transportador solicita el medio recibido o la confirmación de
 mantener el actual. Desde Despachos, editar la entrega conserva el medio
 actual a menos que el operador seleccione otro.
+
+«Mantener forma de pago actual» se ofrece cuando se puede recaudar el saldo
+de crédito. Una venta con medio confirmado se entrega directamente. La captura
+prescinde de firma y permite adjuntar fotos opcionales del comprobante de pago.
+La liquidación identifica las facturas a crédito por el saldo de la factura y
+el resultado de entrega. Los abonos previos permanecen separados del recaudo
+del recorrido. Los soportes históricos siguen asociados a su entrega.
+
 El bloque Gastos del despacho registra el concepto, centro de costo, importe y
 soporte. El concepto aporta la cuenta. La app del transportador conserva la
 captura existente y el revisor completa el centro en la aprobación de esos

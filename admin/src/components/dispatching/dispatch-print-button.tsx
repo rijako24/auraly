@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Printer } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -12,18 +12,27 @@ import { useBusinessContextStore } from "@/stores/business-context-store";
 import { printPosHtmlDocument } from "@/services/pos/pos-browser-print";
 import { loadBrowserPrinterConfiguration, type PosPrintTemplateFormat } from "@/services/pos/pos-edge-client";
 
+type DispatchPrintDocument = "sales" | "closure" | "settlement";
+
 export function DispatchPrintButton({ dispatchId, administrative = false, finalAvailable = false,
   closureAvailable = true, salesAvailable = false, sale }: {
   dispatchId: string; administrative?: boolean; finalAvailable?: boolean;
   closureAvailable?: boolean; salesAvailable?: boolean; sale?: {id: string; number: string};
 }) {
   const business = useBusinessContextStore(state => state.businesses.find(item => item.businessId === state.selectedBusinessId));
-  const defaultDocument = finalAvailable ? "settlement" : closureAvailable ? "closure" : "sales";
-  const chooseDocument = !sale && (finalAvailable || closureAvailable && salesAvailable);
+  const defaultDocument: DispatchPrintDocument = finalAvailable ? "settlement" : closureAvailable ? "closure" : "sales";
+  const documents = [
+    { value: "sales", label: "Todas las facturas y comprobantes", available: salesAvailable },
+    { value: "closure", label: "Cierre del transportador", available: closureAvailable },
+    { value: "settlement", label: "Liquidación definitiva", available: finalAvailable },
+  ] as const;
+  const availableDocuments = documents.filter(option => option.available);
+  const chooseDocument = !sale && availableDocuments.length > 1;
+  const documentGroup = useId();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [format, setFormat] = useState<PosPrintTemplateFormat>("Receipt");
-  const [document, setDocument] = useState(defaultDocument);
+  const [document, setDocument] = useState<DispatchPrintDocument>(defaultDocument);
   const print = async () => {
     setBusy(true);
     const printingSales = Boolean(sale) || document === "sales";
@@ -68,18 +77,19 @@ export function DispatchPrintButton({ dispatchId, administrative = false, finalA
         setOpen(true);
       }}><Printer className={sale ? "size-4" : "mr-2 size-4"}/>{!sale && (finalAvailable || salesAvailable ? "Imprimir" : "Imprimir cierre")}</Button>
     <Dialog open={open} onOpenChange={next => { if (!busy) setOpen(next); }}>
-      <DialogContent className="w-[calc(100%-1rem)] max-w-sm">
+      <DialogContent className="max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-sm overflow-y-auto">
         <DialogHeader><DialogTitle>{sale ? `Reimprimir ${sale.number}` : "Imprimir documentos del despacho"}</DialogTitle>
-          <DialogDescription>Elige el formato de impresión.</DialogDescription>
+          <DialogDescription>{chooseDocument ? "Elige el documento y el formato de impresión." : "Elige el formato de impresión."}</DialogDescription>
         </DialogHeader>
-        {chooseDocument && <Select value={document} onValueChange={setDocument} disabled={busy}>
-          <SelectTrigger aria-label="Documento a imprimir"><SelectValue/></SelectTrigger>
-          <SelectContent>
-            {salesAvailable && <SelectItem value="sales">Todas las facturas y comprobantes</SelectItem>}
-            {closureAvailable && <SelectItem value="closure">Cierre del transportador</SelectItem>}
-            {finalAvailable && <SelectItem value="settlement">Liquidación definitiva</SelectItem>}
-          </SelectContent>
-        </Select>}
+        {chooseDocument && <fieldset className="grid gap-2" disabled={busy}>
+          <legend className="sr-only">Documento a imprimir</legend>
+          {availableDocuments.map(option => <label key={option.value}
+            className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border bg-card px-3 py-2 text-sm font-medium hover:border-primary has-checked:border-primary has-checked:bg-primary/5 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
+            <input type="radio" className="size-4 shrink-0 accent-primary" name={documentGroup} value={option.value}
+              checked={document === option.value} onChange={() => setDocument(option.value)}/>
+            {option.label}
+          </label>)}
+        </fieldset>}
         <Select value={format} onValueChange={value => setFormat(value as PosPrintTemplateFormat)} disabled={busy}>
           <SelectTrigger aria-label="Formato de impresión"><SelectValue/></SelectTrigger>
           <SelectContent>

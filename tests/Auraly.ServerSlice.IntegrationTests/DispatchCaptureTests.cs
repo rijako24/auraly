@@ -303,7 +303,26 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
             foreach(var row in paged.Lines)Assert.True(seenLines.Add(row.DispatchLineId));
             output.WriteLine("Dispatch detail page {0}: 10 documents / 10 lines, 4 SQL commands, {1:F2} ms",pageNumber,clock.Elapsed.TotalMilliseconds);
             Assert.True(clock.ElapsedMilliseconds<2000);
+
+            var before=counter.Count;
+            clock.Restart();
+            var documentsOnly=(await store.GetAsync(Actor(),large.DispatchId,default,new(pageNumber,10,IncludeLines:false)))!;
+            clock.Stop();
+            Assert.Equal(2,counter.Count-before);
+            Assert.Empty(documentsOnly.Lines);
+            Assert.Empty(documentsOnly.Shortages);
+            Assert.Equal(paged.Summary,documentsOnly.Summary);
+            Assert.Equal(paged.Documents.Select(row=>row.SourceDocumentId),documentsOnly.Documents.Select(row=>row.SourceDocumentId));
+            output.WriteLine("Dispatch documents page {0}: 10 documents, 2 SQL commands, {1:F2} ms",pageNumber,clock.Elapsed.TotalMilliseconds);
+            Assert.True(clock.ElapsedMilliseconds<2000);
         }
+        using var documentsResponse=await client.GetAsync($"/api/commerce/v1/dispatches/{large.DispatchId}?documentPage=2&documentPageSize=10&includeLines=false");
+        documentsResponse.EnsureSuccessStatusCode();
+        var documentsDetail=(await documentsResponse.Content.ReadFromJsonAsync<DispatchDetail>())!;
+        Assert.False(documentsDetail.Pagination!.IncludeLines);
+        Assert.Equal(10,documentsDetail.Documents.Count);
+        Assert.Equal(500,documentsDetail.Summary!.DocumentCount);
+        Assert.Empty(documentsDetail.Lines);
         var service=scope.ServiceProvider.GetRequiredService<DispatchService>();
         var dispatcher=Actor() with {Permissions=new HashSet<string>{DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.Release}};
         Assert.Equal(DispatchStatuses.Prepared,result.Status);
