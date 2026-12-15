@@ -126,8 +126,10 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
         seed.Parameters.AddWithValue("@Docs", JsonSerializer.Serialize(docs));
         await seed.ExecuteNonQueryAsync();
         var routes=Enumerable.Range(0,31).Select(index=>new{Id=Guid.NewGuid(),Index=index}).ToArray();
+        var sellerId = Guid.NewGuid();
+        var customerId = Guid.NewGuid();
         await using(var routeSeed=new SqlCommand("""
-          DECLARE @Party uniqueidentifier=NEWID(),@Customer uniqueidentifier=NEWID(),@Site uniqueidentifier=NEWID(),@Seller uniqueidentifier=NEWID();
+          DECLARE @Party uniqueidentifier=NEWID(),@Site uniqueidentifier=NEWID();
           INSERT dbo.Parties(PartyId,TenantId,PartyType,DisplayName,CompletionStatus,IsActive,CreatedAt)
             VALUES(@Party,@Tenant,N'NaturalPerson',N'Cliente de ruta',N'Incomplete',1,SYSUTCDATETIME());
           INSERT dbo.Customers(CustomerId,TenantId,PartyId,IsActive,CreatedAt)
@@ -144,12 +146,14 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
           INSERT dbo.SalesRouteStops(RouteStopId,RouteId,CustomerId,PartySiteId,Sequence,IsActive,CreatedBy,CreatedAt)
             VALUES(NEWID(),@Route,@Customer,@Site,1,1,@User,SYSUTCDATETIME());
           UPDATE dbo.SalesDocuments SET CustomerId=@Customer,CustomerPartySiteId=@Site WHERE DocumentId IN(@First,@Second);
+          UPDATE dbo.SalesDocuments SET SellerIdSnapshot=@Seller,SellerNameSnapshot=N'Vendedor de prueba' WHERE DocumentId=@First;
           """,connection))
         {
             routeSeed.Parameters.AddWithValue("@Tenant",fixture.TenantId);routeSeed.Parameters.AddWithValue("@Business",fixture.BusinessId);
             routeSeed.Parameters.AddWithValue("@Carrier",carrierId);routeSeed.Parameters.AddWithValue("@Marker",marker);
             routeSeed.Parameters.AddWithValue("@Routes",JsonSerializer.Serialize(routes));routeSeed.Parameters.AddWithValue("@Route",routes[0].Id);
             routeSeed.Parameters.AddWithValue("@User",fixture.UserId);routeSeed.Parameters.AddWithValue("@First",docs[2].Id);routeSeed.Parameters.AddWithValue("@Second",docs[3].Id);
+            routeSeed.Parameters.AddWithValue("@Seller",sellerId);routeSeed.Parameters.AddWithValue("@Customer",customerId);
             await routeSeed.ExecuteNonQueryAsync();
         }
         using(var routeClient=fixture.CreateAdminClient(DispatchPermissionCodes.Create))
@@ -159,6 +163,8 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
             var next=(await routeClient.GetFromJsonAsync<SalesRoutePage>(path+"&page=2"))!;
             Assert.Equal(30,options.TotalCount);Assert.Equal(10,options.Items.Count);
             Assert.Equal(20,options.Items.Concat(next.Items).Select(row=>row.RouteId).Distinct().Count());
+            Assert.Equal(30,(await routeClient.GetFromJsonAsync<SalesRoutePage>($"{path}&sellerId={sellerId}"))!.TotalCount);
+            Assert.Empty((await routeClient.GetFromJsonAsync<SalesRoutePage>($"{path}&sellerId={Guid.NewGuid()}"))!.Items);
             using var denied=fixture.CreateAdminClient(DispatchPermissionCodes.Read);
             Assert.Equal(HttpStatusCode.Forbidden,(await denied.GetAsync(path)).StatusCode);
         }
@@ -167,6 +173,32 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
         var query = new DispatchCandidateQuery(1, 20, marker, From: new(2026, 11, 16), To: new(2026, 11, 16), DateRangeVersion: 2);
         var routeOnly=await store.CandidatesAsync(Actor(),query with{RouteId=routes[0].Id},default);
         Assert.Equal(2,routeOnly.TotalCount);Assert.Equal(docs.Skip(2).Take(2).Select(row=>row.Id).Order(),routeOnly.Items.Select(row=>row.DocumentId).Order());
+        var exactFilters=query with{PageSize=1,RouteId=routes[0].Id,SellerId=sellerId,CustomerId=customerId,DocumentType="SalesReceipt"};
+        Assert.Equal(docs[2].Id,Assert.Single((await store.CandidatesAsync(Actor(),exactFilters,default)).Items).DocumentId);
+        Assert.Empty((await store.CandidatesAsync(Actor(),exactFilters with{DocumentType="SalesInvoice"},default)).Items);
+        Assert.Empty((await store.CandidatesAsync(Actor(),exactFilters with{CustomerId=Guid.NewGuid()},default)).Items);
+        Assert.Empty((await store.CandidatesAsync(Actor(),exactFilters with{SellerId=Guid.NewGuid()},default)).Items);
+        using (var selectionClient=fixture.CreateAdminClient(DispatchPermissionCodes.AttachDocuments))
+        {
+            var selectionPath=$"/api/commerce/v1/dispatches/candidates/selection?search={marker}&from=2026-11-16&to=2026-11-16&dateRangeVersion=2";
+            using var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database);
+            var clock = Stopwatch.StartNew();
+            var selection = await store.CandidateSelectionAsync(Actor(),exactFilters with{SellerId=null},default);
+            clock.Stop();
+            Assert.Equal(2, counter.Count);
+            output.WriteLine("Dispatch selection: 2 SQL commands, {0:F2} ms", clock.Elapsed.TotalMilliseconds);
+            Assert.Equal(docs.Skip(2).Take(2).Select(row=>row.Id).Order(),selection.Select(row=>row.DocumentId).Order());
+            var filtered = await selectionClient.GetFromJsonAsync<DispatchCandidateSelectionItem[]>(
+                $"{selectionPath}&routeId={routes[0].Id}&customerId={customerId}&sellerId={sellerId}&documentType=SalesReceipt");
+            var item = Assert.Single(filtered!);
+            Assert.Equal(docs[2].Id,item.DocumentId);
+            Assert.Equal("Vendedor de prueba",item.SellerName);
+            Assert.Equal(docs[2].At,item.IssuedAt);
+            using var tooMany=await selectionClient.GetAsync(selectionPath);
+            Assert.Equal(HttpStatusCode.BadRequest,tooMany.StatusCode);
+            using var denied=fixture.CreateAdminClient(DispatchPermissionCodes.Read);
+            Assert.Equal(HttpStatusCode.Forbidden,(await denied.GetAsync(selectionPath)).StatusCode);
+        }
         Assert.Empty((await store.CandidatesAsync(Actor(),query with{RouteId=Guid.NewGuid()},default)).Items);
         var timings = new List<double>();
         var ids = new HashSet<Guid>();

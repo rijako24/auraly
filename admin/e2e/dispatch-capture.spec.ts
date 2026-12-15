@@ -286,11 +286,12 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
     localStorage.setItem("selected_tenant_id", tenantId); localStorage.setItem("selected_business_id", businessId);
     localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
   }, { tenantId, businessId, user });
-  const candidateQueries: URLSearchParams[] = [], driverQueries: URLSearchParams[] = [];
+  const candidateQueries: URLSearchParams[] = [], selectionQueries: URLSearchParams[] = [], driverQueries: URLSearchParams[] = [], routeQueries: URLSearchParams[] = [];
   let optionsReads = 0, listReads = 0, createBody: Record<string, unknown> | null = null;
-  const documents = Array.from({length:10},(_,index) => ({ documentId: `source-${index}`, documentType: index === 1 ? "SalesInvoice" : "SalesReceipt",
+  const documents = Array.from({length:12},(_,index) => ({ documentId: `source-${index}`, documentType: index === 1 ? "SalesInvoice" : "SalesReceipt",
     documentNumber: index === 1 ? "FV-200" : `CV-${100+index}`, issuedAt: "2026-11-16T15:00:00Z", warehouseId: `warehouse-${index}`,
-    warehouseName: `Bodega ${index + 1}`, customerName: "Cliente del despacho", sellerName: "Vendedor", lineCount: 1, documentTotal: 1000 }));
+    warehouseName: `Bodega ${index + 1}`, customerName: "Cliente del despacho", sellerName: index===11?"Vendedor segundo lote":"Vendedor",
+    lineCount: 1, documentTotal: index===11?2500.75:1000 }));
   let detailReads=0,dispatchStatus="Prepared";
   const printLoads: string[][] = [], printRenders: string[][] = [], printAudits: string[][] = [];
   const lines=[20.5,30,0.3].map((amount,index)=>({dispatchLineId:`line-${index}`,dispatchSourceDocumentId:`source-${index%2}`,
@@ -321,16 +322,28 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
     } else if(path.endsWith("/sales/dispatches/dispatch-created/reprint-audit")) {
       printAudits.push(route.request().postDataJSON().documentIds);
     }
-    else if (path.endsWith("/dispatches/options")) { optionsReads++; body = { items: [{routeId:"route-1",name:"Ruta Centro",code:"CENTRO",sellerName:"Vendedor"}],page:1,pageSize:10,totalCount:1,totalPages:1 }; }
+    else if (path.endsWith("/dispatches/options")) {
+      optionsReads++;
+      routeQueries.push(url.searchParams);
+      body = { items: [{routeId:"route-1",name:"Ruta Centro",code:"CENTRO",sellerName:"Vendedor"}],page:1,pageSize:10,totalCount:1,totalPages:1 };
+    }
     else if (path.endsWith("/parties/role-options")) {
-      driverQueries.push(url.searchParams);
-      body = { items: [{ roleId: "carrier-party", partyId:"party-1",role:"Carrier",displayName: "Transportador habilitado" }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 };
+      const role = url.searchParams.get("role");
+      if(role==="Carrier")driverQueries.push(url.searchParams);
+      const option=role==="Seller" ? {roleId:"seller-1",displayName:"Vendedor de pruebas"}
+        : role==="Customer" ? {roleId:"customer-1",displayName:"Cliente de pruebas"}
+        : {roleId:"carrier-party",displayName:"Transportador habilitado"};
+      body = { items: [{ ...option, partyId:"party-1",role }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 };
+    } else if (path.endsWith("/dispatches/candidates/selection")) {
+      selectionQueries.push(url.searchParams);
+      expect(url.searchParams.has("page")).toBe(false);
+      body = selectionQueries.length===1 ? [documents[0],documents[1],documents[10]] : documents.slice(10);
     } else if (path.endsWith("/dispatches/candidates")) {
       candidateQueries.push(url.searchParams);
       expect(url.searchParams.get("warehouseId")).toBeNull();
       expect(url.searchParams.get("dateRangeVersion")).toBe("2");
       expect(url.searchParams.get("pageSize")).toBe("10");
-      body = { items: url.searchParams.get("page") === "2" ? [] : documents, page: Number(url.searchParams.get("page")), pageSize: 10, totalCount: 12, totalPages: 2 };
+      body = { items: url.searchParams.get("page") === "2" ? documents.slice(10) : documents.slice(0,10), page: Number(url.searchParams.get("page")), pageSize: 10, totalCount: 12, totalPages: 2, maximumDocuments:500 };
     } else if (path.endsWith("/dispatches") && route.request().method() === "POST") {
       createBody = route.request().postDataJSON();
       body = summary();
@@ -351,51 +364,111 @@ test(`despacho ${viewport.width}: carga transportadores y documentos por sede y 
   await expect(page.getByRole("button", { name: "Crear despacho", exact: true })).toBeEnabled();
   expect(optionsReads).toBe(0); expect(candidateQueries).toHaveLength(0); expect(driverQueries).toHaveLength(0);
   await page.getByRole("button", { name: "Crear despacho", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Nuevo despacho de mercancía" });
-  await expect(dialog.getByText("CV-100",{exact:true})).toBeVisible();
-  await expect(dialog.getByText("Cliente del despacho",{exact:true}).first()).toBeVisible();
+  const createDialog = page.getByRole("dialog", { name: "Nuevo despacho de mercancía" });
+  const added=createDialog.getByRole("region",{name:"Documentos agregados"});
+  await expect(added).toBeVisible();
+  const total=createDialog.getByRole("status",{name:"Total del despacho"});
+  await expect(total).toContainText(/\$\s*0/);
+  const emptyDialogHeight=await createDialog.evaluate(element=>element.clientHeight);
+  const emptyGridHeight=await added.evaluate(element=>element.clientHeight);
+  expect(emptyGridHeight).toBeGreaterThan(180);
+  expect(candidateQueries).toHaveLength(0);
+  await createDialog.getByRole("combobox",{name:"Transportador del despacho"}).click();
+  await page.getByRole("option",{name:"Transportador habilitado",exact:true}).click();
+  expect(driverQueries).toHaveLength(1);
+  expect(driverQueries[0].get("role")).toBe("Carrier");
+  await createDialog.getByRole("button",{name:"Agregar documentos",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Agregar documentos"});
+  await expect(dialog.getByText("CV-100",{exact:true}).first()).toBeVisible();
+  expect(await dialog.evaluate(element=>element.clientHeight)).toBeLessThan(emptyDialogHeight);
   await expect(dialog.getByRole("button",{name:/Filtros/})).toHaveAttribute("aria-expanded","false");
-  await expect(dialog.getByLabel("Documentos desde")).toHaveCount(0);
-  await expect(dialog.getByRole("combobox",{name:"Ruta de los clientes"})).toBeVisible();
+  await expect(dialog.getByRole("combobox",{name:"Ruta de los clientes"})).toHaveCount(0);
   expect(optionsReads).toBe(0);
-  expect(candidateQueries[0].get("from")).toBe("2026-11-16"); expect(candidateQueries[0].get("to")).toBe("2026-11-16");
-  await expect(dialog.getByText("Bodega", { exact: true })).toHaveCount(0);
-  await dialog.getByRole("combobox", { name: "Transportador del despacho" }).click();
-  await page.getByRole("option", { name: "Transportador habilitado", exact: true }).click();
-  expect(driverQueries).toHaveLength(1); expect(driverQueries[0].get("role")).toBe("Carrier");
-  await dialog.getByRole("checkbox").nth(0).check(); await dialog.getByRole("checkbox").nth(1).check();
-  await expect(dialog.getByText("2 seleccionados", { exact: false })).toBeVisible();
-  expect(candidateQueries).toHaveLength(1);
+  expect(candidateQueries[0].get("from")).toBe("2026-11-16");
+  expect(candidateQueries[0].get("to")).toBe("2026-11-16");
+  await dialog.getByRole("checkbox",{name:"Seleccionar CV-100"}).check();
+  await expect(dialog.getByText("1 seleccionado",{exact:false})).toBeVisible();
   await page.screenshot({path:testInfo.outputPath("despacho-filtros-contraidos.png"),fullPage:true});
   await dialog.getByRole("button",{name:/Filtros/}).click();
-  await expect(dialog.getByRole("button",{name:/Filtros/})).toHaveAttribute("aria-expanded","true");
+  await dialog.getByRole("combobox",{name:"Seleccionar vendedor"}).click();
+  await page.getByRole("option",{name:"Vendedor de pruebas"}).click();
+  await expect.poll(()=>candidateQueries.at(-1)?.get("sellerId")).toBe("seller-1");
+  await dialog.getByRole("combobox",{name:"Seleccionar cliente"}).click();
+  await page.getByRole("option",{name:"Cliente de pruebas"}).click();
+  await expect.poll(()=>candidateQueries.at(-1)?.get("customerId")).toBe("customer-1");
   await dialog.getByRole("combobox",{name:"Ruta de los clientes"}).click();
   await page.getByRole("option",{name:/Ruta Centro/}).click();
   await expect.poll(()=>candidateQueries.at(-1)?.get("routeId")).toBe("route-1");
-  await expect(dialog.getByText("2 seleccionados",{exact:false})).toBeVisible();
+  expect(routeQueries[0].get("sellerId")).toBe("seller-1");
   await page.screenshot({path:testInfo.outputPath("despacho-filtros-expandidos.png"),fullPage:true});
-  const beforeCollapse=candidateQueries.length;
+  await dialog.getByRole("button",{name:"Quitar selección de Ruta de los clientes"}).click();
+  await expect(dialog.getByRole("combobox",{name:"Ruta de los clientes"})).toContainText("Todas las rutas");
+  const search = dialog.getByPlaceholder("Buscar factura o cliente");
+  await search.fill("Cliente del despacho");
+  await expect(dialog.getByRole("button",{name:/Seleccionar todos los documentos/})).toBeDisabled();
+  await expect.poll(()=>candidateQueries.at(-1)?.get("search")).toBe("Cliente del despacho");
+  await dialog.getByRole("button",{name:/Seleccionar todos los documentos/}).click();
+  await expect(dialog.getByText("3 seleccionados",{exact:false})).toBeVisible();
+  expect(selectionQueries[0].get("sellerId")).toBe("seller-1");
+  expect(selectionQueries[0].get("customerId")).toBe("customer-1");
+  expect(selectionQueries[0].get("routeId")).toBeNull();
+  expect(selectionQueries[0].get("search")).toBe("Cliente del despacho");
+  await dialog.getByRole("button",{name:"Agregar seleccionados"}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(added.getByText("CV-110",{exact:true})).toBeVisible();
+  await expect(total).toContainText("3.000");
+  await createDialog.getByRole("button",{name:"Agregar documentos",exact:true}).click();
   await dialog.getByRole("button",{name:/Filtros/}).click();
-  await expect(dialog.getByLabel("Documentos desde")).toHaveCount(0);
-  await expect(dialog.getByPlaceholder("Buscar factura o cliente")).toBeVisible();
-  await dialog.getByRole("button",{name:/Filtros/}).click();
-  await expect(dialog.getByRole("combobox",{name:"Ruta de los clientes"})).toContainText("Ruta Centro");
-  expect(candidateQueries).toHaveLength(beforeCollapse);
-  expect(optionsReads).toBe(1);
   await dialog.getByLabel("Documentos desde").click();
-  await page.getByRole("button", { name: "15 de noviembre de 2026", exact: true }).click();
-  await expect.poll(() => candidateQueries.at(-1)?.get("from")).toBe("2026-11-15");
-  await expect(dialog.getByText("0 seleccionados", { exact: false })).toBeVisible();
-  await dialog.getByRole("checkbox").nth(0).check(); await dialog.getByRole("checkbox").nth(1).check();
-
-  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await dialog.getByRole("button", { name: "Crear despacho", exact: true }).click();
-  await expect.poll(() => createBody).not.toBeNull();
-  expect(createBody).toEqual(expect.objectContaining({ businessId, driverCarrierId: "carrier-party", sourceDocumentIds: ["source-0", "source-1"] }));
+  await page.getByRole("button",{name:"15 de noviembre de 2026",exact:true}).click();
+  await expect.poll(()=>candidateQueries.at(-1)?.get("from")).toBe("2026-11-15");
+  await dialog.getByRole("combobox",{name:"Tipo de documento del despacho"}).click();
+  await page.getByRole("option",{name:"Comprobantes de venta"}).click();
+  await expect.poll(()=>candidateQueries.at(-1)?.get("documentType")).toBe("SalesReceipt");
+  await expect(dialog.getByRole("checkbox",{name:"Seleccionar CV-100"})).toBeDisabled();
+  await dialog.getByRole("button",{name:/Seleccionar todos los documentos/}).click();
+  await expect(dialog.getByText("1 seleccionado",{exact:false})).toBeVisible();
+  await expect(dialog.getByRole("list",{name:"Documentos seleccionados"})).toContainText("2.500,75");
+  expect(selectionQueries).toHaveLength(2);
+  expect(selectionQueries[1].get("from")).toBe("2026-11-15");
+  expect(selectionQueries[1].get("documentType")).toBe("SalesReceipt");
+  await dialog.getByRole("button",{name:"Agregar seleccionados"}).click();
+  await expect(added.getByText("CV-111",{exact:true})).toBeVisible();
+  const addedRow=added.getByRole("listitem").filter({hasText:"CV-111"});
+  await expect(addedRow.getByText(/Vendedor segundo lote/).filter({visible:true})).toBeVisible();
+  await expect(addedRow.getByText(/16.*nov/).filter({visible:true})).toBeVisible();
+  await expect(total).toContainText("5.500,75");
+  expect(await createDialog.evaluate(element=>element.clientHeight)).toBe(emptyDialogHeight);
+  expect(await added.evaluate(element=>element.clientHeight)).toBe(emptyGridHeight);
+  await page.screenshot({path:testInfo.outputPath("despacho-documentos-agregados.png"),fullPage:true});
+  if (viewport.width===390){
+    await page.setViewportSize({width:viewport.width,height:650});
+    const list=added.getByRole("list");
+    await expect.poll(()=>list.evaluate(element=>element.scrollHeight>element.clientHeight)).toBe(true);
+    await added.getByText("CV-111",{exact:true}).scrollIntoViewIfNeeded();
+    expect(await list.evaluate(element=>element.scrollTop)).toBeGreaterThan(0);
+    await expect(createDialog.getByRole("button",{name:"Crear despacho",exact:true})).toBeInViewport();
+    await page.setViewportSize(viewport);
+  }
+  await added.getByRole("button",{name:"Quitar CV-111 del despacho"}).click();
+  await expect(added.getByText("CV-111",{exact:true})).toHaveCount(0);
+  await expect(total).toContainText("3.000");
+  await createDialog.getByRole("button",{name:"Agregar documentos",exact:true}).click();
+  await dialog.getByRole("checkbox",{name:"Seleccionar CV-102"}).check();
+  await dialog.getByRole("button",{name:"Cancelar",exact:true}).click();
+  await expect(added.getByText("CV-102",{exact:true})).toHaveCount(0);
+  await expect(total).toContainText("3.000");
+  await expect(added.getByText("CV-110",{exact:true})).toBeVisible();
+  expect(await createDialog.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
+  await createDialog.getByRole("button",{name:"Crear despacho",exact:true}).click();
+  await expect.poll(()=>createBody).not.toBeNull();
+  expect(createBody).toEqual(expect.objectContaining({businessId,driverCarrierId:"carrier-party",sourceDocumentIds:["source-0","source-1","source-10"]}));
   expect(createBody).not.toHaveProperty("warehouseId");
   expect(createBody).not.toHaveProperty("routeId");
-  expect(listReads).toBe(1); expect(optionsReads).toBe(1); expect(driverQueries).toHaveLength(1);
-  expect(candidateQueries).toHaveLength(3);
+  expect(listReads).toBe(1);
+  expect(optionsReads).toBe(1);
+  expect(driverQueries).toHaveLength(1);
+
   const workspace=page.getByRole("dialog",{name:"DSP-TEST",exact:true});
   await expect(workspace.getByRole("region", {name: "Documentos del despacho"})).toBeVisible();
   await expect(workspace.getByText("ABC123")).toBeVisible();

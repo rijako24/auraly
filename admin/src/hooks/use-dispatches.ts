@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { dispatchesApi, type DispatchExecution, type DispatchPage, type DispatchDetail, type DispatchDetailQuery, type DispatchMutation } from "@/services/api/dispatches";
+import { dispatchesApi, type DispatchCandidateFilters, type DispatchExecution, type DispatchPage, type DispatchDetail, type DispatchDetailQuery, type DispatchMutation } from "@/services/api/dispatches";
 import { DISPATCH_SYNC_COMPLETED_EVENT } from "@/lib/dispatch-offline-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
@@ -37,9 +37,9 @@ export function useDispatches(params: {page:number;pageSize:number;search?:strin
   const key = useDispatchKey();
   return useQuery({ queryKey: [...key, "page", params], queryFn: () => dispatchesApi.page(params), enabled: enabled && Boolean(key[1] && key[2] && key[3]) });
 }
-export function useDispatchCandidates(params: {page:number;pageSize:number;search?:string;documentType?:string;warehouseId?:string;from:string;to:string;dateRangeVersion:2;routeId?:string}, enabled = true) {
+export function useDispatchCandidates(params: DispatchCandidateFilters & {page:number;pageSize:number}, enabled = true) {
   const key = useDispatchKey();
-  return useQuery({ queryKey: [...key, "candidates", params], queryFn: () => dispatchesApi.candidates(params), enabled: enabled && Boolean(key[1] && key[2] && key[3]) });
+  return useQuery({ queryKey: [...key, "candidates", params], queryFn: ({signal}) => dispatchesApi.candidates(params,signal), enabled: enabled && Boolean(key[1] && key[2] && key[3]) });
 }
 export function useDispatchDetail(id: string|undefined, enabled: boolean, params:DispatchDetailQuery) {
   const key = useDispatchKey();

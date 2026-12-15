@@ -1486,12 +1486,29 @@ valida la identidad elegida al crear. El filtro opcional del transportador usa
 consulta. La vista conserva el nombre recién seleccionado sin otro GET por ID.
 
 Los candidatos usan desde/hasta, inicialmente el día de la sede, con páginas de
-20. DateRangeVersion=2 aplica los límites UTC de días locales mediante
+10 en el modal de creación. DateRangeVersion=2 aplica los límites UTC de días locales mediante
 SqlBusinessLocalDates; no usa la zona del computador. El contrato previo conserva
 su semántica. Se cuentan y ordenan los encabezados antes de enriquecer únicamente
 la página con líneas y dirección. Presupuesto: dos viajes acotados (zona de sede
 y comando único de conteo/página), p95 menor a un segundo en primera/segunda
 página sobre 2.000 documentos y 6.000 líneas, sin carga de compilación concurrente.
+
+El modal «Agregar documentos» combina fecha, tipo, cliente, vendedor, ruta y
+búsqueda. El vendedor se filtra por el ID registrado en la venta y limita el
+catálogo de rutas del modal. Ese catálogo y la grilla respetan la sede.
+«Seleccionar todos» consulta las coincidencias del servidor con los mismos
+predicados y permisos de candidatos. Solo proyecta los datos necesarios para
+revisar la selección y no pide una página tras otra. Si los filtros devuelven
+más de 500 documentos, la consulta pide acotarlos. El límite también aplica a
+la selección acumulada, y la creación valida otra vez cada documento en una
+sola transacción.
+
+Los cambios de filtro conservan las selecciones pendientes del modal.
+«Agregar seleccionados» incorpora los documentos al despacho en preparación,
+sin repetir IDs. Cancelar el modal conserva los lotes agregados previamente.
+La lista principal muestra documento, cliente, vendedor, fecha de emisión
+e importe. Se puede quitar cada documento antes de crear. El pie muestra
+la suma de los importes de los documentos agregados.
 
 Las consultas de la creación sólo se montan al abrirla y se separan por tenant y
 sede. La página detrás del modal se pausa. Crear invalida el estado sin volver a
