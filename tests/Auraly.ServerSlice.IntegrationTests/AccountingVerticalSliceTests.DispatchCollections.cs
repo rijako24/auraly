@@ -250,10 +250,9 @@ public sealed partial class AccountingVerticalSliceTests
         Guid? administrativeReturn=null;
         if(previouslyCollected&&hasReturn)
         {
-            await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.SettleAsync(actor,draft.DispatchId,acceptance,default));
-            Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.DispatchSettlementOperations WHERE DispatchId=@Id",draft.DispatchId));
             await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.SettleAsync(actor,draft.DispatchId,
                 acceptance with{ReturnIds=[Guid.NewGuid()]},default));
+            Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.DispatchSettlementOperations WHERE DispatchId=@Id",draft.DispatchId));
             var reason=await ScalarAsync<string>("SELECT TOP(1) Code FROM dbo.BusinessReasons WHERE BusinessId=@Id AND ReasonType=N'SalesReturn' AND IsActive=1 ORDER BY DisplayOrder,Code",fixture.BusinessId);
             var returnRequest=new ConfirmSalesReturnRequest(Guid.NewGuid(),fixture.BusinessId,fixture.WarehouseId,sale,
                 DateTimeOffset.UtcNow,ReturnEconomicResolutions.Refund,"Cash","Reembolso administrativo de la entrega",
@@ -263,6 +262,13 @@ public sealed partial class AccountingVerticalSliceTests
                 new HashSet<string>{SalesReturnPermissionCodes.Create}),$"administrative-refund:{draft.DispatchId:N}",returnRequest);
             administrativeReturn=returned.ReturnId;
             await AssertBalancedAsync(returned.ReturnId);
+            if(notDelivered && !keepCurrent)
+            {
+                // The external return exhausted the quantity after capture. Never enqueue a second return.
+                var conflict=await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.SettleAsync(actor,draft.DispatchId,acceptance,default));
+                Assert.Contains("Cantidad disponible para devolver",conflict.Message);
+                Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.DispatchSettlementOperations WHERE DispatchId=@Id",draft.DispatchId));
+            }
             if(keepCurrent)
             {
                 var rejected=await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.RecordAsync(actor,draft.DispatchId,
@@ -300,7 +306,7 @@ public sealed partial class AccountingVerticalSliceTests
                 await deliveries.SettleAsync(actor,draft.DispatchId,acceptance,default);
                 watch.Stop();
                 output.WriteLine("Administrative refund link: {0} SQL commands, {1:F1} ms",commands.Count,watch.Elapsed.TotalMilliseconds);
-                Assert.Equal(8,commands.Count);
+                Assert.Equal(4,commands.Count);
                 Assert.True(watch.Elapsed<TimeSpan.FromSeconds(2),watch.Elapsed.ToString());
             }
             else await deliveries.SettleAsync(actor, draft.DispatchId, acceptance, default);

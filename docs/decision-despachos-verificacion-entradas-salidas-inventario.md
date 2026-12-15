@@ -2078,8 +2078,9 @@ pestaña, con el número de venta precargado para búsqueda. Un solo selector
 paginado consulta los documentos de la venta elegida, al abrirlo, con sus permisos
 habituales; no se hacen consultas por cada venta de la grilla. Los vínculos
 aceptados viajan en otro resultset de la consulta de ejecución existente, sin un
-viaje adicional. El presupuesto conserva siete comandos para la lectura de un
-despacho y un lote de aceptación, hasta 500 documentos/10.000 líneas. Se prueban
+viaje adicional. La lectura completa de ejecución usa tres comandos SQL.
+Reordenar el recorrido o aceptar la liquidación añade un comando de escritura
+al resultado autoritativo, hasta 500 documentos/10.000 líneas. Se prueban
 los caminos afectados antes de publicar; este texto no certifica por sí solo
 pruebas ni un despliegue.
 

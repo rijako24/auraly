@@ -297,8 +297,8 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
             clock.Stop();
             Assert.Equal(sample.Item2,execution.Documents.Count);
             Assert.Equal(sample.Item2*3,execution.Documents.Sum(item=>item.Lines.Count));
-            Assert.Equal(7,counter.Count);
-            output.WriteLine("Dispatch execution: {0} documents / {1} lines, 7 SQL commands, {2:F2} ms",sample.Item2,sample.Item2*3,clock.Elapsed.TotalMilliseconds);
+            Assert.Equal(3,counter.Count);
+            output.WriteLine("Dispatch execution: {0} documents / {1} lines, {2} SQL commands, {3:F2} ms",sample.Item2,sample.Item2*3,counter.Count,clock.Elapsed.TotalMilliseconds);
             Assert.True(clock.ElapsedMilliseconds<2000,$"Dispatch execution exceeded two seconds: {clock.Elapsed.TotalMilliseconds:F2} ms.");
         }
         await using(var release=new SqlCommand("UPDATE dbo.Dispatches SET Status=N'Released',DriverUserId=@User WHERE DispatchId=@Id;",connection))
@@ -311,7 +311,7 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
         {
             var changed=await deliveryStore.ReorderAsync(readerActor,large.DispatchId,reorder,Convert.FromBase64String(version.RowVersion),default);
             Assert.Equal(order,changed.Documents.Select(item=>item.DispatchSourceDocumentId));
-            Assert.Equal(8,counter.Count); // One set write plus the authoritative seven-command result.
+            Assert.Equal(4,counter.Count); // One set write plus the authoritative three-command result.
         }
         var afterVersion=(await store.GetAsync(readerActor,large.DispatchId,default))!.RowVersion;
         await deliveryStore.ReorderAsync(readerActor,large.DispatchId,reorder,Convert.FromBase64String(version.RowVersion),default);
