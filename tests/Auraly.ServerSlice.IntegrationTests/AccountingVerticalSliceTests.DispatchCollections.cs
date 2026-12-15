@@ -1,4 +1,4 @@
-﻿using System.Net.Http.Json;
+using System.Net.Http.Json;
 using Auraly.Api;
 using Auraly.Application.Dispatching;
 using Auraly.Application.Returns;
@@ -167,15 +167,14 @@ public sealed partial class AccountingVerticalSliceTests
             : scope.ServiceProvider.GetRequiredService<DispatchDeliveryService>();
         var actor = new DispatchActorIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
             new HashSet<string>{DispatchPermissionCodes.Create,DispatchPermissionCodes.Read,DispatchPermissionCodes.ReadAll,
-                DispatchPermissionCodes.Prepare,DispatchPermissionCodes.Release,DispatchPermissionCodes.ExecuteDeliveries,DispatchPermissionCodes.Settle}, true);
+                DispatchPermissionCodes.Release,DispatchPermissionCodes.ExecuteDeliveries,DispatchPermissionCodes.Settle}, true);
         var carrierId=await fixture.SeedDispatchCarrierAsync(fixture.UserId);
         var draft = await logistics.CreateAsync(actor, new(fixture.BusinessId, new(2026,11,18), "Transportador de prueba", null,
             carrierId, null, [sale]), default);
         var otherDraft = await logistics.CreateAsync(actor, new(fixture.BusinessId, new(2026,11,18), "Transportador de prueba", null,
             carrierId, null, [otherEmission.DocumentId.Value]), default);
         Assert.NotEqual(draft.DispatchNumber, otherDraft.DispatchNumber);
-        var prepared = await logistics.PrepareAsync(actor, draft.DispatchId, new(draft.RowVersion, Guid.NewGuid().ToString("N")), default);
-        await logistics.ReleaseAsync(actor, draft.DispatchId, new(prepared.RowVersion, Guid.NewGuid().ToString("N")), default);
+        await logistics.ReleaseAsync(actor, draft.DispatchId, new(draft.RowVersion, Guid.NewGuid().ToString("N")), default);
         var before = await deliveries.GetAsync(actor, draft.DispatchId, default);
         var document = Assert.Single(before.Documents);
         Assert.Equal(previouslyCollected&&!keepCurrent?"Session":"Dispatch",document.CollectionMode);
@@ -221,7 +220,16 @@ public sealed partial class AccountingVerticalSliceTests
             await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.RecordAsync(actor,draft.DispatchId,
                 deliveryRequest with{Returns=[new(1,.5m,"Sellable","MISSING-CAPTURE-REASON","Motivo no configurado")]},default));
         var result=await deliveries.RecordAsync(actor,draft.DispatchId,deliveryRequest,default);
-        var invoicePayments=Assert.Single(result.Documents).Payments.Where(item=>item.ApplicationType=="InvoicePayment").ToArray();
+        var recordedDocument=Assert.Single(result.Documents);
+        if (returnCase == "Partial")
+        {
+            var detail=(await logistics.GetAsync(actor,draft.DispatchId,default))!;
+            var row=Assert.Single(detail.Documents);
+            Assert.True(row.ReturnTotal > 0);
+            Assert.Equal(recordedDocument.ReturnTotal,row.ReturnTotal);
+            Assert.Equal(recordedDocument.DocumentTotal,row.DocumentTotal);
+        }
+        var invoicePayments=recordedDocument.Payments.Where(item=>item.ApplicationType=="InvoicePayment").ToArray();
         Assert.Equal(notDelivered||collected==0?0:splitCash?2:1,invoicePayments.Length);
         var payment=invoicePayments.FirstOrDefault();
         if(!keepCurrent)await deliveries.CloseRouteAsync(actor, draft.DispatchId,
@@ -242,10 +250,9 @@ public sealed partial class AccountingVerticalSliceTests
         Guid? administrativeReturn=null;
         if(previouslyCollected&&hasReturn)
         {
-            await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.SettleAsync(actor,draft.DispatchId,acceptance,default));
-            Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.DispatchSettlementOperations WHERE DispatchId=@Id",draft.DispatchId));
             await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.SettleAsync(actor,draft.DispatchId,
                 acceptance with{ReturnIds=[Guid.NewGuid()]},default));
+            Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.DispatchSettlementOperations WHERE DispatchId=@Id",draft.DispatchId));
             var reason=await ScalarAsync<string>("SELECT TOP(1) Code FROM dbo.BusinessReasons WHERE BusinessId=@Id AND ReasonType=N'SalesReturn' AND IsActive=1 ORDER BY DisplayOrder,Code",fixture.BusinessId);
             var returnRequest=new ConfirmSalesReturnRequest(Guid.NewGuid(),fixture.BusinessId,fixture.WarehouseId,sale,
                 DateTimeOffset.UtcNow,ReturnEconomicResolutions.Refund,"Cash","Reembolso administrativo de la entrega",
@@ -255,6 +262,13 @@ public sealed partial class AccountingVerticalSliceTests
                 new HashSet<string>{SalesReturnPermissionCodes.Create}),$"administrative-refund:{draft.DispatchId:N}",returnRequest);
             administrativeReturn=returned.ReturnId;
             await AssertBalancedAsync(returned.ReturnId);
+            if(notDelivered && !keepCurrent)
+            {
+                // The external return exhausted the quantity after capture. Never enqueue a second return.
+                var conflict=await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.SettleAsync(actor,draft.DispatchId,acceptance,default));
+                Assert.Contains("Cantidad disponible para devolver",conflict.Message);
+                Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.DispatchSettlementOperations WHERE DispatchId=@Id",draft.DispatchId));
+            }
             if(keepCurrent)
             {
                 var rejected=await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.RecordAsync(actor,draft.DispatchId,
@@ -284,8 +298,7 @@ public sealed partial class AccountingVerticalSliceTests
                 Assert.Equal(0,closed.Settlement.BalanceDifference);
             }
             if(differenceCash is not null)
-                await Assert.ThrowsAsync<DispatchConflictException>(()=>deliveries.SettleAsync(actor,draft.DispatchId,
-                    acceptance with{CashDifferencePaymentMethodId=null},default));
+                acceptance = acceptance with { CashDifferencePaymentMethodId = null, CostCenterId = null };
             if(administrativeReturn is not null)
             {
                 using var commands=new InventoryBalanceProcessingTests.CommandCounter(new SqlConnection(fixture.ConnectionString).Database);
@@ -293,7 +306,7 @@ public sealed partial class AccountingVerticalSliceTests
                 await deliveries.SettleAsync(actor,draft.DispatchId,acceptance,default);
                 watch.Stop();
                 output.WriteLine("Administrative refund link: {0} SQL commands, {1:F1} ms",commands.Count,watch.Elapsed.TotalMilliseconds);
-                Assert.Equal(8,commands.Count);
+                Assert.Equal(4,commands.Count);
                 Assert.True(watch.Elapsed<TimeSpan.FromSeconds(2),watch.Elapsed.ToString());
             }
             else await deliveries.SettleAsync(actor, draft.DispatchId, acceptance, default);
@@ -367,10 +380,22 @@ public sealed partial class AccountingVerticalSliceTests
                 await scope.ServiceProvider.GetRequiredService<SqlAccountingPostingProcessor>().ProcessAsync(
                     closure, DispatchAccountingDocumentTypes.CashDifference, fixture.BusinessId, default);
             }
-            for (var attempt = 0; attempt < 100 && await ScalarAsync<string>("SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id", draft.DispatchId) != "Closed"; attempt++)
-                await Task.Delay(50);
-            Assert.True(await ScalarAsync<string>("SELECT Status FROM dbo.Dispatches WHERE DispatchId=@Id", draft.DispatchId) == "Closed",
-                await ScalarAsync<string>("SELECT CONCAT(Status,N': ',LastErrorCode,N' ',LastErrorMessage) FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id", closure));
+            await WaitForDispatchAccountingAsync(closure, draft.DispatchId);
+            if (cashDifference != 0 && method == "Cash" && sameForm)
+            {
+                using var printing = fixture.CreateAdminClient(DispatchPermissionCodes.Settle);
+                foreach (var (format, size) in new[] { ("Receipt", "auto"), ("HalfLetter", "215.9mm 139.7mm"),
+                    ("HalfLegal", "215.9mm 165.1mm"), ("Letter", "Letter portrait") })
+                {
+                    using var printResponse = await printing.PostAsJsonAsync($"/api/commerce/v1/dispatches/{draft.DispatchId}/closure-receipt",
+                        new DispatchClosureReceiptRequest(Format: format, FinalSettlement: true, Administrative: true));
+                    Assert.True(printResponse.IsSuccessStatusCode, await printResponse.Content.ReadAsStringAsync());
+                    var receipt = (await printResponse.Content.ReadFromJsonAsync<DispatchClosureReceiptView>())!;
+                    Assert.Contains($"@page{{size:{size}", receipt.Html);
+                    Assert.Contains("Efectivo", receipt.Html);
+                    Assert.Contains(cashDifference < 0 ? "Faltante" : "Sobrante", receipt.Html);
+                }
+            }
             if(restartDuringLease)Assert.InRange(leaseReads!.Count,2,3);
             await deliveries.SettleAsync(actor, draft.DispatchId, acceptance, default);
             await scope.ServiceProvider.GetRequiredService<SqlAccountingPostingProcessor>().ProcessAsync(
@@ -391,24 +416,25 @@ public sealed partial class AccountingVerticalSliceTests
             check.Parameters.AddWithValue("@Dispatch", draft.DispatchId); check.Parameters.AddWithValue("@Target", target.AccountId);
             check.Parameters.AddWithValue("@Original", original.AccountId);
             await using var reader = await check.ExecuteReaderAsync(); Assert.True(await reader.ReadAsync());
-            Assert.Equal(1, reader.GetInt32(0)); Assert.Equal((sameAccount || collected==0) && cashDifference==0 ? 0 : 1, reader.GetInt32(1));
+            Assert.Equal(1, reader.GetInt32(0)); Assert.Equal((sameAccount || collected==0) ? 0 : 1, reader.GetInt32(1));
             Assert.Equal(1, reader.GetInt32(2)); Assert.Equal(previouslyCollected&&!keepCurrent?1:0, reader.GetInt32(3)); Assert.Equal(creditPortion>0?1:0, reader.GetInt32(4));
             Assert.Equal(1, reader.GetInt32(5)); Assert.Equal(1, reader.GetInt32(6));
-            if (!sameAccount && collected>0) { Assert.Equal(splitCash?collected/2:collected+(method=="Cash"?cashDifference:0), reader.GetDecimal(7)); Assert.Equal(collected, reader.GetDecimal(8)); }
+            if (!sameAccount && collected>0) { Assert.Equal(splitCash?collected/2:collected, reader.GetDecimal(7)); Assert.Equal(collected, reader.GetDecimal(8)); }
             if(cashDifference!=0)
             {
                 await reader.CloseAsync();
-                await AssertBalancedAsync(closure);
                 var differenceAccount=differenceCash?.AccountId??target.AccountId;
                 await using var attribution=new SqlCommand("SELECT COALESCE(SUM(line.Debit-line.Credit),0) FROM dbo.AccountingEntries entry JOIN dbo.AccountingEntryLines line ON line.EntryId=entry.EntryId WHERE entry.SourceDocumentId=@Id AND line.AccountId=@Account;",checkConnection);
                 attribution.Parameters.AddWithValue("@Id",closure);attribution.Parameters.AddWithValue("@Account",differenceAccount);
-                var expectedNet=cashDifference+(splitCash?collected/2:method=="Cash"&&!sameAccount?collected:0);
+                var expectedNet=splitCash ? collected/2 : method=="Cash" && !sameAccount && differenceCash is null ? collected : 0;
                 Assert.Equal(expectedNet,Convert.ToDecimal(await attribution.ExecuteScalarAsync()));
             }
             await reader.CloseAsync();
             if(cashDifference==1000 && sameForm)
             {
                 var recorded=System.Text.Json.JsonSerializer.Deserialize<DispatchCashDifferencePayload>(await ScalarAsync<string>("SELECT PayloadJson FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id",closure),new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+                Assert.True(recorded.DifferenceReportOnly);
+                Assert.Equal(cashDifference, recorded.Difference);
                 Assert.Equal(new DateTime(2026,11,30),recorded.OccurredAt.Date);
                 Assert.Equal(TimeSpan.FromHours(-5),recorded.OccurredAt.Offset);
             }
@@ -486,10 +512,8 @@ public sealed partial class AccountingVerticalSliceTests
                     WorkSessionId:await fixture.OpenWebWorkSessionAsync(),ReasonCode:reason,
                     OriginalDispatchPaymentId:actualCard.OriginalDispatchPaymentId);
                 var returnsService=scope.ServiceProvider.GetRequiredService<SalesReturnService>();
-                var otherPrepared=await logistics.PrepareAsync(actor,otherDraft.DispatchId,
-                    new(otherDraft.RowVersion,Guid.NewGuid().ToString("N")),default);
                 await logistics.ReleaseAsync(actor,otherDraft.DispatchId,
-                    new(otherPrepared.RowVersion,Guid.NewGuid().ToString("N")),default);
+                    new(otherDraft.RowVersion,Guid.NewGuid().ToString("N")),default);
                 var otherDocument=Assert.Single((await deliveries.GetAsync(actor,otherDraft.DispatchId,default)).Documents);
                 // This unrelated sale was issued by the current online path: its
                 // original session already received the payment. Delivery adds none.

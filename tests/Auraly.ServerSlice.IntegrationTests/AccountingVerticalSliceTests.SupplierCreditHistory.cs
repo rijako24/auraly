@@ -65,7 +65,7 @@ public sealed partial class AccountingVerticalSliceTests
         await fixture.EnsureSupplierPaymentSeriesAsync(connection);
         var configuration=(await client.GetFromJsonAsync<PosAccountingSettlementConfiguration>(
             "/api/commerce/v1/accounting/settlement-configuration"))!;
-        var cash=Assert.Single(configuration.PaymentMethods!.Forms.Where(form=>form.MethodCode=="Cash"&&form.UseForSupplierPayments));
+        var cash=Assert.Single(configuration.PaymentMethods!.Forms,form=>form.Code=="Cash"&&form.MethodCode=="Cash"&&form.UseForSupplierPayments);
         var payment=new ConfirmSupplierPaymentRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,date.AddDays(1),"COP",null,
             [new(payable,amount)],[new(cash.MethodCode,amount,amount,PaymentMethodId:cash.PaymentMethodId,PaymentMethodVersion:cash.Version)], CostCenterId: fixture.BusinessId);
         using (var message=new HttpRequestMessage(HttpMethod.Post,"/api/commerce/v1/payable-payments/confirm")

@@ -126,6 +126,7 @@ public sealed partial class SqlDispatchSettlementPreparationStore(
             DateTimeOffset occurredAt;
             string? notes;
             Guid? cashDifferenceForm;
+            bool differenceReportOnly;
             var collections = new List<DispatchCollectedPayment>();
             await using (var select = Procedure("dbo.DispatchSettlementCashDifferenceGet", connection, transaction))
             {
@@ -140,7 +141,8 @@ public sealed partial class SqlDispatchSettlementPreparationStore(
                 received = reader.GetDecimal(1);
                 occurredAt = TimeZoneInfo.ConvertTime(reader.GetDateTimeOffset(2),TimeZoneInfo.FindSystemTimeZoneById(reader.GetString(5)));
                 notes = reader.IsDBNull(3) ? null : reader.GetString(3);
-                cashDifferenceForm=reader.IsDBNull(4)?null:reader.GetGuid(4);
+                cashDifferenceForm = reader.IsDBNull(4) ? null : reader.GetGuid(4);
+                differenceReportOnly = reader.GetBoolean(6);
                 await reader.NextResultAsync(token);
                 while (await reader.ReadAsync(token))
                     collections.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetString(3), reader.GetDecimal(4)));
@@ -164,7 +166,7 @@ public sealed partial class SqlDispatchSettlementPreparationStore(
             var payload = new DispatchCashDifferencePayload(
                 operation.SettlementId, operation.TenantId, operation.BusinessId,
                 operation.DispatchId, operation.DispatchNumber, operation.TransporterName,
-                expected, received, difference, occurredAt, notes, collections, cashDifferenceForm);
+                expected, received, difference, occurredAt, notes, collections, cashDifferenceForm, differenceReportOnly);
             var json = System.Text.Json.JsonSerializer.Serialize(payload,
                 new System.Text.Json.JsonSerializerOptions(
                     System.Text.Json.JsonSerializerDefaults.Web));

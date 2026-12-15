@@ -36,6 +36,8 @@ public static class PosPrintTemplateCatalog
     public static readonly PosPrintTemplateVersion WorkSessionClosureV6 = new("work-session-closure", 6);
     public static readonly PosPrintTemplateVersion WorkSessionClosure = new("work-session-closure", 7);
     public static readonly PosPrintTemplateVersion DispatchClosureV1 = new("dispatch-closure", 1);
+    public static readonly PosPrintTemplateVersion DispatchClosureV2 = new("dispatch-closure", 2);
+    public static readonly PosPrintTemplateVersion DispatchSettlement = new("dispatch-settlement", 1);
     public static readonly PosPrintTemplateVersion DispatchClosure = new("dispatch-closure", Auraly.Contracts.Dispatching.DispatchSettlementSummary.CurrentReceiptTemplateVersion);
     public static readonly PosPrintTemplateVersion CashEntryV1 = new("cash-entry", 1);
     public static readonly PosPrintTemplateVersion CashExitV1 = new("cash-exit", 1);

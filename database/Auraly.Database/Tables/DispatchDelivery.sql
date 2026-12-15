@@ -37,7 +37,7 @@ CREATE TABLE [dbo].[DispatchDeliveryPayments] (
     CONSTRAINT [CK_DispatchDeliveryPayments_Verified] CHECK (([VerifiedBy] IS NULL AND [VerifiedAt] IS NULL) OR ([VerifiedBy] IS NOT NULL AND [VerifiedAt] IS NOT NULL)),
     CONSTRAINT [CK_DispatchDeliveryPayments_Correction] CHECK (
       ([ReviewedPaymentMethodId] IS NULL AND [ReviewedPaymentMethodVersion] IS NULL AND [CorrectedBy] IS NULL AND [CorrectedAt] IS NULL AND [CorrectionReason] IS NULL)
-      OR ([ReviewedPaymentMethodId] IS NOT NULL AND [ReviewedPaymentMethodVersion] IS NOT NULL AND [ReviewedPaymentMethodVersion]>0 AND [CorrectedBy] IS NOT NULL AND [CorrectedAt] IS NOT NULL AND [CorrectionReason] IS NOT NULL AND LEN(LTRIM(RTRIM([CorrectionReason])))>0)),
+      OR ([ReviewedPaymentMethodId] IS NOT NULL AND [ReviewedPaymentMethodVersion] IS NOT NULL AND [ReviewedPaymentMethodVersion]>0 AND [CorrectedBy] IS NOT NULL AND [CorrectedAt] IS NOT NULL AND ([CorrectionReason] IS NULL OR LEN(LTRIM(RTRIM([CorrectionReason])))>0))),
     CONSTRAINT [CK_DispatchDeliveryPayments_FormIdentity] CHECK (([PaymentMethodId] IS NULL AND [PaymentMethodVersion] IS NULL) OR ([PaymentMethodId] IS NOT NULL AND [PaymentMethodVersion] IS NOT NULL AND [PaymentMethodVersion]>0)),
     CONSTRAINT [CK_DispatchDeliveryPayments_Application] CHECK ([ApplicationType] IN (N'InvoicePayment',N'CreditDocument',N'CreditAdvance',N'KeepCurrent')),
     CONSTRAINT [CK_DispatchDeliveryPayments_Shape] CHECK (

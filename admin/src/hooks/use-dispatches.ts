@@ -43,7 +43,16 @@ export function useDispatchCandidates(params: {page:number;pageSize:number;searc
 }
 export function useDispatchDetail(id: string|undefined, enabled: boolean, params:DispatchDetailQuery) {
   const key = useDispatchKey();
-  return useQuery({ queryKey: [...key, "detail", id, params], queryFn: () => dispatchesApi.detail(id!,params), enabled: enabled && Boolean(id && key[1] && key[2] && key[3]) });
+  const scope = [...key, "detail", id] as const;
+  return useQuery({
+    queryKey: [...scope, params],
+    queryFn: () => dispatchesApi.detail(id!,params),
+    enabled: enabled && Boolean(id && key[1] && key[2] && key[3]),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    placeholderData: (current, previous) =>
+      scope.every((value, index) => previous?.queryKey[index] === value) ? current : undefined,
+  });
 }
 export function useCreateDispatch() {
   const cache = useQueryClient(), key = useDispatchKey();
@@ -51,20 +60,12 @@ export function useCreateDispatch() {
 }
 export function useDispatchTransition() {
   const cache = useQueryClient(), key = useDispatchKey();
-  return useMutation({ mutationFn: ({id,action,rowVersion}: {id:string;action:string;rowVersion:string}) => dispatchesApi.transition(id,action,rowVersion), onSuccess: result => applyDispatchMutation(cache,key,result) });
+  return useMutation({ mutationFn: ({id,action,rowVersion}: {id:string;action:string;rowVersion:string}) =>
+    dispatchesApi.transition(id,action,rowVersion), onSuccess: result => applyDispatchMutation(cache,key,result) });
 }
 function applyDispatchMutation(cache:QueryClient,key:readonly unknown[],result:DispatchMutation) {
   cache.setQueriesData<DispatchDetail>({queryKey:[...key,"detail",result.dispatchId]},current=>current?{
     ...current,status:result.status,rowVersion:result.rowVersion,summary:result,
-    lines:current.lines.map(line=>result.updatedLine&&line.dispatchLineId===result.updatedLine.dispatchLineId?result.updatedLine:line),
   }:current);
   void cache.invalidateQueries({queryKey:[...key,"page"],refetchType:"none"});
-}
-export function useVerifyDispatch() {
-  const cache = useQueryClient(), key = useDispatchKey();
-  return useMutation({ mutationFn: ({id,lineId,quantity}: {id:string;lineId:string;quantity:number}) => dispatchesApi.verify(id,lineId,quantity,null), onSuccess: result => applyDispatchMutation(cache,key,result) });
-}
-export function useDeclareDispatchShortage() {
-  const cache = useQueryClient(), key = useDispatchKey();
-  return useMutation({ mutationFn: ({id,...request}: {id:string;dispatchLineId:string;quantity:number;reason:string;notes:string|null;rowVersion:string}) => dispatchesApi.shortage(id,request), onSuccess: result => applyDispatchMutation(cache,key,result) });
 }

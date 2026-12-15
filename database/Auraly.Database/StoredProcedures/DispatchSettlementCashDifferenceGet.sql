@@ -7,7 +7,8 @@ BEGIN
     SET NOCOUNT ON;
     SELECT ExpectedCash, CashReceived, ReceivedAt, Notes,
       (SELECT CashDifferencePaymentMethodId FROM dbo.DispatchSettlementOperations WHERE DispatchId=@DispatchId AND BusinessId=@BusinessId) AS CashDifferencePaymentMethodId,
-      (SELECT TimeZone FROM dbo.Businesses WHERE BusinessId=@BusinessId) AS TimeZone
+      (SELECT TimeZone FROM dbo.Businesses WHERE BusinessId=@BusinessId) AS TimeZone,
+      (SELECT DifferenceReportOnly FROM dbo.DispatchSettlementOperations WHERE DispatchId=@DispatchId AND BusinessId=@BusinessId) AS DifferenceReportOnly
     FROM dispatch.Closures WITH (UPDLOCK, HOLDLOCK)
     WHERE DispatchSettlementId = @SettlementId
       AND BusinessId = @BusinessId

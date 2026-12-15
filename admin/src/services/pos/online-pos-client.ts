@@ -292,6 +292,17 @@ export async function recordServerIssuedSaleReprint(
   );
 }
 
+export function loadDispatchSaleReceipts(context: PosServerHistoryScope, dispatchId: string, documentId?: string) {
+  const suffix = documentId ? `?documentId=${encodeURIComponent(documentId)}` : "";
+  return request<PosPrintableReceipt[]>(`/api/commerce/v1/pos/drafts/sales/dispatches/${dispatchId}/receipts${suffix}`,
+    { method: "POST", body: JSON.stringify(context) });
+}
+
+export function recordDispatchSaleReprints(context: PosServerHistoryScope, dispatchId: string, documentIds: string[]) {
+  return request<void>(`/api/commerce/v1/pos/drafts/sales/dispatches/${dispatchId}/reprint-audit`,
+    { method: "POST", body: JSON.stringify({...context, documentIds}) });
+}
+
 type OnlineCheckoutResponse = {
   receipt: PosPrintableReceipt;
   nextDraft: OnlineDraft;

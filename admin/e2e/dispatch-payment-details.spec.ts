@@ -32,7 +32,8 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
       version: 7, isActive: true, useForReceipts: true,
     }));
     const formReads: string[] = [];
-    let executionReads = 0, franchiseReads = 0, evidenceUploads = 0;
+    const executionReads: (string|null)[] = [];
+    let franchiseReads = 0, evidenceUploads = 0;
     const submitted: DeliveryResultInput[] = [];
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url()), path = url.pathname;
@@ -49,7 +50,10 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
         expect(url.searchParams.get("usage")).toBe("Receipts");
         expect(Number(url.searchParams.get("pageSize"))).toBeLessThanOrEqual(10);
         body = { items: forms(code), page: 1, pageSize: 10, totalCount: forms(code).length };
-      } else if (path.endsWith("/dispatches/dispatch-id/execution")) { executionReads++; body = execution; }
+      } else if (path.endsWith("/dispatches/dispatch-id/execution")) {
+        executionReads.push(url.searchParams.get("sourceId"));
+        body = execution;
+      }
       else if (path.endsWith("/dispatches/dispatch-id/evidence")) { evidenceUploads++; body={url:"https://qa.invalid/transfer.png"}; }
       else if (path.endsWith("/dispatches/dispatch-id/delivery-results")) {
         submitted.push(route.request().postDataJSON());
@@ -66,8 +70,8 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
     await dispatchCard.click();
     await page.getByRole("button", { name: "Entregar", exact: true }).click();
     const delivery = page.getByRole("dialog", { name: "Confirmar entrega", exact: true });
-    await expect(delivery.getByRole("combobox", { name: "Forma de pago de la entrega" })).toContainText("Efectivo 1");
     const confirm = delivery.getByRole("button", { name: "Confirmar entrega", exact: true });
+    await expect(confirm).toBeDisabled();
     if(scenario==="PriorReturn"){
       await delivery.getByRole("button",{name:/Agregar devolución|Agregar productos/}).click();
       const returned=page.getByRole("dialog",{name:"Agregar productos devueltos",exact:true});
@@ -78,7 +82,12 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
       await quantity.fill("0.25");
       await returned.getByRole("button",{name:"Aplicar devolución",exact:true}).click();
     }
-    if (methodCode === "Cash") await page.screenshot({ path: test.info().outputPath("entrega-efectivo.png") });
+    if (methodCode === "Cash") {
+      await delivery.getByRole("button",{name:labels.Cash,exact:true}).click();
+      await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toContainText("Efectivo 1");
+      await expect(confirm).toBeEnabled();
+      await page.screenshot({ path: test.info().outputPath("entrega-efectivo.png") });
+    }
     if (methodCode !== "Cash") {
       await delivery.getByRole("button", { name: labels[methodCode], exact: true }).click();
       const card = methodCode !== "Transfer";
@@ -200,8 +209,9 @@ for (const scenario of ["Cash", "DebitCard", "CreditCard", "Transfer", "Transfer
       cardFranchiseCode: methodCode === "DebitCard" || methodCode === "CreditCard" ? "Visa" : null,
       approvalNumber: methodCode === "DebitCard" || methodCode === "CreditCard" ? "APROB-100" : null })]);
     if(scenario==="PriorReturn")expect(submitted[0].returns).toEqual([expect.objectContaining({originalLineNumber:1,quantity:.25,reasonCode:"CUSTOMER_RETURN",reasonDescription:"Devolución solicitada por el cliente"})]);
-    expect(executionReads).toBe(1);
-    expect(formReads).toEqual(methodCode === "Cash" ? ["Cash"] : ["Cash", methodCode]);
+    // Load the route once and check only the selected invoice before collecting.
+    expect(executionReads).toEqual([null,document.dispatchSourceDocumentId]);
+    expect(formReads).toEqual([methodCode]);
     expect(franchiseReads).toBe(methodCode === "DebitCard" || methodCode === "CreditCard" ? 1 : 0);
     await expect(delivery).toHaveCount(0);
     await expect.poll(() => page.locator("body").evaluate(element => getComputedStyle(element).pointerEvents)).not.toBe("none");

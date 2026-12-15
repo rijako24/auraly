@@ -192,6 +192,7 @@ public sealed record GetOnlineSalesCustomerRequest(
     Guid? PartySiteId = null);
 
 public sealed record OnlineSalesHistoryContext(Guid BusinessId);
+public sealed record OnlineSalesDispatchReprintAuditRequest(Guid BusinessId, IReadOnlyList<Guid> DocumentIds);
 
 public sealed record SearchOnlineSalesHistoryRoleOptionsRequest(OnlineSalesHistoryContext Context, string Role,
     string? Search = null, int Page = 1, int PageSize = 20);

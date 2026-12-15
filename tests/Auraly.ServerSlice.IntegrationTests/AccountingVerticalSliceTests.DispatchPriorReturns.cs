@@ -78,8 +78,12 @@ public sealed partial class AccountingVerticalSliceTests
         var detail=await store.GetAsync(actor,draft.DispatchId,default);
         Assert.Equal(remainingAmount,Assert.Single(detail!.Documents).DocumentTotal);
         Assert.Equal(remainingQuantity,Assert.Single(detail.Lines).AssignedQuantity);
-        var execution=await scope.ServiceProvider.GetRequiredService<IDispatchDeliveryStore>().GetAsync(actor,draft.DispatchId,default);
-        var document=Assert.Single(execution!.Documents);
+        var deliveries = scope.ServiceProvider.GetRequiredService<IDispatchDeliveryStore>();
+        Assert.Null(await deliveries.GetAsync(actor, draft.DispatchId, default));
+        var reviewer = actor with { Permissions = new HashSet<string> { DispatchPermissionCodes.Settle } };
+        var execution = await deliveries.GetAsync(reviewer, draft.DispatchId, default, administrative: true);
+        Assert.NotNull(execution);
+        var document=Assert.Single(execution.Documents);
         Assert.Equal(credit?remainingAmount:0m,document.CreditAmount);
         await Assert.ThrowsAsync<SalesReturnConflictException>(()=>returns.ConfirmAsync(returnUser,$"uncoordinated:{draft.DispatchId:N}",new ConfirmSalesReturnRequest(
             Guid.NewGuid(),fixture.BusinessId,fixture.WarehouseId,request.DocumentId,DateTimeOffset.UtcNow,

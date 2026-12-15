@@ -4,6 +4,7 @@ using Auraly.Contracts.Dispatching;
 using Auraly.Infrastructure.Persistence;
 using Auraly.Platform.Application.Time;
 using Auraly.Platform.Application.Services;
+using Auraly.Platform.Application.Identity.Interfaces;
 using Auraly.Pos.Printing;
 
 namespace Auraly.Api;
@@ -34,10 +35,10 @@ public static class DispatchingApi
                 new(page == 0 ? 1 : page, pageSize == 0 ? 50 : pageSize, search, documentType, from, to, warehouseId, dateRangeVersion ?? 1, routeId), ct), Results.Ok));
 
         group.MapGet("/{dispatchId:guid}", async (ClaimsPrincipal principal, Guid dispatchId,
-            int? documentPage, int? documentPageSize, int? linePage, int? linePageSize,
+            int? documentPage, int? documentPageSize, int? linePage, int? linePageSize, string? documentSearch,
             DispatchService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.GetAsync(principal.ToDispatchIdentity(), dispatchId, ct,
-                new(documentPage ?? 1, documentPageSize ?? 10, linePage ?? 1, linePageSize ?? 10)), Results.Ok));
+                new(documentPage ?? 1, documentPageSize ?? 10, linePage ?? 1, linePageSize ?? 10, documentSearch)), Results.Ok));
 
         group.MapGet("/{dispatchId:guid}/report", async (ClaimsPrincipal principal, Guid dispatchId,
             bool includePrices, DispatchService service, CancellationToken ct) =>
@@ -57,33 +58,21 @@ public static class DispatchingApi
             DispatchService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.RemoveDocumentAsync(principal.ToDispatchIdentity(), dispatchId, sourceDocumentId, rowVersion, ct), Results.Ok));
 
-        group.MapPost("/{dispatchId:guid}/prepare", Transition((service, actor, id, request, ct) => service.PrepareAsync(actor, id, request, ct)));
-        group.MapPost("/{dispatchId:guid}/start-verification", Transition((service, actor, id, request, ct) => service.StartVerificationAsync(actor, id, request, ct)));
-        group.MapPost("/{dispatchId:guid}/complete-verification", Transition((service, actor, id, request, ct) => service.CompleteVerificationAsync(actor, id, request, ct)));
         group.MapPost("/{dispatchId:guid}/release", Transition((service, actor, id, request, ct) => service.ReleaseAsync(actor, id, request, ct)));
         group.MapPost("/{dispatchId:guid}/cancel", Transition((service, actor, id, request, ct) => service.CancelAsync(actor, id, request, ct)));
-        group.MapPost("/{dispatchId:guid}/reopen", Transition((service, actor, id, request, ct) => service.ReopenAsync(actor, id, request, ct)));
-
-        group.MapPost("/{dispatchId:guid}/verification-events", async (ClaimsPrincipal principal, Guid dispatchId,
-            DispatchVerificationRequest request, DispatchService service, CancellationToken ct) =>
-            await ExecuteAsync(() => service.VerifyQuantityAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok));
-
-        group.MapPost("/{dispatchId:guid}/shortages", async (ClaimsPrincipal principal, Guid dispatchId,
-            DeclareDispatchShortageRequest request, DispatchService service, CancellationToken ct) =>
-            await ExecuteAsync(() => service.DeclareShortageAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok));
 
         group.MapGet("/{dispatchId:guid}/documents/{documentId:guid}/payment-corrections", async (
             ClaimsPrincipal principal, Guid dispatchId, Guid documentId, DispatchDeliveryService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.GetPaymentCorrectionsAsync(principal.ToDispatchIdentity(), dispatchId, documentId, ct), Results.Ok));
 
-        group.MapGet("/{dispatchId:guid}/execution", async (ClaimsPrincipal principal, Guid dispatchId, bool? review,
+        group.MapGet("/{dispatchId:guid}/execution", async (ClaimsPrincipal principal, Guid dispatchId, bool? review, Guid? sourceId,
             DispatchDeliveryService service, IMediaUrlResolver media, CancellationToken ct) =>
-            await ExecuteAsync(() => service.GetAsync(principal.ToDispatchIdentity(), dispatchId, ct, review ?? false), Results.Ok,
+            await ExecuteAsync(() => service.GetAsync(principal.ToDispatchIdentity(), dispatchId, ct, review ?? false, sourceId: sourceId), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
-        group.MapPut("/{dispatchId:guid}/delivery-results", async (ClaimsPrincipal principal, Guid dispatchId,
+        group.MapPut("/{dispatchId:guid}/delivery-results", async (ClaimsPrincipal principal, Guid dispatchId, bool? review, bool? delivery,
             RecordDispatchDeliveryRequest request, DispatchDeliveryService service, IMediaUrlResolver media, CancellationToken ct) =>
-            await ExecuteAsync(() => service.RecordAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok,
+            await ExecuteAsync(() => service.RecordAsync(principal.ToDispatchIdentity(), dispatchId, request, ct, review == true, delivery != true), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
         group.MapPut("/{dispatchId:guid}/delivery-order", async (ClaimsPrincipal principal, Guid dispatchId,
@@ -91,21 +80,25 @@ public static class DispatchingApi
             await ExecuteAsync(() => service.ReorderAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
-        group.MapPost("/{dispatchId:guid}/expenses", async (ClaimsPrincipal principal, Guid dispatchId,
+        group.MapPost("/{dispatchId:guid}/expenses", async (ClaimsPrincipal principal, Guid dispatchId, bool? review,
             DispatchExpenseInput request, DispatchDeliveryService service, IMediaUrlResolver media, CancellationToken ct) =>
-            await ExecuteAsync(() => service.RecordExpenseAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok,
+            await ExecuteAsync(() => service.RecordExpenseAsync(principal.ToDispatchIdentity(), dispatchId, request, ct, review == true), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
         group.MapPut("/{dispatchId:guid}/expenses/{expenseId:guid}/review", async (ClaimsPrincipal principal, Guid dispatchId,
             Guid expenseId, ReviewDispatchExpenseRequest request, DispatchDeliveryService service, IMediaUrlResolver media, CancellationToken ct) =>
             await ExecuteAsync(() => service.ReviewExpenseAsync(principal.ToDispatchIdentity(), dispatchId, expenseId, request, ct), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
-        group.MapPost("/{dispatchId:guid}/evidence", async (ClaimsPrincipal principal, Guid dispatchId,
+        group.MapPost("/{dispatchId:guid}/evidence", async (ClaimsPrincipal principal, Guid dispatchId, bool? review,
             IFormFile file, DispatchDeliveryService service, IBlobStorageService blobs, IMediaUrlResolver media, CancellationToken ct) =>
             await ExecuteAsync(async () =>
         {
             var actor = principal.ToDispatchIdentity();
-            await service.GetAsync(actor, dispatchId, ct);
+            if (review != true) DispatchDeliveryService.RequireDeliveryCapture(actor, false);
+            var execution = await service.GetAsync(actor, dispatchId, ct, administrative: review == true);
+            if (review == true && (execution.Settlement is { Status: not "PendingReview" } ||
+                execution.Status is not (DispatchStatuses.Released or DispatchStatuses.InDelivery or DispatchStatuses.PendingSettlement)))
+                throw new DispatchConflictException("El despacho ya no admite soportes de recaudo.");
             if (file.Length is <= 0 or > 8_388_608 || !file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
                 throw new DispatchValidationException("El soporte debe ser una imagen de máximo 8 MB.");
             var extension = Path.GetExtension(file.FileName);
@@ -117,7 +110,7 @@ public static class DispatchingApi
             // Only the stable unsigned identity belongs in documents and hashes.
             var url = new Uri(readUrl, UriKind.Absolute).GetLeftPart(UriPartial.Path);
             return new { url, readUrl };
-        }, Results.Ok)).RequireAuthorization(policy => policy.RequireClaim("permission", DispatchPermissionCodes.ExecuteDeliveries)).DisableAntiforgery();
+        }, Results.Ok)).DisableAntiforgery();
 
 
         group.MapPut("/{dispatchId:guid}/payments/{paymentId:guid}/verification", async (ClaimsPrincipal principal,
@@ -138,16 +131,25 @@ public static class DispatchingApi
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
         group.MapPost("/{dispatchId:guid}/closure-receipt", async (ClaimsPrincipal principal, Guid dispatchId,
-            DispatchClosureReceiptRequest request, DispatchDeliveryService service, IBusinessClock clock, CancellationToken ct) =>
+            DispatchClosureReceiptRequest request, DispatchDeliveryService service, IBusinessClock clock, ITenantService tenants, CancellationToken ct) =>
             await ExecuteAsync(async () => {
-                if (request.PaperWidthMillimeters is not (58 or 80) || request.CompanyName?.Length > 200)
-                    throw new DispatchValidationException("Revisa el nombre y el ancho de la tirilla (58 u 80 mm).");
+                if (request.PaperWidthMillimeters is not (58 or 80) ||
+                    request.Format is not ("Receipt" or "HalfLetter" or "HalfLegal" or "Letter"))
+                    throw new DispatchValidationException("Selecciona un formato de impresión válido.");
                 var actor = principal.ToDispatchIdentity();
-                var dispatch = await service.GetAsync(actor, dispatchId, ct);
-                if (dispatch.Settlement is null) throw new DispatchConflictException("El despacho todavía no está cerrado por el transportador.");
+                if (request.FinalSettlement && !actor.Permissions.Contains(DispatchPermissionCodes.Settle))
+                    throw new DispatchForbiddenException("No tienes permiso para imprimir la liquidación.");
+                var dispatch = await service.GetAsync(actor, dispatchId, ct, request.Administrative || request.FinalSettlement, includeDeclarationReport: !request.FinalSettlement);
+                if (dispatch.Settlement is null) throw new DispatchConflictException("El despacho todavía no tiene un cierre.");
+                if (request.FinalSettlement && dispatch.Status != DispatchStatuses.Closed)
+                    throw new DispatchConflictException("La liquidación todavía no está terminada.");
                 var businessClock = await clock.GetSnapshotAsync(actor.BusinessId, ct);
+                var brand = await tenants.GetPrintBrandingAsync(actor.TenantId, ct);
+                var nit = string.IsNullOrWhiteSpace(brand.Nit) ? null : string.IsNullOrWhiteSpace(brand.VerificationDigit)
+                    ? brand.Nit : $"{brand.Nit}-{brand.VerificationDigit}";
                 return new DispatchClosureReceiptView(DispatchClosureReceiptRenderer.RenderHtml(dispatch,
-                    businessClock.TimeZone, request.CompanyName, request.PaperWidthMillimeters));
+                    businessClock.TimeZone, brand.LegalName ?? brand.DisplayName, request.PaperWidthMillimeters,
+                    request.Format, request.FinalSettlement, brand.LogoUrl, nit));
             }, Results.Ok));
 
         group.MapPost("/{dispatchId:guid}/settle", async (HttpContext context, ClaimsPrincipal principal, Guid dispatchId,

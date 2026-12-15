@@ -17,4 +17,9 @@ AS RETURN
     CROSS APPLY OPENJSON(operation.ReturnIdsJson) WITH(ReturnId uniqueidentifier '$') selected
     JOIN dbo.SalesReturns returned ON returned.ReturnId=selected.ReturnId AND returned.BusinessId=operation.BusinessId
     WHERE operation.DispatchId=@DispatchId AND operation.BusinessId=@BusinessId
+    UNION ALL
+    SELECT report.AcceptedExpenseId,CONVERT(NVARCHAR(64),N'Expense')
+    FROM dbo.DispatchExpenses report
+    WHERE report.DispatchId=@DispatchId AND report.BusinessId=@BusinessId
+      AND report.ApprovalStatus=N'Approved' AND report.AcceptedExpenseId IS NOT NULL
 );

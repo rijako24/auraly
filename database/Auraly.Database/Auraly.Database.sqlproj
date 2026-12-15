@@ -31,6 +31,7 @@
     <Build Include="Tables\PayrollProfiles.sql" />
     <Build Include="Schemas\WorkSessions.sql" />
     <Build Include="StoredProcedures\WorkSessionClosureAccept.sql" />
+    <Build Include="StoredProcedures\DispatchRoleEnsure.sql" />
     <Build Include="StoredProcedures\WorkSessionDispatchEnsure.sql" />
     <Build Include="StoredProcedures\ProductChannelTiersSave.sql" />
     <Build Include="StoredProcedures\PriceChannelHeadersCreate.sql" />
@@ -156,6 +157,7 @@
     <Build Include="Functions\DispatchEffectivePayments.sql" />
     <Build Include="Functions\DispatchPaymentTotals.sql" />
     <Build Include="Functions\DispatchSettlementDocuments.sql" />
+    <Build Include="Views\DispatchUnreleasedExpenses.sql" />
     <Build Include="Functions\DispatchSettlementPrerequisites.sql" />
     <Build Include="StoredProcedures\DispatchSettlementChildChanged.sql" />
     <Build Include="StoredProcedures\DispatchSettlementOperationReschedule.sql" />

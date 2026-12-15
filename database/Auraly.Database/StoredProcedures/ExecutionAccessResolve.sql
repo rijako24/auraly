@@ -39,6 +39,6 @@ BEGIN
        SELECT 1 FROM ApplicableRoles
        WHERE (NormalizedName=N'ADMINISTRATOR' AND IsSystemRole=1
                 AND (TenantId=@TenantId OR TenantId=@PlatformTenantId))
-          OR (NormalizedName=N'ADMINISTRATIVE' AND TenantId=@TenantId))
+          OR (NormalizedName IN(N'ADMINISTRATIVE',N'DISPATCH') AND TenantId=@TenantId))
  ORDER BY 1,2;
 END

@@ -37,7 +37,8 @@ test("despacho real: reportar, cerrar a ciegas, aprobar, rechazar y recibir el e
         if(execution.documents.find(document=>document.sourceDocumentId===sale.documentId)!.deliveryStatus!=="Pending")continue;
         await driver.getByRole("button").filter({hasText:sale.documentNumber}).click();const delivery=driver.getByRole("dialog",{name:"Confirmar entrega",exact:true});
         const form=profile.Forms.find((item:{methodCode:string})=>item.methodCode==="Cash");
-        // This fixture has one cash form, which the shared selector chooses automatically.
+        await delivery.getByRole("button",{name:"Efectivo",exact:true}).click();
+        // The shared selector chooses the only configured cash form.
         await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toContainText(form.name);
         const result=driver.waitForResponse(response=>response.url().endsWith("/delivery-results")&&response.request().method()==="PUT");await delivery.getByRole("button",{name:"Confirmar entrega",exact:true}).click();const saved=await result;expect(saved.ok(),await saved.text()).toBe(true);execution=await saved.json();
       }
@@ -56,7 +57,8 @@ test("despacho real: reportar, cerrar a ciegas, aprobar, rechazar y recibir el e
     }
     await receiver.goto("/dashboard/cash-differences");await receiver.getByRole("row").filter({hasText:profile.DispatchNumber}).getByRole("button",{name:"Conciliar",exact:true}).click();
     const review=receiver.getByRole("dialog",{name:"Recepción y liquidación del despacho",exact:true});
-    execution=(await(await receiver.request.get(`${path}/execution`,{headers})).json()) as DispatchExecution;
+    await review.locator("summary").filter({hasText:/^Gastos/}).click();
+    execution=(await(await receiver.request.get(`${path}/execution?review=true`,{headers})).json()) as DispatchExecution;
     const approvedReport=execution.expenses.find(item=>item.amount===1000)!;
     if(approvedReport.approvalStatus==="Pending"){
       const row=review.getByText(`${conceptName} · $ 1.000`,{exact:true}).locator("..").locator("..");
@@ -70,9 +72,10 @@ test("despacho real: reportar, cerrar a ciegas, aprobar, rechazar y recibir el e
     if(rejection.approvalStatus==="Pending"){
       await review.getByRole("button",{name:"Rechazar",exact:true}).click();const reject=receiver.getByRole("dialog",{name:"Rechazar gasto del despacho",exact:true});await reject.getByLabel("Motivo del rechazo").fill("Soporte no aceptado en la prueba local");await reject.getByRole("button",{name:"Confirmar rechazo",exact:true}).click();await expect(reject).toHaveCount(0);
     }
-    await expect.poll(async()=>{execution=(await(await receiver.request.get(`${path}/execution`,{headers})).json()) as DispatchExecution;return execution.expenses.find(item=>item.amount===1000)?.acceptedExpenseStatus},{timeout:30_000,intervals:[500,1000,2000]}).toBe("Processed");
+    execution=(await(await receiver.request.get(`${path}/execution?review=true`,{headers})).json()) as DispatchExecution;
+    expect(execution.expenses.find(item=>item.amount===1000)?.acceptedExpenseStatus).toBe("Accepted");
     expect(execution.expenses.find(item=>item.amount===500)!.approvalStatus).toBe("Rejected");expect(execution.settlement!.expectedCash).toBe(execution.settlement!.grossCash-1000);
-    await review.getByRole("button",{name:"Actualizar",exact:true}).click();await expect(review).toContainText("Gasto registrado");
+    await expect(review).toContainText("Aprobado");
     await receiver.screenshot({path:"../work/release-preparation-current/despacho-gastos-aprobado-rechazado-real.png",fullPage:true});
     const currentResponse=await receiver.request.get("/api/commerce/v1/work-sessions/current",{headers});expect(currentResponse.status(),await currentResponse.text()).toBe(200);
     const session=await currentResponse.json();expect(session.workSessionId).toBe(profile.SourceWorkSessionId);
@@ -85,6 +88,6 @@ test("despacho real: reportar, cerrar a ciegas, aprobar, rechazar y recibir el e
     const afterResponse=await receiver.request.get(previewPath,{headers});expect(afterResponse.ok(),await afterResponse.text()).toBe(true);const after=await afterResponse.json();
     writeFileSync("../work/release-preparation-current/dispatch-paid-cash-session-check.json",JSON.stringify({dispatchId:profile.DispatchId,sourceWorkSessionId:profile.SourceWorkSessionId,before:before.expectedCash,after:after.expectedCash,received:execution.settlement!.expectedCash},null,2));
     expect(after.expectedCash,"Las ventas de contado ya registradas en esta misma caja no pueden sumarse otra vez al recibir el despacho").toBeLessThanOrEqual(before.expectedCash);
-    await expect.poll(async()=>{const result=await receiver.request.get(`${path}/execution`,{headers});expect(result.ok(),await result.text()).toBe(true);return ((await result.json()) as DispatchExecution).status},{timeout:30_000,intervals:[500,1000,2000]}).toBe("Closed");
+    await expect.poll(async()=>{const result=await receiver.request.get(`${path}/execution?review=true`,{headers});expect(result.ok(),await result.text()).toBe(true);return ((await result.json()) as DispatchExecution).status},{timeout:30_000,intervals:[500,1000,2000]}).toBe("Closed");
   }finally{await Promise.all(contexts.map(context=>context.close()))}
 });

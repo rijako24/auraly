@@ -7,10 +7,10 @@ namespace Auraly.Application.Dispatching;
 public interface IDispatchDeliveryStore
 {
     Task<IReadOnlyList<DispatchReasonOption>> ReasonsAsync(DispatchActorIdentity actor, string reasonType, CancellationToken ct);
-    Task<DispatchExecutionDetail?> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, bool administrative = false);
-    Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct);
+    Task<DispatchExecutionDetail?> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, bool administrative = false, bool includeDeclarationReport = false, Guid? sourceId = null);
+    Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct, bool administrative = false, bool paymentOnly = true);
     Task<DispatchExecutionDetail> ReorderAsync(DispatchActorIdentity actor, Guid dispatchId, ReorderDispatchDocumentsRequest request, byte[] rowVersion, CancellationToken ct);
-    Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct);
+    Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct, bool administrative = false);
     Task<DispatchExecutionDetail> ReviewExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, Guid expenseId, ReviewDispatchExpenseRequest request, CancellationToken ct);
     Task<DispatchExecutionDetail> CloseRouteAsync(DispatchActorIdentity actor, Guid dispatchId, CloseDispatchRouteRequest request, CancellationToken ct);
     Task<DispatchExecutionDetail> SettleAsync(DispatchActorIdentity actor, Guid dispatchId, SettleDispatchRequest request, CancellationToken ct);
@@ -28,18 +28,29 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
         return store.ReasonsAsync(actor, reasonType, ct);
     }
 
-    public async Task<DispatchExecutionDetail> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, bool administrative = false)
+    public async Task<DispatchExecutionDetail> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, bool administrative = false, bool includeDeclarationReport = false, Guid? sourceId = null)
     {
         RequireAny(actor, DispatchPermissionCodes.Read, DispatchPermissionCodes.ExecuteDeliveries, DispatchPermissionCodes.Settle);
         Required(dispatchId, "DispatchId");
-        if(administrative)Require(actor,DispatchPermissionCodes.Settle);
-        return await store.GetAsync(actor, dispatchId, ct, administrative)
+        if (administrative) Require(actor, DispatchPermissionCodes.Settle);
+        if (sourceId.HasValue) RequireDeliveryCapture(actor, administrative);
+        return await store.GetAsync(actor, dispatchId, ct, administrative, includeDeclarationReport, sourceId)
             ?? throw new DispatchNotFoundException("El despacho no está asignado o no existe.");
     }
 
-    public Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct)
+    public static void RequireDeliveryCapture(DispatchActorIdentity actor, bool administrative)
     {
-        Require(actor, DispatchPermissionCodes.ExecuteDeliveries);
+        if (!administrative) Require(actor, DispatchPermissionCodes.ExecuteDeliveries);
+        else
+        {
+            Require(actor, DispatchPermissionCodes.Settle);
+            Require(actor, CommercePermissionCodes.SalesCorrectPaymentMethods);
+        }
+    }
+
+    public Task<DispatchExecutionDetail> RecordAsync(DispatchActorIdentity actor, Guid dispatchId, RecordDispatchDeliveryRequest request, CancellationToken ct, bool administrative = false, bool paymentOnly = true)
+    {
+        RequireDeliveryCapture(actor, administrative);
         Required(dispatchId, "DispatchId"); Required(request.DispatchSourceDocumentId, "DispatchSourceDocumentId");
         Idempotency(request.IdempotencyKey);
         if (request.DeliveryStatus is not (DeliveryStatuses.Delivered or DeliveryStatuses.PartiallyDelivered or DeliveryStatuses.NotDelivered))
@@ -61,8 +72,10 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
             ApprovalNumber = Text(payment.ApprovalNumber, PaymentTenderBreakdown.MaximumApprovalLength) }).ToArray();
         foreach (var payment in payments) ValidatePayment(payment);
         var money = payments.Where(value => value.ApplicationType is DeliveryPaymentApplications.InvoicePayment or DeliveryPaymentApplications.CreditAdvance).ToArray();
+        if (administrative && money.Any(value=>value.ApplicationType==DeliveryPaymentApplications.InvoicePayment))
+            throw new DispatchValidationException("La forma de pago original de la factura debe conservarse.");
         var kept=payments.Count(value=>value.ApplicationType==DeliveryPaymentApplications.KeepCurrent);
-        if(kept>1 || kept>0&&money.Length>0)
+        if(kept>1 || kept>0&&money.Any(value=>!administrative||value.ApplicationType!=DeliveryPaymentApplications.CreditAdvance))
             throw new DispatchValidationException("Mantener la forma de pago actual no admite otro recaudo en esta entrega.");
         if (money.Any(value => value.PaymentMethodId.HasValue))
         {
@@ -88,7 +101,7 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
             if (string.IsNullOrWhiteSpace(value.ReasonCode) || string.IsNullOrWhiteSpace(value.ReasonDescription) || value.ReasonDescription.Trim().Length > 300)
                 throw new DispatchValidationException("Cada producto devuelto requiere un motivo.");
         }
-        return store.RecordAsync(actor, dispatchId, request with { Payments = payments, Reason = reason, Notes = Text(request.Notes, 500), IdempotencyKey = request.IdempotencyKey.Trim() }, ct);
+        return store.RecordAsync(actor, dispatchId, request with { Payments = payments, Reason = reason, Notes = Text(request.Notes, 500), IdempotencyKey = request.IdempotencyKey.Trim() }, ct, administrative, paymentOnly);
     }
 
     public Task<DispatchExecutionDetail> ReorderAsync(DispatchActorIdentity actor, Guid dispatchId, ReorderDispatchDocumentsRequest request, CancellationToken ct)
@@ -101,21 +114,31 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
 
     public Task<DispatchExecutionDetail> CloseRouteAsync(DispatchActorIdentity actor, Guid dispatchId, CloseDispatchRouteRequest request, CancellationToken ct)
     {
-        Require(actor, DispatchPermissionCodes.ExecuteDeliveries); Required(dispatchId, "DispatchId"); Idempotency(request.IdempotencyKey);
+        RequireAny(actor, DispatchPermissionCodes.ExecuteDeliveries, DispatchPermissionCodes.Settle);
+        Required(dispatchId, "DispatchId"); Idempotency(request.IdempotencyKey);
         if (request.DeclaredCash < 0 || request.DeclaredCard is null or < 0 || request.DeclaredTransfer is null or < 0)
             throw new DispatchValidationException("Declara el efectivo, las tarjetas y las transferencias con valores iguales o mayores que cero.");
         return store.CloseRouteAsync(actor, dispatchId, request with { DifferenceReason = null, IdempotencyKey = request.IdempotencyKey.Trim() }, ct);
     }
 
-    public Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct)
+    public Task<DispatchExecutionDetail> RecordExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchExpenseInput request, CancellationToken ct, bool administrative = false)
     {
-        Require(actor, DispatchPermissionCodes.ExecuteDeliveries); Required(dispatchId, "DispatchId"); Idempotency(request.IdempotencyKey);
+        Require(actor, administrative ? DispatchPermissionCodes.Settle : DispatchPermissionCodes.ExecuteDeliveries);
+        Required(dispatchId, "DispatchId"); Idempotency(request.IdempotencyKey);
         if (request.Amount <= 0) throw new DispatchValidationException("El valor del gasto debe ser mayor que cero.");
         if (request.OccurredAt == default) throw new DispatchValidationException("Se requiere la fecha de la operación.");
+        if (administrative && (request.ConceptId is null || request.ConceptId == Guid.Empty))
+            throw new DispatchValidationException("Selecciona un concepto de gasto.");
+        if (administrative && (request.CostCenterId is null || request.CostCenterId == Guid.Empty))
+            throw new DispatchValidationException("Selecciona un centro de costo para el gasto.");
         var category = Text(request.Category, 120) ?? throw new DispatchValidationException("Selecciona un concepto para el gasto.");
         var description = Text(request.Description, 300);
         var evidence = Text(request.EvidenceUrl, 1000);
-        return store.RecordExpenseAsync(actor, dispatchId, request with { Category = category, Description = description, EvidenceUrl = evidence, IdempotencyKey = request.IdempotencyKey.Trim() }, ct);
+        return store.RecordExpenseAsync(actor, dispatchId, request with
+        {
+            Category = category, Description = description, EvidenceUrl = evidence,
+            IdempotencyKey = request.IdempotencyKey.Trim(), CostCenterId = administrative ? request.CostCenterId : null
+        }, ct, administrative);
     }
 
     public Task<DispatchExecutionDetail> ReviewExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, Guid expenseId, ReviewDispatchExpenseRequest request, CancellationToken ct)
@@ -131,7 +154,6 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
     public Task<DispatchExecutionDetail> SettleAsync(DispatchActorIdentity actor, Guid dispatchId, SettleDispatchRequest request, CancellationToken ct)
     {
         Require(actor, DispatchPermissionCodes.Settle); Required(dispatchId, "DispatchId"); Idempotency(request.IdempotencyKey);
-        if(request.CashDifferencePaymentMethodId==Guid.Empty) throw new DispatchValidationException("Selecciona una forma de efectivo válida para la diferencia.");
         if (request.CashReceived < 0) throw new DispatchValidationException("El efectivo recibido no puede ser negativo.");
         var returnIds=request.ReturnIds ?? [];
         if(returnIds.Count>DispatchLimits.MaximumDocuments || returnIds.Any(id=>id==Guid.Empty) || returnIds.Distinct().Count()!=returnIds.Count)
@@ -156,10 +178,9 @@ public sealed class DispatchDeliveryService(IDispatchDeliveryStore store)
         ValidateNativeTender(new(request.MethodCode, 1, Reference: request.Reference,
             CardFranchiseCode: request.CardFranchiseCode, ApprovalNumber: request.ApprovalNumber,
             PaymentMethodId: request.PaymentMethodId, PaymentMethodVersion: request.PaymentMethodVersion));
-        var reason = Text(request.Reason, 500) ?? throw new DispatchValidationException("Explica el motivo de la corrección.");
         return store.CorrectPaymentAsync(actor, dispatchId, paymentId, request with {
             Reference = Text(request.Reference, 120), CardFranchiseCode = Text(request.CardFranchiseCode, 40),
-            ApprovalNumber = Text(request.ApprovalNumber, 80), Reason = reason }, ct);
+            ApprovalNumber = Text(request.ApprovalNumber, 80), Reason = Text(request.Reason, 500) }, ct);
     }
 
     public Task<IReadOnlyList<DispatchDeliveryPaymentDetail>> GetPaymentCorrectionsAsync(

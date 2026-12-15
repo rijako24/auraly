@@ -56,6 +56,9 @@ public sealed class SqlAccountingProcessingSignalGate(
             FROM dbo.AccountingPostingJobs job
             WHERE job.BusinessId=@BusinessId
               AND job.Status NOT IN(N'Posted',N'CommercialEffectsApplied')
+              AND (job.SourceDocumentType<>N'Expense' OR NOT EXISTS(
+                SELECT 1 FROM dispatch.UnreleasedExpenses held
+                WHERE held.BusinessId=job.BusinessId AND held.ExpenseId=job.SourceDocumentId))
               AND
               (
                 (job.SourceDocumentId=@DocumentId AND job.SourceDocumentType=@DocumentType)

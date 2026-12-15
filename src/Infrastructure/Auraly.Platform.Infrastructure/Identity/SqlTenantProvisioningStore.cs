@@ -212,6 +212,8 @@ public sealed class SqlTenantProvisioningStore(
                   N'work-sessions.read',N'work-sessions.cash.manage',N'work-sessions.cash.drawer.open',
                   N'pos.inventory.availability.read');
 
+                EXEC dbo.DispatchRoleEnsure @TenantId;
+
                 IF @PointOfSaleMode=N'RestaurantBar'
                 BEGIN
                     INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)

@@ -90,7 +90,8 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
     public async Task Candidate_business_days_page_before_details_and_one_dispatch_can_group_two_source_warehouses()
     {
         var marker = $"D{Guid.NewGuid():N}"[..8];
-        var carrierId=await fixture.SeedDispatchCarrierAsync();
+        var driverUserId = Guid.NewGuid();
+        var carrierId = await fixture.SeedDispatchCarrierAsync(driverUserId);
         var otherWarehouse = Guid.NewGuid();
         var docs = Enumerable.Range(0, 2000).Select(index => new {
             Id = Guid.NewGuid(), Index = index,
@@ -202,6 +203,17 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
         Assert.Equal(2, result.DocumentCount); Assert.Equal(6, result.LineCount); Assert.Equal(6m, result.ExpectedQuantity);
         var detail = (await client.GetFromJsonAsync<DispatchDetail>($"/api/commerce/v1/dispatches/{result.DispatchId}"))!;
         Assert.Equal(new[] { fixture.WarehouseId, otherWarehouse }.Order(), detail.Documents.Select(value => value.WarehouseId).Order());
+        var firstDocument = detail.Documents.First();
+        var search = Uri.EscapeDataString(firstDocument.DocumentNumber);
+        var filteredDetail = (await client.GetFromJsonAsync<DispatchDetail>(
+            $"/api/commerce/v1/dispatches/{result.DispatchId}?documentSearch={search}&documentPageSize=1"))!;
+        Assert.Equal(firstDocument.SourceDocumentId, Assert.Single(filteredDetail.Documents).SourceDocumentId);
+        Assert.Equal(1, filteredDetail.DocumentMatchCount);
+        Assert.Equal(2, filteredDetail.Summary!.DocumentCount);
+
+        using var creatorWithoutScope = fixture.CreateAdminClient(DispatchPermissionCodes.Read);
+        using var restricted = await creatorWithoutScope.GetAsync($"/api/commerce/v1/dispatches/{result.DispatchId}");
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, restricted.StatusCode);
         await using var verify = new SqlCommand("""
             SELECT WarehouseId,RouteId FROM dbo.Dispatches WHERE DispatchId=@Dispatch;
             SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId IN(@First,@Second);
@@ -261,23 +273,16 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
             Assert.True(clock.ElapsedMilliseconds<2000);
         }
         var service=scope.ServiceProvider.GetRequiredService<DispatchService>();
-        var verifier=Actor() with{Permissions=new HashSet<string>{DispatchPermissionCodes.Read,DispatchPermissionCodes.Prepare,DispatchPermissionCodes.Verify}};
-        var prepared=await service.PrepareAsync(verifier,result.DispatchId,new(result.RowVersion,Guid.NewGuid().ToString("N")),default);
-        await service.StartVerificationAsync(verifier,result.DispatchId,new(prepared.RowVersion,Guid.NewGuid().ToString("N")),default);
-        var line=detail.Lines.First();
-        await using(var fractional=new SqlCommand("UPDATE dbo.DispatchLines SET AssignedQuantity=20.5 WHERE DispatchLineId=@Id",connection))
-        {fractional.Parameters.AddWithValue("@Id",line.DispatchLineId);await fractional.ExecuteNonQueryAsync();}
-        var verification=new DispatchVerificationRequest(line.DispatchLineId,20.5m,null,Guid.NewGuid().ToString("N"),DateTimeOffset.UtcNow);
-        using(var counter=new InventoryBalanceProcessingTests.CommandCounter(connection.Database))
+        var dispatcher=Actor() with {Permissions=new HashSet<string>{DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.Release}};
+        Assert.Equal(DispatchStatuses.Prepared,result.Status);
+        foreach(var id in new[]{result.DispatchId,large.DispatchId})
         {
-            var verified=await service.VerifyQuantityAsync(verifier,result.DispatchId,verification,default);
-            Assert.Equal(2,counter.Count); Assert.Equal(20.5m,verified.UpdatedLine!.VerifiedQuantity);
-            Assert.Equal("Verified",verified.UpdatedLine.Status); Assert.Equal(5,verified.PendingLineCount);
+            var prepared=(await store.GetAsync(dispatcher,id,default))!;
+            await service.ReleaseAsync(dispatcher,id,new(prepared.RowVersion,Guid.NewGuid().ToString("N")),default);
         }
-        var replay=await service.VerifyQuantityAsync(verifier,result.DispatchId,verification,default);
-        Assert.Equal(20.5m,replay.UpdatedLine!.VerifiedQuantity);
         var deliveryStore=scope.ServiceProvider.GetRequiredService<IDispatchDeliveryStore>();
-        var readerActor=Actor() with{Permissions=new HashSet<string>{DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.ExecuteDeliveries},IsAdministrator=true};
+        var readerActor=Actor() with{UserId=driverUserId,
+            Permissions=new HashSet<string>{DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.ExecuteDeliveries},IsAdministrator=true};
         var unrelated=readerActor with{UserId=Guid.NewGuid()};
         Assert.Null(await deliveryStore.GetAsync(unrelated,large.DispatchId,default));
         Assert.Empty((await store.PageAsync(unrelated,new(1,10,large.DispatchNumber,Mine:true),default)).Items);
@@ -292,12 +297,12 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
             clock.Stop();
             Assert.Equal(sample.Item2,execution.Documents.Count);
             Assert.Equal(sample.Item2*3,execution.Documents.Sum(item=>item.Lines.Count));
-            Assert.Equal(7,counter.Count);
-            output.WriteLine("Dispatch execution: {0} documents / {1} lines, 7 SQL commands, {2:F2} ms",sample.Item2,sample.Item2*3,clock.Elapsed.TotalMilliseconds);
+            Assert.Equal(3,counter.Count);
+            output.WriteLine("Dispatch execution: {0} documents / {1} lines, {2} SQL commands, {3:F2} ms",sample.Item2,sample.Item2*3,counter.Count,clock.Elapsed.TotalMilliseconds);
             Assert.True(clock.ElapsedMilliseconds<2000,$"Dispatch execution exceeded two seconds: {clock.Elapsed.TotalMilliseconds:F2} ms.");
         }
         await using(var release=new SqlCommand("UPDATE dbo.Dispatches SET Status=N'Released',DriverUserId=@User WHERE DispatchId=@Id;",connection))
-        {release.Parameters.AddWithValue("@User",fixture.UserId);release.Parameters.AddWithValue("@Id",large.DispatchId);await release.ExecuteNonQueryAsync();}
+        {release.Parameters.AddWithValue("@User",driverUserId);release.Parameters.AddWithValue("@Id",large.DispatchId);await release.ExecuteNonQueryAsync();}
         var version=await store.GetAsync(readerActor,large.DispatchId,default);
         var executionBefore=(await deliveryStore.GetAsync(readerActor,large.DispatchId,default))!;
         var order=executionBefore.Documents.Select(item=>item.DispatchSourceDocumentId).Reverse().ToArray();
@@ -306,7 +311,7 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
         {
             var changed=await deliveryStore.ReorderAsync(readerActor,large.DispatchId,reorder,Convert.FromBase64String(version.RowVersion),default);
             Assert.Equal(order,changed.Documents.Select(item=>item.DispatchSourceDocumentId));
-            Assert.Equal(8,counter.Count); // One set write plus the authoritative seven-command result.
+            Assert.Equal(4,counter.Count); // One set write plus the authoritative three-command result.
         }
         var afterVersion=(await store.GetAsync(readerActor,large.DispatchId,default))!.RowVersion;
         await deliveryStore.ReorderAsync(readerActor,large.DispatchId,reorder,Convert.FromBase64String(version.RowVersion),default);
@@ -327,5 +332,6 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
     }
 
     private DispatchActorIdentity Actor() => new(fixture.UserId, fixture.TenantId, fixture.BusinessId,
-        new HashSet<string> { DispatchPermissionCodes.Read, DispatchPermissionCodes.Create, DispatchPermissionCodes.AttachDocuments }, false);
+        new HashSet<string> { DispatchPermissionCodes.Read, DispatchPermissionCodes.ReadAll,
+            DispatchPermissionCodes.Create, DispatchPermissionCodes.AttachDocuments }, false);
 }

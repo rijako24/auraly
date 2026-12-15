@@ -46,6 +46,11 @@ public sealed partial class SqlAccountingPostingProcessor(
                 throw new InvalidOperationException(
                     "The completed document has no immutable accounting source.");
 
+            if (source.IsHeldForDispatch)
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return null;
+            }
             var status = source.PostingStatus;
             if (status is AccountingPostingStatuses.Posted or
                 AccountingPostingStatuses.CommercialEffectsApplied)
@@ -358,7 +363,10 @@ public sealed partial class SqlAccountingPostingProcessor(
                    a.ResolvedCostCenterId,a.AccountingEntryRequired,
                    CONVERT(bit,CASE WHEN a.AccountingEntryRequired=1 AND a.Status IN(N'Pending',N'AccountingPendingConfiguration') AND
                      (a.SourceDocumentType=N'RestaurantTipReversal' OR EXISTS(
-                       SELECT 1 FROM accounting.AccountingBankReferences(s.PayloadJson))) THEN 1 ELSE 0 END),a.Status
+                       SELECT 1 FROM accounting.AccountingBankReferences(s.PayloadJson))) THEN 1 ELSE 0 END),a.Status,
+                   CONVERT(bit,CASE WHEN a.SourceDocumentType=N'Expense' AND EXISTS(
+                     SELECT 1 FROM dispatch.UnreleasedExpenses held
+                     WHERE held.BusinessId=a.BusinessId AND held.ExpenseId=a.SourceDocumentId) THEN 1 ELSE 0 END)
             FROM dbo.AccountingPostingJobs a WITH (UPDLOCK,HOLDLOCK)
             INNER JOIN dbo.AccountingSourceDocuments s
               ON s.SourceDocumentId=a.SourceDocumentId
@@ -385,7 +393,8 @@ public sealed partial class SqlAccountingPostingProcessor(
         using var payloadReader=reader.GetTextReader(6);
         var payload=await payloadReader.ReadToEndAsync(cancellationToken);
         return new SourceEnvelope(tenantId,sourceBusinessId,sourceId,sourceType,hash,occurredAt,
-            payload,reader.IsDBNull(7)?null:reader.GetGuid(7),reader.GetBoolean(8),reader.GetBoolean(9),reader.GetString(10));
+            payload,reader.IsDBNull(7)?null:reader.GetGuid(7),reader.GetBoolean(8),reader.GetBoolean(9),reader.GetString(10))
+        { IsHeldForDispatch = reader.GetBoolean(11) };
     }
 
     private static async Task<(SourceEnvelope Source, bool Missing)> ResolveBankAccountsAsync(
@@ -452,7 +461,7 @@ public sealed partial class SqlAccountingPostingProcessor(
                 AccountingCategories.DispatchCashOverageIncome, AccountingCategories.DispatchCashShortageExpense);
         }
         var lines = new List<CategoryLineSpec>(source.DispatchCollectionLines ?? []);
-        if (payload.Difference != 0)
+        if (!payload.DifferenceReportOnly && payload.Difference != 0)
         {
             var surplus = payload.Difference > 0;
             var amount = Math.Abs(payload.Difference);
@@ -461,9 +470,10 @@ public sealed partial class SqlAccountingPostingProcessor(
             lines.Add(new(surplus ? AccountingCategories.DispatchCashOverageIncome : AccountingCategories.DispatchCashShortageExpense,
                 surplus ? 0 : amount, surplus ? amount : 0, null, description));
         }
-        var net = lines.GroupBy(line => line.Category, StringComparer.Ordinal).Select(group => {
+        var net = lines.GroupBy(line => (line.Category, line.CostCenterId)).Select(group => {
             var balance = group.Sum(line => line.Debit - line.Credit);
-            return new CategoryLineSpec(group.Key, Math.Max(balance, 0), Math.Max(-balance, 0), null, description);
+            return new CategoryLineSpec(group.Key.Category, Math.Max(balance, 0), Math.Max(-balance, 0), null,
+                description, CostCenterId: group.Key.CostCenterId);
         }).Where(line => line.Debit != 0 || line.Credit != 0).ToArray();
         return new FinancialFacts(description, null, 0, 0, 0, 0, [], false, false, false, false, DirectCategoryLines: net);
     }
@@ -2918,6 +2928,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         IReadOnlyList<VoucherAppliedPaymentMethod>? AppliedPaymentMethods = null,
         IReadOnlyList<CategoryLineSpec>? DispatchCollectionLines = null, Guid? DispatchCashDifferenceAccountId = null)
     {
+        public bool IsHeldForDispatch { get; init; }
         // Attempt-local evidence shared by record copies; persisted only with a successful journal.
         public Dictionary<string, Guid> AppliedAccountMappings { get; } = new(StringComparer.Ordinal);
     }

@@ -525,6 +525,7 @@ public sealed partial class AccountingService(
             !user.Permissions.Contains(AccountingPermissionCodes.ManualCreate) &&
             !user.Permissions.Contains(ExpensePermissionCodes.Create) &&
             !user.Permissions.Contains(ExpensePermissionCodes.Configure) &&
+            !user.Permissions.Contains(Auraly.Contracts.Dispatching.DispatchPermissionCodes.Settle) &&
             !user.Permissions.Contains(Auraly.Contracts.Inventory.InventoryPermissionCodes.ManageReasons))
             throw new AccountingForbiddenException("No tienes permiso para consultar centros de costo.");
         if (query.Page < 1 || query.Page > 1_000_000 || query.PageSize is < 1 or > 100 ||

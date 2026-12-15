@@ -5,6 +5,9 @@
 **Fuentes auditadas:** Xion WinForms, entidades servidor/local, servicios, repositorios, permisos y reportes de Cargue de Mercancía, Aduana, Entrada de Mercancía y EnSa.  
 **Prevalencia:** este documento agrega al alcance los comportamientos útiles de Cargue de Mercancía y Aduana, y formaliza la separación entre Entradas de mercancía, movimientos manuales de inventario y salidas producidas por ventas.
 
+La sección «Liberación, entrega y gastos en Despachos» reemplaza los pasos
+históricos de verificación de mercancía y sus permisos operativos.
+
 ---
 
 ## 1. Decisión ejecutiva
@@ -1588,9 +1591,9 @@ cerrar el transportador aparecen su declaración y los faltantes/sobrantes por
 medio. Ver el avance no crea un cierre, pago ni asiento.
 
 El transportador sólo reporta el gasto con concepto, importe, descripción y soporte.
-El concepto reutiliza ExpenseConcept y su cuenta, centro de costo y parametrización
-del módulo Gastos; no habrá otro catálogo financiero de peajes o combustible ni
-un PUC que deba elegir el transportador. Registrar el reporte no confirma un gasto,
+El concepto reutiliza ExpenseConcept con su cuenta y parametrización del módulo
+Gastos. El centro de costo se selecciona en el gasto. El transportador usa el
+catálogo de conceptos existente y registra el reporte, que no confirma un gasto,
 abre cartera ni acepta una fuente contable.
 
 La aprobación administrativa es el momento de crear el gasto por ExpenseService y
@@ -1955,9 +1958,9 @@ desde la transacción del processor al completar su trabajo, incluso cuando no
 corresponde generar asiento. Un bloqueo de configuración usa la transición
 Attention existente y conserva la misma fuente para el reproceso explícito. Una
 respuesta tardía no puede degradar una operación Completed a Pending/Attention.
-La recepción no crea CashIn en la sesión administrativa. El número de despacho
-nuevo conserva todo el UUIDv7: su prefijo temporal truncado causaba colisiones al
-crear dos despachos seguidos. Los números históricos se conservan.
+La recepción no crea CashIn en la sesión administrativa. Los despachos nuevos
+usan el asignador de numeración operativa y la serie de despacho de la sede.
+Los números históricos con fecha e identificador se conservan.
 
 Evidencia local disponible en `work/release-preparation-current`:
 
@@ -2075,8 +2078,9 @@ pestaña, con el número de venta precargado para búsqueda. Un solo selector
 paginado consulta los documentos de la venta elegida, al abrirlo, con sus permisos
 habituales; no se hacen consultas por cada venta de la grilla. Los vínculos
 aceptados viajan en otro resultset de la consulta de ejecución existente, sin un
-viaje adicional. El presupuesto conserva siete comandos para la lectura de un
-despacho y un lote de aceptación, hasta 500 documentos/10.000 líneas. Se prueban
+viaje adicional. La lectura completa de ejecución usa tres comandos SQL.
+Reordenar el recorrido o aceptar la liquidación añade un comando de escritura
+al resultado autoritativo, hasta 500 documentos/10.000 líneas. Se prueban
 los caminos afectados antes de publicar; este texto no certifica por sí solo
 pruebas ni un despliegue.
 
@@ -2482,3 +2486,164 @@ aprobaciones o versiones distintas para esa misma forma se rechazan en la revisi
 antes de aceptar la liquidación; no se pierde evidencia ni se difiere ese error al
 worker. La consolidación ocurre dentro del comando existente, sin lecturas por
 detalle ni otro pago o motor.
+
+### Revisión del despacho e impresión de cierre
+
+El modal abre en Documentos. La ruta
+filtra candidatos al crear y permanece fuera del encabezado de nuevos
+despachos. El listado del modal filtra consecutivo, número fiscal o cliente
+antes de paginar. El encabezado conserva la cantidad de documentos del
+despacho aunque se filtre la grilla. Cada documento ofrece una sola acción de
+entrega al final de la fila. Abre el formulario compartido con el transportador,
+con el resultado, devoluciones y forma de pago de esa entrega. El formulario pide la forma real
+y los datos de soporte que exige ese medio. El motivo se admite para clientes
+que ya lo envían y no se exige. La corrección conserva la forma original, el
+usuario y la fecha. El bloqueo transaccional impide cambios una vez aceptada
+la liquidación. La liquidación lista los recaudos por medio y solo vuelve a
+mostrar documentos con novedades de entrega que requieren consulta.
+
+Antes de capturar un recaudo, la grilla conserva las formas originales de
+la factura y admite documentos emitidos con cualquier forma. La fila
+presenta el total original, el importe de la devolución registrada en esa
+entrega y el neto cuando hay devolución. La captura administrativa completa
+el medio real de una entrega ya registrada por el transportador mediante el
+mismo comando, con los permisos de liquidación y corrección. El selector
+administra el recaudo y conserva los datos y devoluciones de la entrega.
+Una vez registrado el cierre, el servidor bloquea la captura de entregas y conserva
+la declaración original. Verificado, No encontrado y Corregir se ofrecen en
+Cierres de caja al abrir la liquidación de tipo Despacho.
+
+Antes de declarar el cierre, Despachos puede usar los mismos formularios y
+comandos de la app del transportador para registrar el resultado de entrega,
+los productos devueltos y los gastos del recorrido. El selector de medio de
+pago muestra las opciones de recaudo con independencia del medio de emisión.
+La app del transportador solicita el medio recibido o la confirmación de
+mantener el actual. Desde Despachos, editar la entrega conserva el medio
+actual a menos que el operador seleccione otro.
+El bloque Gastos del despacho registra el concepto, centro de costo, importe y
+soporte. El concepto aporta la cuenta. La app del transportador conserva la
+captura existente y el revisor completa el centro en la aprobación de esos
+reportes. El cierre conserva los valores declarados. En la revisión se aprueba
+o rechaza cada reporte. La aprobación acepta un único documento de Gastos y
+calcula el efectivo esperado; su asiento queda retenido hasta aceptar la
+liquidación. El trabajo contable existente libera el gasto como dependencia del
+despacho y exige que termine antes de cerrar. Los gastos ya procesados antes del
+cambio conservan el mismo vínculo y no se contabilizan otra vez.
+
+Las devoluciones aparecen totalizadas y colapsadas debajo de los gastos en la
+revisión. La aceptación bloquea las facturas originales y valida en conjunto
+las cantidades disponibles antes de encolar la liquidación. El motor existente
+de devoluciones vuelve a validar al aplicar. Se retiró la selección general de
+reembolsos de la interfaz. Los vínculos históricos se conservan para evitar
+repetir efectos ya aplicados.
+Para una factura emitida a cartera, seleccionar el medio registra la
+instrucción del recaudo. La factura conserva el valor emitido. Si hubo
+devolución, el motor la aplica a la obligación antes de aplicar el recaudo
+en el medio elegido. El comprobante de recaudo es el único origen del
+movimiento de efectivo o banco. El neto de la fila, el conteo del
+transportador y el cierre son importes de conciliación. Un reintento de la
+liquidación devuelve el resultado existente sin duplicar los movimientos.
+Los gastos se registran con su concepto y centro de costo, y reducen el
+efectivo esperado del despacho sin modificar el total de las facturas.
+
+El rol Despacho combina permisos de pedidos, despachos y liquidación.
+La lectura administrativa de todos los despachos exige el permiso de alcance
+o liquidación dentro de la sede autorizada. Mis entregas exige asignación y
+permiso de entregas. Ser el creador deja de conceder acceso. El responsable de
+liquidación puede registrar el cierre usando el mismo comando que el
+transportador. La sesión conserva al transportador y el cierre conserva la
+identidad de quien lo confirmó.
+
+El cierre congela el detalle por medio en el snapshot y la impresión definitiva
+usa los recaudos conciliados. Ambos admiten tirilla de 58 u 80 mm, media carta,
+medio oficio y carta. Débito y crédito se distinguen en el detalle de pagos.
+La declaración de tarjetas sigue siendo conjunta. Efectivo, tarjetas y
+transferencias muestran diferencias independientes. Los pagos mixtos muestran
+el importe aplicado a cada medio. Ventas prepara los originales para
+reimpresión individual o en lote y registra la auditoría con el flujo de
+impresión existente. Los impresos históricos conservan sus versiones.
+
+Para las nuevas liquidaciones, los faltantes y sobrantes quedan como evidencia
+del reporte. La misma conciliación conserva los centros de costo de las ventas
+originales. Los gastos, las devoluciones y la cartera conservan los suyos.
+El cierre prescinde del centro general y de la forma de pago de la diferencia.
+Su tratamiento posterior corresponde a Contabilidad. El descuadre comercial
+entre documentos, devoluciones y recaudos sigue bloqueando la aceptación.
+
+Se mantiene un presupuesto de cuatro comandos SQL para el detalle de un despacho
+de 500 documentos, con páginas independientes de diez y menos de dos segundos
+por página. La reimpresión hace una lectura de documentos, una solicitud al
+renderer existente y una auditoría por lote, con un máximo de 500 documentos.
+El cierre serializa el detalle una vez en su transacción. La impresión es de
+solo lectura respecto de la operación comercial.
+
+El DACPAC incorpora la política de diferencias a la aceptación durable.
+Publicar esquema antes de binarios y actualizar los consumidores antes de
+aceptar cierres con la política nueva. Las operaciones aceptadas anteriormente
+conservan su tratamiento. Después de una aceptación nueva, un rollback de la
+API o la interfaz debe conservar consumidores que interpreten la nueva política.
+Los asientos y cierres históricos se preservan.
+
+### Liberación, entrega y gastos en Despachos
+
+Los despachos nuevos se crean como Preparado al guardar sus documentos.
+Liberar despacho valida que haya documentos y pasa a Listo para salir.
+Mis despachos incluye únicamente recorridos liberados o posteriores y asignados
+al transportador. La verificación de mercancía se retiró de la operación.
+Los despachos históricos en borrador, en verificación o verificados se pueden
+liberar desde la misma acción. El retiro conserva sus registros históricos de
+alistamiento y el paso a Listo para salir no crea devoluciones o asientos.
+
+Editar una entrega en Despachos conserva los pagos de contado de la venta y
+permite elegir y volver a cambiar el medio del saldo de cartera hasta registrar
+el cierre. Despachos y Mis despachos utilizan el mismo comando de cierre. Se genera
+un único registro en Cierres de caja y los gastos reportados quedan pendientes.
+El reintento del mismo comando conserva la declaración sin crear otro registro.
+
+La grilla y la entrega consultan las formas vigentes de la factura mediante
+`accounting.SalePaymentPostingFacts` y `accounting.SaleCreditCollectionFacts`.
+Una corrección aplicada desde Facturas o en la conciliación de caja se refleja
+en ambas vistas. Un abono ordinario de cartera reduce el saldo disponible
+sin reclasificar la factura. El saldo disponible se valida de nuevo al guardar.
+Si la corrección ya cubrió todo el crédito, la entrega muestra la forma
+vigente y descarta la propuesta de recaudo anterior al confirmar que se
+mantiene la forma actual. La lectura de formas y recaudos usa `READ COMMITTED`
+para evitar que una conexión reutilizada conserve bloqueos de rango durante
+la contabilización. Las escrituras conservan sus controles transaccionales.
+En línea, abrir una entrega en Despachos o Mis despachos hace una consulta
+con `sourceId` y actualiza la fila con esa respuesta. Así se ven correcciones
+aplicadas desde que se abrió la lista sin descargar de nuevo todo el recorrido.
+El diálogo se abre desde la fila y permite marcar el resultado de la visita
+mientras se valida el saldo. Conserva esa elección al llegar el detalle.
+Solo entonces permite modificar pagos o productos y confirmar la entrega.
+Cancelar interrumpe la consulta y descarta las respuestas tardías.
+Sin conexión el transportador ve la copia local y el servidor valida el saldo
+al sincronizar. Los pagos capturados en ruta siguen siendo provisionales hasta
+la liquidación.
+
+La API resuelve esa lectura en un viaje a SQL. Primero autoriza la sede y
+el usuario y solo entonces lee los pagos, devoluciones y productos de la
+entrega seleccionada. Reutiliza los datos del medio vigente para calcular
+el importe pendiente de recaudo y omite el análisis de cartera cuando no hay
+crédito. No carga gastos, totales ni vínculos de liquidación del recorrido.
+Los motivos de no entrega se consultan al elegir «No se entregó» o al abrir
+una entrega que ya tiene ese estado.
+
+La pestaña de gastos se reemplaza por
+un bloque debajo de los documentos. El total y el número de pendientes vienen
+con el despacho. Expandir el bloque carga el detalle. Después del cierre el
+recorrido solo permite consultar e imprimir.
+
+Cierres de caja es la única vista que permite liquidar. En el cierre de tipo
+Despacho, mientras la revisión siga pendiente, se permite registrar gastos
+omitidos, aprobar o rechazar cada gasto y revisar los recaudos. La liquidación
+exige resolver los gastos pendientes y verificar las tarjetas y transferencias.
+Utiliza los comandos y permisos existentes, sin un segundo movimiento por el
+importe declarado ni por las diferencias.
+
+La prueba de integración de dos pedidos en
+`AccountingVerticalSliceTests.OrderDispatchReconciliation.cs` recorre la toma
+por vendedor, la facturación en lote, la entrega por ambos perfiles y el cierre.
+Comprueba que antes de liquidar siguen intactos la cartera y el inventario
+facturado. Después de repetir la solicitud de liquidación, comprueba el saldo
+de cada medio, el gasto, la devolución y las aplicaciones a cartera.

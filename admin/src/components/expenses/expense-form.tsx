@@ -49,7 +49,7 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   const withholdingRules = useQuery({queryKey:["withholding-rules",businessId,"purchase-adjustments"],
     queryFn:() => taxationApi.listRules(false), enabled:canAdjustWithholdings});
   const [party, setParty] = useState<SupplierSiteSelection | null>(null);
-  const [lines, setLines] = useState<EditableLine[]>(()=>{
+  const [capturedLines, setLines] = useState<EditableLine[]>(()=>{
     if(!dispatchReport)return [];
     const concept=options.concepts.find(item=>item.conceptId===dispatchReport.conceptId&&item.isActive);
     return concept?[{...newLine(options),conceptId:concept.conceptId,
@@ -60,12 +60,20 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   const [draft, setForm] = useState<ConfirmExpense>(() => {
     const date = issuedAt(dispatchReport?.occurredAt?dateInput(dispatchReport.occurredAt):today());
     return { expenseId: crypto.randomUUID(), businessId,
-      supplierId: "", partySiteId: null, conceptId: null, costCenterId: null, supplierDocumentNumber: "", issuedAt: date,
+      supplierId: "", partySiteId: null, conceptId: null, costCenterId: dispatchReport?.costCenterId ?? null, supplierDocumentNumber: "", issuedAt: date,
       dueDate: date, currencyCode: "COP", description: "", taxExclusiveAmount: 0, vatAmount: 0,
       withholdingJurisdictionCode: null, evidenceUrl: dispatchReport?.evidenceUrl??null, purchaseEvidenceType: options.purchaseEvidenceTypes[0]?.code ?? "SupplierElectronicInvoice",
       ...(dispatchReport?{dispatchId:dispatchReport.dispatchId,dispatchExpenseId:dispatchReport.expenseId,description:dispatchReport.description||dispatchReport.category}:{}) };
   });
   const form = { ...draft, costCenterId: draft.costCenterId ?? sole?.costCenterId ?? null };
+  // The reported line starts with a concept and an amount. It uses the
+  // expense's selected center until the reviewer assigns one to that line.
+  function withExpenseCenter(value: EditableLine[], costCenterId: string | null | undefined) {
+    return dispatchReport && costCenterId
+      ? value.map(line => line.costCenterId ? line : { ...line, costCenterId })
+      : value;
+  }
+  const lines = withExpenseCenter(capturedLines, form.costCenterId);
   const centers=useCostCenterLabels([...lines.map(line=>line.costCenterId),editingLine?.costCenterId,form.costCenterId]);
   const [preview, setPreview] = useState<ExpensePreview | null>(null);
   const [phase, setPhase] = useState<"calculate" | "confirm" | null>(null);
@@ -83,7 +91,8 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
     setForm(next);
     if ("supplierId" in patch || "partySiteId" in patch || "issuedAt" in patch || "dueDate" in patch || "purchaseEvidenceType" in patch || "costCenterId" in patch || "withholdingAdjustments" in patch) {
       invalidate();
-      if (canPreview(lines, next)) void calculate(lines, next);
+      const nextLines = withExpenseCenter(capturedLines, next.costCenterId);
+      if (canPreview(nextLines, next)) void calculate(nextLines, next);
     } else setError(null);
   }
   function changeLine(patch: Partial<EditableLine>) { setEditingLine(current => current ? { ...current, ...patch } : null); }
@@ -93,19 +102,23 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   function saveLine(event: React.FormEvent) {
     event.preventDefault();
     if (!editingLine || !validLine(editingLine) || phase || (!existingLine && lines.length >= 100)) return;
-    const nextLines = existingLine ? lines.map(line => line.key === editingLine.key ? editingLine : line) : [...lines, editingLine];
+    const nextLines = existingLine
+      ? capturedLines.map(line => line.key === editingLine.key ? editingLine : line)
+      : [...capturedLines, editingLine];
     const nextForm = { ...form, withholdingAdjustments: form.withholdingAdjustments?.filter(item => item.action !== "Review") };
     invalidate();
     setForm(nextForm);
     setLines(nextLines);
     setEditingLine(null);
-    if (canPreview(nextLines, nextForm)) void calculate(nextLines, nextForm);
+    const resolved = withExpenseCenter(nextLines, nextForm.costCenterId);
+    if (canPreview(resolved, nextForm)) void calculate(resolved, nextForm);
   }
   function removeLine(key: string) {
-    const remaining = lines.filter(item => item.key !== key);
+    const remaining = capturedLines.filter(item => item.key !== key);
     const nextForm = { ...form, withholdingAdjustments: form.withholdingAdjustments?.filter(item => item.action !== "Review") };
     invalidate(); setLines(remaining); setForm(nextForm);
-    if (canPreview(remaining, nextForm)) void calculate(remaining, nextForm);
+    const resolved = withExpenseCenter(remaining, nextForm.costCenterId);
+    if (canPreview(resolved, nextForm)) void calculate(resolved, nextForm);
   }
   function canPreview(value: EditableLine[], header: ConfirmExpense = form) {
     return !!header.costCenterId && !!header.supplierId && !!header.issuedAt && !!header.dueDate && header.dueDate >= header.issuedAt &&

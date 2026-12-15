@@ -21,7 +21,8 @@ CREATE PROCEDURE worksessions.ClosureAccept
     @ClosedAt DATETIMEOFFSET(7),
     @Totals NVARCHAR(MAX),
     @DispatchTransferTotal DECIMAL(19,4)=NULL,
-    @DispatchCreditAdvanceTotal DECIMAL(19,4)=NULL
+    @DispatchCreditAdvanceTotal DECIMAL(19,4)=NULL,
+    @DispatchAdministrative BIT=0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -37,7 +38,7 @@ BEGIN
       OR (@Kind=N'Normal' AND (@DispatchTransferTotal IS NOT NULL OR @DispatchCreditAdvanceTotal IS NOT NULL))
       THROW 51000,N'Los datos de cierre no corresponden al tipo de sesión.',1;
 
-    IF @Kind=N'Dispatch' AND NOT EXISTS(SELECT 1 FROM dbo.WorkSessions WHERE WorkSessionId=@SessionId AND UserId=@UserId)
+    IF @Kind=N'Dispatch' AND @DispatchAdministrative=0 AND NOT EXISTS(SELECT 1 FROM dbo.WorkSessions WHERE WorkSessionId=@SessionId AND UserId=@UserId)
       THROW 51000,N'El cierre ciego debe confirmarlo el transportador de la sesión.',1;
     INSERT dbo.WorkSessionClosures(WorkSessionClosureId,WorkSessionId,ClosedByUserId,IdempotencyKey,
       TotalSales,TotalRefunds,TotalOther,NetAmount,ExpectedCash,CountedCash,CashDifference,

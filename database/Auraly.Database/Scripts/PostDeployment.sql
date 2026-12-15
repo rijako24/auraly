@@ -98,6 +98,10 @@ GO
 :r .\Seeds\SeedAgentPermissions.sql
 :r .\Seeds\SeedSqlAppLoginPermissions.sql
 :r .\Seeds\SeedDevBusiness.sql
+BEGIN TRANSACTION;
+EXEC dbo.DispatchRoleEnsure;
+COMMIT TRANSACTION;
+GO
 :r .\Migrations\20260903_RemoveGlobalServiceDemoSeed.sql
 :r .\Migrations\MigrateIniciacionJardinService2026.sql
 :r .\Migrations\MigrateBabySpaServiceKeywords2026.sql

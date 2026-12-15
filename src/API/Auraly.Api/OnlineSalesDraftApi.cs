@@ -109,6 +109,20 @@ public static class OnlineSalesDraftApi
                 context.User.ToSalesHistoryUserIdentity(), request, documentId, ct)))
             .WithMetadata(new SalesHistoryExecutionContext());
 
+        group.MapPost("/sales/dispatches/{dispatchId:guid}/receipts", async (
+            HttpContext context, Guid dispatchId, Guid? documentId, OnlineSalesHistoryContext request,
+            OnlineSalesHistoryService service, CancellationToken ct) =>
+            await Handle(() => service.GetDispatchReceiptsAsync(context.User.ToSalesHistoryUserIdentity(),
+                request, dispatchId, documentId, ct)))
+            .WithMetadata(new SalesHistoryExecutionContext());
+
+        group.MapPost("/sales/dispatches/{dispatchId:guid}/reprint-audit", async (
+            HttpContext context, Guid dispatchId, OnlineSalesDispatchReprintAuditRequest request,
+            OnlineSalesHistoryService service, CancellationToken ct) =>
+            await HandleFound(() => service.RecordDispatchReprintsAsync(context.User.ToSalesHistoryUserIdentity(),
+                new(request.BusinessId), dispatchId, request.DocumentIds, ct)))
+            .WithMetadata(new SalesHistoryExecutionContext());
+
         var deviceHistory = endpoints.MapGroup("/api/pos/v1/history")
             .RequireAuthorization("pos.enrolled");
 

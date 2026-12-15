@@ -14,6 +14,78 @@ namespace Auraly.ServerSlice.IntegrationTests;
 [Collection(ServerSliceCollection.Name)]
 public sealed partial class DispatchDeliveryPaymentsTests(ServerSliceFixture fixture, ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData("Prepared")]
+    [InlineData("InVerification")]
+    [InlineData("Verified")]
+    public async Task Release_exposes_the_dispatch_to_its_driver_without_verification(string previousStatus)
+    {
+        var (dispatch, _, _)=await SeedDeliveryAsync();
+        await using var connection=new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var seed=new SqlCommand("UPDATE dbo.Dispatches SET Status=@Status WHERE DispatchId=@Dispatch;",connection);
+        seed.Parameters.AddWithValue("@Dispatch",dispatch);
+        seed.Parameters.AddWithValue("@Status",previousStatus);
+        await seed.ExecuteNonQueryAsync();
+
+        using var scope=fixture.CreateScope();
+        var store=scope.ServiceProvider.GetRequiredService<IDispatchStore>();
+        var service=scope.ServiceProvider.GetRequiredService<DispatchService>();
+        var delivery=scope.ServiceProvider.GetRequiredService<DispatchDeliveryService>();
+        var actor=new DispatchActorIdentity(fixture.UserId,fixture.TenantId,fixture.BusinessId,
+            new HashSet<string>{DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.Read,DispatchPermissionCodes.Release},false);
+        var driver=actor with {Permissions=new HashSet<string>{DispatchPermissionCodes.ExecuteDeliveries}};
+        var detail=(await store.GetAsync(actor,dispatch,default))!;
+        var mine=new DispatchQuery(1,10,detail.DispatchNumber,Mine:true);
+        Assert.Empty((await store.PageAsync(driver,mine,default)).Items);
+        await Assert.ThrowsAsync<DispatchNotFoundException>(()=>delivery.GetAsync(driver,dispatch,default));
+
+        var request=new DispatchTransitionRequest(detail.RowVersion,Guid.NewGuid().ToString("N"));
+        var released=await service.ReleaseAsync(actor,dispatch,request,default);
+        Assert.Equal(DispatchStatuses.Released,released.Status);
+        Assert.Equal(dispatch,Assert.Single((await store.PageAsync(driver,mine,default)).Items).DispatchId);
+        Assert.Equal(DispatchStatuses.Released,(await delivery.GetAsync(driver,dispatch,default)).Status);
+        Assert.Equal(released.RowVersion,(await service.ReleaseAsync(actor,dispatch,request,default)).RowVersion);
+    }
+
+    [Fact]
+    public async Task Settlement_does_not_enqueue_when_a_return_exceeds_the_remaining_invoice_quantity()
+    {
+        var (dispatch,source,_)=await SeedDeliveryAsync();
+        var at=DateTimeOffset.Parse("2026-11-17T16:00:00Z");
+        using var driver=fixture.CreateUserClient(fixture.UserId,DispatchPermissionCodes.ExecuteDeliveries);
+        using var receiver=fixture.CreateUserClient(fixture.UserId,DispatchPermissionCodes.Settle);
+        var path=$"/api/commerce/v1/dispatches/{dispatch}";
+        using(var delivery=await driver.PutAsJsonAsync(path+"/delivery-results",
+            new RecordDispatchDeliveryRequest(source,"NotDelivered","Cliente ausente",null,null,null,at,Guid.NewGuid().ToString("N"),[],[])))
+            Assert.True(delivery.IsSuccessStatusCode,await delivery.Content.ReadAsStringAsync());
+        using(var declared=await driver.PostAsJsonAsync(path+"/close-route",
+            new CloseDispatchRouteRequest(0,null,Guid.NewGuid().ToString("N"),0,0)))
+            Assert.True(declared.IsSuccessStatusCode,await declared.Content.ReadAsStringAsync());
+        await using var connection=new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        // Simulate a historical assignment that no longer matches the quantity on its sale.
+        await using(var stale=new SqlCommand("""
+            INSERT dbo.DispatchLines(DispatchLineId,DispatchId,DispatchSourceDocumentId,SourceLineNumber,ProductId,
+              ProductCodeSnapshot,DescriptionSnapshot,AssignedQuantity,UnitPriceSnapshot,LineTotalSnapshot)
+            SELECT NEWID(),source.DispatchId,source.DispatchSourceDocumentId,line.LineNumber,line.ProductId,
+              N'QA-RETURN',line.Description,line.Quantity+1,line.UnitPrice,line.LineTotal
+            FROM dbo.DispatchSourceDocuments source
+            JOIN dbo.SalesDocumentLines line ON line.DocumentId=source.SourceDocumentId
+            WHERE source.DispatchSourceDocumentId=@Source;
+            """,connection))
+        {
+            stale.Parameters.AddWithValue("@Source",source);
+            Assert.Equal(1,await stale.ExecuteNonQueryAsync());
+        }
+        using var response=await receiver.PostAsJsonAsync(path+"/settle",new SettleDispatchRequest(0,null,Guid.NewGuid().ToString("N")));
+        Assert.Equal(HttpStatusCode.Conflict,response.StatusCode);
+        Assert.Contains("Cantidad disponible para devolver",await response.Content.ReadAsStringAsync());
+        await using var operation=new SqlCommand("SELECT COUNT(*) FROM dbo.DispatchSettlementOperations WHERE DispatchId=@Id;",connection);
+        operation.Parameters.AddWithValue("@Id",dispatch);
+        Assert.Equal(0,(int)(await operation.ExecuteScalarAsync())!);
+    }
+
     [Fact]
     public async Task Retired_return_reason_preserves_accepted_goods_but_cannot_authorize_changed_quantities()
     {
@@ -195,13 +267,26 @@ public sealed partial class DispatchDeliveryPaymentsTests(ServerSliceFixture fix
         var closeUrl = $"/api/commerce/v1/dispatches/{dispatch}/close-route";
         var declaration = new CloseDispatchRouteRequest(19_000m, null, Guid.NewGuid().ToString("N"), 3_000m, 4_000m);
         using var settleOnly = fixture.CreateUserClient(fixture.UserId, DispatchPermissionCodes.Settle);
-        using (var deniedClose = await settleOnly.PostAsJsonAsync(closeUrl, declaration))
+        using var reviewer=fixture.CreateAdminClient(DispatchPermissionCodes.Settle,DispatchPermissionCodes.Read,DispatchPermissionCodes.ReadAll,Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
+        var correction=new CorrectDispatchPaymentRequest(form.PaymentMethodId,form.Version,method,
+            method=="Transfer"?"TRF-CORRECTED":null,franchise,card?"APPROVAL-CORRECTED":null,"Corrección verificada del soporte",null);
+        if (method == "Cash")
+        {
+            using var reviewedBeforeClosing = await reviewer.PutAsJsonAsync(
+                $"/api/commerce/v1/dispatches/{dispatch}/payments/{payment.PaymentId}/correction", correction);
+            Assert.True(reviewedBeforeClosing.IsSuccessStatusCode, await reviewedBeforeClosing.Content.ReadAsStringAsync());
+            using var outdated = await driver.PutAsJsonAsync(url, request with { IdempotencyKey = Guid.NewGuid().ToString("N") });
+            Assert.Equal(HttpStatusCode.Conflict, outdated.StatusCode);
+            Assert.Contains("forma de pago cambió", await outdated.Content.ReadAsStringAsync());
+        }
+        using (var deniedClose = await noPermission.PostAsJsonAsync(closeUrl, declaration))
             Assert.Equal(HttpStatusCode.Forbidden, deniedClose.StatusCode);
         using (var incomplete = await driver.PostAsJsonAsync(closeUrl, declaration with { DeclaredCard = null }))
             Assert.Equal(HttpStatusCode.BadRequest, incomplete.StatusCode);
         // A blind declaration accepts real counted values even when they differ
         // from the expected collection. Double click keeps the same actor and row.
-        var closedResponses = await Task.WhenAll(driver.PostAsJsonAsync(closeUrl, declaration), driver.PostAsJsonAsync(closeUrl, declaration));
+        var closer = method == "Cash" ? settleOnly : driver;
+        var closedResponses = await Task.WhenAll(closer.PostAsJsonAsync(closeUrl, declaration), closer.PostAsJsonAsync(closeUrl, declaration));
         foreach (var closedResponse in closedResponses)
         {
             using (closedResponse)
@@ -226,13 +311,14 @@ public sealed partial class DispatchDeliveryPaymentsTests(ServerSliceFixture fix
         Assert.True(receipt.IsSuccessStatusCode, await receipt.Content.ReadAsStringAsync());
         var html = (await receipt.Content.ReadFromJsonAsync<DispatchClosureReceiptView>())!.Html;
         Assert.Contains("data-auraly-report=\"dispatch-closure\"", html);
-        Assert.Contains("data-auraly-report-version=\"2\"", html);
-        Assert.Contains("Placa:", html); Assert.Contains("Fecha del despacho:", html);
-        Assert.Contains("Documentos: 1", html); Assert.DoesNotContain("Usuario:", html);
+        Assert.Contains("data-auraly-report-version=\"3\"", html);
+        Assert.Contains("Placa", html);
+        Assert.Contains("1 documentos", html);
         Assert.DoesNotContain(fixture.UserId.ToString(), html);
-        Assert.Contains("Valores declarados", html); Assert.DoesNotContain("Faltante", html);
-        Assert.DoesNotContain("Efectivo esperado", html); Assert.Contains("America/Bogota", html);
-        using var reviewer=fixture.CreateAdminClient(DispatchPermissionCodes.Settle,DispatchPermissionCodes.Read,DispatchPermissionCodes.ReadAll,Auraly.Contracts.Authorization.CommercePermissionCodes.SalesCorrectPaymentMethods);
+        Assert.Contains("Conciliación del cierre", html);
+        Assert.Contains("<th>Cliente</th>", html);
+        Assert.Contains("Faltante", html);
+        Assert.Contains("Sobrante", html);
         var filtered=(await reviewer.GetFromJsonAsync<DispatchPage>($"/api/commerce/v1/dispatches?page=1&pageSize=25&status=PendingSettlement&search={dispatch}"))!;
         Assert.Equal(dispatch,Assert.Single(filtered.Items).DispatchId);
         var correctionContextUrl=$"/api/commerce/v1/dispatches/{dispatch}/documents/{sale}/payment-corrections";
@@ -241,8 +327,6 @@ public sealed partial class DispatchDeliveryPaymentsTests(ServerSliceFixture fix
         Assert.Equal(payment.PaymentId,Assert.Single(correctionContext).PaymentId);
         using(var foreignContext=await reviewer.GetAsync($"/api/commerce/v1/dispatches/{dispatch}/documents/{Guid.NewGuid()}/payment-corrections"))
             Assert.Equal(HttpStatusCode.Conflict,foreignContext.StatusCode);
-        var correction=new CorrectDispatchPaymentRequest(form.PaymentMethodId,form.Version,method,
-            method=="Transfer"?"TRF-CORRECTED":null,franchise,card?"APPROVAL-CORRECTED":null,"Corrección verificada del soporte",null);
         using var corrected=await reviewer.PutAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/payments/{payment.PaymentId}/correction",correction);
         Assert.True(corrected.IsSuccessStatusCode,await corrected.Content.ReadAsStringAsync());
         var correctedPayment=(await corrected.Content.ReadFromJsonAsync<DispatchPaymentReviewResult>())!.Payment;

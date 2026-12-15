@@ -38,26 +38,30 @@ for(const scenario of creditScenarios){
     });
     await page.setViewportSize({width:scenario.width??390,height:844});await page.goto("/dashboard/deliveries");await page.getByRole("button",{name:/DSP-CREDITO/}).click();await page.getByRole("button",{name:"Entregar",exact:true}).click();
     const delivery=page.getByRole("dialog",{name:"Confirmar entrega",exact:true});
-    if(scenario.credit>0) await expect(delivery.getByRole("button",{name:"Crédito",exact:true})).toBeDisabled();
-    else if(!scenario.keep)await expect(delivery).toContainText("Pago ya registrado en la sesión original");
-    if(!scenario.keep){await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toHaveCount(0);
-      await expect(delivery.getByRole("button",{name:/^(Efectivo|Tarjeta débito|Tarjeta crédito|Transferencia)$/})).toHaveCount(0);}
-    if(scenario.credit>0) await expect(delivery).toContainText("Se conserva el saldo de cartera hasta confirmar su recaudo");
+    const keepCurrent=!!scenario.keep||scenario.credit>0&&!scenario.notDelivered&&!scenario.collect;
+    const canChooseTender=scenario.credit>0||!!scenario.keep;
+    await expect(delivery.getByRole("checkbox",{name:/Recaudar saldo de crédito/})).toHaveCount(0);
+    await expect(delivery.getByRole("button",{name:"Efectivo",exact:true})).toHaveCount(canChooseTender?1:0);
+    await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toHaveCount(0);
+    if(!canChooseTender){
+      await expect(delivery).toContainText("Sin saldo disponible para recaudar.");
+      await expect(delivery.getByRole("button",{name:/^(Efectivo|Transferencia|Tarjeta débito|Tarjeta crédito)$/})).toHaveCount(0);
+    }
     const confirm=delivery.getByRole("button",{name:"Confirmar entrega",exact:true});
     if(scenario.notDelivered){await delivery.getByRole("button",{name:"No se entregó",exact:true}).click();await expect(confirm).toBeEnabled();}
-    else if(scenario.credit>0){await expect(confirm).toBeDisabled();await delivery.locator('input[type="file"]').setInputFiles({name:"firmada.png",mimeType:"image/png",buffer:Buffer.from("firma de prueba")});await expect(confirm).toBeEnabled();}
-    if(scenario.keep){
-      await delivery.getByRole("button",{name:"Mantener forma de pago actual",exact:true}).click();
-      await expect(delivery).toContainText("no se mueve tu sesión de dinero");
+    else if(scenario.credit>0){await expect(confirm).toBeDisabled();await delivery.locator('input[type="file"]').setInputFiles({name:"firmada.png",mimeType:"image/png",buffer:Buffer.from("firma de prueba")});await expect(confirm).toBeDisabled();}
+    if(keepCurrent){
+      const keep=delivery.getByRole("button",{name:"Mantener forma de pago actual",exact:true});
+      await keep.click();
+      await expect(keep).toHaveAttribute("aria-pressed","true");
       await expect(confirm).toBeEnabled();
       await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toHaveCount(0);
       expect(await delivery.evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
       await page.screenshot({path:test.info().outputPath(`keep-current-${scenario.credit}-${scenario.width}.png`)});
     }
     if(scenario.collect){
-      await delivery.getByRole("checkbox",{name:/Recaudar saldo de crédito/}).check();
       const names:Record<string,string>={Cash:"Efectivo",DebitCard:"Tarjeta débito",CreditCard:"Tarjeta crédito",Transfer:"Transferencia"};
-      if(scenario.collect!=="Cash")await delivery.getByRole("button",{name:names[scenario.collect],exact:true}).click();
+      await delivery.getByRole("button",{name:names[scenario.collect],exact:true}).click();
       const editor=scenario.collect==="Cash"?delivery:page.getByRole("dialog").last();
       await editor.getByRole("combobox",{name:"Forma de pago de la entrega"}).click();
       await page.getByRole("option",{name:new RegExp(`Forma ${scenario.collect} 2`)}).click();
@@ -71,8 +75,8 @@ for(const scenario of creditScenarios){
       expect(await delivery.evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
       await page.screenshot({path:test.info().outputPath(`credit-delivery-${scenario.collect}-${scenario.width}.png`)});
     }
-    await confirm.click();await expect(delivery).toHaveCount(0);expect(submissions).toHaveLength(1);if(!scenario.collect&&!scenario.keep)expect(moneyCatalogReads).toBe(0);expect(uploads).toBe(scenario.notDelivered||scenario.credit===0?0:1);
-    if(scenario.keep){
+    await confirm.click();await expect(delivery).toHaveCount(0);expect(submissions).toHaveLength(1);if(!canChooseTender)expect(moneyCatalogReads).toBe(0);expect(uploads).toBe(scenario.notDelivered||scenario.credit===0?0:1);
+    if(keepCurrent){
       expect(submissions[0].payments).toContainEqual({applicationType:"KeepCurrent",paymentMethod:null,amount:0,reference:null,evidenceUrl:null});
       expect(submissions[0].payments.filter(payment=>payment.amount>0)).toHaveLength(0);
     }else if(scenario.collect){

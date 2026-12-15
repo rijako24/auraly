@@ -17,10 +17,11 @@ public sealed partial class SqlDispatchDeliveryStore
             IF NOT EXISTS(SELECT 1 FROM dbo.Dispatches dispatch
               JOIN dbo.DispatchSourceDocuments document ON document.DispatchId=dispatch.DispatchId
               JOIN dbo.SalesDocuments sale ON sale.DocumentId=document.SourceDocumentId AND sale.BusinessId=dispatch.BusinessId
-              JOIN dispatch.Closures closure ON closure.DispatchId=dispatch.DispatchId AND closure.BusinessId=dispatch.BusinessId
+              LEFT JOIN dispatch.Closures closure ON closure.DispatchId=dispatch.DispatchId AND closure.BusinessId=dispatch.BusinessId
               WHERE dispatch.DispatchId=@Id AND dispatch.TenantId=@TenantId AND dispatch.BusinessId=@BusinessId
-                AND sale.DocumentId=@Document AND sale.DocumentType=N'SalesReceipt' AND closure.Status=N'PendingReview')
-              THROW 51000,N'Selecciona un comprobante de esta sede cuyo despacho esté pendiente de revisión.',1;
+                AND sale.DocumentId=@Document AND
+                  (closure.Status=N'PendingReview' OR closure.DispatchId IS NULL AND dispatch.Status IN(N'InDelivery',N'PendingSettlement')))
+              THROW 51000,N'Selecciona un documento de esta sede cuyo despacho todavía admita correcciones.',1;
             """ + $"\nSELECT {PaymentColumns} FROM dispatch.EffectivePayments(@Id) payment WHERE payment.ApplicationType IN(N'InvoicePayment',N'CreditAdvance') AND EXISTS(SELECT 1 FROM dbo.DispatchSourceDocuments document WHERE document.DispatchSourceDocumentId=payment.DispatchSourceDocumentId AND document.DispatchId=@Id AND document.SourceDocumentId=@Document) ORDER BY PaymentId;", connection);
         Scope(command, actor, dispatchId);
         command.Parameters.AddWithValue("@Document", documentId);
@@ -58,6 +59,9 @@ public sealed partial class SqlDispatchDeliveryStore
                 INNER JOIN dbo.Dispatches dispatch ON dispatch.DispatchId=settlement.DispatchId AND dispatch.BusinessId=settlement.BusinessId
                 WHERE settlement.DispatchId=@Id AND settlement.BusinessId=@BusinessId AND dispatch.TenantId=@TenantId
                   AND settlement.Status=N'PendingReview')
+                AND NOT (@FormId IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM dispatch.Closures WHERE DispatchId=@Id)
+                  AND EXISTS(SELECT 1 FROM dbo.Dispatches WHERE DispatchId=@Id AND Status IN(N'InDelivery',N'PendingSettlement')))
                 THROW 51000,N'El despacho no está pendiente de revisión.',1;
               IF NOT EXISTS(SELECT 1 FROM dbo.DispatchDeliveryPayments WITH(UPDLOCK,HOLDLOCK)
                 WHERE DispatchDeliveryPaymentId=@PaymentId AND DispatchId=@Id AND BusinessId=@BusinessId
@@ -120,7 +124,8 @@ public sealed partial class SqlDispatchDeliveryStore
               IF @Expenses>@Gross THROW 51000,N'Los gastos aprobados superan el efectivo recaudado. Revisa los gastos antes de corregir la forma.',1;
               UPDATE dispatch.Closures SET ExpectedCash=@Gross-@Expenses,DepositTotal=@Transfer WHERE DispatchId=@Id;
             """ + $"\nSELECT DispatchSourceDocumentId,{PaymentColumns} FROM dispatch.EffectivePayments(@Id) WHERE PaymentId=@PaymentId;\n" + """
-              SELECT @Gross,ExpectedCash,CashDifference,@Transfer,@Cards FROM dispatch.Closures WHERE DispatchId=@Id;
+              SELECT @Gross,COALESCE(closed.ExpectedCash,@Gross-@Expenses),COALESCE(closed.CashDifference,0),@Transfer,@Cards
+              FROM (VALUES(1)) source(n) LEFT JOIN dispatch.Closures closed ON closed.DispatchId=@Id;
               COMMIT;
             END TRY
             BEGIN CATCH

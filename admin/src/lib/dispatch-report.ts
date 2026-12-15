@@ -14,8 +14,6 @@ export function dispatchReportColumns(includePrices: boolean, group: DispatchRep
   return [
     ...dimensions,
     { key: "assignedQuantity", label: "Asignado", align: "right", format: (value) => quantity.format(Number(value ?? 0)) },
-    { key: "verifiedQuantity", label: "Verificado", align: "right", format: (value) => quantity.format(Number(value ?? 0)) },
-    { key: "shortageQuantity", label: "Faltante", align: "right", format: (value) => quantity.format(Number(value ?? 0)) },
     ...(includePrices ? [{ key: "lineTotal", label: "Total", align: "right" as const, format: (value: unknown) => money.format(Number(value ?? 0)) }] : []),
   ];
 }
@@ -26,7 +24,7 @@ export function buildDispatchReportRows(rows: DispatchReportRow[], group: Dispat
     for (const [documentNumber, documentRows] of groupBy(rows, row => row.documentNumber)) {
       const first = documentRows[0];
       result.push({ id: `invoice-${documentNumber}`, __group: `Factura ${documentNumber}${first.fiscalNumber?` · DIAN ${first.fiscalNumber}`:""} · ${first.customerName} · Vendedor ${first.sellerName}` });
-      result.push(...documentRows.map((row, index) => ({ id: `${documentNumber}-${index}`, productCode: row.productCode, productName: row.productName, assignedQuantity: row.assignedQuantity, verifiedQuantity: row.verifiedQuantity, shortageQuantity: row.shortageQuantity, lineTotal: row.lineTotal })));
+      result.push(...documentRows.map((row, index) => ({ id: `${documentNumber}-${index}`, productCode: row.productCode, productName: row.productName, assignedQuantity: row.assignedQuantity, lineTotal: row.lineTotal })));
     }
     return result;
   }
@@ -36,10 +34,8 @@ export function buildDispatchReportRows(rows: DispatchReportRow[], group: Dispat
     const current = grouped.get(key);
     if (current) {
       current.assignedQuantity = Number(current.assignedQuantity) + row.assignedQuantity;
-      current.verifiedQuantity = Number(current.verifiedQuantity) + row.verifiedQuantity;
-      current.shortageQuantity = Number(current.shortageQuantity) + row.shortageQuantity;
       current.lineTotal = Number(current.lineTotal ?? 0) + Number(row.lineTotal ?? 0);
-    } else grouped.set(key, { id: key, ...(group === "product" ? { productCode: row.productCode, productName: row.productName } : group === "customer" ? { customerName: row.customerName } : { sellerName: row.sellerName }), assignedQuantity: row.assignedQuantity, verifiedQuantity: row.verifiedQuantity, shortageQuantity: row.shortageQuantity, lineTotal: row.lineTotal });
+    } else grouped.set(key, { id: key, ...(group === "product" ? { productCode: row.productCode, productName: row.productName } : group === "customer" ? { customerName: row.customerName } : { sellerName: row.sellerName }), assignedQuantity: row.assignedQuantity, lineTotal: row.lineTotal });
   }
   return [...grouped.values()];
 }
