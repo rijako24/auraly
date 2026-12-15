@@ -128,12 +128,12 @@ function CreateDispatch({businessId,onClose,onCreated}:{businessId:string;onClos
           </ul>}
         </section>
       </div>
+      <span role="status" className="sr-only">{create.isPending?"Creando despacho…":""}</span>
       <DialogFooter className="shrink-0 flex-col sm:items-center">
         <div role="status" aria-label="Total del despacho" className="flex items-baseline justify-between gap-3 sm:mr-auto">
           <span className="text-sm text-muted-foreground">Total del despacho</span>
           <strong className="text-lg tabular-nums">{dispatchDraftMoney.format(dispatchTotal)}</strong>
         </div>
-        <span role="status" className="sr-only">{create.isPending?"Creando despacho…":""}</span>
         <Button variant="outline" disabled={create.isPending} onClick={onClose}>Cancelar</Button>
         <Button disabled={create.isPending||added.size===0||driverCarrierId==="none"||!date} onClick={submit}>
           {create.isPending&&<Loader2 aria-hidden="true" className="mr-2 size-4 motion-safe:animate-spin"/>}
