@@ -4,6 +4,33 @@ namespace Auraly.ServerSlice.IntegrationTests;
 
 public sealed partial class ServerSliceFixture
 {
+    internal async Task<Guid> EnsureOrdersWarehouseAsync()
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        await using var command = new SqlCommand(
+            """
+            DECLARE @WarehouseId uniqueidentifier=(
+              SELECT WarehouseId FROM dbo.Warehouses WITH(UPDLOCK,HOLDLOCK)
+              WHERE BusinessId=@BusinessId AND Code=N'PED');
+            IF @WarehouseId IS NULL
+            BEGIN
+              SET @WarehouseId=NEWID();
+              INSERT dbo.Warehouses(
+                WarehouseId,BusinessId,Code,Name,AllowNegativeStockSales,
+                IsSystem,UseForSales,UseForGoodsReceipts,IsInventoryVisible,IsActive,CreatedAt)
+              VALUES(@WarehouseId,@BusinessId,N'PED',N'Pedidos',0,1,0,0,0,1,SYSDATETIMEOFFSET());
+            END;
+            SELECT @WarehouseId;
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@BusinessId", BusinessId);
+        var warehouseId = (Guid)(await command.ExecuteScalarAsync()
+            ?? throw new InvalidOperationException("No fue posible aprovisionar la bodega PED para la prueba."));
+        await transaction.CommitAsync();
+        return warehouseId;
+    }
+
     internal async Task SeedConfirmedOrdersForInvoiceAsync(
         Guid userId,
         Guid workSessionId,

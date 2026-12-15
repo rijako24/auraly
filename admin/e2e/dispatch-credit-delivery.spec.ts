@@ -43,7 +43,10 @@ for(const scenario of creditScenarios){
     await expect(delivery.getByRole("checkbox",{name:/Recaudar saldo de crédito/})).toHaveCount(0);
     await expect(delivery.getByRole("button",{name:"Efectivo",exact:true})).toHaveCount(canChooseTender?1:0);
     await expect(delivery.getByRole("combobox",{name:"Forma de pago de la entrega"})).toHaveCount(0);
-    if(!canChooseTender)await expect(delivery).toContainText("Pago ya registrado en la sesión original");
+    if(!canChooseTender){
+      await expect(delivery).toContainText("Sin saldo disponible para recaudar.");
+      await expect(delivery.getByRole("button",{name:/^(Efectivo|Transferencia|Tarjeta débito|Tarjeta crédito)$/})).toHaveCount(0);
+    }
     const confirm=delivery.getByRole("button",{name:"Confirmar entrega",exact:true});
     if(scenario.notDelivered){await delivery.getByRole("button",{name:"No se entregó",exact:true}).click();await expect(confirm).toBeEnabled();}
     else if(scenario.credit>0){await expect(confirm).toBeDisabled();await delivery.locator('input[type="file"]').setInputFiles({name:"firmada.png",mimeType:"image/png",buffer:Buffer.from("firma de prueba")});await expect(confirm).toBeDisabled();}

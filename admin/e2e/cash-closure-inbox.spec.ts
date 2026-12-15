@@ -40,10 +40,10 @@ test("cierres abre modales distintos para caja y despacho sin cargar detalles oc
   await expect(dispatchDialog.getByRole("button",{name:/Corregir forma de pago/})).toHaveCount(0);
   await expect(dispatchDialog).toContainText("DSP-PRUEBA");await expect(dispatchDialog).toContainText("Transportador prueba");
   await expect(dispatchDialog.getByRole("region",{name:"Recaudos por forma de pago"})).toContainText("Declarado");await expect(dispatchDialog).toContainText("Peaje");
-  const document=dispatchDialog.getByRole("region",{name:"Entregas del despacho"}).locator("summary").filter({hasText:"FVL-123"});
-  await expect(document).toContainText("Cliente entrega");
-  await document.click();
-  await expect(dispatchDialog).toContainText("Dirección del cliente");
+  const payments=dispatchDialog.getByRole("region",{name:"Recaudos por forma de pago"});
+  await expect(payments.getByText("FVL-123",{exact:true})).toBeVisible();
+  await expect(payments.getByText("Cliente entrega",{exact:true})).toBeVisible();
+  await expect(dispatchDialog.getByRole("region",{name:"Entregas del despacho"})).toHaveCount(0);
   expect(executionReads).toBe(1);expect(cashDetailReads).toBe(0);expect(inboxReads).toBe(1);
   await page.screenshot({path:"../work/release-preparation-current/cierre-despacho-modal.png",fullPage:true});
   await page.setViewportSize({width:390,height:844});

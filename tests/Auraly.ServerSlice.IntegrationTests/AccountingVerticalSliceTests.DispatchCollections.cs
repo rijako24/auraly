@@ -1,4 +1,4 @@
-﻿using System.Net.Http.Json;
+using System.Net.Http.Json;
 using Auraly.Api;
 using Auraly.Application.Dispatching;
 using Auraly.Application.Returns;
@@ -167,15 +167,14 @@ public sealed partial class AccountingVerticalSliceTests
             : scope.ServiceProvider.GetRequiredService<DispatchDeliveryService>();
         var actor = new DispatchActorIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
             new HashSet<string>{DispatchPermissionCodes.Create,DispatchPermissionCodes.Read,DispatchPermissionCodes.ReadAll,
-                DispatchPermissionCodes.Prepare,DispatchPermissionCodes.Release,DispatchPermissionCodes.ExecuteDeliveries,DispatchPermissionCodes.Settle}, true);
+                DispatchPermissionCodes.Release,DispatchPermissionCodes.ExecuteDeliveries,DispatchPermissionCodes.Settle}, true);
         var carrierId=await fixture.SeedDispatchCarrierAsync(fixture.UserId);
         var draft = await logistics.CreateAsync(actor, new(fixture.BusinessId, new(2026,11,18), "Transportador de prueba", null,
             carrierId, null, [sale]), default);
         var otherDraft = await logistics.CreateAsync(actor, new(fixture.BusinessId, new(2026,11,18), "Transportador de prueba", null,
             carrierId, null, [otherEmission.DocumentId.Value]), default);
         Assert.NotEqual(draft.DispatchNumber, otherDraft.DispatchNumber);
-        var prepared = await logistics.PrepareAsync(actor, draft.DispatchId, new(draft.RowVersion, Guid.NewGuid().ToString("N")), default);
-        await logistics.ReleaseAsync(actor, draft.DispatchId, new(prepared.RowVersion, Guid.NewGuid().ToString("N")), default);
+        await logistics.ReleaseAsync(actor, draft.DispatchId, new(draft.RowVersion, Guid.NewGuid().ToString("N")), default);
         var before = await deliveries.GetAsync(actor, draft.DispatchId, default);
         var document = Assert.Single(before.Documents);
         Assert.Equal(previouslyCollected&&!keepCurrent?"Session":"Dispatch",document.CollectionMode);
@@ -507,10 +506,8 @@ public sealed partial class AccountingVerticalSliceTests
                     WorkSessionId:await fixture.OpenWebWorkSessionAsync(),ReasonCode:reason,
                     OriginalDispatchPaymentId:actualCard.OriginalDispatchPaymentId);
                 var returnsService=scope.ServiceProvider.GetRequiredService<SalesReturnService>();
-                var otherPrepared=await logistics.PrepareAsync(actor,otherDraft.DispatchId,
-                    new(otherDraft.RowVersion,Guid.NewGuid().ToString("N")),default);
                 await logistics.ReleaseAsync(actor,otherDraft.DispatchId,
-                    new(otherPrepared.RowVersion,Guid.NewGuid().ToString("N")),default);
+                    new(otherDraft.RowVersion,Guid.NewGuid().ToString("N")),default);
                 var otherDocument=Assert.Single((await deliveries.GetAsync(actor,otherDraft.DispatchId,default)).Documents);
                 // This unrelated sale was issued by the current online path: its
                 // original session already received the payment. Delivery adds none.

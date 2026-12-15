@@ -19,7 +19,7 @@ public sealed partial class OrderRecoveryTests
     public async Task Seller_order_reserves_edits_cancels_and_invoices_the_expected_inventory(
         string kind, bool ownStock, bool configuredWarehouse, bool allowNegative)
     {
-        var ordersWarehouse = await EnsureOrdersWarehouseAsync();
+        var ordersWarehouse = await fixture.EnsureOrdersWarehouseAsync();
         var userId = Guid.NewGuid();
         var customerParty = Guid.NewGuid();
         var customer = Guid.NewGuid();

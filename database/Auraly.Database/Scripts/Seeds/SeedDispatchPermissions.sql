@@ -8,13 +8,8 @@ INSERT @Values VALUES
 (N'Create',N'dispatches.create',N'Crear despachos'),
 (N'EditDraft',N'dispatches.edit-draft',N'Editar borradores de despacho'),
 (N'AttachDocuments',N'dispatches.attach-documents',N'Agregar facturas y comprobantes de venta'),
-(N'Prepare',N'dispatches.prepare',N'Preparar despachos'),
-(N'Verify',N'dispatches.verify',N'Verificar mercancía cargada'),
-(N'CorrectVerification',N'dispatches.correct-verification',N'Corregir verificación'),
-(N'DeclareShortage',N'dispatches.declare-shortage',N'Declarar faltantes'),
 (N'Release',N'dispatches.release',N'Liberar mercancía al transportador'),
 (N'Cancel',N'dispatches.cancel',N'Cancelar despachos'),
-(N'Reopen',N'dispatches.reopen',N'Reabrir verificación'),
 (N'Reports',N'dispatches.reports.view',N'Consultar reportes de despacho'),
 (N'Export',N'dispatches.reports.export',N'Exportar reportes de despacho'),
 (N'ViewPrices',N'dispatches.view-prices',N'Ver precios en despacho y reportes');

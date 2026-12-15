@@ -175,9 +175,10 @@ public sealed class ExpenseService(IExpenseStore store, WithholdingService withh
         var accepted = await store.AcceptAsync(user, idempotencyKey.Trim(), normalized, amounts, calculation, ct, resolution);
         if (!accepted.IdempotentReplay)
         {
-            await signals.PublishAsync(new AccountingProcessingSignal(
-                accepted.AccountingJobId ?? throw new InvalidOperationException("The expense has no accounting job."),
-                user.BusinessId, accepted.ExpenseId, ExpenseDocumentTypes.Expense), ct);
+            if (normalized.DispatchExpenseId is null)
+                await signals.PublishAsync(new AccountingProcessingSignal(
+                    accepted.AccountingJobId ?? throw new InvalidOperationException("The expense has no accounting job."),
+                    user.BusinessId, accepted.ExpenseId, ExpenseDocumentTypes.Expense), ct);
             if (accepted.HasFiscalSupport)
                 await fiscal.RequestGenerationAsync(user.BusinessId, accepted.ExpenseId, ct);
         }

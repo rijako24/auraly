@@ -58,28 +58,16 @@ public static class DispatchingApi
             DispatchService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.RemoveDocumentAsync(principal.ToDispatchIdentity(), dispatchId, sourceDocumentId, rowVersion, ct), Results.Ok));
 
-        group.MapPost("/{dispatchId:guid}/prepare", Transition((service, actor, id, request, ct) => service.PrepareAsync(actor, id, request, ct)));
-        group.MapPost("/{dispatchId:guid}/start-verification", Transition((service, actor, id, request, ct) => service.StartVerificationAsync(actor, id, request, ct)));
-        group.MapPost("/{dispatchId:guid}/complete-verification", Transition((service, actor, id, request, ct) => service.CompleteVerificationAsync(actor, id, request, ct)));
         group.MapPost("/{dispatchId:guid}/release", Transition((service, actor, id, request, ct) => service.ReleaseAsync(actor, id, request, ct)));
         group.MapPost("/{dispatchId:guid}/cancel", Transition((service, actor, id, request, ct) => service.CancelAsync(actor, id, request, ct)));
-        group.MapPost("/{dispatchId:guid}/reopen", Transition((service, actor, id, request, ct) => service.ReopenAsync(actor, id, request, ct)));
-
-        group.MapPost("/{dispatchId:guid}/verification-events", async (ClaimsPrincipal principal, Guid dispatchId,
-            DispatchVerificationRequest request, DispatchService service, CancellationToken ct) =>
-            await ExecuteAsync(() => service.VerifyQuantityAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok));
-
-        group.MapPost("/{dispatchId:guid}/shortages", async (ClaimsPrincipal principal, Guid dispatchId,
-            DeclareDispatchShortageRequest request, DispatchService service, CancellationToken ct) =>
-            await ExecuteAsync(() => service.DeclareShortageAsync(principal.ToDispatchIdentity(), dispatchId, request, ct), Results.Ok));
 
         group.MapGet("/{dispatchId:guid}/documents/{documentId:guid}/payment-corrections", async (
             ClaimsPrincipal principal, Guid dispatchId, Guid documentId, DispatchDeliveryService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.GetPaymentCorrectionsAsync(principal.ToDispatchIdentity(), dispatchId, documentId, ct), Results.Ok));
 
-        group.MapGet("/{dispatchId:guid}/execution", async (ClaimsPrincipal principal, Guid dispatchId, bool? review,
+        group.MapGet("/{dispatchId:guid}/execution", async (ClaimsPrincipal principal, Guid dispatchId, bool? review, Guid? sourceId,
             DispatchDeliveryService service, IMediaUrlResolver media, CancellationToken ct) =>
-            await ExecuteAsync(() => service.GetAsync(principal.ToDispatchIdentity(), dispatchId, ct, review ?? false), Results.Ok,
+            await ExecuteAsync(() => service.GetAsync(principal.ToDispatchIdentity(), dispatchId, ct, review ?? false, sourceId: sourceId), Results.Ok,
                 result => WithEvidenceAsync(result, principal.ToDispatchIdentity().BusinessId, media, ct)));
 
         group.MapPut("/{dispatchId:guid}/delivery-results", async (ClaimsPrincipal principal, Guid dispatchId, bool? review, bool? delivery,

@@ -12,8 +12,6 @@ public interface IDispatchStore
     Task<DispatchMutationResult> AddDocumentsAsync(DispatchActorIdentity actor, Guid dispatchId, IReadOnlyCollection<Guid> documentIds, byte[] rowVersion, DateTimeOffset now, CancellationToken ct);
     Task<DispatchMutationResult> RemoveDocumentAsync(DispatchActorIdentity actor, Guid dispatchId, Guid sourceDocumentId, byte[] rowVersion, DateTimeOffset now, CancellationToken ct);
     Task<DispatchMutationResult> TransitionAsync(DispatchActorIdentity actor, Guid dispatchId, string targetStatus, byte[] rowVersion, string idempotencyKey, DateTimeOffset now, CancellationToken ct);
-    Task<DispatchMutationResult> VerifyQuantityAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchVerificationRequest request, DateTimeOffset now, CancellationToken ct);
-    Task<DispatchMutationResult> DeclareShortageAsync(DispatchActorIdentity actor, Guid dispatchId, DeclareDispatchShortageRequest request, byte[] rowVersion, DateTimeOffset now, CancellationToken ct);
     Task<DispatchReport> ReportAsync(DispatchActorIdentity actor, Guid dispatchId, bool includePrices, CancellationToken ct);
 }
 
@@ -71,30 +69,8 @@ public sealed class DispatchService(IDispatchStore store, IAuralyIdGenerator ids
         return store.RemoveDocumentAsync(actor, dispatchId, sourceDocumentId, RowVersion(rowVersion), time.GetUtcNow(), ct);
     }
 
-    public Task<DispatchMutationResult> PrepareAsync(DispatchActorIdentity actor, Guid id, DispatchTransitionRequest request, CancellationToken ct) => Transition(actor, id, DispatchStatuses.Prepared, DispatchPermissionCodes.Prepare, request, ct);
-    public Task<DispatchMutationResult> StartVerificationAsync(DispatchActorIdentity actor, Guid id, DispatchTransitionRequest request, CancellationToken ct) => Transition(actor, id, DispatchStatuses.InVerification, DispatchPermissionCodes.Verify, request, ct);
-    public Task<DispatchMutationResult> CompleteVerificationAsync(DispatchActorIdentity actor, Guid id, DispatchTransitionRequest request, CancellationToken ct) => Transition(actor, id, DispatchStatuses.Verified, DispatchPermissionCodes.Verify, request, ct);
     public Task<DispatchMutationResult> ReleaseAsync(DispatchActorIdentity actor, Guid id, DispatchTransitionRequest request, CancellationToken ct) => Transition(actor, id, DispatchStatuses.Released, DispatchPermissionCodes.Release, request, ct);
     public Task<DispatchMutationResult> CancelAsync(DispatchActorIdentity actor, Guid id, DispatchTransitionRequest request, CancellationToken ct) => Transition(actor, id, DispatchStatuses.Cancelled, DispatchPermissionCodes.Cancel, request, ct);
-    public Task<DispatchMutationResult> ReopenAsync(DispatchActorIdentity actor, Guid id, DispatchTransitionRequest request, CancellationToken ct) => Transition(actor, id, DispatchStatuses.InVerification, DispatchPermissionCodes.Reopen, request, ct);
-
-    public Task<DispatchMutationResult> VerifyQuantityAsync(DispatchActorIdentity actor, Guid dispatchId, DispatchVerificationRequest request, CancellationToken ct)
-    {
-        Require(actor, request.QuantityDelta < 0 ? DispatchPermissionCodes.CorrectVerification : DispatchPermissionCodes.Verify);
-        Required(dispatchId, "DispatchId"); Required(request.DispatchLineId, "DispatchLineId");
-        if (request.QuantityDelta == 0) throw new DispatchValidationException("La variación de cantidad debe ser distinta de cero.");
-        Idempotency(request.IdempotencyKey);
-        return store.VerifyQuantityAsync(actor, dispatchId, request with { Barcode = Text(request.Barcode, 64) }, time.GetUtcNow(), ct);
-    }
-
-    public Task<DispatchMutationResult> DeclareShortageAsync(DispatchActorIdentity actor, Guid dispatchId, DeclareDispatchShortageRequest request, CancellationToken ct)
-    {
-        Require(actor, DispatchPermissionCodes.DeclareShortage); Required(dispatchId, "DispatchId"); Required(request.DispatchLineId, "DispatchLineId");
-        if (request.Quantity <= 0) throw new DispatchValidationException("La cantidad faltante debe ser mayor que cero.");
-        Idempotency(request.IdempotencyKey);
-        var normalized = request with { Reason = RequiredText(request.Reason, 120, "Reason"), Notes = Text(request.Notes, 500) };
-        return store.DeclareShortageAsync(actor, dispatchId, normalized, RowVersion(request.RowVersion), time.GetUtcNow(), ct);
-    }
 
     public Task<DispatchReport> ReportAsync(DispatchActorIdentity actor, Guid dispatchId, bool includePrices, CancellationToken ct)
     {
@@ -104,7 +80,12 @@ public sealed class DispatchService(IDispatchStore store, IAuralyIdGenerator ids
     }
 
     private Task<DispatchMutationResult> Transition(DispatchActorIdentity actor, Guid id, string status, string permission, DispatchTransitionRequest request, CancellationToken ct)
-    { Require(actor, permission); Required(id, "DispatchId"); Idempotency(request.IdempotencyKey); return store.TransitionAsync(actor, id, status, RowVersion(request.RowVersion), request.IdempotencyKey.Trim(), time.GetUtcNow(), ct); }
+    {
+        Require(actor,permission);
+        Required(id,"DispatchId");
+        Idempotency(request.IdempotencyKey);
+        return store.TransitionAsync(actor,id,status,RowVersion(request.RowVersion),request.IdempotencyKey.Trim(),time.GetUtcNow(),ct);
+    }
     private static void Page(int page, int size) { if (page < 1 || size is < 1 or > 100 || ((long)page - 1) * size > int.MaxValue) throw new DispatchValidationException("La página o la cantidad de registros supera el rango permitido."); }
     private static void Status(string? value)
     {

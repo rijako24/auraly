@@ -60,7 +60,7 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   const [draft, setForm] = useState<ConfirmExpense>(() => {
     const date = issuedAt(dispatchReport?.occurredAt?dateInput(dispatchReport.occurredAt):today());
     return { expenseId: crypto.randomUUID(), businessId,
-      supplierId: "", partySiteId: null, conceptId: null, costCenterId: null, supplierDocumentNumber: "", issuedAt: date,
+      supplierId: "", partySiteId: null, conceptId: null, costCenterId: dispatchReport?.costCenterId ?? null, supplierDocumentNumber: "", issuedAt: date,
       dueDate: date, currencyCode: "COP", description: "", taxExclusiveAmount: 0, vatAmount: 0,
       withholdingJurisdictionCode: null, evidenceUrl: dispatchReport?.evidenceUrl??null, purchaseEvidenceType: options.purchaseEvidenceTypes[0]?.code ?? "SupplierElectronicInvoice",
       ...(dispatchReport?{dispatchId:dispatchReport.dispatchId,dispatchExpenseId:dispatchReport.expenseId,description:dispatchReport.description||dispatchReport.category}:{}) };

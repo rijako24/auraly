@@ -51,14 +51,19 @@ public sealed partial class DispatchDeliveryPaymentsTests
             new RecordDispatchDeliveryRequest(source,"Delivered",null,null,null,null,at,Guid.NewGuid().ToString("N"),
                 [new("InvoicePayment","Cash",50000,null,null,receiptCash.PaymentMethodId,receiptCash.Version)],[])))
             Assert.True(delivered.IsSuccessStatusCode,await delivered.Content.ReadAsStringAsync());
-        var report=new DispatchExpenseInput("Nombre que no sustituye al catálogo",1000,"Gasto de recorrido con soporte",null,Guid.NewGuid().ToString("N"),at,conceptRequest.ConceptId);
+        var report=new DispatchExpenseInput("Nombre que no sustituye al catálogo",1000,"Gasto de recorrido con soporte",null,Guid.NewGuid().ToString("N"),at,conceptRequest.ConceptId,fixture.BusinessId);
         var reportUrl=$"/api/commerce/v1/dispatches/{dispatch}/expenses";
         using (var forbidden=await driver.PostAsJsonAsync(reportUrl+"?review=true",report))
             Assert.Equal(HttpStatusCode.Forbidden,forbidden.StatusCode);
+        using (var missingCenter=await receiver.PostAsJsonAsync(reportUrl+"?review=true",report with { CostCenterId=null }))
+            Assert.Equal(HttpStatusCode.BadRequest,missingCenter.StatusCode);
+        using (var unavailableCenter=await receiver.PostAsJsonAsync(reportUrl+"?review=true",report with { CostCenterId=Guid.NewGuid() }))
+            Assert.Equal(HttpStatusCode.Conflict,unavailableCenter.StatusCode);
         using var reported=await receiver.PostAsJsonAsync(reportUrl+"?review=true",report);
         Assert.True(reported.IsSuccessStatusCode,await reported.Content.ReadAsStringAsync());
         var expense=Assert.Single((await reported.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!.Expenses);
         Assert.Equal(conceptRequest.Name,expense.Category);Assert.Equal(conceptRequest.ConceptId,expense.ConceptId);
+        Assert.Equal(fixture.BusinessId,expense.CostCenterId);
         Assert.Null(expense.AcceptedExpenseId);Assert.Equal("Pending",expense.ApprovalStatus);
         using(var replay=await receiver.PostAsJsonAsync(reportUrl+"?review=true",report))
             Assert.Equal(expense.ExpenseId,Assert.Single((await replay.Content.ReadFromJsonAsync<DispatchExecutionDetail>())!.Expenses).ExpenseId);
@@ -120,6 +125,21 @@ public sealed partial class DispatchDeliveryPaymentsTests
         {
             await using var reopen=new SqlCommand("UPDATE dbo.AccountingPeriods SET Status=N'Open' WHERE PeriodId=@Period",connection);
             reopen.Parameters.AddWithValue("@Period",periodId);await reopen.ExecuteNonQueryAsync();
+        }
+        using(var scope=fixture.CreateScope())
+        {
+            var processor=scope.ServiceProvider.GetRequiredService<SqlAccountingPostingProcessor>();
+            await processor.ProcessAsync(request.ExpenseId,ExpenseDocumentTypes.Expense,fixture.BusinessId,default);
+            await using var premature=new SqlCommand("SELECT COUNT(*) FROM dbo.AccountingEntries WHERE SourceDocumentId=@Id AND SourceDocumentType=N'Expense';",connection);
+            premature.Parameters.AddWithValue("@Id",request.ExpenseId);
+            Assert.Equal(0,(int)(await premature.ExecuteScalarAsync())!);
+        }
+        var settlement = new SettleDispatchRequest((await receiver.GetFromJsonAsync<DispatchExecutionDetail>(
+            $"/api/commerce/v1/dispatches/{dispatch}/execution?review=true"))!.Settlement!.ExpectedCash,null,Guid.NewGuid().ToString("N"));
+        for (var attempt=0;attempt<2;attempt++)
+        {
+            using var settled=await receiver.PostAsJsonAsync($"/api/commerce/v1/dispatches/{dispatch}/settle",settlement);
+            Assert.True(settled.IsSuccessStatusCode,await settled.Content.ReadAsStringAsync());
         }
         using(var scope=fixture.CreateScope())
         {

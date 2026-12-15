@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
-import { dispatchesApi, type DeliveryPayment, type DispatchExecution, type DispatchPaymentReviewResult } from "@/services/api/dispatches";
+import { dispatchesApi, type DeliveryDocument, type DeliveryPayment, type DispatchExecution, type DispatchPaymentReviewResult } from "@/services/api/dispatches";
 import type { PaymentMethod } from "@/services/api/payment-methods";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useAuthStore } from "@/stores/auth-store";
@@ -23,8 +23,24 @@ const money = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP
 const groupOf = (code: string | null) => code === "Cash" ? "Cash" : code === "DebitCard" || code === "CreditCard" ? "Card" : "Transfer";
 export const dispatchPaymentMethodName = (code: string | null) => code === "Cash" ? "Efectivo" : code === "DebitCard" ? "Tarjeta débito" : code === "CreditCard" ? "Tarjeta crédito" : "Transferencia";
 
-export function DispatchPaymentGroups({ data, editable, canCorrectBeforeClose = false, cashContent, onChanged }: {
-  data: DispatchExecution; editable: boolean; canCorrectBeforeClose?: boolean; cashContent?: ReactNode;
+export function currentDeliveryPayments(document: DeliveryDocument) {
+  return document.payments.filter(payment => payment.applicationType === "InvoicePayment" ||
+    (payment.applicationType === "CreditAdvance" && !document.creditPaidOutsideDispatch));
+}
+
+export function deliveryPaymentForms(document: DeliveryDocument) {
+  const recorded = currentDeliveryPayments(document);
+  return {
+    hasRecordedPayment: recorded.length > 0,
+    paymentForms: recorded.length
+      ? [...new Set([...recorded.map(payment => payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)),
+          ...(document.cashSessionPaymentForms ?? [])])].sort()
+      : document.issuedPaymentForms,
+  };
+}
+
+export function DispatchPaymentGroups({ data, editable, cashContent, onChanged }: {
+  data: DispatchExecution; editable: boolean; cashContent?: ReactNode;
   onChanged: (result: DispatchPaymentReviewResult) => void;
 }) {
   const canCorrect=useAuthStore(state=>state.user?.permissions.includes("sales.payments.correct")??false);
@@ -50,7 +66,7 @@ export function DispatchPaymentGroups({ data, editable, canCorrectBeforeClose = 
       const counted = group === "Cash" ? data.settlement?.declaredCash : group === "Card" ? data.settlement?.declaredCard : data.settlement?.declaredTransfer;
       return <details key={group} open={group === "Cash"||rows.length>0} className="group rounded-2xl border bg-card">
         <summary className="cursor-pointer list-none p-4 [&::-webkit-details-marker]:hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3"><span className="flex items-center gap-2"><ChevronDown aria-hidden className="h-5 w-5 shrink-0 transition-transform group-open:rotate-180"/><strong>{group === "Cash" ? "Efectivo" : group === "Card" ? "Tarjetas" : "Transferencias"} · {rows.length} {rows.length === 1 ? "factura" : "facturas"}</strong></span><span className="text-xs font-semibold text-teal-800">{group === "Cash" ? "Ver efectivo y documentos" : `${verified} verificados · ${rows.length-verified} pendientes`}</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><span className="flex items-center gap-2"><ChevronDown aria-hidden className="h-5 w-5 shrink-0 transition-transform group-open:rotate-180"/><strong>{group === "Cash" ? "Efectivo" : group === "Card" ? "Tarjetas" : "Transferencias"} · {rows.length} {rows.length === 1 ? "factura" : "facturas"}</strong></span>{group!=="Cash"&&<span className="text-xs font-semibold text-teal-800">{verified} verificados · {rows.length-verified} pendientes</span>}</div>
           <dl className="mt-3 grid grid-cols-3 gap-2 text-xs sm:text-sm">
             <div><dt className="text-muted-foreground">Esperado</dt><dd className="mt-1 font-semibold tabular-nums">{money.format(expected)}</dd></div>
             <div><dt className="text-muted-foreground">Declarado</dt><dd className="mt-1 font-semibold tabular-nums">{counted == null ? "No declarado" : money.format(counted)}</dd></div>
@@ -78,7 +94,7 @@ export function DispatchPaymentGroups({ data, editable, canCorrectBeforeClose = 
                 aria-label={`No encontrado ${document.documentNumber} ${payment.formName ?? dispatchPaymentMethodName(payment.paymentMethod)}`}
                 onClick={() => void verify(payment, false)}>No encontrado</Button>
             </div>}
-            {(editable || canCorrectBeforeClose) && canCorrect && <Button size="sm" variant="outline" aria-label={`Corregir forma de pago de ${document.documentNumber}`} disabled={busy !== null} onClick={() => setCorrecting(payment)}><Pencil className="mr-2 h-4 w-4"/>Corregir</Button>}
+            {editable && canCorrect && <Button size="sm" variant="outline" aria-label={`Corregir forma de pago de ${document.documentNumber}`} disabled={busy !== null} onClick={() => setCorrecting(payment)}><Pencil className="mr-2 h-4 w-4"/>Corregir</Button>}
             {payment.correctedAt && <p className="rounded-lg bg-muted p-2 text-xs text-muted-foreground">
               Medio original · {payment.originalFormName ?? dispatchPaymentMethodName(payment.originalPaymentMethod ?? null)}
               {payment.correctionReason && <span className="block">{payment.correctionReason}</span>}

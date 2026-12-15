@@ -273,21 +273,13 @@ public sealed class DispatchCaptureTests(ServerSliceFixture fixture, ITestOutput
             Assert.True(clock.ElapsedMilliseconds<2000);
         }
         var service=scope.ServiceProvider.GetRequiredService<DispatchService>();
-        var verifier=Actor() with{Permissions=new HashSet<string>{DispatchPermissionCodes.Read,DispatchPermissionCodes.Prepare,DispatchPermissionCodes.Verify}};
-        var prepared=await service.PrepareAsync(verifier,result.DispatchId,new(result.RowVersion,Guid.NewGuid().ToString("N")),default);
-        await service.StartVerificationAsync(verifier,result.DispatchId,new(prepared.RowVersion,Guid.NewGuid().ToString("N")),default);
-        var line=detail.Lines.First();
-        await using(var fractional=new SqlCommand("UPDATE dbo.DispatchLines SET AssignedQuantity=20.5 WHERE DispatchLineId=@Id",connection))
-        {fractional.Parameters.AddWithValue("@Id",line.DispatchLineId);await fractional.ExecuteNonQueryAsync();}
-        var verification=new DispatchVerificationRequest(line.DispatchLineId,20.5m,null,Guid.NewGuid().ToString("N"),DateTimeOffset.UtcNow);
-        using(var counter=new InventoryBalanceProcessingTests.CommandCounter(connection.Database))
+        var dispatcher=Actor() with {Permissions=new HashSet<string>{DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.Release}};
+        Assert.Equal(DispatchStatuses.Prepared,result.Status);
+        foreach(var id in new[]{result.DispatchId,large.DispatchId})
         {
-            var verified=await service.VerifyQuantityAsync(verifier,result.DispatchId,verification,default);
-            Assert.Equal(2,counter.Count); Assert.Equal(20.5m,verified.UpdatedLine!.VerifiedQuantity);
-            Assert.Equal("Verified",verified.UpdatedLine.Status); Assert.Equal(5,verified.PendingLineCount);
+            var prepared=(await store.GetAsync(dispatcher,id,default))!;
+            await service.ReleaseAsync(dispatcher,id,new(prepared.RowVersion,Guid.NewGuid().ToString("N")),default);
         }
-        var replay=await service.VerifyQuantityAsync(verifier,result.DispatchId,verification,default);
-        Assert.Equal(20.5m,replay.UpdatedLine!.VerifiedQuantity);
         var deliveryStore=scope.ServiceProvider.GetRequiredService<IDispatchDeliveryStore>();
         var readerActor=Actor() with{UserId=driverUserId,
             Permissions=new HashSet<string>{DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.ExecuteDeliveries},IsAdministrator=true};

@@ -5,7 +5,7 @@ for (const cashForms of [1,2,0]) test(`liquidación registra la diferencia sin a
   const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-2222-2222-2222-222222222222";
   const dispatchId = "44444444-4444-4444-4444-444444444444";
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, tenantKey: "AURALY", username: "receiver",
-    firstName: "Prueba", lastName: "Receptor", roles: [], permissions: ["dispatches.read", "dispatches.read-all", "dispatches.settle"] };
+    firstName: "Prueba", lastName: "Receptor", roles: [], permissions: ["dispatches.read", "dispatches.read-all", "dispatches.settle", "sales.payments.correct"] };
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL!, httpOnly: true }]);
   await page.addInitScript(({ tenantId, businessId, user }) => {
     localStorage.setItem("selected_tenant_id", tenantId); localStorage.setItem("selected_business_id", businessId);
@@ -28,10 +28,12 @@ for (const cashForms of [1,2,0]) test(`liquidación registra la diferencia sin a
       formName: index === 0 ? nativeCash.name : "Otra caja", amount: cashForms === 1 ? 100000 : index === 1 ? 80000 : 20000,
       evidenceUrl: "https://media.auraly.test/private/proof.png", evidenceReadUrl: "https://media.auraly.test/private/proof.png?read=temporary" }],
   }));
+  const transfer = { ...documents[0]?.payments[0], paymentId:"transfer", paymentMethod:"Transfer", amount:3000, formName:"Banco ruta", paymentMethodId:"bank", evidenceUrl:"", evidenceReadUrl:"" };
+  if (cashForms===1) documents.push({...documents[0], dispatchSourceDocumentId:"source-bank",sourceDocumentId:"sale-bank",documentNumber:"CVI-3",documentTotal:3000,payments:[transfer]});
   const execution = { ...dispatch, documents, expenses: [], settlement: { grossCash: 100000, approvedCashExpenses: 0,
-    expectedCash: 100000, declaredCash: 100000, difference: 0, depositTotal: 0, remainingCreditTotal: 0,
+    expectedCash: 100000, declaredCash: 100000, difference: 0, depositTotal: cashForms===1 ? 3000 : 0, declaredTransfer: cashForms===1 ? 3000 : 0, remainingCreditTotal: 0,
     creditAdvanceTotal: 0, returnTotal: cashForms === 2 ? 20000 : 0, undeliveredTotal: 0,
-    dispatchTotal: cashForms === 2 ? 120000 : 100000, balanceDifference: 0, status: "PendingReview" } };
+    dispatchTotal: cashForms === 2 ? 120000 : cashForms===1 ? 103000 : 100000, balanceDifference: 0, status: "PendingReview" } };
   let submitted: { cashReceived: number } | null = null;
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -45,6 +47,11 @@ for (const cashForms of [1,2,0]) test(`liquidación registra la diferencia sin a
     else if (path.endsWith("/closures/inbox")) body = { items: [{ closureId: "close-id", type: "Dispatch", cashClosure: null,
       dispatchClosure: { dispatchId, dispatchNumber: dispatch.dispatchNumber, businessId, businessName: "Sede", driverName: "Transportador",
         closedAt: "2026-11-17T14:00:00Z", openedAt: "2026-11-17T12:00:00Z", status: "PendingReview", expectedCash: 100000, declaredCash: 100000, cashReceived: null, difference: 0 } }], page: 1, pageSize: 50, totalItems: 1 };
+    else if (path.endsWith("/payments/transfer/verification")) {
+      const {isVerified}=route.request().postDataJSON();
+      body={dispatchId,dispatchSourceDocumentId:"source-bank",payment:{...transfer,verifiedAt:isVerified?"2026-11-17T15:00:00Z":null},
+        grossCash:100000,expectedCash:100000,cashDifference:0,transferTotal:3000,cardTotal:0};
+    }
     else if (path.endsWith("/settle")) {
       submitted = route.request().postDataJSON();
       body = { ...execution, status: "SettlementProcessing", settlement: { ...execution.settlement, status: "Processing" } };
@@ -57,21 +64,37 @@ for (const cashForms of [1,2,0]) test(`liquidación registra la diferencia sin a
   await page.goto("/dashboard/cash-differences");
   await page.getByRole("button", { name: "Conciliar", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Recepción y liquidación del despacho" });
-  const exceptions = dialog.getByRole("region", { name: "Novedades de entrega" });
+  const exceptions = dialog.locator('details[aria-label="Devoluciones y novedades de entrega"]');
+  await expect(exceptions).not.toHaveAttribute("open", "");
+  await exceptions.locator("summary").click();
   if (cashForms === 2) {
     await expect(exceptions).toContainText("CVI-1");
     await expect(exceptions.getByText(/Total devuelto.*20\.000/)).toBeVisible();
-    await expect(exceptions.getByText("Devolución: PRD-001 · Aceite de coco · 2 · Devolución del cliente")).toBeVisible();
+    await expect(exceptions.getByText("PRD-001 · Aceite de coco · 2")).toBeVisible();
     await expect(dialog.getByRole("region", { name: "Recaudos por forma de pago" }).getByText(/80\.000/).first()).toBeVisible();
     await expect(exceptions).not.toContainText("CVI-0");
   } else {
-    await expect(exceptions).toHaveCount(0);
+    await expect(exceptions).toContainText("Sin devoluciones ni novedades de entrega");
   }
   if(cashForms>0){
     await expect(dialog.getByRole("img",{name:"Soporte de CVI-0",exact:true})).toHaveAttribute("src","https://media.auraly.test/private/proof.png?read=temporary");
     await dialog.getByRole("button",{name:/Ampliar soporte/}).first().click();
     await expect(page.getByRole("img",{name:"Soporte ampliado del pago",exact:true})).toHaveAttribute("src","https://media.auraly.test/private/proof.png?read=temporary");
     await page.getByRole("dialog",{name:"Soporte del pago",exact:true}).getByRole("button",{name:"Cerrar ventana",exact:true}).click();
+  }
+  if (cashForms===1) {
+    const settle=dialog.getByRole("button",{name:"Aceptar liquidación"});
+    await expect(settle).toBeDisabled();
+    await dialog.getByRole("button",{name:"Verificado CVI-3 Banco ruta"}).click();
+    await expect(settle).toBeEnabled();
+    await dialog.getByRole("button",{name:"No encontrado CVI-3 Banco ruta"}).click();
+    await expect(settle).toBeDisabled();
+    await dialog.getByRole("button",{name:"Corregir forma de pago de CVI-3"}).click();
+    const correction=page.getByRole("dialog",{name:"Corregir forma de pago",exact:true});
+    await expect(correction.getByRole("combobox",{name:"Nueva forma de pago del despacho"})).toBeVisible();
+    await correction.getByRole("button",{name:"Mantener forma de pago actual"}).click();
+    await dialog.getByRole("button",{name:"Verificado CVI-3 Banco ruta"}).click();
+    await expect(settle).toBeEnabled();
   }
   const input = dialog.getByRole("textbox", { name: "Efectivo físico recibido", exact: true });
   await expect(input).toHaveValue("100.000");

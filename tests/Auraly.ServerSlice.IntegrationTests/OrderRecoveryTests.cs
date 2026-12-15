@@ -24,7 +24,7 @@ public sealed partial class OrderRecoveryTests(
         var customerId = Guid.NewGuid();
         var productId = Guid.NewGuid();
         var taxProfileId = Guid.NewGuid();
-        await EnsureOrdersWarehouseAsync();
+        await fixture.EnsureOrdersWarehouseAsync();
         await ExecuteAsync(
             """
             INSERT dbo.AppUsers(
@@ -253,7 +253,7 @@ public sealed partial class OrderRecoveryTests(
         var secondProductId = Guid.NewGuid();
         var taxProfileId = Guid.NewGuid();
         var promotionId = Guid.NewGuid();
-        await EnsureOrdersWarehouseAsync();
+        await fixture.EnsureOrdersWarehouseAsync();
         await ExecuteAsync(
             """
             INSERT dbo.AppUsers(
@@ -455,7 +455,7 @@ public sealed partial class OrderRecoveryTests(
         var taxProfileId = Guid.NewGuid();
         var firstProductId = Guid.NewGuid();
         var secondProductId = Guid.NewGuid();
-        var ordersWarehouseId = await EnsureOrdersWarehouseAsync();
+        var ordersWarehouseId = await fixture.EnsureOrdersWarehouseAsync();
         await ExecuteAsync(
             """
             DECLARE @CountryId UNIQUEIDENTIFIER=(SELECT TOP(1) CountryId FROM dbo.Countries WHERE IsActive=1 ORDER BY Code);
@@ -1039,7 +1039,7 @@ public sealed partial class OrderRecoveryTests(
         var taxProfileId = Guid.NewGuid();
         var parentProductId = Guid.NewGuid();
         var childProductId = Guid.NewGuid();
-        var ordersWarehouseId = await EnsureOrdersWarehouseAsync();
+        var ordersWarehouseId = await fixture.EnsureOrdersWarehouseAsync();
         await ExecuteAsync(
             """
             INSERT dbo.AppUsers(UserId,TenantId,Username,NormalizedUsername,Email,NormalizedEmail,FirstName,LastName,IsActive,CreatedAt)
@@ -1250,7 +1250,7 @@ public sealed partial class OrderRecoveryTests(
         var sellerPartyId = Guid.NewGuid();
         var sellerId = Guid.NewGuid();
         var orderId = Guid.NewGuid();
-        var ordersWarehouseId = await EnsureOrdersWarehouseAsync();
+        var ordersWarehouseId = await fixture.EnsureOrdersWarehouseAsync();
         var attributes = System.Text.Json.JsonSerializer.Serialize(new
         {
             WarehouseId = fixture.WarehouseId,
@@ -1590,33 +1590,6 @@ public sealed partial class OrderRecoveryTests(
             foreach (var signal in fixture.DrainDocumentSignals())
                 await fixture.DocumentSignals.PublishAsync(signal);
         }
-    }
-
-    private async Task<Guid> EnsureOrdersWarehouseAsync()
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-        await using var command = new SqlCommand(
-            """
-            DECLARE @WarehouseId uniqueidentifier=(
-              SELECT WarehouseId FROM dbo.Warehouses WITH(UPDLOCK,HOLDLOCK)
-              WHERE BusinessId=@BusinessId AND Code=N'PED');
-            IF @WarehouseId IS NULL
-            BEGIN
-              SET @WarehouseId=NEWID();
-              INSERT dbo.Warehouses(
-                WarehouseId,BusinessId,Code,Name,AllowNegativeStockSales,
-                IsSystem,UseForSales,UseForGoodsReceipts,IsInventoryVisible,IsActive,CreatedAt)
-              VALUES(@WarehouseId,@BusinessId,N'PED',N'Pedidos',0,1,0,0,0,1,SYSDATETIMEOFFSET());
-            END;
-            SELECT @WarehouseId;
-            """, connection, transaction);
-        command.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
-        var warehouseId = (Guid)(await command.ExecuteScalarAsync()
-            ?? throw new InvalidOperationException("No fue posible aprovisionar la bodega PED para la prueba."));
-        await transaction.CommitAsync();
-        return warehouseId;
     }
 
     [Fact]

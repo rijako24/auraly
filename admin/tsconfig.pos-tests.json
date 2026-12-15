@@ -189,8 +189,6 @@
     "src/lib/accounting-auxiliary-report.test.ts",
     "src/lib/dispatch-report.ts",
     "src/lib/dispatch-report.test.ts",
-    "src/lib/dispatch-settlement-navigation.ts",
-    "src/lib/dispatch-settlement-navigation.test.ts",
     "src/lib/daily-route-planning.ts",
     "src/lib/daily-route-planning.test.ts",
     "src/lib/pwa-install-visibility.ts",

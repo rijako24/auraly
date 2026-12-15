@@ -20,64 +20,74 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
         return result;
     }
 
-    public async Task<DispatchExecutionDetail?> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, bool administrative = false, bool includeDeclarationReport = false)
+    public async Task<DispatchExecutionDetail?> GetAsync(DispatchActorIdentity actor, Guid dispatchId, CancellationToken ct, bool administrative = false, bool includeDeclarationReport = false, Guid? sourceId = null)
     {
         await using var connection=connections.Create(); await connection.OpenAsync(ct);
-        await using var header=new SqlCommand("""
-          SELECT DispatchId,DispatchNumber,ScheduledDate,DriverName,VehiclePlate,Status,RowVersion,
-            CONVERT(bit,CASE WHEN DriverUserId=@UserId THEN 1 ELSE 0 END)
-          FROM dbo.Dispatches WHERE DispatchId=@Id AND TenantId=@TenantId AND BusinessId=@BusinessId
-            AND ((DriverUserId=@UserId AND @ExecuteDeliveries=1) OR (@Administrative=1 AND @Settle=1));
-        """,connection); Scope(header,actor,dispatchId);header.Parameters.AddWithValue("@Administrative",administrative);
         Guid id;string number,driver,status,rowVersion;DateOnly date;string? plate;bool isAssignedDriver;
-        await using(var reader=await header.ExecuteReaderAsync(ct))
-        { if(!await reader.ReadAsync(ct))return null;id=reader.GetGuid(0);number=reader.GetString(1);date=DateOnly.FromDateTime(reader.GetDateTime(2));driver=reader.GetString(3);plate=NullableString(reader,4);status=reader.GetString(5);rowVersion=Convert.ToBase64String((byte[])reader[6]);isAssignedDriver=reader.GetBoolean(7); }
-
+        string? closureStatus;
         var payments=new Dictionary<Guid,List<DispatchDeliveryPaymentDetail>>();
-        await using(var command=new SqlCommand($"SELECT DispatchSourceDocumentId,{PaymentColumns} FROM dispatch.EffectivePayments(@Id) ORDER BY PaymentId",connection))
-        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!payments.TryGetValue(documentId,out var values))payments[documentId]=values=[];values.Add(ReadPayment(reader,1));} }
-
         var returns=new Dictionary<Guid,List<DispatchDeliveryReturnDetail>>();
-        await using(var command=new SqlCommand("""
+        var lines=new Dictionary<Guid,List<DispatchDeliveryProductLine>>();
+        var documents=new List<DispatchDeliveryDocument>();
+        var linkedReturns=new List<DispatchLinkedReturn>();
+        // Authorize first. Opening a delivery needs one round trip, even for a
+        // document with payments, prior returns and multiple product lines.
+        await using(var command=new SqlCommand($"""
+          SET NOCOUNT ON;
+          SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+          SELECT route.DispatchId,route.DispatchNumber,route.ScheduledDate,route.DriverName,route.VehiclePlate,route.Status,route.RowVersion,
+            CONVERT(bit,CASE WHEN route.DriverUserId=@UserId THEN 1 ELSE 0 END),closed.Status
+          FROM dbo.Dispatches route LEFT JOIN dispatch.Closures closed ON @SourceId IS NOT NULL AND closed.DispatchId=route.DispatchId
+          WHERE route.DispatchId=@Id AND route.TenantId=@TenantId AND route.BusinessId=@BusinessId
+            AND ((route.DriverUserId=@UserId AND @ExecuteDeliveries=1
+              AND route.Status IN(N'Released',N'InDelivery',N'PendingSettlement',N'SettlementProcessing',N'SettlementAttention',N'Closed'))
+              OR (@Administrative=1 AND @Settle=1));
+          IF @@ROWCOUNT=0 RETURN;
+          SELECT DispatchSourceDocumentId,{PaymentColumns} FROM dispatch.EffectivePayments(@Id)
+          WHERE @SourceId IS NULL OR DispatchSourceDocumentId=@SourceId ORDER BY PaymentId;
           SELECT r.DispatchSourceDocumentId,r.DispatchDeliveryReturnId,r.OriginalLineNumber,r.ProductId,
             COALESCE(p.ProductCode,p.Sku,CONVERT(nvarchar(36),p.ProductId)),l.Description,r.Quantity,r.InventoryDisposition,r.ReasonCode,r.ReasonDescription
           FROM dbo.DispatchDeliveryReturns r INNER JOIN dbo.Products p ON p.ProductId=r.ProductId
           INNER JOIN dbo.DispatchSourceDocuments source ON source.DispatchSourceDocumentId=r.DispatchSourceDocumentId
           INNER JOIN dbo.SalesDocumentLines l ON l.DocumentId=source.SourceDocumentId AND l.LineNumber=r.OriginalLineNumber
-          WHERE r.DispatchId=@Id ORDER BY r.OriginalLineNumber;
-        """,connection))
-        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!returns.TryGetValue(documentId,out var values))returns[documentId]=values=[];values.Add(new(reader.GetGuid(1),reader.GetInt32(2),reader.GetGuid(3),reader.GetString(4),reader.GetString(5),reader.GetDecimal(6),reader.GetString(7),reader.GetString(8),reader.GetString(9)));} }
-
-        var lines=new Dictionary<Guid,List<DispatchDeliveryProductLine>>();
-        await using(var command=new SqlCommand("""
+          WHERE r.DispatchId=@Id AND (@SourceId IS NULL OR r.DispatchSourceDocumentId=@SourceId) ORDER BY r.OriginalLineNumber;
           SELECT line.DispatchSourceDocumentId,line.SourceLineNumber,line.ProductId,line.ProductCodeSnapshot,line.DescriptionSnapshot,
             original.Quantity,line.UnitPriceSnapshot,original.LineTotal,COALESCE(prior.Quantity,0),COALESCE(prior.Total,0)
           FROM dbo.DispatchLines line JOIN dbo.DispatchSourceDocuments source ON source.DispatchSourceDocumentId=line.DispatchSourceDocumentId
           JOIN dbo.SalesDocumentLines original ON original.DocumentId=source.SourceDocumentId AND original.LineNumber=line.SourceLineNumber
           OUTER APPLY(SELECT SUM(returned.Quantity) Quantity,SUM(returned.LineTotal) Total FROM dbo.SalesReturnLines returned
             WHERE returned.OriginalDocumentId=source.SourceDocumentId AND returned.OriginalLineNumber=line.SourceLineNumber) prior
-          WHERE line.DispatchId=@Id ORDER BY line.SourceLineNumber;
-          """,connection))
-        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!lines.TryGetValue(documentId,out var values))lines[documentId]=values=[];values.Add(new(reader.GetInt32(1),reader.GetGuid(2),reader.GetString(3),reader.GetString(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetDecimal(9)));} }
-
-        var documents=new List<DispatchDeliveryDocument>();
-        var linkedReturns=new List<DispatchLinkedReturn>();
-        await using(var command=new SqlCommand("""
+          WHERE line.DispatchId=@Id AND (@SourceId IS NULL OR line.DispatchSourceDocumentId=@SourceId) ORDER BY line.SourceLineNumber;
+          SELECT SourceDocumentId INTO #DispatchFormPage FROM dbo.DispatchSourceDocuments
+          WHERE DispatchId=@Id AND (@SourceId IS NULL OR DispatchSourceDocumentId=@SourceId);
+          {SqlDispatchStore.BilledFormsSql}
+          CREATE TABLE #DeliveryCredit(DocumentId uniqueidentifier PRIMARY KEY, AvailableAmount decimal(19,4));
+          IF @CreditIds<>N'[]'
+          BEGIN
+            INSERT #DeliveryCredit(DocumentId,AvailableAmount)
+            SELECT sale.DocumentId,available.AvailableAmount
+            FROM #DispatchFormPage page
+            JOIN dbo.SalesDocuments sale ON sale.DocumentId=page.SourceDocumentId AND sale.BusinessId=@BusinessId
+            JOIN dbo.Receivables receivable ON receivable.SourceDocumentId=sale.DocumentId
+              AND receivable.SourceDocumentType=sale.DocumentType AND receivable.BusinessId=sale.BusinessId AND receivable.SourceLineId IS NULL
+            CROSS APPLY accounting.ObligationAvailability(sale.BusinessId,N'Receivable',receivable.ReceivableId,receivable.OutstandingAmount,NULL) available
+            WHERE sale.CreditAmount>0;
+          END;
           SELECT source.DispatchSourceDocumentId,source.SourceDocumentId,source.SourceDocumentType,source.DocumentNumberSnapshot,
             COALESCE(custom.Sequence,routeStop.Sequence,ROW_NUMBER() OVER(ORDER BY source.CustomerNameSnapshot,source.DocumentNumberSnapshot)),
             source.CustomerId,source.CustomerNameSnapshot,source.DeliveryAddressSnapshot,source.DocumentTotalSnapshot,source.CreditAmountSnapshot,
             destination.Latitude,destination.Longitude,COALESCE(delivery.DeliveryStatus,N'Pending'),delivery.Reason,delivery.Notes,delivery.Latitude,delivery.Longitude,delivery.OccurredAt,
             COALESCE(delivery.ReturnTotal,0),sale.UntaxedAmount+sale.TaxAmount,sale.PayableAmount-sale.UntaxedAmount-sale.TaxAmount,
             sale.UntaxedAmount+sale.TaxAmount-COALESCE(prior.Unrounded,0),sale.PayableAmount-sale.UntaxedAmount-sale.TaxAmount-COALESCE(prior.Rounding,0),sale.CollectionMode,
-            COALESCE(available.AvailableAmount,0),COALESCE(uncollected.Amount,0),sale.FiscalNumber,source.DeliveryPhoneSnapshot
+            COALESCE(available.AvailableAmount,0),COALESCE(uncollected.Amount,0),sale.FiscalNumber,source.DeliveryPhoneSnapshot,
+            (SELECT DISTINCT Name FROM #BilledForms WHERE DocumentId=sale.DocumentId ORDER BY Name FOR JSON PATH),
+            (SELECT DISTINCT Name FROM #BilledForms WHERE DocumentId=sale.DocumentId AND CashSession=1 ORDER BY Name FOR JSON PATH),
+            CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM #BillingCreditCollections paid
+              WHERE paid.DocumentId=sale.DocumentId AND paid.FullyPaid=1) THEN 1 ELSE 0 END)
           FROM dbo.DispatchSourceDocuments source INNER JOIN dbo.Dispatches dispatch ON dispatch.DispatchId=source.DispatchId
           INNER JOIN dbo.SalesDocuments sale ON sale.DocumentId=source.SourceDocumentId
-          LEFT JOIN dbo.Receivables receivable ON receivable.SourceDocumentId=sale.DocumentId
-            AND receivable.SourceDocumentType=sale.DocumentType AND receivable.BusinessId=sale.BusinessId AND receivable.SourceLineId IS NULL
-          OUTER APPLY accounting.ObligationAvailability(sale.BusinessId,N'Receivable',receivable.ReceivableId,receivable.OutstandingAmount,NULL) available
-          OUTER APPLY(SELECT SUM(payment.Amount-payment.ReversedUncollectedAmount) Amount
-            FROM accounting.SalePaymentPostingFacts(dispatch.TenantId,sale.BusinessId,sale.DocumentId) payment
-            WHERE sale.CollectionMode=N'Dispatch') uncollected
+          LEFT JOIN #DeliveryCredit available ON available.DocumentId=sale.DocumentId
+          OUTER APPLY(SELECT SUM(form.Uncollected) Amount FROM #BilledForms form WHERE form.DocumentId=sale.DocumentId) uncollected
           LEFT JOIN dbo.DispatchDocumentSequences custom ON custom.DispatchId=source.DispatchId AND custom.DispatchSourceDocumentId=source.DispatchSourceDocumentId
           OUTER APPLY(SELECT TOP(1) stop.Sequence,stop.PartySiteId FROM dbo.SalesRouteStops stop LEFT JOIN dbo.PartySites stopSite ON stopSite.PartySiteId=stop.PartySiteId WHERE stop.RouteId=dispatch.RouteId AND stop.CustomerId=source.CustomerId AND stop.IsActive=1 ORDER BY CASE WHEN stopSite.AddressLine=source.DeliveryAddressSnapshot THEN 0 ELSE 1 END,stop.Sequence,stop.RouteStopId) routeStop
           OUTER APPLY(SELECT TOP(1) site.Latitude,site.Longitude FROM dbo.Customers customer INNER JOIN dbo.PartySites site ON site.PartyId=customer.PartyId AND site.IsActive=1
@@ -87,21 +97,54 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
           OUTER APPLY(SELECT SUM(returned.UntaxedAmount+returned.TaxAmount) Unrounded,
             SUM(returned.TotalAmount-returned.UntaxedAmount-returned.TaxAmount) Rounding
             FROM dbo.SalesReturns returned WHERE returned.OriginalDocumentId=source.SourceDocumentId) prior
-          WHERE source.DispatchId=@Id ORDER BY COALESCE(custom.Sequence,routeStop.Sequence,2147483647),source.CustomerNameSnapshot,source.DocumentNumberSnapshot;
+          WHERE source.DispatchId=@Id AND (@SourceId IS NULL OR source.DispatchSourceDocumentId=@SourceId)
+          ORDER BY COALESCE(custom.Sequence,routeStop.Sequence,2147483647),source.CustomerNameSnapshot,source.DocumentNumberSnapshot;
+          IF @SourceId IS NOT NULL RETURN;
           SELECT returned.ReturnId,returned.OriginalDocumentId,returned.DocumentNumber,returned.TotalAmount,returned.EconomicResolution
           FROM dbo.DispatchSettlementOperations operation
           CROSS APPLY OPENJSON(operation.ReturnIdsJson) WITH(ReturnId uniqueidentifier '$') selected
           JOIN dbo.SalesReturns returned ON returned.ReturnId=selected.ReturnId AND returned.BusinessId=operation.BusinessId
           WHERE operation.DispatchId=@Id ORDER BY returned.DocumentNumber,returned.ReturnId;
         """,connection))
-        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);documents.Add(new(documentId,reader.GetGuid(1),reader.GetString(2),reader.GetString(3),Convert.ToInt32(reader.GetValue(4)),NullableGuid(reader,5),reader.GetString(6),NullableString(reader,7),reader.GetDecimal(8),reader.GetDecimal(9),NullableDecimal(reader,10),NullableDecimal(reader,11),reader.GetString(12),NullableString(reader,13),NullableString(reader,14),NullableDecimal(reader,15),NullableDecimal(reader,16),reader.IsDBNull(17)?null:reader.GetDateTimeOffset(17),lines.GetValueOrDefault(documentId)??[],payments.GetValueOrDefault(documentId)??[],returns.GetValueOrDefault(documentId)??[],reader.GetDecimal(18),new(reader.GetDecimal(19),reader.GetDecimal(20),reader.GetDecimal(21),reader.GetDecimal(22)),reader.GetString(23),reader.GetDecimal(24),reader.GetDecimal(25)){FiscalNumber=NullableString(reader,26),DeliveryPhone=NullableString(reader,27)});}
-          await reader.NextResultAsync(ct);
-          while(await reader.ReadAsync(ct)) linkedReturns.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2),reader.GetDecimal(3),reader.GetString(4)));
+        {
+            Scope(command,actor,dispatchId);
+            command.Parameters.AddWithValue("@Administrative",administrative);
+            command.Parameters.Add("@SourceId",SqlDbType.UniqueIdentifier).Value=(object?)sourceId??DBNull.Value;
+            await using var reader=await command.ExecuteReaderAsync(ct);
+            if(!await reader.ReadAsync(ct))return null;
+            id=reader.GetGuid(0);number=reader.GetString(1);date=DateOnly.FromDateTime(reader.GetDateTime(2));
+            driver=reader.GetString(3);plate=NullableString(reader,4);status=reader.GetString(5);
+            rowVersion=Convert.ToBase64String((byte[])reader[6]);isAssignedDriver=reader.GetBoolean(7);closureStatus=NullableString(reader,8);
+            await reader.NextResultAsync(ct);
+            while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!payments.TryGetValue(documentId,out var values))payments[documentId]=values=[];values.Add(ReadPayment(reader,1));}
+            await reader.NextResultAsync(ct);
+            while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!returns.TryGetValue(documentId,out var values))returns[documentId]=values=[];values.Add(new(reader.GetGuid(1),reader.GetInt32(2),reader.GetGuid(3),reader.GetString(4),reader.GetString(5),reader.GetDecimal(6),reader.GetString(7),reader.GetString(8),reader.GetString(9)));}
+            await reader.NextResultAsync(ct);
+            while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!lines.TryGetValue(documentId,out var values))lines[documentId]=values=[];values.Add(new(reader.GetInt32(1),reader.GetGuid(2),reader.GetString(3),reader.GetString(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetDecimal(9)));}
+            await reader.NextResultAsync(ct);
+            while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);documents.Add(new(documentId,reader.GetGuid(1),reader.GetString(2),reader.GetString(3),Convert.ToInt32(reader.GetValue(4)),NullableGuid(reader,5),reader.GetString(6),NullableString(reader,7),reader.GetDecimal(8),reader.GetDecimal(9),NullableDecimal(reader,10),NullableDecimal(reader,11),reader.GetString(12),NullableString(reader,13),NullableString(reader,14),NullableDecimal(reader,15),NullableDecimal(reader,16),reader.IsDBNull(17)?null:reader.GetDateTimeOffset(17),lines.GetValueOrDefault(documentId)??[],payments.GetValueOrDefault(documentId)??[],returns.GetValueOrDefault(documentId)??[],reader.GetDecimal(18),new(reader.GetDecimal(19),reader.GetDecimal(20),reader.GetDecimal(21),reader.GetDecimal(22)),reader.GetString(23),reader.GetDecimal(24),reader.GetDecimal(25)){FiscalNumber=NullableString(reader,26),DeliveryPhone=NullableString(reader,27),IssuedPaymentForms=SqlDispatchStore.ReadPaymentForms(reader,28),CashSessionPaymentForms=SqlDispatchStore.ReadPaymentForms(reader,29),CreditPaidOutsideDispatch=reader.GetBoolean(30)});}
+            if(!sourceId.HasValue)
+            {
+                await reader.NextResultAsync(ct);
+                while(await reader.ReadAsync(ct)) linkedReturns.Add(new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2),reader.GetDecimal(3),reader.GetString(4)));
+            }
         }
 
+        if(sourceId.HasValue)
+            return documents.Count==0?null:new(id,number,date,driver,plate,status,documents,[],null,rowVersion){IsAssignedDriver=isAssignedDriver,ClosureStatus=closureStatus};
         var expenses=new List<DispatchExpenseDetail>();
-        await using(var command=new SqlCommand("SELECT report.DispatchExpenseId,report.Category,report.Amount,report.Description,report.EvidenceUrl,report.ApprovalStatus,report.ApprovedAmount,report.ExpenseConceptId,report.AcceptedExpenseId,report.OccurredAt,expense.Status FROM dbo.DispatchExpenses report LEFT JOIN dbo.Expenses expense ON expense.ExpenseId=report.AcceptedExpenseId AND expense.BusinessId=report.BusinessId WHERE report.DispatchId=@Id ORDER BY report.OccurredAt,report.DispatchExpenseId",connection))
-        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct))expenses.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetDecimal(2),NullableString(reader,3),NullableString(reader,4),reader.GetString(5),NullableDecimal(reader,6),NullableGuid(reader,7),NullableGuid(reader,8),reader.GetDateTimeOffset(9),NullableString(reader,10))); }
+        await using(var command=new SqlCommand("""
+            SELECT report.DispatchExpenseId,report.Category,report.Amount,report.Description,report.EvidenceUrl,
+              report.ApprovalStatus,report.ApprovedAmount,report.ExpenseConceptId,report.AcceptedExpenseId,
+              report.OccurredAt,expense.Status,center.CostCenterId,center.Name
+            FROM dbo.DispatchExpenses report
+            JOIN dbo.Businesses business ON business.BusinessId=report.BusinessId
+            LEFT JOIN dbo.Expenses expense ON expense.ExpenseId=report.AcceptedExpenseId AND expense.BusinessId=report.BusinessId
+            LEFT JOIN dbo.AccountingCostCenters center ON center.TenantId=business.TenantId
+              AND center.CostCenterId=COALESCE(expense.CostCenterId,report.CostCenterId)
+            WHERE report.DispatchId=@Id ORDER BY report.OccurredAt,report.DispatchExpenseId;
+            """,connection))
+        { command.Parameters.AddWithValue("@Id",id);await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct))expenses.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetDecimal(2),NullableString(reader,3),NullableString(reader,4),reader.GetString(5),NullableDecimal(reader,6),NullableGuid(reader,7),NullableGuid(reader,8),reader.GetDateTimeOffset(9),NullableString(reader,10),CostCenterId:NullableGuid(reader,11),CostCenterName:NullableString(reader,12))); }
         var dispatchTotal=documents.Sum(document=>document.DocumentTotal);
         var grossCash=payments.Values.SelectMany(value=>value).Where(value=>value.PaymentMethod=="Cash").Sum(value=>value.Amount);
         var approvedExpenses=expenses.Where(value=>value.ApprovalStatus=="Approved").Sum(value=>value.ApprovedAmount??0);
@@ -151,6 +194,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             DateTimeOffset? lastCorrectionAt;
             Guid? recordedDeliveryId;
             decimal recordedReturnTotal;
+            decimal recordedInvoiceAmount;
             await using(var document=new SqlCommand("""
               SELECT source.SourceDocumentId,source.DocumentTotalSnapshot,source.CreditAmountSnapshot,sale.CollectionMode,
                 sale.UntaxedAmount+sale.TaxAmount,sale.PayableAmount-sale.UntaxedAmount-sale.TaxAmount,
@@ -168,7 +212,9 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                   SELECT 1 FROM dbo.DispatchDeliveryPayments payment
                   WHERE payment.DispatchSourceDocumentId=source.DispatchSourceDocumentId
                     AND payment.ApplicationType IN(N'InvoicePayment',N'CreditAdvance')
-                    AND payment.RecordedBy<>dispatch.DriverUserId) THEN 1 ELSE 0 END)
+                    AND payment.RecordedBy<>dispatch.DriverUserId) THEN 1 ELSE 0 END),
+                COALESCE((SELECT SUM(payment.Amount) FROM dbo.DispatchDeliveryPayments payment
+                  WHERE payment.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND payment.ApplicationType=N'InvoicePayment'),0)
               FROM dbo.DispatchSourceDocuments source INNER JOIN dbo.Dispatches dispatch WITH(UPDLOCK,HOLDLOCK) ON dispatch.DispatchId=source.DispatchId
               INNER JOIN dbo.SalesDocuments sale WITH(UPDLOCK,HOLDLOCK) ON sale.DocumentId=source.SourceDocumentId
               LEFT JOIN dispatch.Closures closed ON closed.DispatchId=dispatch.DispatchId
@@ -184,18 +230,18 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 FROM dbo.SalesReturns returned WHERE returned.OriginalDocumentId=sale.DocumentId) prior
               WHERE source.DispatchSourceDocumentId=@DocumentId AND source.DispatchId=@Id AND dispatch.TenantId=@TenantId AND dispatch.BusinessId=@BusinessId
                 AND (@Administrative=1 OR dispatch.DriverUserId=@UserId)
-                AND (@PreserveDelivery=0 OR (delivery.DeliveryStatus IN(N'Delivered',N'PartiallyDelivered') AND NOT EXISTS(
+                AND (@PreserveDelivery=0 OR (delivery.DeliveryStatus IN(N'Delivered',N'PartiallyDelivered') AND ((@ReplacePayment=1 AND source.CreditAmountSnapshot>0) OR NOT EXISTS(
                   SELECT 1 FROM dbo.DispatchDeliveryPayments payment WITH(UPDLOCK,HOLDLOCK)
                   WHERE payment.DispatchSourceDocumentId=source.DispatchSourceDocumentId
-                    AND payment.ApplicationType IN(N'InvoicePayment',N'CreditAdvance'))))
+                    AND payment.ApplicationType IN(N'InvoicePayment',N'CreditAdvance')))))
                 AND dispatch.Status IN(N'Released',N'InDelivery',N'PendingSettlement')
-                AND (closed.DispatchId IS NULL OR
-                  (@PreserveDelivery=1 AND closed.Status=N'PendingReview'));
+                AND closed.DispatchId IS NULL;
             """,connection,tx))
-            { Scope(document,actor,dispatchId);document.Parameters.AddWithValue("@Administrative",administrative);document.Parameters.AddWithValue("@PreserveDelivery",administrative&&paymentOnly);document.Parameters.AddWithValue("@DocumentId",request.DispatchSourceDocumentId);await using var reader=await document.ExecuteReaderAsync(ct);if(!await reader.ReadAsync(ct))throw new DispatchConflictException(administrative?"Actualiza el despacho. La entrega ya tiene un medio registrado o dejó de estar disponible.":"El documento no está disponible para este transportador.");sourceDocumentId=reader.GetGuid(0);total=reader.GetDecimal(1);credit=reader.GetDecimal(2);collectionMode=reader.GetString(3);originalUnrounded=reader.GetDecimal(4);originalRounding=reader.GetDecimal(5);returnedUnrounded=reader.GetDecimal(6);returnedRounding=reader.GetDecimal(7);creditAvailable=reader.GetDecimal(8);creditOutstanding=reader.GetDecimal(9);uncollectedAmount=reader.GetDecimal(10);hasKeptRefund=reader.GetBoolean(11);
+            { Scope(document,actor,dispatchId);document.Parameters.AddWithValue("@Administrative",administrative);document.Parameters.AddWithValue("@PreserveDelivery",administrative&&paymentOnly);document.Parameters.AddWithValue("@ReplacePayment",administrative&&request.ReplacePayment);document.Parameters.AddWithValue("@DocumentId",request.DispatchSourceDocumentId);await using var reader=await document.ExecuteReaderAsync(ct);if(!await reader.ReadAsync(ct))throw new DispatchConflictException(administrative?"Actualiza el despacho. La entrega cambió o ya se registró el cierre.":"El documento no está disponible para este transportador.");sourceDocumentId=reader.GetGuid(0);total=reader.GetDecimal(1);credit=reader.GetDecimal(2);collectionMode=reader.GetString(3);originalUnrounded=reader.GetDecimal(4);originalRounding=reader.GetDecimal(5);returnedUnrounded=reader.GetDecimal(6);returnedRounding=reader.GetDecimal(7);creditAvailable=reader.GetDecimal(8);creditOutstanding=reader.GetDecimal(9);uncollectedAmount=reader.GetDecimal(10);hasKeptRefund=reader.GetBoolean(11);
               lastCorrectionAt=reader.IsDBNull(12) ? null : reader.GetDateTimeOffset(12);
               recordedDeliveryId=NullableGuid(reader,13);
               recordedReturnTotal=reader.GetDecimal(14);
+              recordedInvoiceAmount=reader.GetDecimal(17);
               if(recordedDeliveryId.HasValue && reader.GetString(15)!=request.DeliveryStatus)
                   throw new DispatchConflictException("Selecciona solo el medio de pago del recaudo.");
               if(reader.GetBoolean(16))
@@ -249,12 +295,17 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             }
             catch(ArgumentException error){throw new DispatchValidationException(error.Message);}
             var due=Math.Max(0,total-returnTotal);var money=request.Payments.Where(x=>x.ApplicationType is DeliveryPaymentApplications.InvoicePayment or DeliveryPaymentApplications.CreditAdvance).Sum(x=>x.Amount);
-            if (recordedDeliveryId.HasValue && (money <= 0 || keepCurrent))
+            if (recordedDeliveryId.HasValue && money <= 0)
                 throw new DispatchValidationException("Selecciona el medio del recaudo pendiente.");
+            if (administrative && (credit<=0 && money>0 || request.ReplacePayment && money<=0))
+                throw new DispatchValidationException("Solo se puede cambiar el medio del saldo de cartera de la factura.");
+            if (administrative && request.DeliveryStatus==DeliveryStatuses.NotDelivered && recordedInvoiceAmount>0)
+                throw new DispatchValidationException("Esta entrega tiene un pago confirmado. Conserva su resultado y registra los productos devueltos.");
             var signed=request.Payments.Count(x=>x.ApplicationType==DeliveryPaymentApplications.CreditDocument);
             if(credit>0)
             {
-                var invoiceAmount = request.Payments.Where(value => value.ApplicationType == DeliveryPaymentApplications.InvoicePayment).Sum(value => value.Amount);
+                var invoiceAmount = administrative?recordedInvoiceAmount:
+                    request.Payments.Where(value => value.ApplicationType == DeliveryPaymentApplications.InvoicePayment).Sum(value => value.Amount);
                 var advanceAmount = request.Payments.Where(value => value.ApplicationType == DeliveryPaymentApplications.CreditAdvance).Sum(value => value.Amount);
                 var pendingInvoice = Math.Max(0, uncollectedAmount - Math.Max(0, returnTotal - creditOutstanding));
                 var pendingCredit = Math.Max(0, creditAvailable - returnTotal);
@@ -268,7 +319,15 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 if(signed>0 || money!=0) throw new DispatchValidationException("La venta ya fue pagada en su sesión original. Confirma la entrega sin registrar otro recaudo.");
             }
             else
-            { if(signed>0||request.Payments.Any(x=>x.ApplicationType==DeliveryPaymentApplications.CreditAdvance))throw new DispatchValidationException("Una factura de contado no puede registrarse como una venta a crédito.");if(!keepCurrent&&request.DeliveryStatus!=DeliveryStatuses.NotDelivered&&money!=due)throw new DispatchValidationException("Los pagos y la mercancía devuelta deben cubrir exactamente el valor de la factura entregada.");if(money>due)throw new DispatchValidationException("Los pagos superan el valor neto de la factura entregada."); }
+            {
+                var invoiceMoney=administrative?recordedInvoiceAmount:money;
+                if(signed>0||request.Payments.Any(x=>x.ApplicationType==DeliveryPaymentApplications.CreditAdvance))
+                    throw new DispatchValidationException("Una factura de contado no puede registrarse como una venta a crédito.");
+                if(!keepCurrent&&request.DeliveryStatus!=DeliveryStatuses.NotDelivered&&invoiceMoney!=due)
+                    throw new DispatchValidationException("Los pagos y la mercancía devuelta deben cubrir exactamente el valor de la factura entregada.");
+                if(invoiceMoney>due)
+                    throw new DispatchValidationException("Los pagos superan el valor neto de la factura entregada.");
+            }
 
             if(request.Payments.Any(value=>(value.ApplicationType is DeliveryPaymentApplications.InvoicePayment or DeliveryPaymentApplications.CreditAdvance) &&
                 (collectionMode=="Dispatch" || value.ApplicationType==DeliveryPaymentApplications.CreditAdvance) && value.PaymentMethodId is null))
@@ -296,21 +355,22 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 SELECT ApplicationType,Amount,PaymentMethodId,Reference,CardFranchiseCode,ApprovalNumber,EvidenceUrl
                 FROM OPENJSON(@Payments) WITH(ApplicationType nvarchar(24),Amount decimal(19,4),PaymentMethodId uniqueidentifier,
                   Reference nvarchar(120),CardFranchiseCode nvarchar(40),ApprovalNumber nvarchar(80),EvidenceUrl nvarchar(1000))
-                WHERE ApplicationType IN(N'InvoicePayment',N'CreditAdvance');
+                WHERE ApplicationType=N'CreditAdvance';
                 IF (SELECT COUNT(*) FROM @Adjusted)<>(SELECT COUNT(*) FROM dbo.DispatchDeliveryPayments
-                  WHERE DispatchSourceDocumentId=@DocumentId AND ApplicationType IN(N'InvoicePayment',N'CreditAdvance'))
+                  WHERE DispatchSourceDocumentId=@DocumentId AND ApplicationType=N'CreditAdvance')
                   OR EXISTS(SELECT ApplicationType,PaymentMethodId,Reference,CardFranchiseCode,ApprovalNumber,EvidenceUrl FROM @Adjusted
                     EXCEPT
                     SELECT ApplicationType,PaymentMethodId,Reference,CardFranchiseCode,ApprovalNumber,EvidenceUrl
                     FROM dispatch.EffectivePayments(@Id)
-                    WHERE DispatchSourceDocumentId=@DocumentId AND ApplicationType IN(N'InvoicePayment',N'CreditAdvance'))
+                    WHERE DispatchSourceDocumentId=@DocumentId AND ApplicationType=N'CreditAdvance')
                   THROW 51000,N'Conserva el medio revisado de la entrega al ajustar la devolución.',1;
                 UPDATE payment SET Amount=adjusted.Amount,VerifiedBy=NULL,VerifiedAt=NULL
                 FROM dbo.DispatchDeliveryPayments payment JOIN @Adjusted adjusted ON adjusted.ApplicationType=payment.ApplicationType
                 WHERE payment.DispatchSourceDocumentId=@DocumentId AND payment.Amount<>adjusted.Amount;
               END;
               DELETE dbo.DispatchDeliveryPayments WHERE DispatchSourceDocumentId=@DocumentId
-                AND (@RecordedDeliveryId IS NULL OR ApplicationType=N'KeepCurrent')
+                AND (@Administrative=0 OR ApplicationType<>N'InvoicePayment')
+                AND (@RecordedDeliveryId IS NULL OR ApplicationType=N'KeepCurrent' OR @ReplacePayment=1 AND ApplicationType=N'CreditAdvance')
                 AND (@KeepReviewedPayments=0 OR ApplicationType NOT IN(N'InvoicePayment',N'CreditAdvance'));
               IF @RecordedDeliveryId IS NULL DELETE dbo.DispatchDeliveryReturns WHERE DispatchSourceDocumentId=@DocumentId;
               UPDATE dbo.DispatchDeliveryEvents SET IsCurrent=0 WHERE DispatchSourceDocumentId=@DocumentId AND IsCurrent=1;
@@ -335,7 +395,8 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
               FROM OPENJSON(@Payments) WITH(ApplicationType nvarchar(24),PaymentMethod nvarchar(24),Amount decimal(19,4),
                 Reference nvarchar(120),EvidenceUrl nvarchar(1000),PaymentMethodId uniqueidentifier,PaymentMethodVersion int,
                 CardFranchiseCode nvarchar(40),ApprovalNumber nvarchar(80))
-              WHERE (@RecordedDeliveryId IS NULL OR ApplicationType IN(N'InvoicePayment',N'CreditAdvance'))
+              WHERE (@RecordedDeliveryId IS NULL OR ApplicationType IN(N'InvoicePayment',N'CreditAdvance',N'KeepCurrent'))
+                AND (@Administrative=0 OR ApplicationType<>N'InvoicePayment')
                 AND (@KeepReviewedPayments=0 OR ApplicationType NOT IN(N'InvoicePayment',N'CreditAdvance'));
               IF @RecordedDeliveryId IS NULL INSERT dbo.DispatchDeliveryReturns(DispatchDeliveryReturnId,BusinessId,DispatchId,DispatchSourceDocumentId,
                 OriginalLineNumber,ProductId,Quantity,InventoryDisposition,ReasonCode,ReasonDescription,CreatedBy,CreatedAt)
@@ -349,7 +410,9 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 Scope(insert,actor,dispatchId);insert.Parameters.AddWithValue("@DocumentId",request.DispatchSourceDocumentId);
                 insert.Parameters.AddWithValue("@SourceDocumentId",sourceDocumentId);insert.Parameters.AddWithValue("@Occurred",request.OccurredAt);
                 insert.Parameters.Add("@RecordedDeliveryId",SqlDbType.UniqueIdentifier).Value=(object?)recordedDeliveryId??DBNull.Value;
-                insert.Parameters.AddWithValue("@KeepReviewedPayments",administrative&&!paymentOnly&&lastCorrectionAt.HasValue);
+                insert.Parameters.AddWithValue("@KeepReviewedPayments",administrative&&!request.ReplacePayment&&lastCorrectionAt.HasValue);
+                insert.Parameters.AddWithValue("@Administrative",administrative);
+                insert.Parameters.AddWithValue("@ReplacePayment",administrative&&request.ReplacePayment);
                 insert.Parameters.Add("@Payments",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(request.Payments);
                 insert.Parameters.Add("@Returns",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(request.Returns);
                 await insert.ExecuteNonQueryAsync(ct);
@@ -366,18 +429,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 CASE WHEN @RecordedDeliveryId IS NULL THEN @Longitude ELSE previous.Longitude END,
                 COALESCE(previous.OccurredAt,@Occurred),@UserId,SYSUTCDATETIME(),@Key,@Hash,@ReturnTotal
               FROM (VALUES(1)) origin(n) LEFT JOIN dbo.DispatchDeliveryEvents previous ON previous.DispatchDeliveryEventId=@RecordedDeliveryId;
-              IF @RecordedDeliveryId IS NOT NULL
-              BEGIN
-                -- Adjust the reviewed balance by the new advance. The frozen declaration stays intact.
-                UPDATE closed SET ExpectedCash=totals.GrossCash-expenses.Approved,DepositTotal=totals.TransferTotal,
-                  CreditDocumentTotal=closed.CreditDocumentTotal-(totals.AdvanceTotal-closed.CreditAdvanceTotal),
-                  CreditAdvanceTotal=totals.AdvanceTotal
-                FROM dispatch.Closures closed CROSS APPLY dispatch.PaymentTotals(@Id) totals
-                CROSS APPLY(SELECT COALESCE(SUM(ApprovedAmount),0) Approved FROM dbo.DispatchExpenses
-                  WHERE DispatchId=@Id AND ApprovalStatus=N'Approved') expenses
-                WHERE closed.DispatchId=@Id AND closed.Status=N'PendingReview';
-                RETURN;
-              END;
+              IF @RecordedDeliveryId IS NOT NULL RETURN;
               UPDATE dbo.DispatchSourceDocuments SET Status=@Status WHERE DispatchSourceDocumentId=@DocumentId;
               UPDATE dispatch SET Status=CASE WHEN EXISTS(
                 SELECT 1 FROM dbo.DispatchSourceDocuments pending
@@ -448,28 +500,32 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             BEGIN
               IF NOT EXISTS(SELECT 1 FROM dbo.DispatchExpenses WHERE DispatchId=@Id AND BusinessId=@BusinessId AND IdempotencyKey=@Key AND RecordedBy=@UserId
                 AND Amount=@Amount AND OccurredAt=@Occurred AND ((ExpenseConceptId=@Concept) OR (ExpenseConceptId IS NULL AND @Concept IS NULL)) AND (@Concept IS NOT NULL OR Category=@Category)
+                AND (CostCenterId=@Center OR CostCenterId IS NULL AND @Center IS NULL)
                 AND ISNULL(Description,N'')=ISNULL(@Description,N'') AND ISNULL(EvidenceUrl,N'')=ISNULL(@Evidence,N''))
                 THROW 51000,N'La clave del gasto ya fue usada con otros datos.',1;
               COMMIT; RETURN;
             END;
             IF NOT EXISTS(SELECT 1 FROM dbo.Dispatches WHERE DispatchId=@Id AND Status IN(N'Released',N'InDelivery',N'PendingSettlement'))
-              OR EXISTS(SELECT 1 FROM dispatch.Closures WHERE DispatchId=@Id)
+              OR EXISTS(SELECT 1 FROM dispatch.Closures WHERE DispatchId=@Id AND (@Administrative=0 OR Status<>N'PendingReview'))
               THROW 51000,N'El despacho no está abierto para reportar gastos.',1;
+            IF @Center IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.AccountingCostCenters WITH(HOLDLOCK)
+              WHERE CostCenterId=@Center AND TenantId=@TenantId AND IsActive=1)
+              THROW 51000,N'Selecciona un centro de costo activo de la empresa.',1;
             DECLARE @Name nvarchar(120)=@Category;
             IF @Concept IS NOT NULL
             BEGIN
               SET @Name=(SELECT Name FROM dbo.ExpenseConcepts WHERE ExpenseConceptId=@Concept AND BusinessId=@BusinessId AND IsActive=1);
               IF @Name IS NULL THROW 51000,N'El concepto de gasto no está habilitado en esta sede.',1;
             END;
-            INSERT dbo.DispatchExpenses(DispatchExpenseId,BusinessId,DispatchId,Category,ExpenseConceptId,Amount,Description,EvidenceUrl,ApprovalStatus,RecordedBy,OccurredAt,IdempotencyKey,CreatedAt)
-            VALUES(NEWID(),@BusinessId,@Id,@Name,@Concept,@Amount,@Description,@Evidence,N'Pending',@UserId,@Occurred,@Key,SYSUTCDATETIME());
+            INSERT dbo.DispatchExpenses(DispatchExpenseId,BusinessId,DispatchId,Category,ExpenseConceptId,CostCenterId,Amount,Description,EvidenceUrl,ApprovalStatus,RecordedBy,OccurredAt,IdempotencyKey,CreatedAt)
+            VALUES(NEWID(),@BusinessId,@Id,@Name,@Concept,@Center,@Amount,@Description,@Evidence,N'Pending',@UserId,@Occurred,@Key,SYSUTCDATETIME());
             COMMIT;
           END TRY
           BEGIN CATCH
             IF @@TRANCOUNT>0 ROLLBACK;
             THROW;
           END CATCH
-        """,connection);Scope(command,actor,dispatchId);command.Parameters.AddWithValue("@Administrative",administrative);command.Parameters.AddWithValue("@Category",request.Category);command.Parameters.Add("@Concept",SqlDbType.UniqueIdentifier).Value=(object?)request.ConceptId??DBNull.Value;Money(command,"@Amount",request.Amount);command.Parameters.AddWithValue("@Description",(object?)request.Description??DBNull.Value);command.Parameters.AddWithValue("@Evidence",(object?)request.EvidenceUrl??DBNull.Value);command.Parameters.AddWithValue("@Occurred",request.OccurredAt);command.Parameters.AddWithValue("@Key",request.IdempotencyKey);try{await command.ExecuteNonQueryAsync(ct);}catch(SqlException ex) when(ex.Number==51000){throw new DispatchConflictException(ex.Message);}return(await GetAsync(actor,dispatchId,ct,administrative))!;
+        """,connection);Scope(command,actor,dispatchId);command.Parameters.AddWithValue("@Administrative",administrative);command.Parameters.AddWithValue("@Category",request.Category);command.Parameters.Add("@Concept",SqlDbType.UniqueIdentifier).Value=(object?)request.ConceptId??DBNull.Value;command.Parameters.Add("@Center",SqlDbType.UniqueIdentifier).Value=(object?)request.CostCenterId??DBNull.Value;Money(command,"@Amount",request.Amount);command.Parameters.AddWithValue("@Description",(object?)request.Description??DBNull.Value);command.Parameters.AddWithValue("@Evidence",(object?)request.EvidenceUrl??DBNull.Value);command.Parameters.AddWithValue("@Occurred",request.OccurredAt);command.Parameters.AddWithValue("@Key",request.IdempotencyKey);try{await command.ExecuteNonQueryAsync(ct);}catch(SqlException ex) when(ex.Number==51000){throw new DispatchConflictException(ex.Message);}return(await GetAsync(actor,dispatchId,ct,administrative))!;
     }
 
     public async Task<DispatchExecutionDetail> ReviewExpenseAsync(DispatchActorIdentity actor, Guid dispatchId, Guid expenseId, ReviewDispatchExpenseRequest request, CancellationToken ct)
@@ -599,8 +655,8 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             IF EXISTS(SELECT 1 FROM dbo.DispatchExpenses report LEFT JOIN dbo.Expenses expense
               ON expense.ExpenseId=report.AcceptedExpenseId AND expense.BusinessId=report.BusinessId
               WHERE report.DispatchId=@Id AND report.ApprovalStatus=N'Approved'
-                AND (report.AcceptedExpenseId IS NULL OR expense.ExpenseId IS NULL OR expense.Status<>N'Processed'))
-              THROW 51000,N'Los gastos aprobados deben tener su documento financiero procesado antes de aceptar la liquidación.',1;
+                AND (report.AcceptedExpenseId IS NULL OR expense.ExpenseId IS NULL OR expense.Status NOT IN(N'Accepted',N'Processed')))
+              THROW 51000,N'Los gastos aprobados deben tener su documento financiero aceptado antes de liquidar.',1;
             IF EXISTS(SELECT 1 FROM dispatch.EffectivePayments(@Id) payment
               JOIN dbo.DispatchSourceDocuments source ON source.DispatchSourceDocumentId=payment.DispatchSourceDocumentId
               JOIN dbo.SalesDocuments sale ON sale.DocumentId=source.SourceDocumentId AND sale.BusinessId=@BusinessId
@@ -634,11 +690,11 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 SELECT 1 FROM accounting.SalePaymentPostingFacts(@TenantId,@BusinessId,sale.DocumentId) payment WHERE payment.CollectedOutsideDispatch=1))
               JOIN dbo.DispatchDeliveryEvents delivery ON delivery.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND delivery.IsCurrent=1
               OUTER APPLY(SELECT SUM(TotalAmount) Amount FROM @LinkedReturns WHERE OriginalDocumentId=source.SourceDocumentId) linked
-              WHERE source.DispatchId=@Id AND (
-                CASE WHEN delivery.DeliveryStatus=N'NotDelivered' THEN source.DocumentTotalSnapshot ELSE delivery.ReturnTotal END>source.CreditAmountSnapshot AND linked.Amount IS NULL
-                OR linked.Amount IS NOT NULL AND linked.Amount<>CASE WHEN delivery.DeliveryStatus=N'NotDelivered' THEN source.DocumentTotalSnapshot ELSE delivery.ReturnTotal END))
-              THROW 51000,N'Registra el reembolso real desde Devoluciones y vincula los documentos que cubren exactamente la mercancía devuelta.',1;
-            DECLARE @ExpectedReturns TABLE(OriginalDocumentId uniqueidentifier,LineNumber int,Disposition nvarchar(24),Quantity decimal(19,6));
+              WHERE source.DispatchId=@Id AND linked.Amount IS NOT NULL
+                AND linked.Amount<>CASE WHEN delivery.DeliveryStatus=N'NotDelivered' THEN source.DocumentTotalSnapshot ELSE delivery.ReturnTotal END)
+              THROW 51000,N'El valor de las devoluciones vinculadas no coincide con el de la entrega.',1;
+            DECLARE @ExpectedReturns TABLE(OriginalDocumentId uniqueidentifier,LineNumber int,Disposition nvarchar(24),Quantity decimal(19,6),
+              PRIMARY KEY(OriginalDocumentId,LineNumber));
             INSERT @ExpectedReturns
             SELECT source.SourceDocumentId,line.LineNumber,
               CASE WHEN delivery.DeliveryStatus=N'NotDelivered' THEN N'Sellable' ELSE captured.InventoryDisposition END,
@@ -648,16 +704,30 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             JOIN dbo.SalesDocumentLines line ON line.DocumentId=source.SourceDocumentId
             JOIN dbo.DispatchLines assigned ON assigned.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND assigned.SourceLineNumber=line.LineNumber
             LEFT JOIN dbo.DispatchDeliveryReturns captured ON captured.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND captured.OriginalLineNumber=line.LineNumber
-            WHERE source.DispatchId=@Id AND EXISTS(SELECT 1 FROM @LinkedReturns WHERE OriginalDocumentId=source.SourceDocumentId)
-              AND (delivery.DeliveryStatus=N'NotDelivered' OR captured.DispatchDeliveryReturnId IS NOT NULL);
+            WHERE source.DispatchId=@Id AND (delivery.DeliveryStatus=N'NotDelivered' OR captured.DispatchDeliveryReturnId IS NOT NULL);
             DECLARE @ActualReturns TABLE(OriginalDocumentId uniqueidentifier,LineNumber int,Disposition nvarchar(24),Quantity decimal(19,6));
             INSERT @ActualReturns
             SELECT line.OriginalDocumentId,line.OriginalLineNumber,line.InventoryDisposition,SUM(line.Quantity)
             FROM dbo.SalesReturnLines line JOIN @LinkedReturns linked ON linked.ReturnId=line.ReturnId
             GROUP BY line.OriginalDocumentId,line.OriginalLineNumber,line.InventoryDisposition;
-            IF EXISTS(SELECT * FROM @ExpectedReturns EXCEPT SELECT * FROM @ActualReturns)
+            IF EXISTS(SELECT * FROM @ExpectedReturns expected
+                WHERE EXISTS(SELECT 1 FROM @LinkedReturns linked WHERE linked.OriginalDocumentId=expected.OriginalDocumentId)
+                EXCEPT SELECT * FROM @ActualReturns)
               OR EXISTS(SELECT * FROM @ActualReturns EXCEPT SELECT * FROM @ExpectedReturns)
               THROW 51000,N'Las devoluciones vinculadas deben coincidir con los productos, cantidades y tratamiento registrados en la entrega.',1;
+            DECLARE @UnavailableReturn nvarchar(2048);
+            SELECT TOP (1) @UnavailableReturn=CONCAT(N'Revisa la devolución de ',source.DocumentNumberSnapshot,N', línea ',
+              line.LineNumber,N' (',line.Description,N'). Cantidad disponible para devolver: ',
+              CASE WHEN line.Quantity>COALESCE(prior.Quantity,0) THEN line.Quantity-COALESCE(prior.Quantity,0) ELSE 0 END,N'.')
+            FROM @ExpectedReturns expected
+            JOIN dbo.DispatchSourceDocuments source ON source.SourceDocumentId=expected.OriginalDocumentId AND source.DispatchId=@Id
+            JOIN dbo.SalesDocumentLines line ON line.DocumentId=expected.OriginalDocumentId AND line.LineNumber=expected.LineNumber
+            OUTER APPLY(SELECT SUM(returned.Quantity) Quantity FROM dbo.SalesReturnLines returned
+              WHERE returned.OriginalDocumentId=line.DocumentId AND returned.OriginalLineNumber=line.LineNumber) prior
+            WHERE expected.Quantity>line.Quantity-COALESCE(prior.Quantity,0)
+              AND NOT EXISTS(SELECT 1 FROM @LinkedReturns linked WHERE linked.OriginalDocumentId=expected.OriginalDocumentId)
+            ORDER BY source.DocumentNumberSnapshot,line.LineNumber;
+            IF @UnavailableReturn IS NOT NULL THROW 51000,@UnavailableReturn,1;
             INSERT dbo.DispatchSettlementOperations(DispatchSettlementOperationId,BusinessId,DispatchId,WorkSessionId,CashReceived,Notes,DifferenceReportOnly,ReturnIdsJson,RequestedBy,RequestedAt,Status,Attempts,NextAttemptAt,IdempotencyKey,ActivationVersion,ActivationAvailableAt)
             SELECT NEWID(),@BusinessId,@Id,session.WorkSessionId,@Cash,@Notes,1,@ReturnIds,@UserId,SYSUTCDATETIME(),N'Pending',0,SYSUTCDATETIME(),@Key,
               CASE WHEN @QueueSettlement=1 THEN 0 END,CASE WHEN @QueueSettlement=1 THEN SYSUTCDATETIME() END

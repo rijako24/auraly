@@ -157,6 +157,7 @@
     <Build Include="Functions\DispatchEffectivePayments.sql" />
     <Build Include="Functions\DispatchPaymentTotals.sql" />
     <Build Include="Functions\DispatchSettlementDocuments.sql" />
+    <Build Include="Views\DispatchUnreleasedExpenses.sql" />
     <Build Include="Functions\DispatchSettlementPrerequisites.sql" />
     <Build Include="StoredProcedures\DispatchSettlementChildChanged.sql" />
     <Build Include="StoredProcedures\DispatchSettlementOperationReschedule.sql" />

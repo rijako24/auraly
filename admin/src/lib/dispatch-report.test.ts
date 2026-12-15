@@ -10,8 +10,6 @@ describe("dispatch reports", () => {
     const result = buildDispatchReportRows([base, { ...base, documentNumber:"F2", assignedQuantity:3, verifiedQuantity:3, shortageQuantity:0, lineTotal:300 }], "product");
     assert.equal(result.length, 1);
     assert.equal(result[0].assignedQuantity, 5);
-    assert.equal(result[0].verifiedQuantity, 4);
-    assert.equal(result[0].shortageQuantity, 1);
     assert.equal(result[0].lineTotal, 500);
     assert.equal(result[0].productCode, "P1");
   });
