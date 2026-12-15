@@ -523,7 +523,7 @@ public sealed partial class AccountingVerticalSliceTests
                 SET NOCOUNT ON;
                 UPDATE dbo.Receivables SET OutstandingAmount=OutstandingAmount-1 WHERE SourceDocumentId=@Sale;
                 IF @@ROWCOUNT<>1 THROW 51000, 'Expected one receivable.', 1;
-                UPDATE dbo.WorkSessionClosures SET CountedCash=CountedCash+1
+                UPDATE dbo.WorkSessionClosures SET DispatchReviewNotes=N'Revisión sin confirmar'
                 WHERE WorkSessionClosureId=(SELECT DispatchSettlementId FROM dispatch.Closures WHERE DispatchId=@Id);
                 IF @@ROWCOUNT<>1 THROW 51000, 'Expected one closure.', 1;
                 """, writer, transaction);
@@ -533,6 +533,7 @@ public sealed partial class AccountingVerticalSliceTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             closed = (await admin.GetFromJsonAsync<DispatchExecutionDetail>(url + "/execution?review=true", timeout.Token))!;
             Assert.Equal(7000m, closed.Settlement!.DeclaredCash);
+            Assert.Null(closed.Settlement.ReviewNotes);
             await transaction.RollbackAsync();
         }
         Assert.Equal("PendingReview", closed.Settlement!.Status);
