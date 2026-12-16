@@ -73,6 +73,10 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Prueba" }];
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Prueba", timeZone: "America/Bogota" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions };
+    else if (path.endsWith("/accounting/cost-centers")) body = {
+      items: [{ costCenterId: businessId, code: "01", name: "Operación principal", isActive: true }],
+      page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+    };
     else if (path.endsWith(`/goods-receipts/${documentId}/cost-edit`))
       body = { goodsReceiptId: documentId, baseCostRevisionNumber: 0, lastLineNumber: 1, draft: null };
     else if (path.endsWith(`/goods-receipts/${documentId}`)) body = detail;
@@ -90,7 +94,8 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
       ], withholdingConcepts: [], withholdingJurisdictions: [],
       purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [],
       purchaseCostAllocationMethods: [], purchaseTaxRates: [], purchaseTaxTreatments: [],
-      purchaseCurrencies: [], exchangeRateSources: [], purchaseCostAssociationModes: [],
+      purchaseCurrencies: [{ code: "COP", label: "Peso colombiano", description: null }],
+      exchangeRateSources: [], purchaseCostAssociationModes: [],
     };
     else if (path.endsWith("/goods-receipts/products")) body = {
       items: [{
@@ -139,6 +144,9 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
   await detailDialog.getByRole("button", { name: "Editar compra" }).click();
   const editor = page.getByRole("dialog", { name: "Editar compra" });
   await expect(editor).toBeVisible();
+  await expect(editor.getByText(/La compra genera su cuenta por pagar/)).toHaveCount(0);
+  await expect(editor.getByText("Operación principal", { exact: false })).toBeVisible();
+  await expect(editor.getByText("Peso colombiano", { exact: true })).toBeVisible();
   await expect(editor.getByRole("columnheader", { name: "Cantidad recibida" })).toBeVisible();
   await expect(editor.getByRole("combobox", { name: "IVA de compra de Producto de prueba" })).toHaveCount(0);
   const quantity = editor.getByRole("row").filter({ hasText: "Producto de prueba" })
@@ -158,4 +166,10 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
   await expect(editor.getByRole("button", { name: "Agregar comprobante" })).toBeVisible();
   await editor.getByRole("button", { name: "Guardar borrador" }).click();
   await expect(editor).toBeHidden();
+  await page.getByRole("button", { name: "Nueva compra", exact: true }).click();
+  const newReceipt = page.getByRole("dialog", { name: "Recepción de compra" });
+  await expect(newReceipt).toBeVisible();
+  await expect(newReceipt.getByText(/La compra genera su cuenta por pagar/)).toHaveCount(0);
+  await expect(newReceipt.getByText("Fecha de emisión", { exact: true })).toBeVisible();
+  await expect(newReceipt.getByText("Fecha de vencimiento", { exact: true })).toBeVisible();
 });

@@ -276,11 +276,14 @@ public sealed partial class GoodsReceiptProcessingTests
         var invoicePayable = await ScalarAsync<decimal>(
             "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceiptCostDocument'",
             invoiceId);
+        var replacementProduct = (await CreateIsolatedCostEditRequestAsync()).Lines.Single().ProductId;
+        var replacementLine = original.Lines.Single() with { LineNumber = 2, ProductId = replacementProduct,
+            Quantity = 9m, PresentationQuantity = 9m, UnitCost = 6_100m };
         var draftId = Guid.NewGuid();
         var draftRequest = new SaveGoodsReceiptDraftRequest(draftId, fixture.BusinessId,
             original.WarehouseId, original.SupplierId, null, original.SupplierInvoiceDate,
             original.ReceivedAt, true, original.DueDate, "COP", original.Notes,
-            original.Lines, null, original.PurchaseEvidenceType, original.PurchaseOrderId,
+            [replacementLine], null, original.PurchaseEvidenceType, original.PurchaseOrderId,
             original.ExchangeRate, before.ExchangeRateDate, original.ExchangeRateSource,
             PartySiteId: original.PartySiteId, CostEditOfReceiptId: original.DocumentId,
             BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
@@ -291,7 +294,7 @@ public sealed partial class GoodsReceiptProcessingTests
         var revisionId = Guid.NewGuid();
         using (var message = CreateMessage(original with
         {
-            DocumentId = revisionId, CurrencyCode = "COP", AdditionalCostDocuments = null,
+            DocumentId = revisionId, CurrencyCode = "COP", AdditionalCostDocuments = null, Lines = [replacementLine],
             ExchangeRateDate = before.ExchangeRateDate,
             DraftConcurrencyToken = draft.ConcurrencyToken,
             CostEditOfReceiptId = original.DocumentId, CostEditDraftId = draftId,
@@ -308,8 +311,14 @@ public sealed partial class GoodsReceiptProcessingTests
         var after = (await client.GetFromJsonAsync<GoodsReceiptDetail>(
             $"/api/commerce/v1/goods-receipts/{original.DocumentId:D}"))!;
         Assert.Empty(after.AdditionalCostDocuments ?? []);
-        Assert.Equal(before.Lines.Single().RecognizedInventoryCostAmount - 2_000m,
-            after.Lines.Single().RecognizedInventoryCostAmount);
+        Assert.Equal(replacementProduct, Assert.Single(after.Lines).ProductId);
+        Assert.Equal(54_900m, Assert.Single(after.Lines).RecognizedInventoryCostAmount);
+        Assert.Equal(54_900m, await ScalarAsync<decimal>(
+            "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt'",
+            original.DocumentId));
+        Assert.Equal(2, await ScalarAsync<int>(
+            "SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@Id AND MovementType=N'GoodsReceiptQuantityCorrection'",
+            revisionId));
         Assert.Equal(invoicePayable, await ScalarAsync<decimal>(
             "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceiptCostDocument'",
             invoiceId));

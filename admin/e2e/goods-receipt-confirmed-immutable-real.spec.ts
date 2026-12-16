@@ -3,18 +3,19 @@ import { randomUUID } from "node:crypto";
 import { realAccountingWorkspace, realPartyRequest, waitForRealPosting } from "./support/real-accounting-workspace";
 import { createRealProduct } from "./support/real-product";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
-import type { GoodsReceiptAcceptance, GoodsReceiptDetail, GoodsReceiptOptions,
+import type { GoodsReceiptAcceptance, GoodsReceiptCostDocument, GoodsReceiptDetail, GoodsReceiptOptions,
   GoodsReceiptProductPage } from "../src/services/api/goods-receipts";
 import type { SupplierAcceptance } from "../src/services/api/parties";
 import type { PurchaseOrderDetail } from "../src/services/api/purchase-orders";
 
-test("corrige productos y factura de una compra contabilizada y recupera el pendiente de la orden", async ({ page }) => {
+for (const withCosts of [false, true]) {
+test(`corrige productos y factura de una compra contabilizada y recupera el pendiente de la orden (${withCosts ? "con cargos" : "sencilla"})`, async ({ page }) => {
   test.setTimeout(240_000);
   const context = await realAccountingWorkspace(page);
   const { scopedJson, businessId } = context;
   const supplierName = `Proveedor recepción ${randomUUID().slice(0, 8)}`;
   const supplier = await scopedJson<SupplierAcceptance>("POST", "/api/commerce/v1/suppliers", {
-    ...await realPartyRequest(context, supplierName), purchaseEvidencePolicy: "InternalReceiptVoucher",
+    ...await realPartyRequest(context, supplierName), purchaseEvidencePolicy: "SupplierElectronicInvoice",
     defaultPaymentDueDays: 0,
   });
   await scopedJson("PUT", `/api/commerce/v1/taxation/counterparty-profiles/${supplier.supplierId}`, {
@@ -53,8 +54,18 @@ test("corrige productos y factura de una compra contabilizada y recupera el pend
   const orderId = randomUUID();
   const orderLineId = randomUUID();
   const line = { lineNumber: 1, productId: product.productId, description: productName,
-    unitCost: 10000, discountAmount: 0, taxCode: product.taxCode, taxRate: product.taxRate,
-    taxTreatment: product.taxTreatment, presentationName: "Unidad", presentationQuantity: 5, unitsPerPresentation: 1 };
+    unitCost: 10000, discountAmount: 0, taxCode: "IVA-0", taxRate: 0,
+    taxTreatment: "NotApplicable", presentationName: "Unidad", presentationQuantity: 5, unitsPerPresentation: 1 };
+  const costs: GoodsReceiptCostDocument[] = withCosts ? (["SupplierElectronicInvoice", "InternalReceiptVoucher"] as const)
+    .map((evidence, index) => ({
+      costDocumentId: randomUUID(), documentNumber: `QA-CARGO-${randomUUID().slice(0, 8)}`,
+      supplierId: supplier.supplierId, purchaseEvidenceType: evidence,
+      issuedAt: receivedAt, dueDate, createsPayable: true, currencyCode: "COP",
+      exchangeRate: 1, exchangeRateDate: receivedAt.slice(0, 10), exchangeRateSource: "FunctionalCurrency",
+      lines: [{ lineNumber: 1, costKind: "Freight", description: `Cargo de prueba ${index + 1}`,
+        amount: 2000, taxableBaseAmount: 0, taxCode: "IVA-0", taxRate: 0, taxAmount: 0,
+        taxTreatment: "NotApplicable", costTreatment: "Capitalize", allocationMethod: "Value" }],
+    })) : [];
   await scopedJson("POST", "/api/commerce/v1/purchase-orders/confirm", {
     purchaseOrderId: orderId, businessId, warehouseId: warehouse.warehouseId,
     supplierId: supplier.supplierId, orderedAt: receivedAt, currencyCode: "COP", costCenterId,
@@ -70,7 +81,7 @@ test("corrige productos y factura de una compra contabilizada y recupera el pend
       draftConcurrencyToken: null, withholdingConceptCode: null,
       withholdingJurisdictionCode: null, purchaseEvidenceType: "InternalReceiptVoucher",
       purchaseOrderId: orderId, exchangeRate: 1, exchangeRateDate: null,
-      exchangeRateSource: "FunctionalCurrency", additionalCostDocuments: null,
+      exchangeRateSource: "FunctionalCurrency", additionalCostDocuments: costs,
       referencedCostDocuments: null,
     }, { "Idempotency-Key": receiptId });
   expect(receipt.documentId).toBe(receiptId);
@@ -78,12 +89,14 @@ test("corrige productos y factura de una compra contabilizada y recupera el pend
     `/api/commerce/v1/goods-receipts/${receiptId}`)).status,
   { timeout: 45_000 }).toBe("Processed");
   await waitForRealPosting(context, receiptId);
+  for (const cost of costs) await waitForRealPosting(context, cost.costDocumentId);
   const receiptPath = `/api/commerce/v1/goods-receipts/${receiptId}`;
   const orderPath = `/api/commerce/v1/purchase-orders/${orderId}`;
   const before = await scopedJson<GoodsReceiptDetail>("GET", receiptPath);
   const originalOrder = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
   expect(originalOrder.status).toBe("Received");
   expect(before.payable?.payableId).toBeTruthy();
+  expect(before.additionalCostDocuments ?? []).toHaveLength(costs.length);
 
   await page.goto(`/dashboard/purchasing/goods-receipts?receiptId=${receiptId}`);
   const detail = page.getByRole("dialog", { name: receipt.documentNumber, exact: true });
@@ -100,6 +113,7 @@ test("corrige productos y factura de una compra contabilizada y recupera el pend
   await editor.getByRole("button", { name: /Facturas y otros costos/ }).click();
   await expect(editor.getByRole("button", { name: "Agregar comprobante", exact: true })).toHaveCount(1);
   await expect(editor.getByRole("button", { name: "Agregar factura", exact: true })).toHaveCount(1);
+  for (const cost of costs) await editor.getByRole("button", { name: `Eliminar ${cost.documentNumber}` }).click();
   await editor.getByPlaceholder(/^Escanea o busca/).fill(replacementName);
   await editor.getByRole("button", { name: "Agregar", exact: true }).click();
   await editor.getByLabel(`Eliminar ${productName}`).click();
@@ -126,12 +140,14 @@ test("corrige productos y factura de una compra contabilizada y recupera el pend
     const changed = await scopedJson<GoodsReceiptDetail>("GET", receiptPath);
     return { documentId: changed.documentId, invoice: changed.supplierInvoiceNumber,
       payableId: changed.payable?.payableId, outstandingMatchesTotal: changed.payable?.outstandingAmount === changed.grandTotal,
-      net: changed.netAmount, lines: changed.lines.map(item => ({ productId: item.productId,
+      net: changed.netAmount, costDocuments: changed.additionalCostDocuments?.length ?? 0,
+      lines: changed.lines.map(item => ({ productId: item.productId,
         quantity: item.quantity, cost: item.unitCost })) };
   }, { timeout: 70_000 }).toMatchObject({ documentId: receiptId, invoice,
-    payableId: before.payable!.payableId, outstandingMatchesTotal: true, net: 44000,
+    payableId: before.payable!.payableId, outstandingMatchesTotal: true, net: 44000, costDocuments: 0,
     lines: [{ productId: replacement.productId, quantity: 4, cost: 11000 }] });
   const resumed = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
   expect(resumed).toMatchObject({ concurrencyToken: originalOrder.concurrencyToken, status: "Open",
     lines: [{ productId: product.productId, orderedQuantity: 5, receivedQuantity: 0, remainingQuantity: 5 }] });
 });
+}

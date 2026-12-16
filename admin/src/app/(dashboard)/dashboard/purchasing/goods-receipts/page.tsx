@@ -886,6 +886,8 @@ function ReceiptEditor({
   const allowedEvidenceTypes = allowedPurchaseEvidenceTypes(receiptSupplier?.supplierPurchaseEvidencePolicy ?? null);
   const originalEvidence = draft.originalPurchaseEvidenceType ?? draft.purchaseEvidenceType;
   const canLinkSupplierInvoice = costEdit && originalEvidence === "InternalReceiptVoucher";
+  const hasSupplierInvoiceNumber = ["SupplierElectronicInvoice", "ForeignCommercialInvoice"]
+    .includes(draft.purchaseEvidenceType);
   const visibleEvidenceTypes = options.data?.purchaseEvidenceTypes.filter((item) => costEdit
     ? item.code === originalEvidence || (canLinkSupplierInvoice && item.code === "SupplierElectronicInvoice")
     : allowedEvidenceTypes.includes(item.code)) ?? [];
@@ -1375,96 +1377,104 @@ function ReceiptEditor({
             ? "Puedes ajustar las cantidades de la orden. Para recibir otros productos, registra una recepción sin orden."
             : "Puedes recibir directamente sin orden. Si eliges una, se carga su saldo pendiente."}</p>
         </section>}
-        <section className="grid items-start gap-4 rounded-2xl border bg-muted/20 p-4 md:grid-cols-2 xl:grid-cols-3">
-          <Field label={draft.purchaseOrderId || costEdit ? "Proveedor" : "Proveedor · sede"}>
-            {costEdit ? <Input value={draft.costEditSupplierName ?? "Proveedor de la recepción"} readOnly aria-label="Proveedor de la recepción" /> :
-            draft.purchaseOrderId ? <>
-              <Input readOnly aria-label="Proveedor de la orden" value={linkedSupplier.data?.supplier?.displayName ??
-                availableOrders.data?.find((order) => order.purchaseOrderId === draft.purchaseOrderId)?.supplierName ?? ""} />
-              {linkedSupplier.isError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-                No fue posible cargar los datos del proveedor.
-                <Button type="button" size="sm" variant="outline" onClick={() => void linkedSupplier.refetch()}>Reintentar</Button>
-              </div>}
-              {linkedSupplier.isSuccess && !draft.partySiteId && !linkedSupplier.data.defaultSiteId &&
-                <p role="alert" className="text-xs text-destructive">Configura una sede principal activa en la ficha del proveedor.</p>}
-            </> : <SupplierSiteSelect value={draft.partySiteId} placeholder="Buscar proveedor y sede"
-              onResolved={(supplier)=>{
-                if(supplier?.supplierId===draft.supplierId){
-                  setSelectedSupplier(supplier);
-                  const issueDate=draft.supplierInvoiceDate||todayInput();
-                  const dueDate=draft.dueDate||plusDaysFrom(issueDate,supplier.supplierDefaultPaymentDueDays??30);
-                  if(issueDate!==draft.supplierInvoiceDate||dueDate!==draft.dueDate)change({supplierInvoiceDate:issueDate,dueDate});
-                }
-              }}
-              onChange={requestSupplierChange}/>}
-          </Field>
-          <Field label="Bodega">
-            <Select value={draft.warehouseId} disabled={costEdit || !!draft.purchaseOrderId} onValueChange={(value) => change({ warehouseId: value })}>
-              <SelectTrigger><SelectValue placeholder="Seleccionar bodega" /></SelectTrigger>
-              <SelectContent>{options.data?.warehouses.map((item) =>
-                <SelectItem key={item.warehouseId} value={item.warehouseId}>
-                  {item.name} · {item.code}
-                </SelectItem>)}</SelectContent>
-            </Select>
-          </Field>
+        <section className="space-y-4 rounded-2xl border bg-muted/20 p-4">
+          <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Field label={draft.purchaseOrderId || costEdit ? "Proveedor" : "Proveedor · sede"}>
+              {costEdit ? <Input value={draft.costEditSupplierName ?? "Proveedor de la recepción"} readOnly aria-label="Proveedor de la recepción" /> :
+              draft.purchaseOrderId ? <>
+                <Input readOnly aria-label="Proveedor de la orden" value={linkedSupplier.data?.supplier?.displayName ??
+                  availableOrders.data?.find((order) => order.purchaseOrderId === draft.purchaseOrderId)?.supplierName ?? ""} />
+                {linkedSupplier.isError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                  No fue posible cargar los datos del proveedor.
+                  <Button type="button" size="sm" variant="outline" onClick={() => void linkedSupplier.refetch()}>Reintentar</Button>
+                </div>}
+                {linkedSupplier.isSuccess && !draft.partySiteId && !linkedSupplier.data.defaultSiteId &&
+                  <p role="alert" className="text-xs text-destructive">Configura una sede principal activa en la ficha del proveedor.</p>}
+              </> : <SupplierSiteSelect value={draft.partySiteId} placeholder="Buscar proveedor y sede"
+                onResolved={(supplier)=>{
+                  if(supplier?.supplierId===draft.supplierId){
+                    setSelectedSupplier(supplier);
+                    const issueDate=draft.supplierInvoiceDate||todayInput();
+                    const dueDate=draft.dueDate||plusDaysFrom(issueDate,supplier.supplierDefaultPaymentDueDays??30);
+                    if(issueDate!==draft.supplierInvoiceDate||dueDate!==draft.dueDate)change({supplierInvoiceDate:issueDate,dueDate});
+                  }
+                }}
+                onChange={requestSupplierChange}/>}
+            </Field>
+            <Field label="Bodega">
+              <Select value={draft.warehouseId} disabled={costEdit || !!draft.purchaseOrderId} onValueChange={(value) => change({ warehouseId: value })}>
+                <SelectTrigger><SelectValue placeholder="Seleccionar bodega" /></SelectTrigger>
+                <SelectContent>{options.data?.warehouses.map((item) =>
+                  <SelectItem key={item.warehouseId} value={item.warehouseId}>
+                    {item.name} · {item.code}
+                  </SelectItem>)}</SelectContent>
+              </Select>
+            </Field>
             <Field label="Centro de costo *">
               <CostCenterSelect value={centerId} disabled={costEdit} ariaLabel="Centro de costo de compra"
                 selected={centerId ? centerLabels.data?.get(centerId) ?? sole : undefined}
                 onChange={costCenterId => change({ costCenterId })} />
             </Field>
-          <Field label={<span className="flex items-center gap-2">Tipo de soporte
-            {draft.purchaseEvidenceType === "InternalReceiptVoucher" &&
-              <TooltipProvider delayDuration={100}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button type="button" aria-label="Información sobre el comprobante interno"
-                      className="rounded-full text-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                      <CircleAlert className="h-4 w-4" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-xs">
-                    Sólo registra inventario, cuenta por pagar y contabilidad. No genera documento fiscal ni IVA descontable.
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>}
-          </span>}>
-            <Select value={draft.purchaseEvidenceType} disabled={(costEdit && !canLinkSupplierInvoice) || !draft.supplierId}
-              onValueChange={(value: PurchaseEvidenceType) => {
-                if (!allowEvidence(value)) return;
-                change({ purchaseEvidenceType: value,
-                supplierInvoiceNumber: value === "SupplierElectronicInvoice" ? draft.supplierInvoiceNumber : "",
-                });
-              }}>
-              <SelectTrigger aria-label="Tipo de soporte"><SelectValue placeholder="Seleccionar soporte" /></SelectTrigger>
-              <SelectContent>{visibleEvidenceTypes.map((item) =>
-                <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
-            </Select>
-          </Field>
-          {["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(draft.purchaseEvidenceType) &&
-          <Field label="Factura del proveedor">
-            <Input value={draft.supplierInvoiceNumber}
-              onChange={(event) => change({ supplierInvoiceNumber: event.target.value })}
-              placeholder="Número de factura" maxLength={80} />
-          </Field>
-          }
-          <Field label="Fecha de emisión">
-            <DatePicker today={localToday} value={dateInput(draft.supplierInvoiceDate)} onChange={(value) => change({
-              supplierInvoiceDate:value,
-              dueDate:costEdit ? draft.dueDate : plusDaysFrom(value,receiptSupplier?.supplierDefaultPaymentDueDays??30),
-            })} />
-          </Field>
-          <Field label="Moneda">
-            <Select value={draft.currencyCode} disabled={costEdit} onValueChange={(currencyCode) => change({
-              currencyCode, exchangeRate: currencyCode === "COP" ? 1 : draft.exchangeRate,
-              exchangeRateDate: currencyCode === "COP" ? dateInput(draft.supplierInvoiceDate) : (draft.exchangeRateDate || dateInput(draft.supplierInvoiceDate)),
-              exchangeRateSource: currencyCode === "COP" ? "FunctionalCurrency" :
-                (draft.exchangeRateSource === "FunctionalCurrency"
-                  ? options.data?.exchangeRateSources[0]?.code ?? "" : draft.exchangeRateSource),
-            })}><SelectTrigger disabled={options.isLoading || !(options.data?.purchaseCurrencies.length)}><SelectValue placeholder="Cargando monedas…" /></SelectTrigger><SelectContent>
-              {(options.data?.purchaseCurrencies ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}
-            </SelectContent></Select>
-          </Field>
-          {draft.currencyCode !== "COP" && <>
+            <Field label="Moneda">
+              <Select value={draft.currencyCode} disabled={costEdit} onValueChange={(currencyCode) => change({
+                currencyCode, exchangeRate: currencyCode === "COP" ? 1 : draft.exchangeRate,
+                exchangeRateDate: currencyCode === "COP" ? dateInput(draft.supplierInvoiceDate) : (draft.exchangeRateDate || dateInput(draft.supplierInvoiceDate)),
+                exchangeRateSource: currencyCode === "COP" ? "FunctionalCurrency" :
+                  (draft.exchangeRateSource === "FunctionalCurrency"
+                    ? options.data?.exchangeRateSources[0]?.code ?? "" : draft.exchangeRateSource),
+              })}><SelectTrigger disabled={options.isLoading || !(options.data?.purchaseCurrencies.length)}><SelectValue placeholder="Cargando monedas…" /></SelectTrigger><SelectContent>
+                {(options.data?.purchaseCurrencies ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}
+              </SelectContent></Select>
+            </Field>
+          </div>
+          <div className={`grid items-start gap-4 md:grid-cols-2 ${hasSupplierInvoiceNumber ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
+            <Field label={<span className="flex items-center gap-2">Tipo de soporte
+              {draft.purchaseEvidenceType === "InternalReceiptVoucher" &&
+                <TooltipProvider delayDuration={100}>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button type="button" aria-label="Información sobre el comprobante interno"
+                        className="rounded-full text-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                        <CircleAlert className="h-4 w-4" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent className="max-w-xs">
+                      Sólo registra inventario, cuenta por pagar y contabilidad. No genera documento fiscal ni IVA descontable.
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>}
+            </span>}>
+              <Select value={draft.purchaseEvidenceType} disabled={(costEdit && !canLinkSupplierInvoice) || !draft.supplierId}
+                onValueChange={(value: PurchaseEvidenceType) => {
+                  if (!allowEvidence(value)) return;
+                  change({ purchaseEvidenceType: value,
+                  supplierInvoiceNumber: value === "SupplierElectronicInvoice" ? draft.supplierInvoiceNumber : "",
+                  });
+                }}>
+                <SelectTrigger aria-label="Tipo de soporte"><SelectValue placeholder="Seleccionar soporte" /></SelectTrigger>
+                <SelectContent>{visibleEvidenceTypes.map((item) =>
+                  <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
+              </Select>
+            </Field>
+            {hasSupplierInvoiceNumber &&
+            <Field label="Factura del proveedor">
+              <Input value={draft.supplierInvoiceNumber}
+                onChange={(event) => change({ supplierInvoiceNumber: event.target.value })}
+                placeholder="Número de factura" maxLength={80} />
+            </Field>
+            }
+            <Field label="Fecha de emisión">
+              <DatePicker today={localToday} value={dateInput(draft.supplierInvoiceDate)} onChange={(value) => change({
+                supplierInvoiceDate:value,
+                dueDate:costEdit ? draft.dueDate : plusDaysFrom(value,receiptSupplier?.supplierDefaultPaymentDueDays??30),
+              })} />
+            </Field>
+            <Field label="Fecha de vencimiento">
+              <DatePicker today={localToday} min={dateInput(draft.supplierInvoiceDate)||undefined}
+                value={dateInput(draft.dueDate)} onChange={(dueDate)=>change({dueDate})} />
+            </Field>
+          </div>
+          {draft.currencyCode !== "COP" && <div className="grid items-start gap-4 md:grid-cols-3">
             <Field label="Tasa pactada/registrada a COP"><FormattedNumberInput kind="currency" value={draft.exchangeRate}
               disabled={costEdit}
               onValueChange={(value) => change({ exchangeRate: value ?? 0 })} /></Field>
@@ -1473,20 +1483,11 @@ function ReceiptEditor({
               <SelectTrigger disabled={costEdit || options.isLoading || !(options.data?.exchangeRateSources.length)}><SelectValue placeholder="Selecciona la fuente" /></SelectTrigger>
               <SelectContent>{(options.data?.exchangeRateSources ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
             </Select></Field>
-          </>}
+          </div>}
           {draft.purchaseEvidenceType === "BuyerElectronicSupportDocument" &&
-            <p className="self-end rounded-lg bg-primary/5 p-3 text-sm text-muted-foreground md:col-span-2">
+            <p className="rounded-lg bg-primary/5 p-3 text-sm text-muted-foreground">
               Auraly asignará numeración, generará el CUDS y enviará el documento soporte a la DIAN.
             </p>}
-          <p className="self-end rounded-lg bg-primary/5 p-3 text-sm text-muted-foreground">
-            La compra genera su cuenta por pagar. El pago se registra mediante un egreso,
-            también cuando se paga de contado. Para vencimiento inmediato, selecciona la fecha de emisión.
-          </p>
-          <Field label="Fecha de vencimiento">
-            <DatePicker today={localToday} min={dateInput(draft.supplierInvoiceDate)||undefined}
-              value={dateInput(draft.dueDate)} onChange={(dueDate)=>change({dueDate})} />
-            <p className="text-xs text-muted-foreground">Se propone con los {receiptSupplier?.supplierDefaultPaymentDueDays??30} días configurados en el proveedor, pero puede ajustarse para este documento.</p>
-          </Field>
         </section>
         <section className="space-y-3 rounded-2xl border p-4">
           <button type="button" className="flex w-full items-center justify-between text-left text-sm font-medium"
