@@ -3822,10 +3822,12 @@ franquicia/aprobación o referencia. Efectivo no abre otro modal. Se conservan
 el reemplazo del tipo cuando el importe ya está cubierto, los pagos parciales,
 el cambio del POS y la exigencia de un concepto explícito para diferencias
 administrativas; no cambia el motor ni la confirmación del pago.
-La fecha del pago administrativo se edita en ese segundo paso, junto a los
-importes total y recibido/pagado, y se conserva al volver a seleccionar facturas.
-No aparece en la selección de obligaciones ni en el diálogo de una venta;
-el mismo estado del wizard sigue siendo la fuente de `PaidOn` e idempotencia.
+La fecha del pago administrativo y la del abono a cartera en caja se editan en
+el segundo paso, junto a los importes total y recibido o pagado. En caja el
+abono propone el día de la sede al abrir la confirmación. La fecha seleccionada
+se conserva al regresar a las facturas y durante los reintentos del mismo
+abono. Al confirmar se envía en `PaidOn` con el contrato vigente. El pago a
+proveedores desde caja usa el instante de captura en `PaidAt`.
 El aviso de confirmación muestra «Pago de cliente registrado» o «Pago a
 proveedor registrado», seguido del número de comprobante. Describe el registro
 aceptado sin afirmar que ya redujo el saldo; el historial y el detalle conservan

@@ -29,6 +29,7 @@ import { PosPaymentDialog } from "@/app/(pos)/pos/pos-payment-dialog";
 import { workSessionsApi } from "@/services/api/work-sessions";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useBusinessDates } from "@/hooks/use-business-dates";
+import { businessDateInput } from "@/lib/accounting-document-date";
 import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useAuthStore } from "@/stores/auth-store";
@@ -54,14 +55,18 @@ type InvoiceFilters={search:string;from:string;to:string;overdue?:boolean};
 const toPortfolioMethod=(code:string):CustomerPaymentMethod|null=>
   code==="Transfer"||code==="Cash"||code==="DebitCard"||code==="CreditCard"?code:null;
 
-export function PortfolioPaymentWizard({boxCenter,direction,open,onOpenChange,initialParty,initialInvoice,initialPartySiteId,initialPartySiteName,workSessionId,onCompleted,edgeClient,receiptPrinter,businessId:businessIdOverride,printOnPos=false,businessName:posBusinessName}:{boxCenter?:string|null;direction:Direction;open:boolean;onOpenChange:(open:boolean)=>void;initialParty?:PartyRoleSelection|null;initialInvoice?:Invoice|null;initialPartySiteId?:string;initialPartySiteName?:string;workSessionId?:string|null;onCompleted?:()=>void;edgeClient?:PosEdgeClient|null;receiptPrinter?:Pick<PosEdgeClient,"printPortfolioPayment"|"printerConfigurationForSale">|null;businessId?:string|null;printOnPos?:boolean;businessName?:string}){
+export function PortfolioPaymentWizard({boxCenter,direction,open,onOpenChange,initialParty,initialInvoice,initialPartySiteId,initialPartySiteName,workSessionId,onCompleted,edgeClient,receiptPrinter,businessId:businessIdOverride,printOnPos=false,businessName:posBusinessName,posTimeZone}:{boxCenter?:string|null;direction:Direction;open:boolean;onOpenChange:(open:boolean)=>void;initialParty?:PartyRoleSelection|null;initialInvoice?:Invoice|null;initialPartySiteId?:string;initialPartySiteName?:string;workSessionId?:string|null;onCompleted?:()=>void;edgeClient?:PosEdgeClient|null;receiptPrinter?:Pick<PosEdgeClient,"printPortfolioPayment"|"printerConfigurationForSale">|null;businessId?:string|null;printOnPos?:boolean;businessName?:string;posTimeZone?:string}){
   const initialPartyRef=useRef(initialParty);initialPartyRef.current=initialParty;
   const initialInvoiceRef=useRef(initialInvoice);initialInvoiceRef.current=initialInvoice;
   const initialPartySiteIdRef=useRef(initialPartySiteId);initialPartySiteIdRef.current=initialPartySiteId;
   const initialPartySiteNameRef=useRef(initialPartySiteName);initialPartySiteNameRef.current=initialPartySiteName;
   const selectedBusinessId=useBusinessContextStore(state=>state.selectedBusinessId);const businessId=businessIdOverride??selectedBusinessId;
-  const { timeZone, today, formatDate: formatBusinessDate } = useBusinessDates(businessId);
-  const localToday = open && !printOnPos ? today() : undefined;
+  const { timeZone: contextTimeZone, formatDate: formatBusinessDate } = useBusinessDates(businessId);
+  const timeZone = posTimeZone ?? contextTimeZone;
+  const hasPaymentDate = !printOnPos || direction === "receivable";
+  const localToday = open && hasPaymentDate && timeZone
+    ? businessDateInput(new Date().toISOString(), timeZone)
+    : undefined;
   const user=useAuthStore(state=>state.user);const userId=user?.userId;
   const tenantId=useTenantContextStore(state=>state.selectedTenantId);
   const [selectedCenter,setSelectedCenter]=useState<string|null>(null);
@@ -193,20 +198,22 @@ export function PortfolioPaymentWizard({boxCenter,direction,open,onOpenChange,in
   const mutation=useMutation({mutationFn:async({tenders,printChoice,methodLabels}:{tenders:PosPaymentInput[];printChoice:PosPrintTemplateFormat|"none"|null;methodLabels:Readonly<Record<string,string>>})=>{
     if(!businessId||!partyId)throw new Error("Falta el tercero.");
     if(!costCenterId)throw new Error("Selecciona el centro de costo.");
+    if (hasPaymentDate && !paymentDate) throw new Error("Selecciona la fecha del pago.");
+    const selectedDay = hasPaymentDate ? paymentDate : undefined;
     const previousFingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders});
-    const fingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders,costCenterId,paidOn:printOnPos?undefined:paymentDate});
+    const fingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders,costCenterId,paidOn:selectedDay});
     let attempt=pendingAttempt.current;
     if(!attempt){const saved=sessionStorage.getItem(attemptStorageKey);if(saved){const parsed=JSON.parse(saved) as PaymentAttempt;if((parsed?.fingerprint===fingerprint||parsed?.fingerprint===previousFingerprint)&&parsed.paymentId&&parsed.paidAt)attempt=parsed;}}
     if(!attempt||(attempt.fingerprint!==fingerprint&&attempt.fingerprint!==previousFingerprint)){
       const sessionId=workSessionId===undefined?(await workSessionsApi.currentOrOpen(businessId,costCenterId)).workSessionId:workSessionId;
-      attempt={fingerprint,paymentId:crypto.randomUUID(),paidAt:new Date().toISOString(),sessionId:sessionId??null,paidOn:printOnPos?undefined:paymentDate};
+      attempt={fingerprint,paymentId:crypto.randomUUID(),paidAt:new Date().toISOString(),sessionId:sessionId??null,paidOn:selectedDay};
     }
     sessionStorage.setItem(attemptStorageKey,JSON.stringify(attempt));
     pendingAttempt.current=attempt;
     const {paymentId,paidAt,sessionId}=attempt;
     // An uncertain command created before date selection was introduced must replay
     // its original payload, including the absence of PaidOn, with the same identity.
-    const paidOn=attempt.fingerprint===previousFingerprint?undefined:attempt.paidOn??paymentDate;
+    const paidOn=attempt.fingerprint===previousFingerprint?undefined:attempt.paidOn??selectedDay;
     const printedAllocations=allocations.map(x=>({documentNumber:selectedNumbers[x.id],amount:x.amount}));
     if(printOnPos&&printedAllocations.some(x=>!x.documentNumber))throw new Error("Falta el número de una factura seleccionada.");
     const printContext={paidAt,tenders,printedAllocations,partyName:party?.displayName??"",partyIdentification:party?.identification??"",total,printChoice,methodLabels,
@@ -266,7 +273,7 @@ export function PortfolioPaymentWizard({boxCenter,direction,open,onOpenChange,in
     documentTypeReady customer={null} focusRequest={1}
     onChangeDocumentType={()=>{}} onCancel={()=>changeOpen(false)}
     onBack={()=>setStep(1)} portfolioDirection={direction}
-    portfolioPaymentDate={printOnPos?undefined:{value:paymentDate,today:localToday,onChange:setPaymentDate}}
+    portfolioPaymentDate={hasPaymentDate?{value:paymentDate,today:localToday,onChange:setPaymentDate}:undefined}
     submissionError={mutation.error?paymentSubmissionError(mutation.error):null}
     maxPaymentMethods={direction==="receivable"&&allocations.length>1?1:undefined}
     onConfirm={async (payments,_,printChoice,methodLabels)=>{if(allocations.length>1&&payments.length>1&&(direction==="receivable"||!payments.every(payment=>payment.paymentMethodId))){toast.error("Para varias facturas se usa un solo medio de pago.");return;}mutation.mutate({tenders:payments,printChoice,methodLabels});}}
@@ -301,7 +308,17 @@ export function PortfolioPaymentWizard({boxCenter,direction,open,onOpenChange,in
       {!printOnPos&&allocations.length>0&&<p className="text-sm">Saldo residual proyectado de las seleccionadas: <b>{formatCurrency(allocations.reduce((sum,item)=>sum+(selectedLimits[item.id]??0)-item.amount,0),"COP",4)}</b>. El saldo actual sólo cambia al aplicar el pago.</p>}
       </div></div>
     <DialogFooter className={`border-t ${printOnPos?"px-6 py-4":"px-4 py-3"}`}><Button type="button" variant="ghost" onClick={()=>changeOpen(false)}>Cancelar</Button>{printOnPos||edgeClient
-      ?<Button type="button" disabled={invoicesQuery.isError} onClick={()=>validateStepOne()&&setStep(2)}>Ir a pagar<ArrowRight className="ml-2 h-4 w-4"/></Button>
+      ?<Button type="button" disabled={invoicesQuery.isError} onClick={() => {
+        if (!validateStepOne()) return;
+        if (hasPaymentDate && !paymentDate) {
+          if (!localToday) {
+            toast.error("No se cargó la zona horaria de la sede para proponer la fecha del abono.");
+            return;
+          }
+          setPaymentDate(localToday);
+        }
+        setStep(2);
+      }}>Ir a pagar<ArrowRight className="ml-2 h-4 w-4"/></Button>
       :<PaymentActionMenu direction={direction} label="Ir a pagar" busy={manualPreparation.isPending}
         disabled={invoicesQuery.isError||filtersPending||invalidFilterDates||invoicesQuery.isLoading}
         onDirect={canPayDirect?()=>{if(!costCenterId)toast.error("Selecciona el centro de costo.");else if(validateStepOne())setStep(2);}:undefined}

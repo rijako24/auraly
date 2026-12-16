@@ -32,6 +32,7 @@ test(`cartera conserva tipos y permite seleccionar ${bankCount} formas ${methodC
     else if(path.endsWith("/execution-context/tenants"))body=[{tenantId,name:"Pruebas"}];
     else if(path.endsWith("/execution-context/businesses"))body=[{tenantId,businessId,name:"Sede de prueba",timeZone:"America/Bogota"}];
     else if(path.endsWith("/execution-context/access"))body={tenantId,businessId,roles:[],permissions:user.permissions};
+    else if(path.endsWith("/accounting/cost-centers"))body={items:[{costCenterId:id(7),tenantId,code:"01",name:"General",isActive:true}],page:1,pageSize:1,totalCount:1,totalPages:1};
     else if(path.endsWith("/receivables/customers"))body={items:[{customerId,customerName:"Cliente configurado",identification:"1001",
       invoiceCount:invoices.length,originalAmount:singleInvoice?1500:1600,paidAmount:singleInvoice?100:200,outstandingAmount:1400,overdueAmount:1400}],page:1,pageSize:20,totalCount:1,totalPages:1,
       totalOutstanding:1400,totalOverdue:1400,totalInvoiceCount:invoices.length};
