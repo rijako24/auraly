@@ -4,6 +4,15 @@ namespace Auraly.Application.Purchasing;
 
 internal static class GoodsReceiptLineNormalizer
 {
+    public static void ValidateOrderReferences(Guid? purchaseOrderId, bool costEdit,
+        IReadOnlyCollection<GoodsReceiptLineRequest> lines)
+    {
+        if (purchaseOrderId is null && lines.Any(line => line.PurchaseOrderLineId is not null))
+            throw new PurchasingValidationException("Selecciona la orden de compra referida por las líneas.");
+        if (!costEdit && purchaseOrderId is not null && lines.Any(line => line.PurchaseOrderLineId is null))
+            throw new PurchasingValidationException("Cada línea recuperada de una orden debe conservar su referencia.");
+    }
+
     public static void ValidateEvidenceTaxTreatment(string? evidence, IReadOnlyCollection<GoodsReceiptLineRequest> lines)
     {
         if (evidence == PurchaseEvidenceTypes.InternalReceiptVoucher &&

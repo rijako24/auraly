@@ -143,16 +143,17 @@ public sealed class GoodsReceiptWorkspaceService(IGoodsReceiptWorkspaceStore sto
         if (currency.Length != 3) throw new PurchasingValidationException("El código de moneda debe tener tres caracteres.");
 
         GoodsReceiptCalculation? calculation = null;
-        var productWeights = await store.GetUnitGrossWeightsAsync(
-            user, request.Lines.Select(line => line.ProductId).Distinct().ToArray(), cancellationToken);
+        var costEdit = request.CostEditOfReceiptId is not null;
+        var productWeights = costEdit
+            ? null
+            : await store.GetUnitGrossWeightsAsync(
+                user, request.Lines.Select(line => line.ProductId).Distinct().ToArray(), cancellationToken);
         var normalizedLines = GoodsReceiptLineNormalizer.Normalize(request.Lines.Select(line => line with
         {
-            UnitGrossWeightKg = productWeights.GetValueOrDefault(line.ProductId)
+            UnitGrossWeightKg = costEdit ? line.UnitGrossWeightKg :
+                productWeights!.GetValueOrDefault(line.ProductId)
         }).ToArray());
-        if (request.PurchaseOrderId is null && normalizedLines.Any(line => line.PurchaseOrderLineId is not null))
-            throw new PurchasingValidationException("Selecciona la orden de compra referida por las líneas.");
-        if (request.PurchaseOrderId is not null && normalizedLines.Any(line => line.PurchaseOrderLineId is null))
-            throw new PurchasingValidationException("Cada línea recuperada de una orden debe conservar su referencia.");
+        GoodsReceiptLineNormalizer.ValidateOrderReferences(request.PurchaseOrderId, costEdit, normalizedLines);
         GoodsReceiptLineNormalizer.ValidateEvidenceTaxTreatment(request.PurchaseEvidenceType, normalizedLines);
         if (normalizedLines.Length > 0)
         {
