@@ -237,7 +237,7 @@ public sealed class GoodsReceiptService(
         }).ToArray());
         if (request.PurchaseOrderId is null && normalizedLines.Any(line => line.PurchaseOrderLineId is not null))
             throw new PurchasingValidationException("Selecciona la orden de compra referida por las líneas.");
-        if (request.PurchaseOrderId is not null && normalizedLines.Any(line => line.PurchaseOrderLineId is null))
+        if (!costEdit && request.PurchaseOrderId is not null && normalizedLines.Any(line => line.PurchaseOrderLineId is null))
             throw new PurchasingValidationException("Cada línea recuperada de una orden debe conservar su referencia.");
         if (normalizedLines.Any(line => line.OverReceiptReason?.Trim().Length > 500))
             throw new PurchasingValidationException("El motivo del exceso recibido no puede superar 500 caracteres.");

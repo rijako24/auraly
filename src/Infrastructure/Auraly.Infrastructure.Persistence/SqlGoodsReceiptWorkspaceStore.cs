@@ -444,7 +444,12 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                    entry.GrandTotal,entry.UpdatedAt,entry.PurchaseEvidenceType,
                    payable.PayableId,payable.OutstandingAmount,payable.CurrencyCode,payable.Status,
                    posting.Status,posting.LastErrorMessage,fiscal.Status,COALESCE(fiscal.LastErrorMessage,fiscal.LastStatusDescription),fiscalDocument.FiscalNumber,
-                   ISNULL(posting.IsExplicitRetryQueued,CONVERT(bit,0))
+                   ISNULL(posting.IsExplicitRetryQueued,CONVERT(bit,0)),
+                   CONVERT(bit,CASE WHEN EXISTS (
+                     SELECT 1 FROM purchasing.GoodsReceiptCostRevisions revision
+                     WHERE revision.GoodsReceiptId=entry.DocumentId AND revision.BusinessId=@BusinessId
+                       AND revision.Status=N'Accepted'
+                   ) THEN 1 ELSE 0 END)
             FROM PageEntries entry
             LEFT JOIN dbo.Payables payable ON payable.BusinessId=@BusinessId
               AND payable.SourceDocumentId=entry.DocumentId AND payable.SourceDocumentType=N'GoodsReceipt'
@@ -478,7 +483,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                 reader.IsDBNull(14) ? null : reader.GetString(14),reader.IsDBNull(15) ? null : reader.GetString(15),
                 reader.IsDBNull(16) ? null : reader.GetString(16),reader.IsDBNull(17) ? null : reader.GetString(17),
                 reader.IsDBNull(18) ? null : reader.GetString(18),reader.IsDBNull(19) ? null : reader.GetString(19),
-                reader.IsDBNull(20) ? null : reader.GetString(20), reader.GetBoolean(21)));
+                reader.IsDBNull(20) ? null : reader.GetString(20), reader.GetBoolean(21), reader.GetBoolean(22)));
         return new(items, page, pageSize, total, (int)Math.Ceiling(total / (double)pageSize));
     }
 
@@ -512,7 +517,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                    l.TaxAmount,l.LineTotal,l.PresentationNameSnapshot,
                    l.PresentationQuantity,l.UnitsPerPresentation,l.PurchaseOrderLineId,l.OverReceiptReason,l.OverReceiptAuthorized,l.CommercialDiscountPercent
             FROM dbo.GoodsReceiptLines l
-            WHERE l.GoodsReceiptId=@DocumentId
+            WHERE l.GoodsReceiptId=@DocumentId AND l.IsRemoved=0
             ORDER BY l.LineNumber;
 
             SELECT s.GrossAmount,s.WithholdingTotal,s.NetAmount,s.AdjustmentsJson
@@ -743,7 +748,10 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
         await using var command = new SqlCommand("""
-            SELECT COALESCE(MAX(revision.RevisionNumber),0),draft.GoodsReceiptDraftId
+            SELECT COALESCE(MAX(revision.RevisionNumber),0),draft.GoodsReceiptDraftId,
+                   period.Status,receipt.PurchaseEvidenceType,
+                   ISNULL((SELECT MAX(line.LineNumber) FROM dbo.GoodsReceiptLines line
+                     WHERE line.GoodsReceiptId=receipt.GoodsReceiptId),0)
             FROM dbo.GoodsReceipts receipt
             JOIN dbo.Businesses business ON business.BusinessId=receipt.BusinessId
               AND business.TenantId=@TenantId
@@ -753,24 +761,38 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             LEFT JOIN dbo.GoodsReceiptDrafts draft
               ON draft.CostEditOfReceiptId=receipt.GoodsReceiptId
                 AND draft.BusinessId=receipt.BusinessId
+            LEFT JOIN dbo.AccountingEntries originalEntry
+              ON originalEntry.SourceDocumentId=receipt.GoodsReceiptId
+                AND originalEntry.SourceDocumentType=N'GoodsReceipt'
+                AND originalEntry.BusinessId=receipt.BusinessId AND originalEntry.TenantId=@TenantId
+            LEFT JOIN dbo.AccountingPeriods period
+              ON period.PeriodId=originalEntry.PeriodId AND period.TenantId=@TenantId
             WHERE receipt.GoodsReceiptId=@ReceiptId AND receipt.BusinessId=@BusinessId
               AND receipt.Status=N'Processed'
-            GROUP BY draft.GoodsReceiptDraftId;
+            GROUP BY receipt.GoodsReceiptId,draft.GoodsReceiptDraftId,period.Status,receipt.PurchaseEvidenceType;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@ReceiptId", receiptId);
         int revisionNumber;
+        int lastLineNumber;
         Guid? draftId;
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken)) return null;
+            if (reader.GetString(3) == PurchaseEvidenceTypes.BuyerElectronicSupportDocument)
+                throw new PurchasingConflictException("El documento soporte electrónico se corrige mediante su nota de ajuste.");
+            if (reader.IsDBNull(2))
+                throw new PurchasingConflictException("Espera a que la compra esté contabilizada antes de editarla.");
+            if (reader.GetString(2) != "Open")
+                throw new PurchasingConflictException("La compra pertenece a un período contable cerrado.");
             revisionNumber = reader.GetInt32(0);
+            lastLineNumber = reader.GetInt32(4);
             draftId = reader.IsDBNull(1) ? null : reader.GetGuid(1);
         }
         var draft = draftId is null ? null :
             await LoadDraftAsync(connection, null, user.BusinessId, draftId.Value, cancellationToken);
-        return new(receiptId, revisionNumber, draft);
+        return new(receiptId, revisionNumber, draft, lastLineNumber);
     }
 
     public async Task<GoodsReceiptDraft?> GetDraftAsync(
@@ -849,59 +871,37 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
               AND business.TenantId=@TenantId
             WHERE receipt.GoodsReceiptId=@ReceiptId AND receipt.BusinessId=@BusinessId
               AND receipt.Status=N'Processed';
-            SELECT line.LineNumber,line.ProductId,line.Quantity,line.PresentationQuantity,
-              line.UnitsPerPresentation,line.PurchaseOrderLineId,line.TaxCode,line.TaxRate,
-              line.TaxTreatment
-            FROM dbo.GoodsReceiptLines line
-            WHERE line.GoodsReceiptId=@ReceiptId ORDER BY line.LineNumber;
+            EXEC purchasing.GoodsReceiptRevisionLinesCheck @ReceiptId,@TenantId,@SupplierId,@Requested;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@ReceiptId", request.CostEditOfReceiptId.Value);
+        command.Parameters.AddWithValue("@SupplierId", (object?)request.SupplierId ?? DBNull.Value);
+        command.Parameters.Add("@Requested", SqlDbType.NVarChar, -1).Value=JsonSerializer.Serialize(request.Lines);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
             throw new PurchasingConflictException("La recepción ya no está confirmada o no pertenece a esta sede.");
+        if (reader.GetString(4) == PurchaseEvidenceTypes.BuyerElectronicSupportDocument)
+            throw new PurchasingConflictException("El documento soporte electrónico se corrige mediante su nota de ajuste.");
         var physicalHeaderMatches =
             !reader.IsDBNull(15) && reader.GetGuid(15) == request.CostCenterId &&
             reader.GetGuid(0) == request.WarehouseId && reader.GetGuid(1) == request.SupplierId &&
             (reader.IsDBNull(2) ? null : reader.GetGuid(2)) == request.PartySiteId &&
             (reader.IsDBNull(3) ? null : reader.GetGuid(3)) == request.PurchaseOrderId &&
-            reader.GetString(4) == request.PurchaseEvidenceType &&
-            (reader.IsDBNull(5) ? null : reader.GetString(5)) == request.SupplierInvoiceNumber &&
-            (reader.IsDBNull(6) ? (DateOnly?)null : DateOnly.FromDateTime(reader.GetDateTimeOffset(6).Date)) ==
-              (request.SupplierInvoiceDate is null ? null : DateOnly.FromDateTime(request.SupplierInvoiceDate.Value.Date)) &&
+            (reader.GetString(4) == request.PurchaseEvidenceType ||
+              (reader.GetString(4) == PurchaseEvidenceTypes.InternalReceiptVoucher &&
+               request.PurchaseEvidenceType == PurchaseEvidenceTypes.SupplierElectronicInvoice)) &&
             reader.GetDateTimeOffset(7) == request.ReceivedAt &&
             reader.GetBoolean(8) == request.CreatesPayable &&
-            (reader.IsDBNull(9) ? (DateOnly?)null : DateOnly.FromDateTime(reader.GetDateTimeOffset(9).Date)) ==
-              (request.DueDate is null ? null : DateOnly.FromDateTime(request.DueDate.Value.Date)) &&
             reader.GetString(10) == request.CurrencyCode &&
             reader.GetDecimal(11) == request.ExchangeRate &&
             (reader.IsDBNull(12) ? (DateOnly?)null : DateOnly.FromDateTime(reader.GetDateTime(12))) == request.ExchangeRateDate &&
             reader.GetString(13) == request.ExchangeRateSource;
         var revisionNumber = reader.GetInt32(14);
         await reader.NextResultAsync(cancellationToken);
-        var sourceLines = new List<(int Number, Guid ProductId, decimal Quantity,
-            decimal PresentationQuantity, decimal UnitsPerPresentation, Guid? OrderLineId,
-            string TaxCode, decimal TaxRate, string TaxTreatment)>();
-        while (await reader.ReadAsync(cancellationToken))
-            sourceLines.Add((reader.GetInt32(0), reader.GetGuid(1), reader.GetDecimal(2),
-                reader.GetDecimal(3), reader.GetDecimal(4),
-                reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.GetString(6),
-                reader.GetDecimal(7), reader.GetString(8)));
-        var requestedLines = request.Lines.OrderBy(line => line.LineNumber).ToArray();
-        if (!physicalHeaderMatches || sourceLines.Count != requestedLines.Length ||
-            sourceLines.Where((source, index) =>
-                source.Number != requestedLines[index].LineNumber ||
-                source.ProductId != requestedLines[index].ProductId ||
-                source.Quantity != requestedLines[index].Quantity ||
-                source.PresentationQuantity != requestedLines[index].PresentationQuantity ||
-                source.UnitsPerPresentation != requestedLines[index].UnitsPerPresentation ||
-                source.OrderLineId != requestedLines[index].PurchaseOrderLineId ||
-                source.TaxCode != requestedLines[index].TaxCode ||
-                source.TaxRate != requestedLines[index].TaxRate ||
-                source.TaxTreatment != requestedLines[index].TaxTreatment).Any())
+        if (!physicalHeaderMatches || await reader.ReadAsync(cancellationToken))
             throw new PurchasingValidationException(
-                "La edición solo permite cambiar costos; los datos físicos y fiscales de la entrada permanecen iguales.");
+                "Conserva la identidad de las partidas existentes. Los productos nuevos deben estar activos y asociados al proveedor.");
         if (revisionNumber != request.BaseCostRevisionNumber)
             throw new PurchasingConflictException(
                 "Los costos de esta recepción cambiaron. Vuelve a abrirla antes de guardar el borrador.");

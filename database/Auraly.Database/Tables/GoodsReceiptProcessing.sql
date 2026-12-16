@@ -19,6 +19,7 @@ CREATE TABLE [dbo].[GoodsReceipts]
     [SupportFiscalAuthorizationId] UNIQUEIDENTIFIER NULL,
     [SupportFiscalNumber] NVARCHAR(64) NULL,
     [SupplierInvoiceNumber] NVARCHAR(80) NULL,
+    [ReservedSupplierInvoiceNumber] NVARCHAR(80) NULL,
     [SupplierInvoiceDate] DATETIMEOFFSET(7) NULL,
     [ReceivedAt] DATETIMEOFFSET(7) NOT NULL,
     [CreatesPayable] BIT NOT NULL,
@@ -73,12 +74,17 @@ CREATE UNIQUE INDEX [UX_GoodsReceipts_Supplier_Invoice]
     ON [dbo].[GoodsReceipts] ([BusinessId], [SupplierId], [SupplierInvoiceNumber])
     WHERE [SupplierInvoiceNumber] IS NOT NULL;
 GO
+CREATE UNIQUE INDEX [UX_GoodsReceipts_ReservedSupplierInvoice]
+    ON [dbo].[GoodsReceipts] ([BusinessId],[SupplierId],[ReservedSupplierInvoiceNumber])
+    WHERE [ReservedSupplierInvoiceNumber] IS NOT NULL;
+GO
 
 CREATE TABLE [dbo].[GoodsReceiptLines]
 (
     [CategoryHierarchySnapshotJson] NVARCHAR(MAX) NULL,
     [GoodsReceiptId] UNIQUEIDENTIFIER NOT NULL,
     [LineNumber] INT NOT NULL,
+    [IsRemoved] BIT NOT NULL CONSTRAINT [DF_GoodsReceiptLines_IsRemoved] DEFAULT(0),
     [ProductId] UNIQUEIDENTIFIER NOT NULL,
     [PurchaseOrderLineId] UNIQUEIDENTIFIER NULL,
     [OverReceiptReason] NVARCHAR(500) NULL,
@@ -138,6 +144,7 @@ CREATE TABLE [purchasing].[GoodsReceiptCostRevisions]
     [AcceptedAt] DATETIMEOFFSET(7) NOT NULL,
     [ProcessedAt] DATETIMEOFFSET(7) NULL,
     [PendingPayableDecrease] DECIMAL(19,4) NOT NULL CONSTRAINT [DF_GoodsReceiptCostRevisions_PendingPayableDecrease] DEFAULT (0),
+    [InvoiceIssueDate] DATE NULL,
     CONSTRAINT [PK_GoodsReceiptCostRevisions] PRIMARY KEY CLUSTERED ([RevisionId]),
     CONSTRAINT [FK_GoodsReceiptCostRevisions_Receipt] FOREIGN KEY ([GoodsReceiptId]) REFERENCES [dbo].[GoodsReceipts]([GoodsReceiptId]),
     CONSTRAINT [FK_GoodsReceiptCostRevisions_Business] FOREIGN KEY ([BusinessId]) REFERENCES [dbo].[Businesses]([BusinessId]),

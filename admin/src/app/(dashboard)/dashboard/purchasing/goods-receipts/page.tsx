@@ -90,6 +90,8 @@ type GoodsReceiptCostLine = GoodsReceiptCostDocument["lines"][number];
 
 type EditorDraft = {
   costEditOfReceiptId?: string; baseCostRevisionNumber?: number;
+  lastLineNumber?: number;
+  originalPurchaseEvidenceType?: PurchaseEvidenceType;
   originalReceivedAt?: string;
   costEditRevisionId?: string;
   costEditSupplierName?: string;
@@ -257,8 +259,8 @@ function GoodsReceiptsWorkspace({ tenantId, businessId }: { tenantId: string | n
     },
     {
       accessorKey: "status", header: "Estado",
-      cell: ({ row }) => <Badge variant={row.original.status === "Processed" ? "secondary" : "outline"}>
-        {statusLabels[row.original.status]}
+      cell: ({ row }) => <Badge variant={row.original.status === "Processed" && !row.original.correctionPending ? "secondary" : "outline"}>
+        {row.original.correctionPending ? "Procesando cambios" : statusLabels[row.original.status]}
       </Badge>,
     },
     {
@@ -329,10 +331,12 @@ function GoodsReceiptsWorkspace({ tenantId, businessId }: { tenantId: string | n
     if (!detail) return;
     try {
       const state = await goodsReceiptsApi.getCostEditState(detail.documentId);
-      rememberLocalDraft(state.draft
+      const draft = state.draft
         ? { ...fromDraft(state.draft, timeZone), costEditSupplierName: detail.supplierName,
             existingCostDocumentIds: (detail.additionalCostDocuments ?? []).map(document => document.costDocumentId) }
-        : fromDetailForCostEdit(detail, state.baseCostRevisionNumber, timeZone));
+        : fromDetailForCostEdit(detail, state.baseCostRevisionNumber, timeZone);
+      rememberLocalDraft({ ...draft, lastLineNumber: state.lastLineNumber,
+        originalPurchaseEvidenceType: detail.purchaseEvidenceType });
       setDetail(undefined);
     } catch (error) {
       toast.error(apiErrorMessage(error, "No fue posible abrir la edición de costos."));
@@ -635,9 +639,8 @@ function ReceiptDetailDialog({
       </div>
       <DialogFooter className="border-t px-6 py-4">
         {canEditCosts && detail.status === "Processed" &&
-          detail.purchaseEvidenceType === "InternalReceiptVoucher" &&
-          detail.currencyCode === "COP" &&
-          <Button type="button" variant="outline" onClick={onEditCosts}>Editar costos</Button>}
+          detail.purchaseEvidenceType !== "BuyerElectronicSupportDocument" &&
+          <Button type="button" variant="outline" onClick={onEditCosts}>Editar compra</Button>}
         {(canPay || onPayVoucher) && detail.status === "Processed" && detail.payable && detail.payable.status !== "Cancelled" && detail.payable.outstandingAmount > 0 &&
           <><PaymentActionMenu direction="payable" disabled={detail.payable.currencyCode !== "COP"} onDirect={canPay ? onPay : undefined} onVoucher={onPayVoucher}/>
             {detail.payable.currencyCode !== "COP" && <p className="text-sm text-muted-foreground">Los egresos en moneda extranjera aún no están disponibles.</p>}</>}
@@ -738,7 +741,8 @@ function ReceiptEditor({
       dueDate: draft.dueDate || plusDaysFrom(issueDate, supplier.supplierDefaultPaymentDueDays ?? 30) });
   }, [draft, linkedSupplier.data, onChange, todayInput, plusDaysFrom]);
   const products = useGoodsReceiptProducts(
-    draft?.costEditOfReceiptId || draft?.purchaseOrderId ? undefined : draft?.supplierId || undefined, productSearch, includeUnassociated,
+    draft?.purchaseOrderId && !draft.costEditOfReceiptId ? undefined : draft?.supplierId || undefined,
+    productSearch, !draft?.costEditOfReceiptId && includeUnassociated,
   );
   const save = useSaveGoodsReceiptDraft();
   const remove = useDeleteGoodsReceiptDraft();
@@ -880,8 +884,11 @@ function ReceiptEditor({
     costSupplierNames[supplierId] ?? costSupplierById.get(supplierId)?.displayName ?? (costSupplierQuery.isPending ? "Cargando proveedor…" : "Proveedor no disponible"),
   ]));
   const allowedEvidenceTypes = allowedPurchaseEvidenceTypes(receiptSupplier?.supplierPurchaseEvidencePolicy ?? null);
-  const visibleEvidenceTypes = options.data?.purchaseEvidenceTypes.filter((item) =>
-    allowedEvidenceTypes.includes(item.code)) ?? [];
+  const originalEvidence = draft.originalPurchaseEvidenceType ?? draft.purchaseEvidenceType;
+  const canLinkSupplierInvoice = costEdit && originalEvidence === "InternalReceiptVoucher";
+  const visibleEvidenceTypes = options.data?.purchaseEvidenceTypes.filter((item) => costEdit
+    ? item.code === originalEvidence || (canLinkSupplierInvoice && item.code === "SupplierElectronicInvoice")
+    : allowedEvidenceTypes.includes(item.code)) ?? [];
 
   const change = (values: Partial<EditorDraft>) => onChange({ ...draft, ...values });
   const editCostDocument = (document: GoodsReceiptCostDocument) => {
@@ -1055,14 +1062,15 @@ function ReceiptEditor({
     const existing = draft.lines.find((line) => line.productId === product.productId);
     const lineIndex = existing ? draft.lines.findIndex((line) => line.productId === product.productId) : draft.lines.length;
     const lines = existing
-      ? draft.lines.map((line) => line.productId === product.productId
+      ? draft.lines.map((line) => line.lineNumber === existing.lineNumber
         ? withDerivedWeight({
           ...line,
           presentationQuantity: line.presentationQuantity + 1,
           quantity: line.quantity + line.unitsPerPresentation,
         }) : line)
       : [...draft.lines, {
-        lineNumber: draft.lines.length + 1, productId: product.productId,
+        lineNumber: Math.max(draft.lastLineNumber ?? 0, ...draft.lines.map(line => line.lineNumber)) + 1,
+        productId: product.productId,
         description: product.name, quantity: product.unitsPerPresentation,
         unitCost: product.latestUnitCost ?? 0,
         discountAmount: 0, taxCode: product.taxCode, taxRate: product.taxRate, taxTreatment: product.taxTreatment,
@@ -1078,7 +1086,7 @@ function ReceiptEditor({
           ? Math.round(product.unitGrossWeightKg * product.unitsPerPresentation * 1_000_000) / 1_000_000
           : null,
       } satisfies GoodsReceiptLine];
-    change({ lines });
+    change({ lines, lastLineNumber: Math.max(draft.lastLineNumber ?? 0, ...lines.map(line => line.lineNumber)) });
     setProductSearch("");
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const quantity = editorCellRefs.current.get(editorCellKey(lines[lineIndex].productId, "quantity"));
@@ -1148,9 +1156,6 @@ function ReceiptEditor({
     if (selectedProduct) selectProduct(selectedProduct);
   };
 
-  const updateLine = (productId: string, values: Partial<GoodsReceiptLine>) =>
-    change({ lines: draft.lines.map((line) =>
-      line.productId === productId ? withDerivedWeight({ ...line, ...values }) : line) });
   const updateReceiptLine = (lineNumber: number, values: Partial<GoodsReceiptLine>) =>
     change({ lines: draft.lines.map((line) =>
       line.lineNumber === lineNumber ? withDerivedWeight({ ...line, ...values }) : line) });
@@ -1275,11 +1280,11 @@ function ReceiptEditor({
     <DialogContent onEscapeKeyDown={(event) => { if (productMenuOpen) { event.preventDefault(); setProductMenuOpen(false); } }} className="flex max-h-[94dvh] w-[94vw] max-w-6xl flex-col overflow-hidden p-0">
       <DialogHeader className="border-b px-6 py-5">
         <DialogTitle className="flex items-center gap-2">
-          <Truck className="h-5 w-5 text-primary" /> {costEdit ? "Editar costos de la recepción" : "Recepción de compra"}
+          <Truck className="h-5 w-5 text-primary" /> {costEdit ? "Editar compra" : "Recepción de compra"}
         </DialogTitle>
         <DialogDescription>
           {costEdit
-            ? "Ajusta solo valores. Guarda el borrador para retomarlo; cerrar descarta cambios sin guardar. La cantidad recibida no cambia."
+            ? "Puedes guardar un borrador y retomarlo después. Al guardar cambios se ajustan las diferencias de la compra."
             : draft.concurrencyToken
             ? "Borrador guardado. Puedes continuarlo, confirmarlo o eliminarlo."
             : "Captura local sin guardar. Cerrar conserva lo digitado en este dispositivo."}
@@ -1423,7 +1428,7 @@ function ReceiptEditor({
                 </Tooltip>
               </TooltipProvider>}
           </span>}>
-            <Select value={draft.purchaseEvidenceType} disabled={costEdit || !draft.supplierId}
+            <Select value={draft.purchaseEvidenceType} disabled={(costEdit && !canLinkSupplierInvoice) || !draft.supplierId}
               onValueChange={(value: PurchaseEvidenceType) => {
                 if (!allowEvidence(value)) return;
                 change({ purchaseEvidenceType: value,
@@ -1437,15 +1442,15 @@ function ReceiptEditor({
           </Field>
           {["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(draft.purchaseEvidenceType) &&
           <Field label="Factura del proveedor">
-            <Input value={draft.supplierInvoiceNumber} readOnly={costEdit}
+            <Input value={draft.supplierInvoiceNumber}
               onChange={(event) => change({ supplierInvoiceNumber: event.target.value })}
               placeholder="Número de factura" maxLength={80} />
           </Field>
           }
           <Field label="Fecha de emisión">
-            <DatePicker today={localToday} value={dateInput(draft.supplierInvoiceDate)} disabled={costEdit} onChange={(value) => change({
+            <DatePicker today={localToday} value={dateInput(draft.supplierInvoiceDate)} onChange={(value) => change({
               supplierInvoiceDate:value,
-              dueDate:plusDaysFrom(value,receiptSupplier?.supplierDefaultPaymentDueDays??30),
+              dueDate:costEdit ? draft.dueDate : plusDaysFrom(value,receiptSupplier?.supplierDefaultPaymentDueDays??30),
             })} />
           </Field>
           <Field label="Moneda">
@@ -1478,7 +1483,7 @@ function ReceiptEditor({
             también cuando se paga de contado. Para vencimiento inmediato, selecciona la fecha de emisión.
           </p>
           <Field label="Fecha de vencimiento">
-            <DatePicker today={localToday} min={dateInput(draft.supplierInvoiceDate)||undefined} disabled={costEdit}
+            <DatePicker today={localToday} min={dateInput(draft.supplierInvoiceDate)||undefined}
               value={dateInput(draft.dueDate)} onChange={(dueDate)=>change({dueDate})} />
             <p className="text-xs text-muted-foreground">Se propone con los {receiptSupplier?.supplierDefaultPaymentDueDays??30} días configurados en el proveedor, pero puede ajustarse para este documento.</p>
           </Field>
@@ -1520,8 +1525,8 @@ function ReceiptEditor({
           supplierId={draft.supplierId} product={pendingAssociation} onCancel={() => setPendingAssociation(undefined)}
           onAssociated={(product) => { setPendingAssociation(undefined); addProduct(product); }} />}
         <section className="rounded-2xl border">
-          {!costEdit && !draft.purchaseOrderId && <div ref={productPickerRef} className="relative" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setProductMenuOpen(false); }}>
-          <div className="grid gap-3 border-b p-4 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
+          {(costEdit || !draft.purchaseOrderId) && <div ref={productPickerRef} className="relative" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setProductMenuOpen(false); }}>
+          <div className={`grid gap-3 border-b p-4 ${costEdit ? "lg:grid-cols-[minmax(0,1fr)_auto]" : "lg:grid-cols-[minmax(0,1fr)_auto_auto]"}`}>
             <div className="relative">
               <Barcode className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-primary" />
               <Input ref={scanRef} className="pl-9" value={productSearch}
@@ -1534,7 +1539,7 @@ function ReceiptEditor({
                   ? "Escanea o busca por código, referencia, nombre o código del proveedor"
                   : "Selecciona primero el proveedor"} />
             </div>
-            <Button type="button" variant={includeUnassociated ? "secondary" : "outline"}
+            {!costEdit && <Button type="button" variant={includeUnassociated ? "secondary" : "outline"}
               disabled={!draft.supplierId}
               onClick={() => {
                 setIncludeUnassociated((current) => !current);
@@ -1543,7 +1548,7 @@ function ReceiptEditor({
               }}>
               <Search className="mr-2 h-4 w-4" />
               {includeUnassociated ? "Ver productos del proveedor" : "Buscar en todo el catálogo"}
-            </Button>
+            </Button>}
             <Button type="button" variant="outline"
               disabled={!productItems[activeProductIndex]}
               onClick={() => productItems[activeProductIndex] && selectProduct(productItems[activeProductIndex])}>
@@ -1603,7 +1608,7 @@ function ReceiptEditor({
                   <td className="break-words px-4 py-3"><p className="font-semibold">{line.description}</p>
                     <p className="text-xs text-muted-foreground">Costo promedio {line.averageUnitCost == null ? "—" : formatCurrency(line.averageUnitCost)} · Último costo {line.latestUnitCost == null ? "—" : formatCurrency(line.latestUnitCost)}</p>
                     <p className="text-xs text-muted-foreground">{line.presentationQuantity} {line.presentationName.toLowerCase()} × {line.unitsPerPresentation} = {line.quantity} {goodsReceiptUnitLabel(line.baseUnitCode, line.quantity)}</p></td>
-                  <td className="px-3 py-2"><FormattedNumberInput maximumFractionDigits={6} readOnly={costEdit}
+                  <td className="px-3 py-2"><FormattedNumberInput maximumFractionDigits={6}
                     ref={(element) => {
                       const key = editorCellKey(line.productId, "quantity");
                       if (element) editorCellRefs.current.set(key, element);
@@ -1613,7 +1618,7 @@ function ReceiptEditor({
                     ariaLabel={`Cantidad en ${line.presentationName}`}
                     onValueChange={(amount) => {
                       const presentationQuantity = amount ?? 0;
-                      updateLine(line.productId, { presentationQuantity, quantity: calculateBaseQuantity(presentationQuantity, line.unitsPerPresentation) });
+                      updateReceiptLine(line.lineNumber, { presentationQuantity, quantity: calculateBaseQuantity(presentationQuantity, line.unitsPerPresentation) });
                     }}
                     onKeyDown={(event) => moveEditorFocus(event, line.productId, "quantity")} />
                     {(line.preferredUnitsPerPresentation ?? line.unitsPerPresentation) > 1 && <Select disabled={costEdit}
@@ -1621,7 +1626,7 @@ function ReceiptEditor({
                       onValueChange={(value) => {
                         const factor = value === "base" ? 1 : (line.preferredUnitsPerPresentation ?? line.unitsPerPresentation);
                         const name = value === "base" ? goodsReceiptUnitLabel(line.baseUnitCode) : (line.preferredPresentationName ?? line.presentationName);
-                        updateLine(line.productId, { presentationName: name, unitsPerPresentation: factor, quantity: calculateBaseQuantity(line.presentationQuantity, factor) });
+                        updateReceiptLine(line.lineNumber, { presentationName: name, unitsPerPresentation: factor, quantity: calculateBaseQuantity(line.presentationQuantity, factor) });
                       }}>
                       <SelectTrigger className="mt-1 h-8 w-full px-2 text-xs"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -1632,7 +1637,7 @@ function ReceiptEditor({
                     {(line.preferredUnitsPerPresentation ?? line.unitsPerPresentation) <= 1 && <span className="mt-1 flex h-8 items-center rounded-md bg-muted/40 px-2 text-xs text-muted-foreground">{goodsReceiptUnitLabel(line.baseUnitCode)}</span>}
                     {line.remainingQuantity != null && <span className="mt-1 block text-xs text-muted-foreground">Pendiente en orden: {line.remainingQuantity}</span>}
                     {line.remainingQuantity != null && line.quantity > line.remainingQuantity && <Input className="mt-2" readOnly={costEdit} value={line.overReceiptReason ?? ""}
-                      onChange={(event) => updateLine(line.productId, { overReceiptReason: event.target.value })}
+                      onChange={(event) => updateReceiptLine(line.lineNumber, { overReceiptReason: event.target.value })}
                       placeholder="Motivo obligatorio del excedente" maxLength={500} />}
                   </td>
                   <td className="space-y-1 px-3 py-2">
@@ -1644,7 +1649,7 @@ function ReceiptEditor({
                     }}
                     ariaLabel={`Costo unitario de ${line.description}`}
                     value={line.unitCost} onValueChange={(value) =>
-                      updateLine(line.productId, { unitCost: value ?? 0 })}
+                      updateReceiptLine(line.lineNumber, { unitCost: value ?? 0 })}
                     onKeyDown={(event) => moveEditorFocus(event, line.productId, "unitCost")} />
                     {line.quantity > 0 && shouldShowLandedUnitCost(line.unitCost,
                       draft.currencyCode, draft.exchangeRate, costPreview?.purchaseUnitCost) &&
@@ -1659,7 +1664,7 @@ function ReceiptEditor({
                       ariaLabel={`Descuento comercial (%) de ${line.description}`}
                       placeholder="Porcentaje"
                       value={line.commercialDiscountPercent ?? ""}
-                      onValueChange={(value) => updateLine(line.productId,
+                      onValueChange={(value) => updateReceiptLine(line.lineNumber,
                         { commercialDiscountPercent: value, discountAmount: 0 })} />
                     <FormattedNumberInput kind="currency"
                     ref={(element) => {
@@ -1669,7 +1674,7 @@ function ReceiptEditor({
                     }}
                     ariaLabel={`Descuento de ${line.description}`}
                     value={calculateGoodsReceiptDiscount(line)} onValueChange={(value) =>
-                      updateLine(line.productId, { discountAmount: value ?? 0, commercialDiscountPercent: null })}
+                      updateReceiptLine(line.lineNumber, { discountAmount: value ?? 0, commercialDiscountPercent: null })}
                     onKeyDown={(event) => moveEditorFocus(event, line.productId, "discount")} /></td>
                   <td className="space-y-1 px-3 py-2 text-right">
                     {canEditTax ? <Select value={currentTaxProfile?.code ?? ""} onValueChange={(code) => {
@@ -1683,21 +1688,20 @@ function ReceiptEditor({
                       <SelectContent>{taxProfiles.filter(profile => draft.purchaseEvidenceType === "ForeignCommercialInvoice" ? profile.rate === 0 : profile.rate > 0).map(profile =>
                         <SelectItem key={profile.code} value={profile.code}>{profile.name} · {profile.rate} %</SelectItem>)}</SelectContent>
                     </Select> : <p className="text-sm tabular-nums">{line.taxRate} %</p>}
-                    {!costEdit && line.taxRate > 0 ? <FormattedNumberInput kind="currency" ariaLabel={`Valor de IVA de ${line.description}`}
+                    {line.taxRate > 0 ? <FormattedNumberInput kind="currency" ariaLabel={`Valor de IVA de ${line.description}`}
                       className="h-8 text-right tabular-nums" value={calculatedLine.tax} onValueChange={supplierTaxAmount => updateReceiptLine(line.lineNumber, { supplierTaxAmount })} />
                       : <p className="font-medium tabular-nums">{formatCurrency(calculatedLine.tax, draft.currencyCode, 4)}</p>}
-                    {!costEdit && line.supplierTaxAmount != null && <Button type="button" size="sm" variant="link" onClick={() => updateReceiptLine(line.lineNumber, { supplierTaxAmount: null })}>Usar IVA calculado</Button>}
+                    {line.supplierTaxAmount != null && <Button type="button" size="sm" variant="link" onClick={() => updateReceiptLine(line.lineNumber, { supplierTaxAmount: null })}>Usar IVA calculado</Button>}
                     <p className="text-xs text-muted-foreground">{purchaseTaxTreatmentLabels[line.taxTreatment]}</p>
                   </td>
                   <td className="px-3 py-4 text-right font-semibold tabular-nums">
                     {formatCurrency(calculatedLine.total)} {draft.currencyCode}
                   </td>
-                  <td className="pr-3">{!costEdit && <Button type="button" size="icon" variant="ghost"
+                  <td className="pr-3"><Button type="button" size="icon" variant="ghost"
                     aria-label={`Eliminar ${line.description}`}
                     onClick={() => change({ lines: draft.lines
-                      .filter((item) => item.productId !== line.productId)
-                      .map((item, index) => ({ ...item, lineNumber: index + 1 })) })}>
-                    <Trash2 className="h-4 w-4" /></Button>}</td>
+                      .filter((item) => item.lineNumber !== line.lineNumber) })}>
+                    <Trash2 className="h-4 w-4" /></Button></td>
                 </tr>;
               })}</tbody>
             </table>
@@ -1814,7 +1818,7 @@ function ReceiptEditor({
                       <Field label="Tratamiento del costo"><Select value={line.costTreatment} onValueChange={(costTreatment: "Capitalize" | "Expense") => updateCostLine(document, line.lineNumber, { costTreatment, allocationMethod: costTreatment === "Expense" ? "None" : (line.allocationMethod === "None" ? "Value" : line.allocationMethod), eligibleReceiptLineNumbers: null, manualAllocations: null })}><SelectTrigger disabled={options.isLoading || !(options.data?.purchaseCostTreatments.length)}><SelectValue placeholder="Cargando tratamientos…" /></SelectTrigger><SelectContent>{(options.data?.purchaseCostTreatments ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select></Field>
                       {line.costTreatment === "Capitalize" && <Field label="Cómo prorratear"><Select value={line.allocationMethod} onValueChange={(allocationMethod: PurchaseCostAllocationMethod) => updateCostLine(document, line.lineNumber, { allocationMethod, eligibleReceiptLineNumbers: allocationMethod === "Manual" ? draft.lines.map((item) => item.lineNumber) : null, manualAllocations: allocationMethod === "Manual" ? draft.lines.map((item) => ({ receiptLineNumber: item.lineNumber, functionalAmount: 0 })) : null })}><SelectTrigger disabled={options.isLoading || !(options.data?.purchaseCostAllocationMethods.length)}><SelectValue placeholder="Cargando métodos…" /></SelectTrigger><SelectContent>{(options.data?.purchaseCostAllocationMethods ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select></Field>}
                     </div>
-                    {(line.allocationMethod === "Weight" || line.allocationMethod === "Volume") && <div className="grid gap-2 rounded-xl bg-muted/25 p-3 md:grid-cols-2"><p className="text-sm text-muted-foreground md:col-span-2">{costEdit ? "Se conserva la proporción registrada en la entrada confirmada." : line.allocationMethod === "Weight" ? "El peso total se calcula con la cantidad recibida y el peso en kg registrado en cada producto. Solo debes completar productos antiguos que aún no tengan peso." : "Indica el volumen total de cada producto; el motor usará esa proporción."}</p>{draft.lines.map((product) => <Field key={product.productId} label={product.description}>{line.allocationMethod === "Weight" && product.unitGrossWeightKg ? <div className="rounded-lg border bg-background px-3 py-2 text-sm"><strong>{new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 }).format(product.totalGrossWeightKg ?? 0)} kg</strong><p className="text-xs text-muted-foreground">{new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 }).format(product.unitGrossWeightKg)} kg por unidad × {new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 }).format(product.quantity)}</p></div> : <Input aria-label={`${line.allocationMethod === "Weight" ? "Peso" : "Volumen"} de ${product.description}`} type="number" min="0.000001" step="0.001" readOnly={costEdit} value={(line.allocationMethod === "Weight" ? product.totalGrossWeightKg : product.totalVolumeM3) ?? ""} onChange={(event) => updateLine(product.productId, line.allocationMethod === "Weight" ? { totalGrossWeightKg: event.target.value === "" ? null : Number(event.target.value) } : { totalVolumeM3: event.target.value === "" ? null : Number(event.target.value) })} />}</Field>)}</div>}
+                    {(line.allocationMethod === "Weight" || line.allocationMethod === "Volume") && <div className="grid gap-2 rounded-xl bg-muted/25 p-3 md:grid-cols-2"><p className="text-sm text-muted-foreground md:col-span-2">{costEdit ? "Se conserva la proporción registrada en la entrada confirmada." : line.allocationMethod === "Weight" ? "El peso total se calcula con la cantidad recibida y el peso en kg registrado en cada producto. Solo debes completar productos antiguos que aún no tengan peso." : "Indica el volumen total de cada producto; el motor usará esa proporción."}</p>{draft.lines.map((product) => <Field key={product.productId} label={product.description}>{line.allocationMethod === "Weight" && product.unitGrossWeightKg ? <div className="rounded-lg border bg-background px-3 py-2 text-sm"><strong>{new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 }).format(product.totalGrossWeightKg ?? 0)} kg</strong><p className="text-xs text-muted-foreground">{new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 }).format(product.unitGrossWeightKg)} kg por unidad × {new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 }).format(product.quantity)}</p></div> : <Input aria-label={`${line.allocationMethod === "Weight" ? "Peso" : "Volumen"} de ${product.description}`} type="number" min="0.000001" step="0.001" readOnly={costEdit} value={(line.allocationMethod === "Weight" ? product.totalGrossWeightKg : product.totalVolumeM3) ?? ""} onChange={(event) => updateReceiptLine(product.lineNumber, line.allocationMethod === "Weight" ? { totalGrossWeightKg: event.target.value === "" ? null : Number(event.target.value) } : { totalVolumeM3: event.target.value === "" ? null : Number(event.target.value) })} />}</Field>)}</div>}
                     {line.allocationMethod === "Manual" && <div className="grid gap-2 rounded-xl bg-muted/25 p-3 md:grid-cols-2"><p className="text-sm text-muted-foreground md:col-span-2">Distribuye exactamente {formatCurrency(manualTarget)} COP. La diferencia debe quedar en cero.</p>{draft.lines.map((product) => <Field key={product.productId} label={product.description}><FormattedNumberInput kind="currency" value={line.manualAllocations?.find((allocation) => allocation.receiptLineNumber === product.lineNumber)?.functionalAmount ?? 0} onValueChange={(value) => updateManualAllocation(document, line, product.lineNumber, value ?? 0)} /></Field>)}<p className={`text-sm font-medium md:col-span-2 ${Math.abs(manualTarget - manualAssigned) < 0.0001 ? "text-emerald-700" : "text-amber-700"}`}>Diferencia pendiente: {formatCurrency(manualTarget - manualAssigned)} COP</p></div>}
                     <div className="grid gap-3 text-sm md:grid-cols-3"><DocumentTotal label="Base" value={line.amount} suffix={document.currencyCode} /><DocumentTotal label="IVA" value={line.taxAmount} suffix={document.currencyCode} /><DocumentTotal label={line.costTreatment === "Capitalize" ? `Al inventario · ${allocationLabel}` : "Al gasto"} value={(line.amount + capitalizedTax) * rate} suffix="COP" /></div>
                   </div>;
@@ -1876,7 +1880,7 @@ function ReceiptEditor({
           <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
 
         <section className="grid gap-3 md:grid-cols-[minmax(0,1fr)_23rem]">
-          <Textarea value={draft.notes} readOnly={costEdit} onChange={(event) => change({ notes: event.target.value })}
+          <Textarea value={draft.notes} onChange={(event) => change({ notes: event.target.value })}
             className="h-full min-h-[8.5rem] resize-none"
             placeholder="Observaciones de recepción" maxLength={1000} />
           <dl className="space-y-2 rounded-2xl bg-slate-950 p-5 text-white">
@@ -1979,7 +1983,7 @@ function ReceiptEditor({
           </Button>
           {canConfirm && <Button type="button" disabled={loadingOrder || confirm.isPending || !options.data ||
             (!!draft.purchaseOrderId && !costEdit && (!draft.partySiteId || !linkedSupplier.isSuccess))} onClick={confirmEntry}>
-              <ArchiveRestore className="mr-2 h-4 w-4" /> {costEdit ? "Confirmar ajuste de costos" : "Confirmar entrada"}
+              <ArchiveRestore className="mr-2 h-4 w-4" /> {costEdit ? "Guardar cambios" : "Confirmar entrada"}
             </Button>}
         </div>
       </DialogFooter>

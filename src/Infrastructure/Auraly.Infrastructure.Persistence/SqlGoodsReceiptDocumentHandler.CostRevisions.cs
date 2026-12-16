@@ -24,56 +24,90 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
             revision.ReferencedCostDocuments.All(item => item.Mode == GoodsReceiptCostAssociationModes.Associate))))
             throw new InvalidOperationException("The cost revision does not match its document envelope.");
         var session = sessions.Current;
-        var allocationDelta = edit?.CurrentLines.ToDictionary(line => line.LineNumber,
-            line => line.RecognizedInventoryCostAmount -
-                edit.PreviousLines.Single(previous => previous.LineNumber == line.LineNumber).RecognizedInventoryCostAmount);
+        var previousLines = edit?.PreviousLines.ToDictionary(line => line.LineNumber);
+        var currentLines = (edit?.CurrentLines ?? revision.ReceiptLines).ToDictionary(line => line.LineNumber);
+        var quantityDelta = new Dictionary<int, decimal>();
+        var unitCostDelta = new Dictionary<int, decimal>();
+        if (edit is not null)
+        {
+            foreach (var line in edit.CurrentLines)
+            {
+                previousLines!.TryGetValue(line.LineNumber, out var previous);
+                quantityDelta.Add(line.LineNumber, line.Quantity - (previous?.Quantity ?? 0));
+                unitCostDelta.Add(line.LineNumber, previous is null ? 0 :
+                    line.RecognizedInventoryCostAmount / line.Quantity -
+                    previous.RecognizedInventoryCostAmount / previous.Quantity);
+            }
+            foreach (var line in edit.PreviousLines.Where(line => !currentLines.ContainsKey(line.LineNumber)))
+            {
+                quantityDelta.Add(line.LineNumber, -line.Quantity);
+                unitCostDelta.Add(line.LineNumber, 0);
+            }
+        }
         var affected = edit is null ? revision.ReferencedCostDocuments
             .SelectMany(item => item.Lines)
             .SelectMany(item => item.Allocations)
             .Where(item => item.FunctionalAmount > 0m)
             .Select(item => item.ReceiptLineNumber).Distinct().Order().ToArray()
-            : allocationDelta!.Where(item => item.Value != 0m).Select(item => item.Key).Order().ToArray();
-        if ((edit is null && affected.Length == 0) || affected.Any(number =>
-            (edit?.CurrentLines ?? revision.ReceiptLines).All(line => line.LineNumber != number)))
+            : quantityDelta.Keys.Where(number => quantityDelta[number] != 0m || unitCostDelta[number] != 0m).Order().ToArray();
+        if (edit is null && (affected.Length == 0 || affected.Any(number => !currentLines.ContainsKey(number))))
             throw new InvalidOperationException("The cost revision has no valid merchandise allocation.");
 
-        var origins = affected.Length == 0
-            ? new Dictionary<int, RevisionOrigin>()
-            : await LoadRevisionOriginsAsync(session, revision, affected, cancellationToken);
         var expectedByLine = revision.ReferencedCostDocuments
             .SelectMany(document => document.Lines)
             .SelectMany(line => line.Allocations)
             .GroupBy(allocation => allocation.ReceiptLineNumber)
             .ToDictionary(group => group.Key, group => group.Sum(allocation => allocation.FunctionalAmount));
-        if (edit is null && affected.Any(number => origins[number].NewAllocation != expectedByLine[number]))
-            throw new InvalidOperationException(
-                "La revisión y sus asignaciones aceptadas no concilian; no se ajustó el inventario.");
-        var affectedLines = (edit?.CurrentLines ?? revision.ReceiptLines)
-            .Where(line => affected.Contains(line.LineNumber))
-            .OrderBy(line => line.LineNumber).ToArray();
+        var affectedLines = affected.Select(number => currentLines.TryGetValue(number, out var current)
+            ? current : previousLines![number]).ToArray();
         var targets = await SqlProductLinkResolution.ResolveInventoryBatchAsync(session,
             revision.BusinessId, affectedLines.Select(line => line.ProductId).ToArray(),
             cancellationToken);
         var states = await LoadLineStatesAsync(session, revision.BusinessId, revision.WarehouseId,
             revision.SupplierId, targets, cancellationToken);
+        var quantityPostings = affectedLines.Where(line => states[line.ProductId].ManageStock &&
+                quantityDelta.GetValueOrDefault(line.LineNumber) != 0m)
+            .OrderBy(line => quantityDelta[line.LineNumber] > 0m)
+            .Select(line =>
+            {
+                var delta = quantityDelta[line.LineNumber];
+                return new InventoryLedgerPosting(revision.BusinessId, revision.WarehouseId,
+                    line.ProductId, revision.RevisionId, PurchasingDocumentTypes.GoodsReceiptCostRevision,
+                    line.LineNumber, "GoodsReceiptQuantityCorrection", delta,
+                    delta > 0m ? line.RecognizedInventoryCostAmount / line.Quantity : null,
+                    delta > 0m ? InventoryValuationMode.WeightedAverageReceipt : InventoryValuationMode.AverageCost,
+                    revision.OccurredAt);
+            }).ToArray();
+        var quantityValuations = await inventoryWriter.PostBatchAsync(session, quantityPostings, cancellationToken);
+        var valuationByProduct = new Dictionary<Guid, InventoryLedgerPostingResult>();
+        for (var index = 0; index < quantityPostings.Length; index++)
+            valuationByProduct[targets[quantityPostings[index].ProductId].ProductId] = quantityValuations[index];
+
+        var valueAffected = edit is null ? affected : affected.Where(number => unitCostDelta[number] != 0m).ToArray();
+        var origins = valueAffected.Length == 0
+            ? new Dictionary<int, RevisionOrigin>()
+            : await LoadRevisionOriginsAsync(session, revision, valueAffected, cancellationToken);
+        if (edit is null && affected.Any(number => origins[number].NewAllocation != expectedByLine[number]))
+            throw new InvalidOperationException(
+                "La revisión y sus asignaciones aceptadas no concilian; no se ajustó el inventario.");
         var capitalizedByProduct = new Dictionary<Guid, decimal>();
         var firstProductLine = new Dictionary<Guid, GoodsReceiptLineSnapshot>();
         foreach (var line in affectedLines)
         {
-            var origin = origins[line.LineNumber];
-            if (states[line.ProductId].ManageStock)
+            if (states[line.ProductId].ManageStock && origins.TryGetValue(line.LineNumber, out var origin))
             {
                 if (origin.InventoryProductId is null || !origin.Traceable ||
                     origin.InventoryProductId != targets[line.ProductId].ProductId)
                     throw new InvalidOperationException(
                         $"La línea {line.LineNumber} no conserva el origen de inventario necesario para ajustar su costo con seguridad.");
-                if (origin.RemainingQuantity < 0m || origin.RemainingQuantity > origin.ReceivedQuantity ||
+                if (origin.RemainingQuantity < 0m || (edit is null && origin.RemainingQuantity > origin.ReceivedQuantity) ||
                     origin.ReceivedQuantity <= 0m)
                     throw new InvalidOperationException("El origen de la recepción no concilia con sus existencias actuales.");
-                var retained = decimal.Round((edit is null
-                    ? origin.NewAllocation : allocationDelta![line.LineNumber]) *
-                    origin.RemainingQuantity / origin.ReceivedQuantity, 4,
-                    MidpointRounding.AwayFromZero);
+                var retained = edit is null
+                    ? origin.NewAllocation * origin.RemainingQuantity / origin.ReceivedQuantity
+                    : unitCostDelta[line.LineNumber] * Math.Min(origin.RemainingQuantity /
+                        targets[line.ProductId].Factor, Math.Min(line.Quantity, previousLines![line.LineNumber].Quantity));
+                retained = decimal.Round(retained, 4, MidpointRounding.AwayFromZero);
                 if (retained != 0m)
                 {
                     var productId = origin.InventoryProductId.Value;
@@ -89,17 +123,16 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
                 PurchasingDocumentTypes.GoodsReceiptCostRevision,
                 firstProductLine[item.Key].LineNumber, "GoodsReceiptCostRevision", 0m, null,
                 InventoryValuationMode.ValueAdjustment, revision.OccurredAt,
-                ValueAdjustmentAmount: item.Value)).ToArray();
+                ValueAdjustmentAmount: item.Value, AllowPartialValueAdjustment: edit is not null)).ToArray();
         var valued = await inventoryWriter.PostBatchAsync(session, postings, cancellationToken);
-        var valuationByProduct = postings.Select((posting, index) =>
-            (ProductId: targets[posting.ProductId].ProductId, Result: valued[index]))
-            .ToDictionary(item => item.ProductId, item => item.Result);
+        for (var index = 0; index < postings.Length; index++)
+            valuationByProduct[targets[postings[index].ProductId].ProductId] = valued[index];
 
         var effects = new List<ReceiptLineEffects>(affectedLines.Length);
         var families = new List<SqlLinkedProductCostPreparation.Family>(affectedLines.Length);
         foreach (var line in affectedLines)
         {
-            if (IsSupplierBonus(line)) continue;
+            if (!currentLines.ContainsKey(line.LineNumber) || IsSupplierBonus(line)) continue;
             var state = states[line.ProductId];
             var target = targets[line.ProductId];
             var acquisition = decimal.Round(
@@ -138,6 +171,8 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
                 state.PreviousObservedUnitCost, proposal));
         }
         var now = timeProvider.GetUtcNow();
+        if (edit is not null)
+            await PersistCostEditProjectionAsync(session, revision, edit, cancellationToken);
         if (families.Count > 0)
             await SqlLinkedProductCostPreparation.PrepareFamiliesAsync(session.Connection,
                 session.Transaction, revision.BusinessId, families,
@@ -147,8 +182,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
                 revision.GoodsReceiptId, revision.AcceptedByUserId, revision.OccurredAt,
                 effects, now, cancellationToken, revision.RevisionNumber,
                 persistSupplierCosts: false, updateLatestSupplierCosts: edit is not null);
-        if (edit is not null)
-            await PersistCostEditProjectionAsync(session, revision, edit, cancellationToken);
+        await SqlSalesReportingJobWriter.InsertAsync(session, document, ids, timeProvider, cancellationToken);
         var newInvoices = revision.NewAdditionalCostDocuments ?? [];
         if (newInvoices.Count > 0)
         {
@@ -176,19 +210,15 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
             UPDATE purchasing.GoodsReceiptCostRevisions SET Status=N'Processed',ProcessedAt=@Now
             WHERE RevisionId=@RevisionId AND GoodsReceiptId=@ReceiptId AND BusinessId=@BusinessId
               AND RevisionNumber=@RevisionNumber AND Status=N'Accepted';
-            INSERT dbo.ServerOutboxMessages(MessageId,DocumentId,DocumentType,Type,Payload,OccurredAt)
-            VALUES(@MessageId,@RevisionId,N'GoodsReceiptCostRevision',
-              N'purchasing.goods-receipt.cost-revised',@Payload,@Now);
             """, session.Connection, session.Transaction);
         finish.Parameters.AddWithValue("@RevisionId", revision.RevisionId);
         finish.Parameters.AddWithValue("@ReceiptId", revision.GoodsReceiptId);
         finish.Parameters.AddWithValue("@BusinessId", revision.BusinessId);
         finish.Parameters.AddWithValue("@RevisionNumber", revision.RevisionNumber);
-        finish.Parameters.AddWithValue("@MessageId", ids.NewId());
-        finish.Parameters.AddWithValue("@Payload", document.Payload);
         finish.Parameters.AddWithValue("@Now", now);
-        if (await finish.ExecuteNonQueryAsync(cancellationToken) != 2)
+        if (await finish.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw new DBConcurrencyException("La revisión del costo cambió antes de procesarse.");
+        await InsertOutboxAsync(session, revision.BusinessId, revision.GoodsReceiptId, document, cancellationToken);
     }
 
     private static async Task<IReadOnlyDictionary<int, RevisionOrigin>> LoadRevisionOriginsAsync(
@@ -199,17 +229,26 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
         await using var command = new SqlCommand("""
             DECLARE @Affected TABLE(LineNumber int PRIMARY KEY);
             INSERT @Affected SELECT value FROM OPENJSON(@LinesJson) WITH(value int '$');
-            WITH source AS
+            WITH quantitySources AS
             (
-              SELECT target.LineNumber,m.InventoryMovementId,m.ProductId,m.QuantityChange
-              FROM @Affected target LEFT JOIN dbo.InventoryMovements m WITH(UPDLOCK,HOLDLOCK)
-                ON m.DocumentId=@ReceiptId AND m.DocumentType=N'GoodsReceipt'
-               AND m.BusinessId=@BusinessId AND m.LineNumber=target.LineNumber
-               AND m.MovementType=N'GoodsReceipt'
+              SELECT entry.*
+              FROM purchasing.ReceiptLineEntries(@ReceiptId,@BusinessId) entry
+              JOIN @Affected target ON target.LineNumber=entry.LineNumber
+              WHERE entry.RevisionNumber<@RevisionNumber
+            ), source AS
+            (
+              SELECT target.LineNumber,entry.InventoryMovementId,entry.ProductId,entry.QuantityChange
+              FROM @Affected target
+              OUTER APPLY (
+                SELECT TOP(1) * FROM quantitySources candidate WHERE candidate.LineNumber=target.LineNumber
+                ORDER BY candidate.RevisionNumber
+              ) entry
             ), retained AS
             (
-              SELECT position.SourceMovementId,SUM(position.Quantity) Quantity
-              FROM inventory.OriginPositions position WITH(UPDLOCK,HOLDLOCK)
+              SELECT quantitySources.LineNumber,SUM(position.Quantity) Quantity
+              FROM quantitySources
+              JOIN inventory.OriginPositions position WITH(UPDLOCK,HOLDLOCK)
+                ON position.SourceMovementId=quantitySources.InventoryMovementId
               JOIN dbo.InventoryBalances balance WITH(UPDLOCK,HOLDLOCK)
                 ON balance.BusinessId=position.BusinessId
                AND balance.WarehouseId=position.WarehouseId AND balance.ProductId=position.ProductId
@@ -218,9 +257,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
               JOIN dbo.Warehouses warehouse ON warehouse.WarehouseId=position.WarehouseId
               WHERE position.BusinessId=@BusinessId
                 AND NOT(warehouse.IsSystem=1 AND warehouse.Code=N'AVE')
-                AND position.SourceMovementId IN
-                    (SELECT InventoryMovementId FROM source WHERE InventoryMovementId IS NOT NULL)
-              GROUP BY position.SourceMovementId
+              GROUP BY quantitySources.LineNumber
             ), tracked AS
             (
               SELECT origin.InventoryMovementId FROM inventory.MovementOrigins origin
@@ -246,7 +283,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
               COALESCE(retained.Quantity,0),
               CONVERT(bit,CASE WHEN tracked.InventoryMovementId IS NULL THEN 0 ELSE 1 END),
               COALESCE(allocated.Amount,0),COALESCE(allocated.NewAmount,0)
-            FROM source LEFT JOIN retained ON retained.SourceMovementId=source.InventoryMovementId
+            FROM source LEFT JOIN retained ON retained.LineNumber=source.LineNumber
             LEFT JOIN tracked ON tracked.InventoryMovementId=source.InventoryMovementId
             LEFT JOIN allocated ON allocated.ReceiptLineNumber=source.LineNumber
             ORDER BY source.LineNumber;
@@ -293,14 +330,16 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
         CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand("""
-            DECLARE @Desired TABLE(LineNumber int PRIMARY KEY,UnitCost decimal(19,6),
+            DECLARE @Desired TABLE(LineNumber int PRIMARY KEY,Quantity decimal(19,6),
+              PresentationQuantity decimal(19,6),TotalGrossWeightKg decimal(19,6),TotalVolumeM3 decimal(19,6),UnitCost decimal(19,6),
               DiscountAmount decimal(19,4),CommercialDiscountPercent decimal(9,6),
               NetAmount decimal(19,4),TaxAmount decimal(19,4),LineTotal decimal(19,4),
               FunctionalNetAmount decimal(19,4),FunctionalTaxAmount decimal(19,4),
               FunctionalLineTotal decimal(19,4),AllocatedLandedCostAmount decimal(19,4),
               RecognizedInventoryCostAmount decimal(19,4));
             INSERT @Desired SELECT * FROM OPENJSON(@LinesJson) WITH(
-              LineNumber int,UnitCost decimal(19,6),DiscountAmount decimal(19,4),
+              LineNumber int,Quantity decimal(19,6),PresentationQuantity decimal(19,6),
+              TotalGrossWeightKg decimal(19,6),TotalVolumeM3 decimal(19,6),UnitCost decimal(19,6),DiscountAmount decimal(19,4),
               CommercialDiscountPercent decimal(9,6),NetAmount decimal(19,4),
               TaxAmount decimal(19,4),LineTotal decimal(19,4),
               FunctionalNetAmount decimal(19,4),FunctionalTaxAmount decimal(19,4),
@@ -308,7 +347,9 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
               RecognizedInventoryCostAmount decimal(19,4));
             IF (SELECT COUNT(*) FROM @Desired)<>@LineCount
               THROW 51680,N'La revisión no conserva todas las líneas de costo.',1;
-            UPDATE line SET UnitCost=desired.UnitCost,DiscountAmount=desired.DiscountAmount,
+            UPDATE line SET IsRemoved=0,Quantity=desired.Quantity,PresentationQuantity=desired.PresentationQuantity,
+              TotalGrossWeightKg=desired.TotalGrossWeightKg,TotalVolumeM3=desired.TotalVolumeM3,
+              UnitCost=desired.UnitCost,DiscountAmount=desired.DiscountAmount,
               CommercialDiscountPercent=desired.CommercialDiscountPercent,
               NetAmount=desired.NetAmount,TaxAmount=desired.TaxAmount,
               LineTotal=desired.LineTotal,FunctionalNetAmount=desired.FunctionalNetAmount,
@@ -321,11 +362,54 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
             WHERE line.GoodsReceiptId=@ReceiptId;
             IF @@ROWCOUNT<>@LineCount
               THROW 51680,N'La recepción cambió antes de aplicar su ajuste de costos.',1;
+            DECLARE @Removed TABLE(LineNumber int PRIMARY KEY,ProductId uniqueidentifier);
+            UPDATE line SET IsRemoved=1
+            OUTPUT inserted.LineNumber,inserted.ProductId INTO @Removed
+            FROM dbo.GoodsReceiptLines line
+            WHERE line.GoodsReceiptId=@ReceiptId AND line.IsRemoved=0
+              AND NOT EXISTS (SELECT 1 FROM @Desired desired WHERE desired.LineNumber=line.LineNumber);
+            UPDATE proposal SET Status=N'Superseded'
+            FROM dbo.PriceRevisionProposals proposal JOIN @Removed line ON line.LineNumber=proposal.SourceLineNumber
+            WHERE proposal.SourceDocumentId=@ReceiptId AND proposal.Status IN(N'PendingReview',N'Approved');
+            UPDATE preparation SET Status=N'Superseded',SupersededAt=@Now
+            FROM dbo.ProductPricePreparations preparation JOIN @Removed line ON line.LineNumber=preparation.SourceLineNumber
+            WHERE preparation.SourceDocumentId=@ReceiptId AND preparation.Status=N'Pending';
+            DECLARE @Latest TABLE(ProductId uniqueidentifier PRIMARY KEY,SourceDocumentId uniqueidentifier,
+              SourceLineNumber int,ObservedAt datetimeoffset,UnitCost decimal(19,6));
+            INSERT @Latest SELECT removed.ProductId,replacement.SourceDocumentId,replacement.SourceLineNumber,
+                replacement.ObservedAt,replacement.UnitCost
+            FROM (SELECT DISTINCT ProductId FROM @Removed) removed
+            OUTER APPLY (
+                SELECT TOP(1) observation.SourceDocumentId,observation.SourceLineNumber,observation.ObservedAt,
+                    CONVERT(decimal(19,6),line.FunctionalNetAmount/NULLIF(line.Quantity,0)) UnitCost
+                FROM dbo.SupplierCostObservations observation
+                JOIN dbo.GoodsReceiptLines line ON line.GoodsReceiptId=observation.SourceDocumentId
+                  AND line.LineNumber=observation.SourceLineNumber AND line.IsRemoved=0
+                WHERE observation.BusinessId=@BusinessId AND observation.SupplierId=@SupplierId
+                  AND observation.ProductId=removed.ProductId
+                ORDER BY observation.ObservedAt DESC,observation.SourceDocumentId,observation.SourceLineNumber DESC
+            ) replacement;
+            UPDATE cost SET SourceDocumentId=latest.SourceDocumentId,SourceLineNumber=latest.SourceLineNumber,
+              LatestUnitCost=latest.UnitCost,ObservedAt=latest.ObservedAt,PreviousUnitCost=NULL
+            FROM dbo.SupplierProductLatestCosts cost
+            JOIN @Removed removed ON removed.LineNumber=cost.SourceLineNumber AND removed.ProductId=cost.ProductId
+            JOIN @Latest latest ON latest.ProductId=cost.ProductId AND latest.SourceDocumentId IS NOT NULL
+            WHERE cost.BusinessId=@BusinessId AND cost.SupplierId=@SupplierId AND cost.SourceDocumentId=@ReceiptId;
+            DELETE cost FROM dbo.SupplierProductLatestCosts cost
+            JOIN @Removed removed ON removed.LineNumber=cost.SourceLineNumber AND removed.ProductId=cost.ProductId
+            JOIN @Latest latest ON latest.ProductId=cost.ProductId AND latest.SourceDocumentId IS NULL
+            WHERE cost.BusinessId=@BusinessId AND cost.SupplierId=@SupplierId AND cost.SourceDocumentId=@ReceiptId;
             UPDATE dbo.GoodsReceipts SET NetAmount=@Net,TaxAmount=@Tax,
               GrandTotal=@Grand,FunctionalNetAmount=@FunctionalNet,
-              FunctionalTaxAmount=@FunctionalTax,FunctionalGrandTotal=@FunctionalGrand
+              FunctionalTaxAmount=@FunctionalTax,FunctionalGrandTotal=@FunctionalGrand,
+              Notes=CASE WHEN @NotesChanged=1 THEN @Notes ELSE Notes END,
+              PurchaseEvidenceType=COALESCE(@EvidenceType,PurchaseEvidenceType),
+              SupplierInvoiceNumber=CASE WHEN @EvidenceType IS NOT NULL THEN @InvoiceNumber ELSE SupplierInvoiceNumber END,
+              SupplierInvoiceDate=COALESCE(@IssuedAt,SupplierInvoiceDate),
+              DueDate=COALESCE(@DueAt,DueDate),ReservedSupplierInvoiceNumber=NULL
             WHERE GoodsReceiptId=@ReceiptId AND BusinessId=@BusinessId
-              AND Status=N'Processed';
+              AND Status=N'Processed'
+              AND (@InvoiceNumber IS NULL OR ReservedSupplierInvoiceNumber=@InvoiceNumber);
             IF @@ROWCOUNT<>1
               THROW 51680,N'La recepción no está disponible para ajustar costos.',1;
             """, session.Connection, session.Transaction);
@@ -335,12 +419,21 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
         command.Parameters.AddWithValue("@LineCount", lines.Count);
         command.Parameters.AddWithValue("@ReceiptId", revision.GoodsReceiptId);
         command.Parameters.AddWithValue("@BusinessId", revision.BusinessId);
+        command.Parameters.AddWithValue("@SupplierId", revision.SupplierId);
+        command.Parameters.AddWithValue("@Now", revision.OccurredAt);
         command.Parameters.AddWithValue("@Net", lines.Sum(line => line.NetAmount));
         command.Parameters.AddWithValue("@Tax", lines.Sum(line => line.TaxAmount));
         command.Parameters.AddWithValue("@Grand", lines.Sum(line => line.LineTotal));
         command.Parameters.AddWithValue("@FunctionalNet", lines.Sum(line => line.FunctionalNetAmount));
         command.Parameters.AddWithValue("@FunctionalTax", lines.Sum(line => line.FunctionalTaxAmount));
         command.Parameters.AddWithValue("@FunctionalGrand", edit.CurrentFunctionalGrandTotal);
+        command.Parameters.AddWithValue("@NotesChanged", edit.NotesChange is not null);
+        command.Parameters.Add("@Notes", SqlDbType.NVarChar, 1000).Value = (object?)edit.NotesChange?.Current ?? DBNull.Value;
+        var invoice = edit.InvoiceChange?.Current;
+        command.Parameters.Add("@EvidenceType", SqlDbType.NVarChar, 64).Value=(object?)invoice?.EvidenceType ?? DBNull.Value;
+        command.Parameters.Add("@InvoiceNumber", SqlDbType.NVarChar, 80).Value=(object?)invoice?.Number ?? DBNull.Value;
+        command.Parameters.Add("@IssuedAt", SqlDbType.DateTimeOffset).Value=(object?)invoice?.IssuedAt ?? DBNull.Value;
+        command.Parameters.Add("@DueAt", SqlDbType.DateTimeOffset).Value=(object?)invoice?.DueAt ?? DBNull.Value;
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

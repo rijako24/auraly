@@ -38,6 +38,10 @@ BEGIN
         GrandTotal DECIMAL(19,4), FunctionalNetAmount DECIMAL(19,4), FunctionalTaxAmount DECIMAL(19,4),
         FunctionalGrandTotal DECIMAL(19,4), LinesJson NVARCHAR(MAX) 'strict $.Lines' AS JSON
     );
+    DECLARE @BusinessId UNIQUEIDENTIFIER=(SELECT BusinessId FROM dbo.GoodsReceipts WHERE GoodsReceiptId=@GoodsReceiptId);
+    DECLARE @InvoiceClaims NVARCHAR(MAX)=(SELECT SupplierId,DocumentNumber InvoiceNumber FROM @Documents
+        WHERE PurchaseEvidenceType IN(N'SupplierElectronicInvoice',N'ForeignCommercialInvoice') FOR JSON PATH);
+    EXEC purchasing.SupplierInvoiceCheck @BusinessId,@InvoiceClaims;
     DECLARE @Lines TABLE
     (
         CostDocumentId UNIQUEIDENTIFIER, LineNumber INT, CostKind NVARCHAR(MAX), Description NVARCHAR(MAX),

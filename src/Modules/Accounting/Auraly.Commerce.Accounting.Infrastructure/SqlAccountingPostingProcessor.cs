@@ -1441,7 +1441,8 @@ public sealed partial class SqlAccountingPostingProcessor(
             SELECT supplier.PartyId,
               COALESCE((SELECT SUM(movement.ValueChange) FROM dbo.InventoryMovements movement
                 WHERE movement.DocumentId=@RevisionId AND movement.DocumentType=N'GoodsReceiptCostRevision'
-                  AND movement.BusinessId=@BusinessId AND movement.MovementType=N'GoodsReceiptCostRevision'),0)
+                  AND movement.BusinessId=@BusinessId
+                  AND movement.MovementType IN(N'GoodsReceiptCostRevision',N'GoodsReceiptQuantityCorrection')),0)
             FROM purchasing.GoodsReceiptCostRevisions revision
             JOIN dbo.GoodsReceipts receipt ON receipt.GoodsReceiptId=revision.GoodsReceiptId
               AND receipt.BusinessId=revision.BusinessId
@@ -1527,10 +1528,8 @@ public sealed partial class SqlAccountingPostingProcessor(
             edit.PreviousLines.Sum(line => line.RecognizedInventoryCostAmount);
         var stockLines = new HashSet<int>();
         await using (var stock = new SqlCommand("""
-            SELECT DISTINCT movement.LineNumber
-            FROM dbo.InventoryMovements movement
-            WHERE movement.DocumentId=@ReceiptId AND movement.DocumentType=N'GoodsReceipt'
-              AND movement.BusinessId=@BusinessId AND movement.MovementType=N'GoodsReceipt';
+            SELECT DISTINCT entry.LineNumber
+            FROM purchasing.ReceiptLineEntries(@ReceiptId,@BusinessId) entry;
             """, connection, transaction))
         {
             stock.Parameters.AddWithValue("@ReceiptId", revision.GoodsReceiptId);
@@ -1538,10 +1537,9 @@ public sealed partial class SqlAccountingPostingProcessor(
             await using var reader = await stock.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) stockLines.Add(reader.GetInt32(0));
         }
-        var previousByLine = edit.PreviousLines.ToDictionary(line => line.LineNumber);
         var managedChange = edit.CurrentLines.Where(line => stockLines.Contains(line.LineNumber))
-            .Sum(line => line.RecognizedInventoryCostAmount -
-                previousByLine[line.LineNumber].RecognizedInventoryCostAmount);
+            .Sum(line => line.RecognizedInventoryCostAmount) - edit.PreviousLines
+            .Where(line => stockLines.Contains(line.LineNumber)).Sum(line => line.RecognizedInventoryCostAmount);
         var vatChange = DeductiblePurchaseVat(edit.CurrentLines) - DeductiblePurchaseVat(edit.PreviousLines);
         var payableChange = edit.CurrentPayable - edit.PreviousPayable;
         Guid? originalPositionAccountId = null;

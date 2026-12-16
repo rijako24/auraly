@@ -19,6 +19,12 @@ public sealed partial class SqlExpenseStore
         if (expenses.Select(item => (item.TenantId, item.BusinessId)).Distinct().Count() != 1)
             throw new InvalidOperationException("Expenses must belong to one business.");
         await using var command = new SqlCommand("""
+            DECLARE @Claims NVARCHAR(MAX)=(SELECT SupplierId,SupplierDocumentNumber InvoiceNumber
+                FROM OPENJSON(@AcceptedJson) WITH (SupplierId uniqueidentifier,SupplierDocumentNumber nvarchar(80),
+                  PurchaseEvidenceType nvarchar(40))
+                WHERE PurchaseEvidenceType IN(N'SupplierElectronicInvoice',N'ForeignCommercialInvoice')
+                  AND SupplierDocumentNumber IS NOT NULL FOR JSON PATH);
+            EXEC purchasing.SupplierInvoiceCheck @BusinessId,@Claims;
             INSERT dbo.Expenses(ExpenseId,BusinessId,SupplierId,ExpenseConceptId,CostCenterId,
               DocumentSeriesId,DocumentNumber,DocumentPrefix,DocumentSeriesCode,DocumentConsecutive,
               SupplierDocumentNumber,SourceInvoiceId,PurchaseEvidenceType,IssuedAt,DueDate,CurrencyCode,Description,
@@ -39,6 +45,7 @@ public sealed partial class SqlExpenseStore
               WithholdingTotal decimal(19,4),NetAmount decimal(19,4)) p;
             """, connection, transaction);
         command.Parameters.AddWithValue("@Now", now);
+        command.Parameters.AddWithValue("@BusinessId", expenses[0].BusinessId);
         command.Parameters.Add("@AcceptedJson", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(
             accepted.Select(item => new { item.Payload.ExpenseId, item.Payload.BusinessId, item.Payload.SupplierId,
                 item.Payload.ConceptId, item.Payload.CostCenterId, item.Payload.DocumentSeriesId,

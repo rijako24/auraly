@@ -8,6 +8,7 @@ export default defineConfig(base, {
   testMatch: [
     "accounting-real-local.spec.ts",
     "goods-receipt-browser-regression.spec.ts",
+    "goods-receipt-confirmed-immutable-real.spec.ts",
     "inventory-count-and-detail.spec.ts",
     "orders-real-local.spec.ts",
     "orders-dispatch-style-regression.spec.ts",

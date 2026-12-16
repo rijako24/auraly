@@ -140,6 +140,9 @@ public static class InventoryValuationCalculator
             0m, Money(poolQuantity * averageAfter) - poolValue);
     }
 
+    public static decimal LimitAdjustmentToAvailableValue(decimal requested, decimal poolQuantity, decimal poolValue) =>
+        poolQuantity <= 0m || poolValue < 0m ? 0m : Math.Max(Money(requested), -Money(poolValue));
+
     private static decimal RequiredSpecifiedCost(decimal? value)
     {
         if (value is null || value < 0)

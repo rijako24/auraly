@@ -25,12 +25,13 @@ BEGIN
       AND balance.WarehouseId=rotation.WarehouseId AND balance.ProductId=rotation.ProductId
     OUTER APPLY
     (
-      SELECT SUM(CASE WHEN line.OrderedQuantity-line.ReceivedQuantity-line.CancelledQuantity>0
-        THEN line.OrderedQuantity-line.ReceivedQuantity-line.CancelledQuantity ELSE 0 END) Quantity
+      SELECT SUM(CASE WHEN line.OrderedQuantity-COALESCE(received.ReceivedQuantity,line.ReceivedQuantity)-line.CancelledQuantity>0
+        THEN line.OrderedQuantity-COALESCE(received.ReceivedQuantity,line.ReceivedQuantity)-line.CancelledQuantity ELSE 0 END) Quantity
       FROM purchasing.PurchaseOrderLines line
       JOIN purchasing.PurchaseOrders purchaseOrder ON purchaseOrder.PurchaseOrderId=line.PurchaseOrderId
+      CROSS APPLY purchasing.OrderLineReceiptTotals(@BusinessId,line.LineId) received
       WHERE purchaseOrder.BusinessId=rotation.BusinessId AND purchaseOrder.WarehouseId=rotation.WarehouseId
-        AND purchaseOrder.Status IN(N'Open',N'PartiallyReceived') AND line.ProductId=rotation.ProductId
+        AND purchaseOrder.Status IN(N'Open',N'PartiallyReceived',N'Received') AND line.ProductId=rotation.ProductId
     ) incoming
     WHERE rotation.BusinessId=@BusinessId AND rotation.ProductId=@ProductId
     ORDER BY warehouse.Name,warehouse.Code;

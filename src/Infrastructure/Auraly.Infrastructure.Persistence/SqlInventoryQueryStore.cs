@@ -598,7 +598,7 @@ public sealed class SqlInventoryQueryStore(SqlServerConnectionFactory connection
               FROM dbo.GoodsReceiptLines l
               INNER JOIN dbo.Products p ON p.ProductId=l.ProductId
               JOIN dbo.GoodsReceipts receipt ON receipt.GoodsReceiptId=l.GoodsReceiptId AND receipt.BusinessId=@BusinessId
-              WHERE l.GoodsReceiptId=@DocumentId
+              WHERE l.GoodsReceiptId=@DocumentId AND l.IsRemoved=0
                 AND N'GoodsReceipt' IN (SELECT [value] FROM OPENJSON(@AllowedDocumentTypesJson))
             ) l
             WHERE l.DocumentId=@DocumentId

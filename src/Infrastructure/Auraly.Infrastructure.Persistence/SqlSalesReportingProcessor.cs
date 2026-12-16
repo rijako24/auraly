@@ -124,6 +124,14 @@ public sealed partial class SqlSalesReportingProcessor(
                     ValidateSourceIdentity(value.TenantId,value.BusinessId,value.DocumentId,source.TenantId,businessId,documentId);
                     await projectionWriter.ProjectGoodsReceiptAsync(session,value,cancellationToken);
                 }
+                else if (documentType == "GoodsReceiptCostRevision")
+                {
+                    var value = GoodsReceiptContractSerializer.DeserializeCostRevision(source.Payload);
+                    ValidateSourceIdentity(value.TenantId, value.BusinessId, value.RevisionId,
+                        source.TenantId, businessId, documentId);
+                    await projectionWriter.RefreshGoodsReceiptAmountsAsync(session, value.TenantId,
+                        businessId, value.GoodsReceiptId, cancellationToken);
+                }
                 else if(documentType=="PurchaseReturn")
                 {
                     var value=PurchaseReturnContractSerializer.Deserialize(source.Payload);

@@ -22,7 +22,9 @@ BEGIN
         LEFT JOIN dbo.Suppliers s ON s.SupplierId=d.SupplierId AND s.TenantId=@TenantId
         WHERE d.BusinessId=@BusinessId AND d.PurchaseOrderId=@PurchaseOrderId AND @ReceiptOnly=0
         UNION ALL
-        SELECT o.PurchaseOrderId,o.DocumentNumber,o.Status,o.WarehouseId,w.Name,o.SupplierId,s.Name,o.OrderedAt,o.ExpectedAt,o.CurrencyCode,o.Notes,
+        SELECT o.PurchaseOrderId,o.DocumentNumber,
+            CASE WHEN o.Status IN(N'Closed',N'Cancelled') THEN o.Status ELSE fulfillment.Status END,
+            o.WarehouseId,w.Name,o.SupplierId,s.Name,o.OrderedAt,o.ExpectedAt,o.CurrencyCode,o.Notes,
             o.NetAmount,o.TaxAmount,o.GrandTotal,o.UpdatedAt,
             CAST(N'' AS XML).value(
                 'xs:base64Binary(xs:hexBinary(sql:column("o.RowVersion")))',
@@ -30,8 +32,9 @@ BEGIN
         FROM purchasing.PurchaseOrders o
         JOIN dbo.Warehouses w ON w.WarehouseId=o.WarehouseId AND w.BusinessId=o.BusinessId
         JOIN dbo.Suppliers s ON s.SupplierId=o.SupplierId AND s.TenantId=@TenantId
+        CROSS APPLY purchasing.OrderFulfillment(@BusinessId,o.PurchaseOrderId) fulfillment
         WHERE o.BusinessId=@BusinessId AND o.PurchaseOrderId=@PurchaseOrderId
-          AND (@ReceiptOnly=0 OR o.Status IN(N'Open',N'PartiallyReceived'))
+          AND (@ReceiptOnly=0 OR (o.Status IN(N'Open',N'PartiallyReceived',N'Received') AND fulfillment.Status<>N'Received'))
     ) source;
 
     SELECT * FROM #Header;
@@ -41,16 +44,16 @@ BEGIN
     DECLARE @WarehouseId UNIQUEIDENTIFIER=(SELECT TOP(1) WarehouseId FROM #Header);
 
     SELECT l.LineId,l.LineNumber,l.ProductId,COALESCE(p.ProductCode,N''),l.DescriptionSnapshot,l.OrderedQuantity,
-        CASE WHEN @Draft=1 THEN CONVERT(decimal(19,6),0) ELSE l.ReceivedQuantity END,
+        CASE WHEN @Draft=1 THEN CONVERT(decimal(19,6),0) ELSE COALESCE(receiptTotals.ReceivedQuantity,l.ReceivedQuantity) END,
         CASE WHEN @Draft=1 THEN CONVERT(decimal(19,6),0) ELSE l.CancelledQuantity END,
         CASE WHEN l.OrderedQuantity
-             -CASE WHEN @Draft=1 THEN 0 ELSE l.ReceivedQuantity END
+             -CASE WHEN @Draft=1 THEN 0 ELSE COALESCE(receiptTotals.ReceivedQuantity,l.ReceivedQuantity) END
              -CASE WHEN @Draft=1 THEN 0 ELSE l.CancelledQuantity END
-             -CASE WHEN @Draft=0 AND @ReceiptOnly=1 THEN COALESCE(pendingReceipt.Quantity,0) ELSE 0 END>0
+             -CASE WHEN @Draft=0 AND @ReceiptOnly=1 THEN receiptTotals.PendingQuantity ELSE 0 END>0
           THEN l.OrderedQuantity
-             -CASE WHEN @Draft=1 THEN 0 ELSE l.ReceivedQuantity END
+             -CASE WHEN @Draft=1 THEN 0 ELSE COALESCE(receiptTotals.ReceivedQuantity,l.ReceivedQuantity) END
              -CASE WHEN @Draft=1 THEN 0 ELSE l.CancelledQuantity END
-             -CASE WHEN @Draft=0 AND @ReceiptOnly=1 THEN COALESCE(pendingReceipt.Quantity,0) ELSE 0 END ELSE 0 END,
+             -CASE WHEN @Draft=0 AND @ReceiptOnly=1 THEN receiptTotals.PendingQuantity ELSE 0 END ELSE 0 END,
         l.UnitCost,l.DiscountAmount,l.TaxCode,l.TaxRate,l.TaxTreatment,l.NetAmount,l.TaxAmount,l.LineTotal,
         l.PresentationNameSnapshot,l.PresentationQuantity,l.UnitsPerPresentation,
         COALESCE(r.NetUnitsSold30Days,0),COALESCE(r.NetUnitsSold90Days,0),COALESCE(r.DailyDemand90Days,0),
@@ -71,21 +74,16 @@ BEGIN
     JOIN dbo.Products p ON p.ProductId=l.ProductId
     LEFT JOIN reporting.ProductRotationSnapshots r ON r.BusinessId=@BusinessId AND r.WarehouseId=@WarehouseId AND r.ProductId=l.ProductId
     LEFT JOIN dbo.InventoryBalances b ON b.BusinessId=@BusinessId AND b.WarehouseId=@WarehouseId AND b.ProductId=l.ProductId
+    CROSS APPLY purchasing.OrderLineReceiptTotals(@BusinessId,l.LineId) receiptTotals
     OUTER APPLY
     (
-        SELECT SUM(receiptLine.Quantity) Quantity
-        FROM dbo.GoodsReceiptLines receiptLine
-        JOIN dbo.GoodsReceipts receipt ON receipt.GoodsReceiptId=receiptLine.GoodsReceiptId
-        WHERE receiptLine.PurchaseOrderLineId=l.LineId AND receipt.Status=N'Accepted'
-    ) pendingReceipt
-    OUTER APPLY
-    (
-        SELECT SUM(CASE WHEN x.OrderedQuantity-x.ReceivedQuantity-x.CancelledQuantity>0
-            THEN x.OrderedQuantity-x.ReceivedQuantity-x.CancelledQuantity ELSE 0 END) Quantity
+        SELECT SUM(CASE WHEN x.OrderedQuantity-COALESCE(currentReceipt.ReceivedQuantity,x.ReceivedQuantity)-x.CancelledQuantity>0
+            THEN x.OrderedQuantity-COALESCE(currentReceipt.ReceivedQuantity,x.ReceivedQuantity)-x.CancelledQuantity ELSE 0 END) Quantity
         FROM purchasing.PurchaseOrderLines x
         JOIN purchasing.PurchaseOrders o ON o.PurchaseOrderId=x.PurchaseOrderId
+        CROSS APPLY purchasing.OrderLineReceiptTotals(@BusinessId,x.LineId) currentReceipt
         WHERE o.BusinessId=@BusinessId AND o.WarehouseId=@WarehouseId
-          AND o.Status IN(N'Open',N'PartiallyReceived') AND x.ProductId=l.ProductId
+          AND o.Status IN(N'Open',N'PartiallyReceived',N'Received') AND x.ProductId=l.ProductId
     ) incoming
     ORDER BY l.LineNumber;
 END;

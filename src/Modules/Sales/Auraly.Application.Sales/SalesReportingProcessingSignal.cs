@@ -48,5 +48,5 @@ public static class SalesReportingProcessingPolicy
 
     public static bool SupportsCommercial(string? documentType) =>
         documentType is "SalesInvoice" or "SalesReceipt" or "SalesReturn" or
-            "GoodsReceipt" or "PurchaseReturn" or "ServiceInvoice";
+            "GoodsReceipt" or "GoodsReceiptCostRevision" or "PurchaseReturn" or "ServiceInvoice";
 }

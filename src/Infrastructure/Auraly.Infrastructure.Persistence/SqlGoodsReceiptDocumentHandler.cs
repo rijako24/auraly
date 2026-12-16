@@ -69,7 +69,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
                         : AccountingJobRequirement.AccountingEntryOnly, cancellationToken);
         await SqlSalesReportingJobWriter.InsertAsync(
             session, document, ids, timeProvider, cancellationToken);
-        await InsertOutboxAsync(session, receipt, document.Payload, cancellationToken);
+        await InsertOutboxAsync(session, receipt.BusinessId, receipt.DocumentId, document, cancellationToken);
         await MarkProcessedAsync(session, receipt, cancellationToken);
     }
 
@@ -299,13 +299,27 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
             END;
             IF @UpdateLatestSupplierCosts=1
             BEGIN
+              DECLARE @ReceiptDate datetimeoffset=(SELECT ReceivedAt FROM dbo.GoodsReceipts WHERE GoodsReceiptId=@DocumentId);
+              INSERT dbo.SupplierCostObservations(SupplierCostObservationId,BusinessId,SupplierId,ProductId,
+                SourceDocumentId,SourceLineNumber,UnitCost,CurrencyCode,ObservedAt,CreatedAt)
+              SELECT line.ObservationId,@BusinessId,@SupplierId,line.ProductId,@DocumentId,line.LineNumber,
+                line.SupplierCost,N'COP',@ReceiptDate,@Now FROM @Lines line
+              WHERE NOT EXISTS(SELECT 1 FROM dbo.SupplierCostObservations observed
+                WHERE observed.SourceDocumentId=@DocumentId AND observed.SourceLineNumber=line.LineNumber);
               UPDATE cost SET PreviousUnitCost=cost.LatestUnitCost,
-                LatestUnitCost=line.SupplierCost,ObservedAt=@ObservedAt
+                LatestUnitCost=line.SupplierCost,ObservedAt=@ReceiptDate,SourceLineNumber=line.LineNumber,
+                SourceDocumentId=@DocumentId
               FROM dbo.SupplierProductLatestCosts cost
               JOIN @Latest last ON last.ProductId=cost.ProductId
               JOIN @Lines line ON line.LineNumber=last.LineNumber
               WHERE cost.BusinessId=@BusinessId AND cost.SupplierId=@SupplierId
-                AND cost.SourceDocumentId=@DocumentId;
+                AND (cost.SourceDocumentId=@DocumentId OR cost.ObservedAt<@ReceiptDate);
+              INSERT dbo.SupplierProductLatestCosts(BusinessId,SupplierId,ProductId,PreviousUnitCost,LatestUnitCost,
+                CurrencyCode,SourceDocumentId,SourceLineNumber,ObservedAt)
+              SELECT @BusinessId,@SupplierId,line.ProductId,NULL,line.SupplierCost,N'COP',@DocumentId,
+                line.LineNumber,@ReceiptDate FROM @Latest last JOIN @Lines line ON line.LineNumber=last.LineNumber
+              WHERE NOT EXISTS(SELECT 1 FROM dbo.SupplierProductLatestCosts cost WITH(UPDLOCK,HOLDLOCK)
+                WHERE cost.BusinessId=@BusinessId AND cost.SupplierId=@SupplierId AND cost.ProductId=line.ProductId);
             END;
             DECLARE @Changes TABLE(CatalogChangeId bigint);
             INSERT dbo.CatalogChanges(BusinessId,ProductId,ChangeKind,OccurredAt)
@@ -382,14 +396,14 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
 
     private async Task InsertOutboxAsync(
         SqlDocumentProcessingSessionAccessor.Session session,
-        GoodsReceiptDocumentPayload receipt,
-        string payload,
+        Guid businessId, Guid receiptId,
+        ConfirmedDocument document,
         CancellationToken cancellationToken)
     {
         const string sql = """
             INSERT dbo.ServerOutboxMessages
               (MessageId,DocumentId,DocumentType,Type,Payload,OccurredAt)
-            VALUES(@Id,@DocumentId,N'GoodsReceipt',N'purchasing.goods-receipt.processed',@Payload,@Now);
+            VALUES(@Id,@DocumentId,@DocumentType,@EventType,@Payload,@Now);
 
             DECLARE @Cursor bigint;
             SELECT @Cursor=COALESCE(MAX(AvailableThroughCursor),0)+1
@@ -397,15 +411,19 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
             WHERE BusinessId=@BusinessId AND Stream=@Stream;
             INSERT dbo.PosSynchronizationOutboxMessages
               (NotificationId,BusinessId,Stream,AvailableThroughCursor,OccurredAt,EntityType,EntityId,ChangeKind)
-            VALUES(@NotificationId,@BusinessId,@Stream,@Cursor,@Now,N'GoodsReceipt',@DocumentId,N'Upsert');
+            VALUES(@NotificationId,@BusinessId,@Stream,@Cursor,@Now,N'GoodsReceipt',@ReceiptId,N'Upsert');
             """;
         await using var command = new SqlCommand(sql, session.Connection, session.Transaction);
         command.Parameters.AddWithValue("@Id", ids.NewId());
         command.Parameters.AddWithValue("@NotificationId", ids.NewId());
-        command.Parameters.AddWithValue("@BusinessId", receipt.BusinessId);
+        command.Parameters.AddWithValue("@BusinessId", businessId);
         command.Parameters.Add("@Stream", SqlDbType.NVarChar, 32).Value = PosSynchronizationStreams.GoodsReceipts;
-        command.Parameters.AddWithValue("@DocumentId", receipt.DocumentId);
-        command.Parameters.AddWithValue("@Payload", payload);
+        command.Parameters.AddWithValue("@DocumentId", document.DocumentId.Value);
+        command.Parameters.AddWithValue("@ReceiptId", receiptId);
+        command.Parameters.AddWithValue("@DocumentType", document.DocumentType);
+        command.Parameters.AddWithValue("@EventType", document.DocumentType == PurchasingDocumentTypes.GoodsReceipt
+            ? "purchasing.goods-receipt.processed" : "purchasing.goods-receipt.cost-revised");
+        command.Parameters.AddWithValue("@Payload", document.Payload);
         command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

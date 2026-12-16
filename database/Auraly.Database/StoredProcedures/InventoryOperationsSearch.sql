@@ -62,7 +62,7 @@ BEGIN
               AND (product.ProductCode LIKE @Pattern OR product.Reference LIKE @Pattern OR product.Name LIKE @Pattern))
           OR EXISTS(SELECT 1 FROM dbo.GoodsReceiptLines line
             JOIN dbo.Products product ON product.ProductId=line.ProductId
-            WHERE line.GoodsReceiptId=history.DocumentId
+            WHERE line.GoodsReceiptId=history.DocumentId AND line.IsRemoved=0
               AND (product.ProductCode LIKE @Pattern OR product.Reference LIKE @Pattern OR product.Name LIKE @Pattern)));
 
     SELECT COUNT(*) FROM #Filtered;
@@ -75,7 +75,7 @@ BEGIN
     WHERE page.DocumentType<>N'GoodsReceipt' GROUP BY line.InventoryOperationId;
     SELECT line.GoodsReceiptId DocumentId,COUNT(*) LineCount INTO #ReceiptCounts
     FROM dbo.GoodsReceiptLines line JOIN #Page page ON page.DocumentId=line.GoodsReceiptId
-    WHERE page.DocumentType=N'GoodsReceipt' GROUP BY line.GoodsReceiptId;
+    WHERE page.DocumentType=N'GoodsReceipt' AND line.IsRemoved=0 GROUP BY line.GoodsReceiptId;
     SELECT movement.DocumentId,SUM(movement.ValueChange) TotalValue INTO #ReceiptValues
     FROM dbo.InventoryMovements movement JOIN #Page page ON page.DocumentId=movement.DocumentId
     WHERE @IncludeCosts=1 AND page.DocumentType=N'GoodsReceipt' AND movement.BusinessId=@BusinessId

@@ -323,7 +323,7 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
             await tx.CommitAsync(ct); return new(request.ExpenseId, Guid.Empty, number.FullNumber, "Accepted", 0, false, accountingJobId, support is not null, dispatchApproval);
         }
         catch (ExpenseConflictException) { await tx.RollbackAsync(CancellationToken.None); throw; }
-        catch (SqlException error) when (error.Number is 2601 or 2627) { await tx.RollbackAsync(CancellationToken.None); throw new ExpenseConflictException("El número de factura del proveedor ya fue registrado."); }
+        catch (SqlException error) when (error.Number is 2601 or 2627 or 51748) { await tx.RollbackAsync(CancellationToken.None); throw new ExpenseConflictException("El número de factura del proveedor ya fue registrado."); }
         catch { await tx.RollbackAsync(CancellationToken.None); throw; }
     }
 

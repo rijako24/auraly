@@ -17,7 +17,7 @@ export function useGoodsReceiptOptions(enabled = true) {
 }
 
 function hasPendingReceipts(page?: GoodsReceiptPage) {
-  return page?.items.some(item => item.status === "Accepted") ?? false;
+  return page?.items.some(item => item.status === "Accepted" || item.correctionPending) ?? false;
 }
 
 export function useGoodsReceipts(params: {

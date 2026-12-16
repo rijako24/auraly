@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Auraly.Commerce.Accounting.Contracts;
 using Auraly.Contracts.Expenses;
+using Auraly.Contracts.Inventory;
 using Auraly.Contracts.Purchasing;
 using Microsoft.Data.SqlClient;
 
@@ -9,6 +10,129 @@ namespace Auraly.ServerSlice.IntegrationTests;
 
 public sealed partial class GoodsReceiptProcessingTests
 {
+    [Fact]
+    public async Task Cost_edit_reduces_the_original_quantity_even_after_stock_was_consumed()
+    {
+        using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts,
+            PurchasingPermissionCodes.CreateGoodsReceipts, PurchasingPermissionCodes.ConfirmGoodsReceipts,
+            InventoryPermissionCodes.Adjust);
+        var receipt = await CreateIsolatedCostEditRequestAsync();
+        var line = receipt.Lines.Single() with { DiscountAmount = 0m, TaxCode = "IVA-0",
+            TaxRate = 0m, TaxTreatment = PurchasingTaxTreatments.NotApplicable };
+        receipt = receipt with { PurchaseEvidenceType = PurchaseEvidenceTypes.InternalReceiptVoucher,
+            SupplierInvoiceNumber = null, Lines = [line] };
+        using (var message = CreateMessage(receipt, $"receipt-{receipt.DocumentId:N}"))
+        using (var response = await client.SendAsync(message))
+            Assert.True(response.StatusCode == HttpStatusCode.Accepted, await response.Content.ReadAsStringAsync());
+
+        var depletion = new ConfirmInventoryAdjustmentRequest(Guid.NewGuid(), fixture.BusinessId,
+            fixture.WarehouseId, DateTimeOffset.UtcNow, "INITIAL_BALANCE", fixture.BusinessId,
+            "Salida posterior a la compra", [new(1, line.ProductId, -8m, null)]);
+        using (var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/inventory-adjustments/confirm"))
+        {
+            message.Content = JsonContent.Create(depletion);
+            message.Headers.Add("Idempotency-Key", $"depletion-{depletion.DocumentId:N}");
+            using var response = await client.SendAsync(message);
+            Assert.True(response.StatusCode == HttpStatusCode.Accepted, await response.Content.ReadAsStringAsync());
+        }
+
+        var before = (await client.GetFromJsonAsync<GoodsReceiptDetail>(
+            $"/api/commerce/v1/goods-receipts/{receipt.DocumentId:D}"))!;
+        var corrected = line with { Quantity = 6m, PresentationQuantity = 6m };
+        var draftId = Guid.NewGuid();
+        var draftRequest = new SaveGoodsReceiptDraftRequest(draftId, fixture.BusinessId,
+            receipt.WarehouseId, receipt.SupplierId, null, receipt.SupplierInvoiceDate,
+            receipt.ReceivedAt, true, receipt.DueDate, "COP", "Cantidad verificada", [corrected],
+            null, receipt.PurchaseEvidenceType, receipt.PurchaseOrderId, receipt.ExchangeRate,
+            before.ExchangeRateDate, receipt.ExchangeRateSource, PartySiteId: receipt.PartySiteId,
+            CostEditOfReceiptId: receipt.DocumentId, BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
+        using var saved = await client.PutAsJsonAsync($"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
+        Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+        var draft = (await saved.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+        var revision = receipt with { DocumentId = Guid.NewGuid(), CurrencyCode = "COP", Lines = [corrected],
+            Notes = draftRequest.Notes, ExchangeRateDate = before.ExchangeRateDate,
+            DraftConcurrencyToken = draft.ConcurrencyToken, CostEditOfReceiptId = receipt.DocumentId,
+            CostEditDraftId = draftId, BaseCostRevisionNumber = 0 };
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var message = CreateMessage(revision, $"revision-{revision.DocumentId:N}");
+            using var response = await client.SendAsync(message);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        }
+
+        Assert.Equal(-2m, await ScalarAsync<decimal>(
+            "SELECT QuantityAfter FROM dbo.InventoryMovements WHERE DocumentId=@Id AND MovementType=N'GoodsReceiptQuantityCorrection'",
+            revision.DocumentId));
+        Assert.Equal(1, await ScalarAsync<int>(
+            "SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@Id", revision.DocumentId));
+        Assert.Equal(36_000m, await ScalarAsync<decimal>(
+            "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt'",
+            receipt.DocumentId));
+        Assert.Equal(36_000m, await ScalarAsync<decimal>(
+            "SELECT TotalAmount FROM reporting.PurchaseReportDocuments WHERE SourceDocumentId=@Id", receipt.DocumentId));
+        Assert.Equal(6m, await ScalarAsync<decimal>(
+            "SELECT Quantity FROM reporting.PurchaseReportLineFacts WHERE SourceDocumentId=@Id", receipt.DocumentId));
+        var after = (await client.GetFromJsonAsync<GoodsReceiptDetail>(
+            $"/api/commerce/v1/goods-receipts/{receipt.DocumentId:D}"))!;
+        Assert.Equal(6m, Assert.Single(after.Lines).Quantity);
+        Assert.Equal("Cantidad verificada", after.Notes);
+
+        var replacementProduct = (await CreateIsolatedCostEditRequestAsync()).Lines.Single().ProductId;
+        var nextLine = corrected with { LineNumber = 2, ProductId = replacementProduct };
+        var invoice = $"FE-{Guid.NewGuid():N}";
+        var nextDraft = draftRequest with { DraftId = Guid.NewGuid(), BaseCostRevisionNumber = 1,
+            Lines = [nextLine], PurchaseEvidenceType = PurchaseEvidenceTypes.SupplierElectronicInvoice,
+            SupplierInvoiceNumber = invoice };
+        var payableId = await ScalarAsync<Guid>(
+            "SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt'",
+            receipt.DocumentId);
+        using var savedReplacement = await client.PutAsJsonAsync(
+            $"/api/commerce/v1/goods-receipts/drafts/{nextDraft.DraftId:D}", nextDraft);
+        Assert.True(savedReplacement.IsSuccessStatusCode, await savedReplacement.Content.ReadAsStringAsync());
+        var replacementDraft = (await savedReplacement.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+        var replacement = revision with { DocumentId = Guid.NewGuid(), CostEditDraftId = nextDraft.DraftId,
+            BaseCostRevisionNumber = 1, Lines = [nextLine], PurchaseEvidenceType = nextDraft.PurchaseEvidenceType!,
+            SupplierInvoiceNumber = invoice, DraftConcurrencyToken = replacementDraft.ConcurrencyToken };
+        using (var message = CreateMessage(replacement, $"revision-{replacement.DocumentId:N}"))
+        using (var response = await client.SendAsync(message))
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        Assert.Equal(2, await ScalarAsync<int>(
+            "SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@Id AND MovementType=N'GoodsReceiptQuantityCorrection'",
+            replacement.DocumentId));
+        Assert.Equal(payableId, await ScalarAsync<Guid>(
+            "SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt'",
+            receipt.DocumentId));
+        Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Payables WHERE SourceDocumentId=@Id", replacement.DocumentId));
+        var linked = (await client.GetFromJsonAsync<GoodsReceiptDetail>(
+            $"/api/commerce/v1/goods-receipts/{receipt.DocumentId:D}"))!;
+        Assert.Equal(invoice, linked.SupplierInvoiceNumber);
+        Assert.Equal(replacementProduct, Assert.Single(linked.Lines).ProductId);
+        Assert.Equal(replacementProduct, await ScalarAsync<Guid>(
+            "SELECT ProductId FROM reporting.PurchaseReportLineFacts WHERE SourceDocumentId=@Id", receipt.DocumentId));
+        var duplicate = receipt with { DocumentId = Guid.NewGuid(),
+            PurchaseEvidenceType = PurchaseEvidenceTypes.SupplierElectronicInvoice, SupplierInvoiceNumber = invoice };
+        using var duplicateMessage = CreateMessage(duplicate, $"receipt-{duplicate.DocumentId:N}");
+        using var duplicateResponse = await client.SendAsync(duplicateMessage);
+        Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
+        Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Payables WHERE SourceDocumentId=@Id", duplicate.DocumentId));
+
+        var increase = nextLine with { Quantity = 8m, PresentationQuantity = 8m, UnitCost = 7_000m };
+        var increaseDraft = nextDraft with { DraftId = Guid.NewGuid(), BaseCostRevisionNumber = 2, Lines = [increase] };
+        using var savedIncrease = await client.PutAsJsonAsync(
+            $"/api/commerce/v1/goods-receipts/drafts/{increaseDraft.DraftId:D}", increaseDraft);
+        Assert.True(savedIncrease.IsSuccessStatusCode, await savedIncrease.Content.ReadAsStringAsync());
+        var increasedDraft = (await savedIncrease.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+        var increaseRevision = replacement with { DocumentId = Guid.NewGuid(), CostEditDraftId = increaseDraft.DraftId,
+            BaseCostRevisionNumber = 2, Lines = [increase], DraftConcurrencyToken = increasedDraft.ConcurrencyToken };
+        using (var message = CreateMessage(increaseRevision, $"revision-{increaseRevision.DocumentId:N}"))
+        using (var increaseResponse = await client.SendAsync(message))
+            Assert.True(increaseResponse.IsSuccessStatusCode, await increaseResponse.Content.ReadAsStringAsync());
+        Assert.Equal(20_000m, await ScalarAsync<decimal>(
+            "SELECT SUM(ValueChange) FROM dbo.InventoryMovements WHERE DocumentId=@Id", increaseRevision.DocumentId));
+        Assert.Equal(56_000m, await ScalarAsync<decimal>(
+            "SELECT OutstandingAmount FROM dbo.Payables WHERE PayableId=@Id", payableId));
+    }
+
     [Fact]
     public async Task Cost_edit_adds_an_independent_invoice_and_adjusts_the_same_receipt()
     {
@@ -41,10 +165,11 @@ public sealed partial class GoodsReceiptProcessingTests
                 "IVA-0", 0m, 0m, PurchasingTaxTreatments.NotApplicable,
                 PurchaseCostTreatments.Capitalize, PurchaseCostAllocationMethods.Value)]);
         var draftId = Guid.NewGuid();
+        var correctedLines = original.Lines.Select(item => item with { Quantity = 11m, PresentationQuantity = 11m }).ToArray();
         var draftRequest = new SaveGoodsReceiptDraftRequest(draftId, fixture.BusinessId,
             original.WarehouseId, original.SupplierId, null, original.SupplierInvoiceDate,
             original.ReceivedAt, true, original.DueDate, "COP", original.Notes,
-            original.Lines, null, original.PurchaseEvidenceType, original.PurchaseOrderId,
+            correctedLines, null, original.PurchaseEvidenceType, original.PurchaseOrderId,
             original.ExchangeRate, before.ExchangeRateDate, original.ExchangeRateSource,
             PartySiteId: original.PartySiteId, CostEditOfReceiptId: original.DocumentId,
             BaseCostRevisionNumber: 0, AdditionalCostDocuments: [invoice], CostCenterId: fixture.BusinessId);
@@ -53,15 +178,32 @@ public sealed partial class GoodsReceiptProcessingTests
         Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
         var draft = (await saved.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
         var revisionId = Guid.NewGuid();
-        using (var message = CreateMessage(original with
+        var revision = original with
         {
             DocumentId = revisionId, CurrencyCode = "COP",
+            Lines = correctedLines,
             AdditionalCostDocuments = [invoice],
             ExchangeRateDate = before.ExchangeRateDate,
             DraftConcurrencyToken = draft.ConcurrencyToken,
             CostEditOfReceiptId = original.DocumentId, CostEditDraftId = draftId,
             BaseCostRevisionNumber = 0
-        }, $"cost-add-invoice-{revisionId:N}"))
+        };
+        var revisionKey = $"cost-add-invoice-{revisionId:N}";
+        await SetOriginalReceiptPeriodAsync(original.DocumentId, closed: true);
+        try
+        {
+            using var message = CreateMessage(revision, revisionKey);
+            using var response = await client.SendAsync(message);
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Contains("contable cerrado", await response.Content.ReadAsStringAsync());
+            Assert.Equal(0, await ScalarAsync<int>(
+                "SELECT COUNT(*) FROM dbo.DocumentProcessingJobs WHERE DocumentId=@Id", revisionId));
+        }
+        finally
+        {
+            await SetOriginalReceiptPeriodAsync(original.DocumentId, closed: false);
+        }
+        using (var message = CreateMessage(revision, revisionKey))
         using (var response = await client.SendAsync(message))
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal("Completed", await ScalarAsync<string>(
@@ -83,7 +225,11 @@ public sealed partial class GoodsReceiptProcessingTests
         var after = (await client.GetFromJsonAsync<GoodsReceiptDetail>(
             $"/api/commerce/v1/goods-receipts/{original.DocumentId:D}"))!;
         Assert.Equal(invoiceId, Assert.Single(after.AdditionalCostDocuments ?? []).CostDocumentId);
-        Assert.Equal(before.Lines.Single().RecognizedInventoryCostAmount + 2_000m,
+        Assert.Equal(11m, Assert.Single(after.Lines).Quantity);
+        Assert.Equal(1m, await ScalarAsync<decimal>(
+            "SELECT QuantityChange FROM dbo.InventoryMovements WHERE DocumentId=@Id AND MovementType=N'GoodsReceiptQuantityCorrection'",
+            revisionId));
+        Assert.Equal(before.Lines.Single().RecognizedInventoryCostAmount + 8_000m,
             after.Lines.Single().RecognizedInventoryCostAmount);
         Assert.Equal(2_000m, await ScalarAsync<decimal>(
             "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceiptCostDocument'",
@@ -439,7 +585,7 @@ public sealed partial class GoodsReceiptProcessingTests
             CostEditOfReceiptId: original.DocumentId, BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
         using (var invalid = await client.PutAsJsonAsync(
             $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}",
-            draftRequest with { Lines = [changedLine with { Quantity = changedLine.Quantity + 1m }] }))
+            draftRequest with { Lines = [changedLine with { ProductId = fixture.ProductId }] }))
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var save = await client.PutAsJsonAsync(
             $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
@@ -525,6 +671,25 @@ public sealed partial class GoodsReceiptProcessingTests
                 original.DocumentId));
         Assert.Equal(1, await ScalarAsync<int>(
             "SELECT COUNT(*) FROM dbo.GoodsReceipts WHERE GoodsReceiptId=@Id", original.DocumentId));
+    }
+
+    private async Task SetOriginalReceiptPeriodAsync(Guid receiptId, bool closed)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new SqlCommand("""
+            UPDATE period SET Status=@Status,
+                ClosedAt=CASE WHEN @Status=N'Closed' THEN SYSDATETIMEOFFSET() END,
+                ClosedByUserId=CASE WHEN @Status=N'Closed' THEN @UserId END
+            FROM dbo.AccountingPeriods period
+            JOIN dbo.AccountingEntries entry ON entry.PeriodId=period.PeriodId
+              AND entry.TenantId=period.TenantId
+            WHERE entry.SourceDocumentId=@ReceiptId AND entry.SourceDocumentType=N'GoodsReceipt';
+            """, connection);
+        command.Parameters.AddWithValue("@Status", closed ? "Closed" : "Open");
+        command.Parameters.AddWithValue("@UserId", fixture.UserId);
+        command.Parameters.AddWithValue("@ReceiptId", receiptId);
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
     }
 
     private async Task<ConfirmGoodsReceiptRequest> CreateIsolatedCostEditRequestAsync()
