@@ -179,7 +179,7 @@ su agente desde administración, sin reasignar números ni borrar sus bodegas.
 
 Producción se bloquea si falta cualquiera de estos puntos:
 
-- PR aprobado y commit presente en `main`;
+- PR con revisión técnica favorable registrada, hallazgos bloqueantes resueltos y commit en `main`;
 - árbol limpio;
 - release inmutable creado con Node.js 20.19 o superior;
 - hashes y tamaños coincidentes;

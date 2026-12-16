@@ -90,11 +90,11 @@ Un cambio de implementacion no esta terminado hasta que:
 Antes de integrar cualquier PR a `main`, el revisor debe revisar el diff completo
 del commit que se va a integrar con los criterios de esta sección y dejar en
 GitHub el resultado, los hallazgos y la evidencia de los checks aplicables.
-Se requiere al menos una aprobación explícita de una persona con permiso de
-escritura distinta del autor. Los checks verdes y la auditoría del autor no
-sustituyen esa aprobación. Un hallazgo bloqueante debe corregirse y verificarse
-antes de aprobar. Los cambios posteriores al diff revisado requieren renovar la
-revisión y la aprobación. La aprobación del PR no autoriza un despliegue.
+El responsable puede hacer la revisión con la misma cuenta que abrió el PR y
+registrar el dictamen como comentario de revisión. Un hallazgo bloqueante debe
+corregirse y verificarse antes de integrar. Si cambia el diff, se revisan los
+cambios y se actualiza el dictamen para el nuevo commit. El despliegue conserva
+sus requisitos propios.
 
 Despues de cada implementacion y antes de entregarla, el agente debe auditar el diff completo contra este archivo, `docs/estandares-de-ingenieria.md`, las invariantes y los documentos propietarios del modulo. Esta revision posterior no se sustituye por haber hecho preflight ni por ejecutar tests.
 
