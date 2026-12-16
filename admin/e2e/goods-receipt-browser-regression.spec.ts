@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { realAccountingAuxiliary, realAccountingContext, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
 import { createRealProduct } from "./support/real-product";
-import type { AccountingAccount, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
+import type { AccountingAccount, AccountingCostCenterPage, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 import type { GoodsReceiptAcceptance, GoodsReceiptDetail, GoodsReceiptDraft, GoodsReceiptCostVoucher, GoodsReceiptOptions, GoodsReceiptProductPage } from "../src/services/api/goods-receipts";
 import type { PurchaseOrderDetail } from "../src/services/api/purchase-orders";
 import type { ConfirmExpense, ExpenseDetail, ExpenseOptions } from "../src/services/api/expenses";
@@ -32,10 +32,13 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
     `/api/commerce/v1/goods-receipts/products?supplierId=${supplier.supplierId}&includeUnassociated=true&search=${encodeURIComponent(productName)}&pageSize=10`);
   const product = catalog.items.find(item => item.name === productName);
   expect(product).toMatchObject({ isAssociated: false });
+  const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET",
+    "/api/commerce/v1/accounting/cost-centers?isActive=true&pageSize=1");
+  expect(center).toBeTruthy();
   const unassociatedOrderId = randomUUID();
   const rejected = await scopedResponse("POST", "/api/commerce/v1/purchase-orders/confirm", {
     purchaseOrderId: unassociatedOrderId, businessId, warehouseId: warehouse.warehouseId, supplierId: supplier.supplierId,
-    orderedAt: new Date().toISOString(), currencyCode: "COP", lines: [{
+    orderedAt: new Date().toISOString(), currencyCode: "COP", costCenterId: center.costCenterId, lines: [{
       lineId: randomUUID(), lineNumber: 1, productId: product!.productId, description: productName, orderedQuantity: 2.75,
       unitCost: 4000, discountAmount: 0, taxCode: product!.taxCode, taxRate: product!.taxRate, taxTreatment: product!.taxTreatment,
       presentationName: "Unidad", presentationQuantity: 2.75, unitsPerPresentation: 1,
@@ -52,6 +55,8 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
   await page.getByRole("option").filter({ hasText: supplierName }).click();
   await field(order, "Bodega").getByRole("combobox").click();
   await page.getByRole("option", { name: warehouse.name, exact: true }).click();
+  await order.getByRole("combobox", { name: "Centro de costo de la orden" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await order.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
   await order.getByTestId("supplier-product-picker-search").fill(productName);
   await page.getByRole("option").filter({ hasText: productName }).click();
@@ -143,6 +148,9 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   });
   const issuedAt = `${proposedAccountingDate(context.timeZone).slice(0, 4)}-01-01T10:00:00-05:00`;
   const dueDate = `${proposedAccountingDate(context.timeZone).slice(0, 4)}-01-31T10:00:00-05:00`;
+  const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET",
+    "/api/commerce/v1/accounting/cost-centers?isActive=true&pageSize=1");
+  expect(center).toBeTruthy();
   let sourceId: string, sourceAccountCode: string, sourceAccountName: string;
   if (unallocatedAsset) {
     const parentId = randomUUID();
@@ -180,8 +188,8 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
       voucherTypeCode: "Accounting", mainPartyId: supplier.partyId, conceptCode: "MANUAL_VOUCHER",
       description: "Flete todavía no incorporado al inventario", reference: `FLETE-${sourceId.slice(0, 8)}`, adjustment: null, rowVersion: null,
       lines: [
-        { accountId: asset.accountId, partyId: supplier.partyId, costCenterId: null, description: "Flete por distribuir", debit: 5000, credit: 0, lineId: randomUUID() },
-        { accountId: control.accountId, partyId: supplier.partyId, costCenterId: null, description: "Obligación del flete", debit: 0, credit: 5000, lineId: randomUUID(), dueDate },
+        { accountId: asset.accountId, partyId: supplier.partyId, costCenterId: center.costCenterId, description: "Flete por distribuir", debit: 5000, credit: 0, lineId: randomUUID() },
+        { accountId: control.accountId, partyId: supplier.partyId, costCenterId: center.costCenterId, description: "Obligación del flete", debit: 0, credit: 5000, lineId: randomUUID(), dueDate },
       ],
     };
     const draft = await scopedJson<VoucherDraft>("PUT", `/api/commerce/v1/accounting/manual/drafts/${sourceId}`, capture);
@@ -193,7 +201,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     expect(concept, "El gasto asistido necesita un concepto con su cuenta automática.").toBeTruthy();
     const expense: ConfirmExpense = {
       expenseId: randomUUID(), businessId, supplierId: supplier.supplierId, partySiteId: null, conceptId: concept!.conceptId,
-      costCenterId: null, supplierDocumentNumber: null, issuedAt, dueDate, currencyCode: "COP", description: "Flete ya reconocido",
+      costCenterId: center.costCenterId, supplierDocumentNumber: null, issuedAt, dueDate, currencyCode: "COP", description: "Flete ya reconocido",
       taxExclusiveAmount: 5000, vatAmount: 0, withholdingJurisdictionCode: null, evidenceUrl: null, purchaseEvidenceType: "InternalReceiptVoucher",
     };
     await scopedJson("POST", "/api/commerce/v1/expenses/confirm", expense, { "Idempotency-Key": expense.expenseId });
@@ -229,6 +237,8 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(supplierName);
   await page.getByRole("option").filter({ hasText: supplierName }).click();
   await selectFirst(page, dialog, "Bodega");
+  await dialog.getByRole("combobox", { name: "Centro de costo de compra" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   const evidence = dialog.getByRole("combobox", { name: "Tipo de soporte" });
   await evidence.click();
   await page.getByRole("option", { name: "Comprobante interno" }).click();
@@ -407,10 +417,12 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await receiptDialog.getByRole("button", { name: "Pagar", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   await expect(receiptDialog).toBeHidden();
+  const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
+  await checkout.getByRole("combobox", { name: "Centro de costo del pago" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await page.getByLabel(`Abono para ${documentNumber}`, { exact: true }).fill("1000");
   await page.getByRole("button", { name: "Ir a pagar", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
-  const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
   await selectRealCashForm(page, checkout);
   const paying = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/payable-payments/confirm"));
   await checkout.getByRole("button", { name: "Sin imprimir", exact: true }).click();
@@ -438,11 +450,13 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await page.getByRole("button", { name: `Pagar compra ${documentNumber}`, exact: true }).click();
   await page.getByRole("menuitem", { name: "Comprobante de egreso", exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard\/financial-traceability\?new=1&payable=/);
-  await expect(page.getByRole("region", { name: "Formas de pago del comprobante" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Formas de pago del comprobante" })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(supplierName);
   const obligation = page.getByRole("row", { name: "Partida 1", exact: true });
   await expect(obligation.getByLabel("Débito de la partida", { exact: true })).toHaveValue(/53[.,\s]000/);
   await obligation.getByLabel("Débito de la partida", { exact: true }).fill("1000");
+  await obligation.getByRole("combobox", { name: "Centro de costo de la partida 1" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   const cashForms = await scopedJson<{ items: Array<{ accountCode: string }> }>("GET", "/api/commerce/v1/payment-methods?usage=VoucherPayments&methodCode=Cash&page=1&pageSize=1");
   const cash = cashForms.items[0]; expect(cash).toBeTruthy();
   await page.getByRole("button", { name: "Agregar partida", exact: true }).click();
@@ -450,6 +464,8 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await treasury.getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true }).click();
   await page.getByPlaceholder("Buscar por código o nombre…").fill(cash.accountCode);
   await page.getByRole("option", { name: new RegExp(`^${cash.accountCode} · `) }).click();
+  await treasury.getByRole("combobox", { name: "Centro de costo de la partida 2" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await treasury.getByLabel("Descripción de la partida", { exact: true }).fill(`Pago de ${documentNumber}`);
   await treasury.getByLabel("Crédito de la partida", { exact: true }).fill("1000");
   const savingManual = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/manual/drafts/"));
