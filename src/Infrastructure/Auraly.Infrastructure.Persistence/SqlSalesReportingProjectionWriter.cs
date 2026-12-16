@@ -226,7 +226,7 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             await document.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await using (var items = new SqlCommand("""
+        var itemsSql = """
             INSERT reporting.PurchaseReportLineFacts
               (PurchaseFactId,TenantId,BusinessId,SourceDocumentId,SourceDocumentType,
                SourceLineNumber,OriginalGoodsReceiptId,OriginalLineNumber,OccurredAt,
@@ -246,7 +246,12 @@ public sealed partial class SqlSalesReportingProjectionWriter(
               AND originalLine.SourceDocumentType=N'GoodsReceipt' AND originalLine.SourceLineNumber=line.OriginalLineNumber
               AND originalLine.TenantId=@Tenant AND originalLine.BusinessId=@Business;
             IF @@ROWCOUNT<>@LineCount THROW 51606,N'No fue posible guardar todas las partidas de la proyección de compras.',1;
-            """, session.Connection, session.Transaction))
+            """;
+        // The initial projection can run after a revision without another database trip.
+        if (documentType == "GoodsReceipt")
+            itemsSql += "\nDECLARE @ReceiptId uniqueidentifier=@Document,@BusinessId uniqueidentifier=@Business,@TenantId uniqueidentifier=@Tenant;\n" +
+                RefreshGoodsReceiptAmountsSql;
+        await using (var items = new SqlCommand(itemsSql, session.Connection, session.Transaction))
         {
             items.Parameters.AddWithValue("@Tenant", tenantId);
             items.Parameters.AddWithValue("@Business", businessId);
@@ -271,19 +276,12 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             }));
             await items.ExecuteNonQueryAsync(cancellationToken);
         }
-        if (documentType == "GoodsReceipt")
-            await RefreshGoodsReceiptAmountsAsync(session, tenantId, businessId, documentId, cancellationToken);
         await UpdateCheckpointAsync(
             session, businessId, documentId, documentType,
             timeProvider.GetUtcNow(), cancellationToken);
     }
 
-    public async Task RefreshGoodsReceiptAmountsAsync(SalesReportingSqlSession session, Guid tenantId,
-        Guid businessId, Guid receiptId, CancellationToken cancellationToken)
-    {
-        // A revision may reach reporting first. The initial projection calls this same
-        // method after inserting the base rows, so an older message cannot restore old amounts.
-        await using var command = new SqlCommand("""
+    private const string RefreshGoodsReceiptAmountsSql = """
             IF NOT EXISTS (SELECT 1 FROM purchasing.GoodsReceiptCostRevisions revision
                 WHERE revision.GoodsReceiptId=@ReceiptId AND revision.BusinessId=@BusinessId
                   AND revision.Status=N'Processed') RETURN;
@@ -332,7 +330,12 @@ public sealed partial class SqlSalesReportingProjectionWriter(
               AND NOT EXISTS (SELECT 1 FROM reporting.PurchaseReportLineFacts fact WITH(UPDLOCK,HOLDLOCK)
                 WHERE fact.SourceDocumentId=report.SourceDocumentId AND fact.SourceDocumentType=report.SourceDocumentType
                   AND fact.SourceLineNumber=line.LineNumber);
-            """, session.Connection, session.Transaction);
+            """;
+
+    public async Task RefreshGoodsReceiptAmountsAsync(SalesReportingSqlSession session, Guid tenantId,
+        Guid businessId, Guid receiptId, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(RefreshGoodsReceiptAmountsSql, session.Connection, session.Transaction);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         command.Parameters.AddWithValue("@BusinessId", businessId);
         command.Parameters.AddWithValue("@ReceiptId", receiptId);
