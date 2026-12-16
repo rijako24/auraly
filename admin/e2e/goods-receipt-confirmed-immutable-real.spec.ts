@@ -7,10 +7,11 @@ import type { GoodsReceiptAcceptance, GoodsReceiptCostDocument, GoodsReceiptDeta
   GoodsReceiptProductPage } from "../src/services/api/goods-receipts";
 import type { SupplierAcceptance } from "../src/services/api/parties";
 import type { PurchaseOrderDetail } from "../src/services/api/purchase-orders";
+import type { PayablePage } from "../src/services/api/payables";
 
 for (const withCosts of [false, true]) {
 test(`corrige productos y factura de una compra contabilizada y recupera el pendiente de la orden (${withCosts ? "con cargos" : "sencilla"})`, async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(360_000);
   const context = await realAccountingWorkspace(page);
   const { scopedJson, businessId } = context;
   const supplierName = `Proveedor recepción ${randomUUID().slice(0, 8)}`;
@@ -23,7 +24,7 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
     responsibilities: [], jurisdictionCode: "11001",
   });
   const productName = await createRealProduct(page);
-  const replacementName = await createRealProduct(page);
+  const replacementName = withCosts ? await createRealProduct(page) : productName;
   const options = await scopedJson<GoodsReceiptOptions>("GET", "/api/commerce/v1/goods-receipts/options");
   const warehouse = options.warehouses[0] ?? await scopedJson<{ warehouseId: string; name: string }>(
     "POST", "/api/commerce/v1/inventory/warehouse-masters", {
@@ -43,7 +44,7 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
     return item!;
   }
   const product = await associate(productName);
-  const replacement = await associate(replacementName);
+  const replacement = withCosts ? await associate(replacementName) : product;
   const centers = await scopedJson<{ items: Array<{ costCenterId: string }> }>(
     "GET", "/api/commerce/v1/accounting/cost-centers?isActive=true&pageSize=10");
   const costCenterId = centers.items[0]?.costCenterId;
@@ -94,6 +95,8 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
   const orderPath = `/api/commerce/v1/purchase-orders/${orderId}`;
   const before = await scopedJson<GoodsReceiptDetail>("GET", receiptPath);
   const originalOrder = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
+  const payablesPath = `/api/commerce/v1/payables?page=1&pageSize=10&supplierId=${supplier.supplierId}`;
+  const originalDebts = await scopedJson<PayablePage>("GET", payablesPath);
   expect(originalOrder.status).toBe("Received");
   expect(before.payable?.payableId).toBeTruthy();
   expect(before.additionalCostDocuments ?? []).toHaveLength(costs.length);
@@ -114,9 +117,11 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
   await expect(editor.getByRole("button", { name: "Agregar comprobante", exact: true })).toHaveCount(1);
   await expect(editor.getByRole("button", { name: "Agregar factura", exact: true })).toHaveCount(1);
   for (const cost of costs) await editor.getByRole("button", { name: `Eliminar ${cost.documentNumber}` }).click();
-  await editor.getByPlaceholder(/^Escanea o busca/).fill(replacementName);
-  await editor.getByRole("button", { name: "Agregar", exact: true }).click();
-  await editor.getByLabel(`Eliminar ${productName}`).click();
+  if (withCosts) {
+    await editor.getByPlaceholder(/^Escanea o busca/).fill(replacementName);
+    await editor.getByRole("button", { name: "Agregar", exact: true }).click();
+    await editor.getByLabel(`Eliminar ${productName}`).click();
+  }
   await editor.getByRole("row").filter({ hasText: replacementName })
     .getByRole("textbox", { name: "Cantidad en Unidad" }).fill("4");
   await editor.getByLabel(`Costo unitario de ${replacementName}`).fill("11000");
@@ -124,6 +129,18 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
   await editor.getByRole("combobox", { name: "Tipo de soporte" }).click();
   await page.getByRole("option", { name: /Factura electrónica del proveedor/i }).click();
   await editor.getByPlaceholder("Número de factura").fill(invoice);
+  const newCostNumber = `QA-FLETE-${randomUUID().slice(0, 8)}`;
+  if (withCosts) {
+    await editor.getByRole("button", { name: "Agregar factura", exact: true }).click();
+    const costForm = page.getByRole("dialog", { name: "Agregar documento adicional", exact: true });
+    await costForm.getByRole("combobox", { name: "Seleccionar proveedor y sede" }).click();
+    await page.getByPlaceholder("Buscar por nombre o identificación…").fill(supplierName);
+    await page.getByRole("option").filter({ hasText: supplierName }).click();
+    await costForm.getByText("Número", { exact: true }).locator("..").getByRole("textbox").fill(newCostNumber);
+    await costForm.getByText("Valor antes de IVA", { exact: true }).locator("..").getByRole("textbox").fill("2300");
+    await costForm.getByRole("button", { name: "Agregar documento", exact: true }).click();
+    await expect(costForm).toBeHidden();
+  }
   await editor.getByRole("button", { name: "Guardar borrador" }).click();
   await expect(editor).toBeHidden();
   await page.goto(`/dashboard/purchasing/goods-receipts?receiptId=${receiptId}`);
@@ -140,14 +157,51 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
     const changed = await scopedJson<GoodsReceiptDetail>("GET", receiptPath);
     return { documentId: changed.documentId, invoice: changed.supplierInvoiceNumber,
       payableId: changed.payable?.payableId, outstandingMatchesTotal: changed.payable?.outstandingAmount === changed.grandTotal,
-      net: changed.netAmount, costDocuments: changed.additionalCostDocuments?.length ?? 0,
+      net: changed.netAmount, costDocuments: (changed.additionalCostDocuments ?? []).map(item => item.documentNumber),
       lines: changed.lines.map(item => ({ productId: item.productId,
         quantity: item.quantity, cost: item.unitCost })) };
   }, { timeout: 70_000 }).toMatchObject({ documentId: receiptId, invoice,
-    payableId: before.payable!.payableId, outstandingMatchesTotal: true, net: 44000, costDocuments: 0,
+    payableId: before.payable!.payableId, outstandingMatchesTotal: true, net: 44000,
+    costDocuments: withCosts ? [newCostNumber] : [],
     lines: [{ productId: replacement.productId, quantity: 4, cost: 11000 }] });
   const resumed = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
-  expect(resumed).toMatchObject({ concurrencyToken: originalOrder.concurrencyToken, status: "Open",
-    lines: [{ productId: product.productId, orderedQuantity: 5, receivedQuantity: 0, remainingQuantity: 5 }] });
+  expect(resumed).toMatchObject({ concurrencyToken: originalOrder.concurrencyToken,
+    status: withCosts ? "Open" : "PartiallyReceived", lines: [{ productId: product.productId,
+      orderedQuantity: 5, receivedQuantity: withCosts ? 0 : 4, remainingQuantity: withCosts ? 5 : 1 }] });
+
+  if (withCosts) {
+    const corrected = await scopedJson<GoodsReceiptDetail>("GET", receiptPath);
+    const added = corrected.additionalCostDocuments?.find(item => item.documentNumber === newCostNumber);
+    expect(added).toBeTruthy();
+    await waitForRealPosting(context, added!.costDocumentId);
+    const afterDebts = await scopedJson<PayablePage>("GET", payablesPath);
+    expect(afterDebts.items).toHaveLength(originalDebts.items.length + 1);
+    for (const debt of originalDebts.items.filter(item => item.payableId !== before.payable!.payableId))
+      expect(afterDebts.items).toContainEqual(expect.objectContaining({
+        payableId: debt.payableId, outstandingAmount: debt.outstandingAmount,
+      }));
+  } else {
+    await page.goto(`/dashboard/purchasing/goods-receipts?receiptId=${receiptId}`);
+    await detail.getByRole("button", { name: "Editar compra" }).click();
+    await editor.getByPlaceholder(/^Escanea o busca/).fill(productName);
+    await editor.getByRole("button", { name: "Agregar", exact: true }).click();
+    await expect(editor.getByRole("row").filter({ hasText: productName })
+      .getByRole("textbox", { name: "Cantidad en Unidad" })).toHaveValue("5");
+    await editor.getByLabel(`Costo unitario de ${productName}`).fill("12000");
+    const correctedInvoice = `${invoice}-CORREGIDA`;
+    await editor.getByPlaceholder("Número de factura").fill(correctedInvoice);
+    const confirmingIncrease = page.waitForResponse(response => response.request().method() === "POST" &&
+      response.url().includes("/goods-receipts/confirm"));
+    await editor.getByRole("button", { name: "Guardar cambios" }).click();
+    const increase = await confirmingIncrease;
+    expect(increase.ok(), await increase.text()).toBe(true);
+    await expect.poll(async () => {
+      const changed = await scopedJson<GoodsReceiptDetail>("GET", receiptPath);
+      return [changed.supplierInvoiceNumber, changed.payable?.payableId, changed.payable?.outstandingAmount];
+    }, { timeout: 70_000 }).toEqual([correctedInvoice, before.payable!.payableId, 60000]);
+    const refilled = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
+    expect(refilled).toMatchObject({ concurrencyToken: originalOrder.concurrencyToken, status: "Received",
+      lines: [{ orderedQuantity: 5, receivedQuantity: 5, remainingQuantity: 0 }] });
+  }
 });
 }
