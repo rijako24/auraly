@@ -11,9 +11,15 @@ for (const scenario of [
   { label: "Media carta", button: "Media carta", format: "HalfLetter" },
   { label: "Oficio", button: "Oficio", format: "HalfLegal" },
   { label: "Carta", button: "Carta", format: "Letter" },
+  ...(scenario.direction === "receivable"
+    ? [{ label: "Reintento de un abono anterior al selector", button: "Sin imprimir", format: null }]
+    : []),
 ] as const) {
   test(`${scenario.dialog} en POS ${installed ? "instalado en línea" : "web"} · ${printOption.label}`, async ({ page, baseURL }, info) => {
     const mobile = printOption.label === "Sin imprimir";
+    const changeDate = scenario.direction === "receivable" && printOption.label === "Tirilla";
+    const legacyRetry = printOption.label === "Reintento de un abono anterior al selector";
+    await page.clock.setFixedTime(new Date("2026-12-17T02:30:00Z"));
     if (mobile) await page.setViewportSize({ width: 390, height: 844 });
     const defaultFormat = printOption.label === "Predeterminado" ? "HalfLetter" : "Receipt";
     const tenantId = "11111111-1111-1111-1111-111111111111";
@@ -22,11 +28,14 @@ for (const scenario of [
     const partyId = "44444444-4444-4444-4444-444444444444";
     const invoiceId = "55555555-5555-5555-5555-555555555555";
     const paymentId = "66666666-6666-6666-6666-666666666666";
+    const workSessionId = "88888888-8888-8888-8888-888888888888";
+    const originalPaidAt = "2026-12-16T21:00:00.000Z";
     const permissions = ["pos.sales.create", "pos.receivables.payments.create", "pos.payables.payments.create"];
     const user = { userId: "77777777-7777-7777-7777-777777777777", tenantId, tenantKey: "TEST",
       username: "cajero", firstName: "Laura", lastName: "Prueba", roles: [], permissions };
     const workspace = { businessId, warehouseId, businessName: "Sede prueba", warehouseName: "Principal",
-      warehouseCode: "B01", warehouseAllowsNegativeStockSales: true, hasActiveEdgeEnrollment: false };
+      warehouseCode: "B01", warehouseAllowsNegativeStockSales: true, hasActiveEdgeEnrollment: false,
+      costCenterId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", timeZone: "America/Bogota" };
     await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
     await page.addInitScript(({ tenantId, businessId, warehouseId, user, installed, defaultFormat }) => {
       localStorage.setItem("selected_tenant_id", tenantId);
@@ -36,6 +45,22 @@ for (const scenario of [
       localStorage.setItem("auraly.printing.configuration.v1", JSON.stringify({ posOutputFormat: defaultFormat }));
       if (installed) sessionStorage.setItem("auraly.pos.edge-token", "e2e-edge");
     }, { tenantId, businessId, warehouseId, user, installed, defaultFormat });
+    if (legacyRetry) {
+      const cash = paymentCatalogFixture().forms[0];
+      const fingerprint = JSON.stringify({
+        direction: scenario.direction, businessId, partyId, workSessionId,
+        allocations: [{ id: invoiceId, amount: 125000 }], discountDecisions: {},
+        tenders: [{ methodCode: "Cash", paymentMethodId: cash.paymentMethodId, paymentMethodVersion: cash.version,
+          paymentMethodCode: cash.code, paymentMethodName: cash.name, accountId: cash.accountId, amount: 125000,
+          reference: null, cardFranchiseCode: null, approvalNumber: null, bankAccountId: null, notes: null,
+          tenderedAmount: 125000 }],
+        costCenterId: workspace.costCenterId,
+      });
+      await page.addInitScript(({ key, value }) => sessionStorage.setItem(key, value), {
+        key: `portfolio-payment:${scenario.direction}:${businessId}:${workSessionId}`,
+        value: JSON.stringify({ fingerprint, paymentId, paidAt: originalPaidAt, sessionId: workSessionId }),
+      });
+    }
 
     let renderBody: { format: string; receipt: { direction: string; documentNumber: string; nit: string; responsibleName: string; allocations: Array<{ documentNumber: string }> } } | null = null;
     let localPrint: { direction: string; documentNumber: string; partyIdentification: string; allocations: Array<{ documentNumber: string }> } | null = null;
@@ -44,6 +69,8 @@ for (const scenario of [
     const edgePaths: string[] = [];
     const renderGate: { release?: () => void } = {};
     let confirmCount = 0;
+    let confirmation: { paymentId: string; paidAt: string; paidOn?: string } | undefined;
+    let confirmationKey: string | null = null;
     let paymentDetailReads = 0;
     if (installed) await page.route("http://127.0.0.1:47831/edge/v1/**", async route => {
       const path = new URL(route.request().url()).pathname;
@@ -85,9 +112,9 @@ for (const scenario of [
         activeEnrolledDeviceCount: 0, maximumEnrolledDevices: 0 };
       else if (path.endsWith("/workspace/options")) body = [workspace];
       else if (path.endsWith("/workspace/select")) body = workspace;
-      else if (path.endsWith("/work-sessions/current")) body = { workSessionId: "88888888-8888-8888-8888-888888888888" };
+      else if (path.endsWith("/work-sessions/current")) body = { workSessionId };
       else if (path.endsWith("/drafts/active")) body = { draftId: "draft", ...workspace,
-        userId: user.userId, workSessionId: "88888888-8888-8888-8888-888888888888",
+        userId: user.userId, workSessionId,
         status: "Active", version: 1, lines: [], charges: [], untaxedAmount: 0, taxAmount: 0, payableAmount: 0 };
       else if (path.endsWith("/parties/role-options")) body = { items: [{ role: scenario.role, roleId: partyId,
         partyId, displayName: "Tercero prueba", identification: "1001" }], page: 1, totalPages: 1, totalCount: 1 };
@@ -99,9 +126,13 @@ for (const scenario of [
         currencyTotals: [{ currencyCode: "COP", outstandingAmount: 125000, overdueAmount: 0 }] };
       else if (path.endsWith("/reference-options/payment-method")) body = [{ id: "cash", code: "Cash", label: "Efectivo", sortOrder: 1 }];
       else if (path.endsWith("/pos/settlement-configuration")) body = { isAccountingEnabled: false, bankAccounts: [], paymentMethods: paymentCatalogFixture({}, scenario.direction === "payable") };
-      else if (path.endsWith(scenario.confirmationPath)) { confirmCount++; body = { paymentId, documentNumber: scenario.documentNumber,
-        accountingJobId: "99999999-9999-9999-9999-999999999999", status: "Accepted",
-        idempotentReplay: false }; }
+      else if (path.endsWith(scenario.confirmationPath)) {
+        confirmCount++;
+        confirmation = route.request().postDataJSON();
+        confirmationKey = await route.request().headerValue("idempotency-key");
+        body = { paymentId, documentNumber: scenario.documentNumber,
+          accountingJobId: "99999999-9999-9999-9999-999999999999", status: "Accepted", idempotentReplay: legacyRetry };
+      }
       else if (path.endsWith(`/${paymentId}`)) paymentDetailReads++;
       else if (path.endsWith("/tenants/branding") || path.endsWith("/tenants/branding/print"))
         body = { tenantId, displayName: "Empresa prueba", legalName: "Empresa prueba SAS", nit: "900123456", verificationDigit: "7", logoUrl: null };
@@ -122,10 +153,25 @@ for (const scenario of [
       await page.keyboard.press(scenario.shortcut);
       await expect(dialog).toBeVisible({ timeout: 500 });
     }).toPass({ timeout: 10_000 });
-    await dialog.getByRole("combobox", { name: `Seleccionar ${scenario.role.toLowerCase()}` }).click();
+    await dialog.getByRole("combobox", {
+      name: scenario.direction === "receivable" ? "Seleccionar cliente" : "Seleccionar proveedor",
+    }).click();
     await page.getByRole("option", { name: /Tercero prueba/ }).click();
     await expect(dialog.getByText("FV-001")).toBeVisible();
     await dialog.getByRole("button", { name: "Ir a pagar" }).click();
+    const date = dialog.locator("#portfolio-payment-date");
+    if (scenario.direction === "receivable") {
+      await expect(date).toHaveText("16 de diciembre de 2026");
+      if (changeDate) {
+        await date.click();
+        await page.getByRole("button", { name: "15 de diciembre de 2026", exact: true }).click();
+        await dialog.getByRole("button", { name: "Atrás", exact: true }).click();
+        await dialog.getByRole("button", { name: "Ir a pagar" }).click();
+        await expect(date).toHaveText("15 de diciembre de 2026");
+      }
+    } else {
+      await expect(date).toHaveCount(0);
+    }
     if (mobile) {
       await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).overflow)).toBe("hidden");
       const bounds = await dialog.boundingBox();
@@ -139,6 +185,10 @@ for (const scenario of [
       await page.mouse.wheel(0, 500);
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       expect(await page.evaluate(() => scrollY)).toBe(scroll);
+      if (scenario.direction === "receivable") {
+        await date.scrollIntoViewIfNeeded();
+        await expect(date).toBeInViewport();
+      }
       await page.screenshot({ path: info.outputPath("payment-mobile-viewport.png") });
     }
     if (printOption.button) await dialog.getByRole("button", { name: printOption.button, exact: true }).click();
@@ -149,6 +199,16 @@ for (const scenario of [
       await expect.poll(() => localPrint, { message: JSON.stringify({ edgePaths, renderBody }) }).not.toBeNull();
     if (printOption.format && !installed) await expect.poll(() => renderBody).not.toBeNull();
     expect(confirmCount).toBe(1);
+    expect(confirmation).toMatchObject({ paidAt: legacyRetry ? originalPaidAt : "2026-12-17T02:30:00.000Z" });
+    if (legacyRetry) {
+      expect(confirmation?.paymentId).toBe(paymentId);
+      expect(confirmationKey).toBe(`receivable-payment-${paymentId}`);
+    }
+    if (scenario.direction === "receivable" && !legacyRetry) {
+      expect(confirmation?.paidOn).toBe(changeDate ? "2026-12-15" : "2026-12-16");
+    } else {
+      expect(confirmation).not.toHaveProperty("paidOn");
+    }
     expect(paymentDetailReads).toBe(0);
     if (!printOption.format) {
       if (mobile) await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe("hidden");
