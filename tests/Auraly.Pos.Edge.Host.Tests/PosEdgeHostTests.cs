@@ -982,7 +982,7 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
     }
 
     [Fact]
-    public async Task Enrolled_register_recovers_the_order_prices_and_preserves_the_generic_line_on_recalculation()
+    public async Task Enrolled_register_keeps_saved_prices_when_recovering_an_order_and_changing_quantities()
     {
         var active = (await Client.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!;
         await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={_path}"))
@@ -1012,13 +1012,13 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == route
             ? new(HttpStatusCode.OK) { Content = JsonContent.Create(new EdgePreparedOrderRecovery(
                 new OrderDetail(orderId, active.Scope.BusinessId.Value, "PED-1", "Available", 1,
-                    customerId, "Cliente", null, null, null, null, null, "COP", 31_300m, 0m,
-                    31_300m, null, null, DateTimeOffset.UtcNow, true, null, null,
+                    customerId, "Cliente", null, null, null, null, null, "COP", 38_800m, 10_000m,
+                    28_800m, null, null, DateTimeOffset.UtcNow, true, null, null,
                     [new(Guid.NewGuid(), generic.ProductId, generic.ProductCode, null, generic.Name,
                         "EA", 2m, 11_900m, 0m, 23_800m, 7_000m, PriceSource: "Manual",
                         TaxRate: 19m, IsGenericProductSnapshot: true),
                      new(Guid.NewGuid(), ordinary.ProductId, ordinary.ProductCode, null, ordinary.Name,
-                        "EA", 1m, 7_500m, 0m, 7_500m, 4_000m)],
+                        "EA", 2m, 7_500m, 10_000m, 5_000m, 4_000m)],
                     active.Scope.WarehouseId.Value, partySiteId), true)) }
             : null;
 
@@ -1032,7 +1032,9 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Equal(7_000m, genericLine.DocumentUnitCost);
         Assert.True(genericLine.AllowsDocumentCostOverride);
         Assert.True(genericLine.IsPriceOverridden);
-        Assert.Equal(7_500m, Assert.Single(recovered.Lines, line => line.ProductId.Value == ordinary.ProductId).PublicUnitPrice);
+        var ordinaryLine = Assert.Single(recovered.Lines, line => line.ProductId.Value == ordinary.ProductId);
+        Assert.Equal(7_500m, ordinaryLine.PublicUnitPrice);
+        Assert.Equal(10_000m, ordinaryLine.Discount);
 
         using var quantity = await Client.PutAsJsonAsync(
             $"/edge/v1/drafts/{recovered.DraftId.Value:D}/lines/{genericLine.LineId:D}/quantity", new QuantityRequest(3m));
@@ -1043,6 +1045,19 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Equal(35_700m, saved.PublicLineTotal);
         Assert.Equal(7_000m, saved.DocumentUnitCost);
         Assert.True(saved.IsPriceOverridden);
+        Assert.Equal(7_500m, Assert.Single(resized.Lines, line => line.LineId == ordinaryLine.LineId).PublicUnitPrice);
+
+        var ordinaryUrl = $"/edge/v1/drafts/{recovered.DraftId.Value:D}/lines/{ordinaryLine.LineId:D}/quantity";
+        using var ordinaryQuantity = await Client.PutAsJsonAsync(ordinaryUrl, new QuantityRequest(3m));
+        Assert.True(ordinaryQuantity.IsSuccessStatusCode, await ordinaryQuantity.Content.ReadAsStringAsync());
+        var ordinaryChange = (await ordinaryQuantity.Content.ReadFromJsonAsync<PosCaptureResult>())!.Draft!;
+        var savedOrdinary = Assert.Single(ordinaryChange.Lines, line => line.LineId == ordinaryLine.LineId);
+        Assert.Equal(7_500m, savedOrdinary.PublicUnitPrice);
+        Assert.Equal(12_500m, savedOrdinary.PublicLineTotal);
+        using var invalidQuantity = await Client.PutAsJsonAsync(ordinaryUrl, new QuantityRequest(1m));
+        Assert.Equal(HttpStatusCode.BadRequest, invalidQuantity.StatusCode);
+        Assert.Equal(3m, Assert.Single((await Client.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!.Lines,
+            line => line.LineId == ordinaryLine.LineId).Quantity);
     }
 
     [Fact]

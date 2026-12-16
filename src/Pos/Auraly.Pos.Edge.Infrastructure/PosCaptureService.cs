@@ -228,7 +228,8 @@ public sealed class PosCaptureService(
             lineId,
             quantity,
             cancellationToken);
-        updated = await pricing.RepriceAsync(updated.DraftId, updated.CustomerId, updated.CustomerPartySiteId, cancellationToken);
+        if (updated.SourceOrderId is null)
+            updated = await pricing.RepriceAsync(updated.DraftId, updated.CustomerId, updated.CustomerPartySiteId, cancellationToken);
         return new PosCaptureResult(PosCaptureStatus.Added, updated, null, inventory.Response);
     }
 

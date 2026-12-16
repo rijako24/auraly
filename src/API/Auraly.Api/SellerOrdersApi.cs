@@ -239,7 +239,7 @@ public sealed class SellerOrderWriter(SqlServerConnectionFactory connections,Sql
                 var unitPrice=preserveCommercialValues?original!.UnitPrice:input.UnitPrice!.Value;
                 var isGenericProduct=original?.IsGenericProductSnapshot??line.IsGenericProductSnapshot;
                 var discountAmount=preserveCommercialValues?original!.DiscountAmount:input.DiscountAmount;
-                if(!preserveCommercialValues && (!isPublicRestaurantOrder || unitPrice != original?.UnitPrice))
+                if(!preserveCommercialValues && (original is null || original.ProductId != input.ProductId || unitPrice != original.UnitPrice))
                     unitPrice=MonetaryRounding.CeilingLineUnitPrice(unitPrice);
                 var priceSource=preserveCommercialValues?original!.PriceSource:NormalizePriceSource(input.PriceSource);
                 var gross=MonetaryRounding.RoundLineAmount(unitPrice*input.Quantity);

@@ -118,7 +118,7 @@ El navegador no intenta emular capacidades locales. POS Edge no implementa otro 
 - una vez enrolado, el equipo usa siempre el runtime local-first; no existe un archivo ni selector de modo que pueda contradecir el enrolamiento;
 - confirmar una venta escribe documento, numeración y outbox en una sola transacción SQLite;
 - Pedidos es siempre online y conserva la API de Commerce como propietario: en web usa el cliente JWT existente; en un equipo enrolado `PosEdgeClient` pasa lista, detalle, reclamo, recuperación, guardado, actualización, impresión y facturación por el proxy autenticado de Edge. El proxy no decide reglas ni crea otro pedido; la recuperación hidrata únicamente el borrador SQLite de trabajo con el snapshot autoritativo y el servidor conserva inventario, claims, idempotencia y facturación;
-- Al recuperar un pedido en Edge, cada línea conserva el precio y el descuento del pedido. Una línea genérica recupera también su costo y su condición de precio libre.
+- Al recuperar un pedido en Edge, cada línea conserva el precio y el descuento del pedido. Una línea genérica recupera también su costo y su condición de precio libre. Cambiar su cantidad actualiza el total con el precio unitario que conserva la partida.
 - la sincronización es idempotente y llega al mismo motor del servidor;
 - Web PubSub notifica cambios; no reemplaza la outbox ni la reconciliación por cursor;
 - reiniciar la aplicación no pierde ventas confirmadas ni trabajo durable.

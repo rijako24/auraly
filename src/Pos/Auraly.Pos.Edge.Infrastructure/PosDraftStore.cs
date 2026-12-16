@@ -494,6 +494,8 @@ public sealed partial class PosDraftStore
             ?? throw new KeyNotFoundException("The draft line does not exist.");
         var total = CloseLineTotal(
             quantity, line.UnitPrice, line.Discount, line.PromotionDiscount);
+        if (current.SourceOrderId.HasValue && line.TotalDiscount > quantity * line.UnitPrice)
+            throw new ArgumentException("El descuento del pedido supera el valor de la línea con esa cantidad.");
         await MutateLineAsync(
             draftId,
             lineId,
