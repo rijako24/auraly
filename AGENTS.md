@@ -87,6 +87,15 @@ Un cambio de implementacion no esta terminado hasta que:
 
 ## Auditoria posterior obligatoria
 
+Antes de integrar cualquier PR a `main`, el revisor debe revisar el diff completo
+del commit que se va a integrar con los criterios de esta sección y dejar en
+GitHub el resultado, los hallazgos y la evidencia de los checks aplicables.
+El responsable puede hacer la revisión con la misma cuenta que abrió el PR y
+registrar el dictamen como comentario de revisión. Un hallazgo bloqueante debe
+corregirse y verificarse antes de integrar. Si cambia el diff, se revisan los
+cambios y se actualiza el dictamen para el nuevo commit. El despliegue conserva
+sus requisitos propios.
+
 Despues de cada implementacion y antes de entregarla, el agente debe auditar el diff completo contra este archivo, `docs/estandares-de-ingenieria.md`, las invariantes y los documentos propietarios del modulo. Esta revision posterior no se sustituye por haber hecho preflight ni por ejecutar tests.
 
 Esta auditoria es una revision fuerte tipo PR de **todo** cambio realizado, no una
