@@ -2,7 +2,7 @@ import { expect, test, type WebSocketRoute } from "@playwright/test";
 
 test.use({ timezoneId: "Pacific/Kiritimati" });
 
-test("actualiza la recepción en proceso y abre edición de costos sin habilitar cantidades", async ({ page, baseURL }) => {
+test("actualiza la recepción en proceso y permite modificar su cantidad en el formulario existente", async ({ page, baseURL }) => {
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
   const documentId = "33333333-3333-3333-3333-333333333333";
@@ -19,7 +19,7 @@ test("actualiza la recepción en proceso y abre edición de costos sin habilitar
   await page.routeWebSocket("wss://qa.invalid/receipts", socket => { sockets.push(socket); });
   const listRequests: URLSearchParams[] = [];
   const detail = { documentId, documentNumber: "EMC-EDITAR", status: "Processed",
-    businessId, supplierId, supplierName: "Proveedor de prueba", warehouseId,
+    businessId, costCenterId: businessId, supplierId, supplierName: "Proveedor de prueba", warehouseId,
     warehouseName: "Principal", partySiteId: null, supplierInvoiceNumber: null,
     supplierInvoiceDate: receivedAt, receivedAt, updatedAt: receivedAt,
     acceptedAt: receivedAt, processedAt: receivedAt, dueDate: receivedAt,
@@ -48,11 +48,17 @@ test("actualiza la recepción en proceso y abre edición de costos sin habilitar
     if (path.includes("/goods-receipts/drafts/") && route.request().method() === "PUT") {
       const submitted = route.request().postDataJSON() as {
         draftId: string; costEditOfReceiptId: string; baseCostRevisionNumber: number;
-        lines: { quantity: number }[]; receivedAt: string; supplierInvoiceDate: string; dueDate: string;
+        lines: { lineNumber: number; productId: string; quantity: number }[];
+        receivedAt: string; supplierInvoiceDate: string; dueDate: string;
+        supplierInvoiceNumber: string; purchaseEvidenceType: string;
       };
       expect(submitted.costEditOfReceiptId).toBe(documentId);
       expect(submitted.baseCostRevisionNumber).toBe(0);
-      expect(submitted.lines[0].quantity).toBe(5);
+      expect(submitted.lines).toEqual([expect.objectContaining({
+        lineNumber: 2, productId: "88888888-8888-8888-8888-888888888888", quantity: 4,
+      })]);
+      expect(submitted.purchaseEvidenceType).toBe("SupplierElectronicInvoice");
+      expect(submitted.supplierInvoiceNumber).toBe("FE-PRUEBA");
       expect(submitted.receivedAt).toBe(receivedAt);
       expect(submitted.supplierInvoiceDate).toBe(receivedAt);
       expect(submitted.dueDate).toBe(receivedAt);
@@ -67,8 +73,12 @@ test("actualiza la recepción en proceso y abre edición de costos sin habilitar
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Prueba" }];
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Prueba", timeZone: "America/Bogota" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions };
+    else if (path.endsWith("/accounting/cost-centers")) body = {
+      items: [{ costCenterId: businessId, code: "01", name: "Operación principal", isActive: true }],
+      page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+    };
     else if (path.endsWith(`/goods-receipts/${documentId}/cost-edit`))
-      body = { goodsReceiptId: documentId, baseCostRevisionNumber: 0, draft: null };
+      body = { goodsReceiptId: documentId, baseCostRevisionNumber: 0, lastLineNumber: 1, draft: null };
     else if (path.endsWith(`/goods-receipts/${documentId}`)) body = detail;
     else if (path.endsWith("/goods-receipts/withholding-preview"))
       body = { lines: [], adjustments: [], withholdingTotal: 0, netAmount: 50000 };
@@ -78,10 +88,22 @@ test("actualiza la recepción en proceso y abre edición de costos sin habilitar
     }
     else if (path.endsWith("/goods-receipts/options")) body = {
       warehouses: [{ warehouseId, name: "Principal" }], suppliers: [],
-      purchaseEvidenceTypes: [], withholdingConcepts: [], withholdingJurisdictions: [],
+      purchaseEvidenceTypes: [
+        { code: "InternalReceiptVoucher", label: "Comprobante interno" },
+        { code: "SupplierElectronicInvoice", label: "Factura electrónica del proveedor" },
+      ], withholdingConcepts: [], withholdingJurisdictions: [],
       purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [],
       purchaseCostAllocationMethods: [], purchaseTaxRates: [], purchaseTaxTreatments: [],
-      purchaseCurrencies: [], exchangeRateSources: [], purchaseCostAssociationModes: [],
+      purchaseCurrencies: [{ code: "COP", label: "Peso colombiano", description: null }],
+      exchangeRateSources: [], purchaseCostAssociationModes: [],
+    };
+    else if (path.endsWith("/goods-receipts/products")) body = {
+      items: [{
+        productId: "88888888-8888-8888-8888-888888888888", name: "Producto nuevo", productCode: "PR-NUEVO",
+        isAssociated: true, latestUnitCost: 10000, barcodes: [], baseUnitCode: "EA",
+        purchasePresentationName: "Unidad", unitsPerPresentation: 1,
+        taxCode: "IVA-0", taxRate: 0, taxTreatment: "NotApplicable",
+      }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1,
     };
     else if (path.endsWith("/purchase-orders"))
       body = { items: [], page: 1, pageSize: 100, totalCount: 0, totalPages: 0 };
@@ -119,17 +141,35 @@ test("actualiza la recepción en proceso y abre edición de costos sin habilitar
   await expect(search).toHaveValue("EMC-EDITAR");
   await page.getByText("EMC-EDITAR", { exact: true }).click();
   const detailDialog = page.getByRole("dialog", { name: "EMC-EDITAR" });
-  await detailDialog.getByRole("button", { name: "Editar costos" }).click();
-  const editor = page.getByRole("dialog", { name: "Editar costos de la recepción" });
+  await detailDialog.getByRole("button", { name: "Editar compra" }).click();
+  const editor = page.getByRole("dialog", { name: "Editar compra" });
   await expect(editor).toBeVisible();
+  await expect(editor.getByText(/La compra genera su cuenta por pagar/)).toHaveCount(0);
+  await expect(editor.getByText("Operación principal", { exact: false })).toBeVisible();
+  await expect(editor.getByText("Peso colombiano", { exact: true })).toBeVisible();
   await expect(editor.getByRole("columnheader", { name: "Cantidad recibida" })).toBeVisible();
   await expect(editor.getByRole("combobox", { name: "IVA de compra de Producto de prueba" })).toHaveCount(0);
-  await expect(editor.getByRole("row").filter({ hasText: "Producto de prueba" })
-    .getByRole("textbox", { name: /^Cantidad en / }).first()).toHaveAttribute("readonly", "");
+  const quantity = editor.getByRole("row").filter({ hasText: "Producto de prueba" })
+    .getByRole("textbox", { name: /^Cantidad en / }).first();
+  await expect(quantity).toBeEditable();
+  await editor.getByPlaceholder(/^Escanea o busca/).fill("PR-NUEVO");
+  await editor.getByRole("button", { name: "Agregar", exact: true }).click();
+  await editor.getByRole("button", { name: "Eliminar Producto de prueba" }).click();
+  await expect(editor.getByText("Producto de prueba", { exact: true })).toHaveCount(0);
+  await editor.getByRole("row").filter({ hasText: "Producto nuevo" })
+    .getByRole("textbox", { name: /^Cantidad en / }).first().fill("4");
+  await editor.getByRole("combobox", { name: "Tipo de soporte" }).click();
+  await page.getByRole("option", { name: "Factura electrónica del proveedor" }).click();
+  await editor.getByPlaceholder("Número de factura").fill("FE-PRUEBA");
   await editor.getByRole("button", { name: /Facturas y otros costos/ }).click();
   await expect(editor.getByRole("button", { name: "Agregar factura" })).toBeVisible();
   await expect(editor.getByRole("button", { name: "Agregar comprobante" })).toBeVisible();
-  await expect(editor.getByRole("button", { name: "Agregar producto" })).toHaveCount(0);
   await editor.getByRole("button", { name: "Guardar borrador" }).click();
   await expect(editor).toBeHidden();
+  await page.getByRole("button", { name: "Nueva compra", exact: true }).click();
+  const newReceipt = page.getByRole("dialog", { name: "Recepción de compra" });
+  await expect(newReceipt).toBeVisible();
+  await expect(newReceipt.getByText(/La compra genera su cuenta por pagar/)).toHaveCount(0);
+  await expect(newReceipt.getByText("Fecha de emisión", { exact: true })).toBeVisible();
+  await expect(newReceipt.getByText("Fecha de vencimiento", { exact: true })).toBeVisible();
 });

@@ -147,7 +147,17 @@ public sealed record GoodsReceiptCostEditSnapshot(
     IReadOnlyList<GoodsReceiptCostDocumentSnapshot> PreviousAdditionalDocuments,
     IReadOnlyList<GoodsReceiptCostDocumentSnapshot> CurrentAdditionalDocuments,
     IReadOnlyList<GoodsReceiptVoucherCostSnapshot> PreviousReferencedDocuments,
-    IReadOnlyList<GoodsReceiptVoucherCostSnapshot> CurrentReferencedDocuments);
+    IReadOnlyList<GoodsReceiptVoucherCostSnapshot> CurrentReferencedDocuments,
+    GoodsReceiptNotesChange? NotesChange = null,
+    GoodsReceiptInvoiceChange? InvoiceChange = null);
+
+public sealed record GoodsReceiptNotesChange(string? Previous, string? Current);
+
+public sealed record GoodsReceiptInvoiceReference(string EvidenceType, string? Number,
+    DateTimeOffset? IssuedAt, DateTimeOffset? DueAt);
+
+public sealed record GoodsReceiptInvoiceChange(GoodsReceiptInvoiceReference Previous,
+    GoodsReceiptInvoiceReference Current);
 
 public sealed record GoodsReceiptCostVoucherLine(
     int LineNumber, Guid AccountId, string AccountCode, string AccountName,
@@ -442,7 +452,7 @@ public sealed record GoodsReceiptDraft(
     int? BaseCostRevisionNumber = null, Guid? CostCenterId = null);
 
 public sealed record GoodsReceiptCostEditState(
-    Guid GoodsReceiptId, int BaseCostRevisionNumber, GoodsReceiptDraft? Draft);
+    Guid GoodsReceiptId, int BaseCostRevisionNumber, GoodsReceiptDraft? Draft, int LastLineNumber = 0);
 
 public sealed record GoodsReceiptDetail(
     Guid DocumentId, string DocumentNumber, string Status,
@@ -487,7 +497,8 @@ public sealed record GoodsReceiptListItem(
     string? AccountingStatus = null, string? AccountingErrorMessage = null,
     string? FiscalStatus = null, string? FiscalErrorMessage = null,string? FiscalNumber = null,
     [property: System.Text.Json.Serialization.JsonIgnore(
-        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool AccountingRetryQueued = false);
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool AccountingRetryQueued = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CorrectionPending = false);
 
 public sealed record GoodsReceiptPage(
     IReadOnlyList<GoodsReceiptListItem> Items, int Page, int PageSize,

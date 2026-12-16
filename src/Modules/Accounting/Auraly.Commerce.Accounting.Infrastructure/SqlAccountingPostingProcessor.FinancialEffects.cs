@@ -814,6 +814,19 @@ public sealed partial class SqlAccountingPostingProcessor
         GoodsReceiptCostRevisionPayload revision, CancellationToken token)
     {
         var edit = revision.CostEdit!;
+        if (edit.InvoiceChange?.Current.DueAt is { } dueAt && dueAt != edit.InvoiceChange.Previous.DueAt)
+        {
+            await using var dueDate = new SqlCommand("""
+                UPDATE dbo.Payables SET DueDate=@DueAt WHERE BusinessId=@BusinessId
+                  AND SourceDocumentId=@ReceiptId AND SourceDocumentType=N'GoodsReceipt' AND SourceLineId IS NULL
+                  AND Status<>N'Cancelled';
+                IF @@ROWCOUNT<>1 THROW 51681,N'La obligación original de la recepción no está disponible.',1;
+                """, connection, transaction);
+            dueDate.Parameters.AddWithValue("@DueAt", dueAt);
+            dueDate.Parameters.AddWithValue("@BusinessId", revision.BusinessId);
+            dueDate.Parameters.AddWithValue("@ReceiptId", revision.GoodsReceiptId);
+            await dueDate.ExecuteNonQueryAsync(token);
+        }
         var functionalChange = edit.CurrentPayable - edit.PreviousPayable;
         if (functionalChange == 0m) return;
         var now = timeProvider.GetUtcNow();

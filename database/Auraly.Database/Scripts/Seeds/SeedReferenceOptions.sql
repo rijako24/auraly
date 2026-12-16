@@ -320,6 +320,7 @@ VALUES
 ('74600000-0000-0000-0000-00000000000B',N'inventory-operation-status',N'Reversed',N'Revertido',NULL,110),
 ('74500000-0000-0000-0000-000000000001',N'inventory-movement-type',N'GoodsReceipt',N'Recepción de mercancía',NULL,10),
 ('74500000-0000-0000-0000-000000000002',N'inventory-movement-type',N'GoodsReceiptCostRevision',N'Ajuste de costo de compra',NULL,20),
+('74500000-0000-0000-0000-00000000001A',N'inventory-movement-type',N'GoodsReceiptQuantityCorrection',N'Corrección de cantidad de compra',NULL,25),
 ('74500000-0000-0000-0000-000000000003',N'inventory-movement-type',N'InventoryAdjustment',N'Movimiento de mercancía',NULL,30),
 ('74500000-0000-0000-0000-000000000004',N'inventory-movement-type',N'StockCount',N'Ajuste por conteo físico',NULL,40),
 ('74500000-0000-0000-0000-000000000005',N'inventory-movement-type',N'StockCountAdjustment',N'Ajuste por conteo físico',NULL,50),

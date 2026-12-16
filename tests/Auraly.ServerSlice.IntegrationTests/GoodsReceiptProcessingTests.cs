@@ -1495,6 +1495,11 @@ public sealed partial class GoodsReceiptProcessingTests(ServerSliceFixture fixtu
 
         Assert.Equal("Processed", await ScalarAsync<string>(
             "SELECT Status FROM dbo.GoodsReceipts WHERE GoodsReceiptId=@Id", request.DocumentId));
+        using var editor = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts,
+            PurchasingPermissionCodes.CreateGoodsReceipts);
+        using var rejectedEdit = await editor.GetAsync($"/api/commerce/v1/goods-receipts/{request.DocumentId:D}/cost-edit");
+        Assert.Equal(HttpStatusCode.Conflict, rejectedEdit.StatusCode);
+        Assert.Contains("nota de ajuste", await rejectedEdit.Content.ReadAsStringAsync());
         Assert.Equal(1, await CountAsync("InventoryMovements", request.DocumentId));
         Assert.Equal("SupportDocument", await ScalarAsync<string>(
             "SELECT FiscalDocumentType FROM dbo.FiscalDocuments WHERE DocumentId=@Id", request.DocumentId));

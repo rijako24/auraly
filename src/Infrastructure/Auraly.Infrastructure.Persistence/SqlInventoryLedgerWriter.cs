@@ -88,6 +88,18 @@ public sealed partial class SqlInventoryLedgerWriter(IAuralyIdGenerator ids, Tim
                 damageReceipt ? [key] : pools[target.ProductId];
             var poolQuantity = poolKeys.Sum(poolKey => balances[poolKey].QuantityOnHand);
             var poolValue = poolKeys.Sum(poolKey => balances[poolKey].InventoryValue);
+            var valueAdjustment = posting.ValueAdjustmentAmount;
+            if (posting.AllowPartialValueAdjustment && valueAdjustment is { } requested)
+            {
+                valueAdjustment = InventoryValuationCalculator.LimitAdjustmentToAvailableValue(
+                    requested, poolQuantity, poolValue);
+                if (valueAdjustment == 0m)
+                {
+                    results[target.Position] = new(balance.QuantityOnHand, balance.AverageUnitCost,
+                        balance.InventoryValue, 0m, 0m);
+                    continue;
+                }
+            }
             var epochId = contexts.Resolve(target.ProductId, damageReceipt, poolQuantity);
             var lastKnownCost = poolKeys.Select(poolKey => balances[poolKey].AverageUnitCost)
                 .FirstOrDefault(cost => cost > 0m);
@@ -101,7 +113,7 @@ public sealed partial class SqlInventoryLedgerWriter(IAuralyIdGenerator ids, Tim
                 decimal.Round(posting.SpecifiedUnitCost.Value / target.InventoryFactor, 6, MidpointRounding.AwayFromZero);
             var valuation = InventoryValuationCalculator.Calculate(
                 new(balance.QuantityOnHand, initialCost, poolQuantity, poolValue),
-                quantityChange, specifiedCost, posting.ValuationMode, posting.ValueAdjustmentAmount);
+                quantityChange, specifiedCost, posting.ValuationMode, valueAdjustment);
             if (posting.MovementType == "Sale" && valuation.RecognizedUnitCost <= 0m)
                 throw new InvalidOperationException(
                     "El producto inventariable no tiene una valorización contable positiva. Registra o corrige su costo antes de venderlo.");
@@ -351,7 +363,8 @@ public sealed record InventoryLedgerPosting(
     int? UnitCostSourcePosition = null,
     decimal? ValueAdjustmentAmount = null,
     int? OriginSourcePosition = null,
-    InventoryOriginReference? OriginReference = null);
+    InventoryOriginReference? OriginReference = null,
+    bool AllowPartialValueAdjustment = false);
 
 // A null type resolves the original sale's canonical type in the same batch
 // read, covering both fiscal invoices and non-fiscal sales receipts.

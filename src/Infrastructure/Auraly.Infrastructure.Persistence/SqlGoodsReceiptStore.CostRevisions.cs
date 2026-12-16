@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -69,8 +70,11 @@ public sealed partial class SqlGoodsReceiptStore
             }
 
             GoodsReceiptDocumentPayload receipt;
+            string? currentNotes;
+            GoodsReceiptInvoiceReference currentInvoice;
             GoodsReceiptCostEditSnapshot? priorEdit = null;
             int priorRevision = 0;
+            var now = timeProvider.GetUtcNow();
             await using (var command = new SqlCommand("""
                 SELECT payload.PayloadJson,posting.Status,
                   CONVERT(bit,CASE WHEN EXISTS (
@@ -83,7 +87,13 @@ public sealed partial class SqlGoodsReceiptStore
                       AND cost.SourceEntryId IS NULL
                       AND cost.RemovedByRevisionId IS NULL
                       AND (costPosting.Status IS NULL OR costPosting.Status<>N'Posted')
-                  ) THEN 1 ELSE 0 END)
+                  ) THEN 1 ELSE 0 END), originalPeriod.Status,
+                  CONVERT(bit,CASE WHEN EXISTS (
+                    SELECT 1 FROM dbo.AccountingPeriods period WITH(UPDLOCK,HOLDLOCK)
+                    WHERE period.TenantId=@TenantId AND period.Status=N'Open'
+                      AND CONVERT(date,@Now) BETWEEN period.StartsOn AND period.EndsOn
+                  ) THEN 1 ELSE 0 END), receipt.Notes,receipt.PurchaseEvidenceType,
+                  receipt.SupplierInvoiceNumber,receipt.SupplierInvoiceDate,receipt.DueDate
                 FROM dbo.GoodsReceipts receipt WITH(UPDLOCK,HOLDLOCK)
                 JOIN dbo.Businesses business ON business.BusinessId=receipt.BusinessId
                   AND business.TenantId=@TenantId
@@ -93,6 +103,12 @@ public sealed partial class SqlGoodsReceiptStore
                 LEFT JOIN dbo.AccountingPostingJobs posting
                   ON posting.SourceDocumentId=receipt.GoodsReceiptId
                  AND posting.SourceDocumentType=N'GoodsReceipt' AND posting.BusinessId=receipt.BusinessId
+                LEFT JOIN dbo.AccountingEntries originalEntry
+                  ON originalEntry.SourceDocumentId=receipt.GoodsReceiptId
+                 AND originalEntry.SourceDocumentType=N'GoodsReceipt'
+                 AND originalEntry.BusinessId=receipt.BusinessId AND originalEntry.TenantId=@TenantId
+                LEFT JOIN dbo.AccountingPeriods originalPeriod WITH(UPDLOCK,HOLDLOCK)
+                  ON originalPeriod.PeriodId=originalEntry.PeriodId AND originalPeriod.TenantId=@TenantId
                 WHERE receipt.GoodsReceiptId=@ReceiptId AND receipt.BusinessId=@BusinessId
                   AND receipt.Status=N'Processed';
                 SELECT TOP(1) revision.RevisionNumber,revision.Status,
@@ -113,6 +129,7 @@ public sealed partial class SqlGoodsReceiptStore
                 command.Parameters.AddWithValue("@TenantId", user.TenantId);
                 command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
                 command.Parameters.AddWithValue("@ReceiptId", request.CostEditOfReceiptId!.Value);
+                command.Parameters.AddWithValue("@Now", now);
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 if (!await reader.ReadAsync(cancellationToken))
                     throw new PurchasingValidationException(
@@ -124,6 +141,16 @@ public sealed partial class SqlGoodsReceiptStore
                 if (reader.GetBoolean(2))
                     throw new PurchasingConflictException(
                         "Una factura asociada todavía no termina de contabilizarse. Espera antes de editar los costos.");
+                if (reader.IsDBNull(3) || reader.GetString(3) != "Open")
+                    throw new PurchasingConflictException(
+                        "La compra pertenece a un período contable cerrado o no disponible.");
+                if (!reader.GetBoolean(4))
+                    throw new PurchasingConflictException(
+                        "No hay un período contable abierto para registrar la corrección de la compra.");
+                currentNotes = reader.IsDBNull(5) ? null : reader.GetString(5);
+                currentInvoice = new(reader.GetString(6),reader.IsDBNull(7) ? null : reader.GetString(7),
+                    reader.IsDBNull(8) ? null : reader.GetDateTimeOffset(8),
+                    reader.IsDBNull(9) ? null : reader.GetDateTimeOffset(9));
                 await reader.NextResultAsync(cancellationToken);
                 if (await reader.ReadAsync(cancellationToken))
                 {
@@ -145,10 +172,12 @@ public sealed partial class SqlGoodsReceiptStore
                 throw new PurchasingConflictException(
                     "Los costos de la recepción cambiaron. Vuelve a abrirla antes de confirmar.");
             ValidateImmutableCostEdit(receipt, request);
-            if (receipt.PurchaseEvidenceType != PurchaseEvidenceTypes.InternalReceiptVoucher ||
-                receipt.CurrencyCode != "COP")
+            if (receipt.PurchaseEvidenceType == PurchaseEvidenceTypes.BuyerElectronicSupportDocument)
                 throw new PurchasingConflictException(
-                    "Este soporte requiere una corrección fiscal o cambiaria enlazada antes de modificar sus costos.");
+                    "El documento soporte electrónico se corrige mediante su nota de ajuste.");
+            var newInvoice = new GoodsReceiptInvoiceReference(request.PurchaseEvidenceType,
+                request.SupplierInvoiceNumber, request.SupplierInvoiceDate, request.DueDate);
+            var invoiceChange = currentInvoice == newInvoice ? null : new GoodsReceiptInvoiceChange(currentInvoice, newInvoice);
             var previousAdditional = priorEdit?.CurrentAdditionalDocuments ??
                 receipt.AdditionalCostDocuments ?? [];
             var previousAdditionalById = previousAdditional.ToDictionary(item => item.CostDocumentId);
@@ -263,16 +292,47 @@ public sealed partial class SqlGoodsReceiptStore
             if (currentPayable <= 0m || previousPayable <= 0m)
                 throw new PurchasingConflictException(
                     "La corrección requiere una obligación vigente con valor positivo.");
-            if (previousLines.Count != calculation.ReceiptLines.Count ||
-                previousLines.All(line => calculation.ReceiptLines.Any(current =>
-                    current.LineNumber == line.LineNumber &&
-                    current.RecognizedInventoryCostAmount == line.RecognizedInventoryCostAmount)) &&
+            var previousByLine = previousLines.ToDictionary(line => line.LineNumber);
+            var currentNumbers = calculation.ReceiptLines.Select(line => line.LineNumber).ToHashSet();
+            var removedLines = previousLines.Where(line => !currentNumbers.Contains(line.LineNumber)).ToArray();
+            if (frozen.Keys.Any(number => !currentNumbers.Contains(number)))
+                throw new PurchasingConflictException("Retira o reasigna los costos distribuidos en las partidas que quieres quitar.");
+            var modifiedLines = calculation.ReceiptLines.Where(current =>
+            {
+                return !previousByLine.TryGetValue(current.LineNumber, out var previous) ||
+                    current.Quantity != previous.Quantity ||
+                    current.RecognizedInventoryCostAmount != previous.RecognizedInventoryCostAmount ||
+                    current.FunctionalNetAmount != previous.FunctionalNetAmount ||
+                    current.FunctionalTaxAmount != previous.FunctionalTaxAmount;
+            }).ToArray();
+            var notesChange = request.Notes == currentNotes ? null : new GoodsReceiptNotesChange(currentNotes, request.Notes);
+            if (notesChange is null && invoiceChange is null && modifiedLines.Length == 0 && removedLines.Length == 0 &&
                 previousTotal == calculation.FunctionalGrandTotal &&
                 previousPayable == currentPayable && removed.Length == 0 &&
                 removedAdditional.Length == 0 && newAdditional.Length == 0 &&
                 newCalculated.Length == 0)
                 throw new PurchasingValidationException("No hay cambios de costo que confirmar.");
-            await RequireCostEditDraftAsync(connection, transaction, user, request, cancellationToken);
+            await RequireCostEditDraftAsync(connection, transaction, user, request,
+                calculation.ReceiptLines, cancellationToken);
+            var addedLines = modifiedLines.Where(line => !previousByLine.ContainsKey(line.LineNumber)).ToArray();
+            if (receipt.PurchaseOrderId is Guid orderId &&
+                (addedLines.Length > 0 || removedLines.Any(line => line.PurchaseOrderLineId.HasValue) ||
+                 modifiedLines.Any(line => line.PurchaseOrderLineId.HasValue &&
+                     previousByLine[line.LineNumber].Quantity != line.Quantity)))
+            {
+                var orderLines = await ResolveCostEditOrderLinesAsync(connection, transaction,
+                    user.BusinessId, orderId, addedLines, cancellationToken);
+                calculation = calculation with { ReceiptLines = calculation.ReceiptLines.Select(line =>
+                    orderLines.TryGetValue(line.LineNumber, out var orderLine)
+                        ? line with { PurchaseOrderLineId = orderLine } : line).ToArray() };
+            }
+            if (invoiceChange is not null)
+                await ReserveInvoiceCorrectionAsync(connection, transaction, user, receipt,
+                    invoiceChange, cancellationToken);
+            if (modifiedLines.Length > 0 || removedLines.Length > 0)
+                await RequireValidReturnLimitsAsync(connection, transaction, user.BusinessId,
+                    receipt.DocumentId, modifiedLines.Concat(removedLines.Select(line => line with
+                    { Quantity = 0, NetAmount = 0, TaxAmount = 0 })).ToArray(), cancellationToken);
             var payableChange = currentPayable - previousPayable;
             if (payableChange < 0m)
             {
@@ -289,13 +349,18 @@ public sealed partial class SqlGoodsReceiptStore
                 availability.Parameters.AddWithValue("@BusinessId", user.BusinessId);
                 availability.Parameters.AddWithValue("@ReceiptId", receipt.DocumentId);
                 await using var reader = await availability.ExecuteReaderAsync(cancellationToken);
-                if (!await reader.ReadAsync(cancellationToken) ||
-                    reader.GetDecimal(0) < decimal.Round(-payableChange / reader.GetDecimal(1),
-                        4, MidpointRounding.AwayFromZero))
+                if (!await reader.ReadAsync(cancellationToken))
                     throw new PurchasingConflictException(
-                        "El proveedor ya recibió abonos o tiene pagos pendientes; el nuevo valor excede el saldo disponible para corregir.");
+                        "No se encontró la cuenta por pagar original de la compra.");
+                var available = Math.Max(reader.GetDecimal(0), 0m);
+                var decrease = decimal.Round(-payableChange / reader.GetDecimal(1), 4, MidpointRounding.AwayFromZero);
+                if (decrease > available)
+                {
+                    var culture = CultureInfo.GetCultureInfo("es-CO");
+                    throw new PurchasingConflictException(
+                        $"La edición reduce la deuda en {decrease.ToString("N2", culture)} {receipt.CurrencyCode} y solo hay {available.ToString("N2", culture)} {receipt.CurrencyCode} disponibles. Revisa los pagos y cruces aplicados o pendientes de esta compra.");
+                }
             }
-            var now = timeProvider.GetUtcNow();
             var releasedByThisRevision = removed.SelectMany(document => document.Lines.Select(line =>
                     (document.EntryId, line.EntryLineNumber, line.FunctionalAmount)))
                 .GroupBy(line => (line.EntryId, line.EntryLineNumber))
@@ -314,10 +379,8 @@ public sealed partial class SqlGoodsReceiptStore
             var currentReferences = retained.Concat(referencedDocuments).ToArray();
             var revisionNumber = await NextCostRevisionNumberAndRequireOriginsAsync(connection,
                 transaction, user.BusinessId, receipt.DocumentId,
-                previousLines.Where(line => calculation.ReceiptLines.Any(current =>
-                    current.LineNumber == line.LineNumber &&
-                    current.RecognizedInventoryCostAmount != line.RecognizedInventoryCostAmount))
-                    .Select(line => line.LineNumber).ToArray(),
+                modifiedLines.Where(line => previousByLine.ContainsKey(line.LineNumber))
+                    .Concat(removedLines).Select(line => line.LineNumber).ToArray(),
                 cancellationToken);
             var payload = new GoodsReceiptCostRevisionPayload(user.TenantId, user.BusinessId,
                 request.DocumentId, receipt.DocumentId, revisionNumber, receipt.WarehouseId,
@@ -326,16 +389,16 @@ public sealed partial class SqlGoodsReceiptStore
                     previousTotal, calculation.FunctionalGrandTotal, previousWithholding,
                     withholding, previousPayable, currentPayable, previousDiscount,
                     calculation.FinancialDiscount, previousAdditional, currentAdditional,
-                    previousReferences, currentReferences), newAdditionalSnapshots);
+                    previousReferences, currentReferences, notesChange, invoiceChange), newAdditionalSnapshots);
             var jobId = ids.NewId();
             var sequence = await AllocateProcessingSequenceAsync(connection, transaction,
                 user.BusinessId, now, cancellationToken);
             await using (var command = new SqlCommand("""
                 INSERT purchasing.GoodsReceiptCostRevisions
                   (RevisionId,GoodsReceiptId,BusinessId,RevisionNumber,IdempotencyKey,
-                   RequestHash,Status,AcceptedByUserId,AcceptedAt,ProcessedAt,PendingPayableDecrease)
+                   RequestHash,Status,AcceptedByUserId,AcceptedAt,ProcessedAt,PendingPayableDecrease,InvoiceIssueDate)
                 VALUES(@RevisionId,@ReceiptId,@BusinessId,@RevisionNumber,@IdempotencyKey,
-                  @RequestHash,@Status,@UserId,@Now,@ProcessedAt,@PendingPayableDecrease);
+                  @RequestHash,@Status,@UserId,@Now,@ProcessedAt,@PendingPayableDecrease,@InvoiceIssueDate);
                 """, connection, transaction))
             {
                 command.Parameters.AddWithValue("@RevisionId", request.DocumentId);
@@ -348,11 +411,16 @@ public sealed partial class SqlGoodsReceiptStore
                 command.Parameters.AddWithValue("@UserId", user.UserId);
                 command.Parameters.AddWithValue("@Now", now);
                 command.Parameters.AddWithValue("@ProcessedAt", DBNull.Value);
+                command.Parameters.Add("@InvoiceIssueDate", SqlDbType.Date).Value =
+                    (object?)invoiceChange?.Current.IssuedAt?.Date ?? DBNull.Value;
                 command.Parameters.AddWithValue("@PendingPayableDecrease",
                     decimal.Round(Math.Max(0m, -payableChange / receipt.ExchangeRate), 4,
                         MidpointRounding.AwayFromZero));
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
+            await InsertLinesAsync(connection, transaction, receipt.DocumentId,
+                calculation.ReceiptLines.Where(line => !previousByLine.ContainsKey(line.LineNumber)).ToArray(),
+                cancellationToken, inactive: true);
             await InsertCostDocumentsAsync(connection, transaction, receipt.DocumentId,
                 newAdditionalSnapshots, referencedDocuments, now, cancellationToken, request.DocumentId);
             var payloadJson = GoodsReceiptContractSerializer.SerializeCostRevision(payload);
@@ -371,6 +439,8 @@ public sealed partial class SqlGoodsReceiptStore
             if (exception is SqlException { Number: 2601 or 2627 })
                 throw new PurchasingConflictException(
                     "La revisión, el comprobante o la clave de confirmación ya están en uso.", exception);
+            if (exception is SqlException { Number: 51748 or 51749 } conflict)
+                throw new PurchasingConflictException(conflict.Message, conflict);
             throw;
         }
     }
@@ -378,59 +448,128 @@ public sealed partial class SqlGoodsReceiptStore
     private static void ValidateImmutableCostEdit(GoodsReceiptDocumentPayload receipt,
         ConfirmGoodsReceiptRequest request)
     {
-        var source = receipt.Lines.OrderBy(line => line.LineNumber).ToArray();
-        var submitted = request.Lines.OrderBy(line => line.LineNumber).ToArray();
         if (receipt.CostCenterId is null || receipt.CostCenterId != request.CostCenterId ||
             receipt.WarehouseId != request.WarehouseId || receipt.SupplierId != request.SupplierId ||
             receipt.PartySiteId != request.PartySiteId || receipt.PurchaseOrderId != request.PurchaseOrderId ||
-            receipt.PurchaseEvidenceType != request.PurchaseEvidenceType ||
-            receipt.SupplierInvoiceNumber != request.SupplierInvoiceNumber ||
-            (receipt.SupplierInvoiceDate is null ? (DateOnly?)null :
-                DateOnly.FromDateTime(receipt.SupplierInvoiceDate.Value.Date)) !=
-            (request.SupplierInvoiceDate is null ? (DateOnly?)null :
-                DateOnly.FromDateTime(request.SupplierInvoiceDate.Value.Date)) ||
             receipt.ReceivedAt != request.ReceivedAt || receipt.CreatesPayable != request.CreatesPayable ||
             receipt.CurrencyCode != request.CurrencyCode ||
-            (receipt.DueDate is null ? (DateOnly?)null :
-                DateOnly.FromDateTime(receipt.DueDate.Value.Date)) !=
-            (request.DueDate is null ? (DateOnly?)null :
-                DateOnly.FromDateTime(request.DueDate.Value.Date)) ||
             receipt.ExchangeRate != request.ExchangeRate ||
             receipt.ExchangeRateDate != request.ExchangeRateDate ||
-            receipt.ExchangeRateSource != request.ExchangeRateSource ||
-            source.Length != submitted.Length || source.Where((line, index) =>
-                line.LineNumber != submitted[index].LineNumber ||
-                line.ProductId != submitted[index].ProductId ||
-                line.Quantity != submitted[index].Quantity ||
-                line.PresentationQuantity != submitted[index].PresentationQuantity ||
-                line.UnitsPerPresentation != submitted[index].UnitsPerPresentation ||
-                line.UnitGrossWeightKg != submitted[index].UnitGrossWeightKg ||
-                line.TotalGrossWeightKg != submitted[index].TotalGrossWeightKg ||
-                line.TotalVolumeM3 != submitted[index].TotalVolumeM3 ||
-                line.PurchaseOrderLineId != submitted[index].PurchaseOrderLineId ||
-                line.TaxCode != submitted[index].TaxCode ||
-                line.TaxRate != submitted[index].TaxRate ||
-                line.TaxTreatment != submitted[index].TaxTreatment).Any())
+            receipt.ExchangeRateSource != request.ExchangeRateSource)
             throw new PurchasingValidationException(
-                "La edición solo permite cambiar costos; la entrada física y sus datos fiscales permanecen intactos.");
+                "La edición debe conservar el proveedor, la sede, la bodega, la orden y la moneda originales de la compra.");
+    }
+
+    private static async Task<Dictionary<int, Guid>> ResolveCostEditOrderLinesAsync(SqlConnection connection,
+        SqlTransaction transaction, Guid businessId, Guid orderId,
+        IReadOnlyList<GoodsReceiptLineSnapshot> added, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand("""
+            IF EXISTS (SELECT 1 FROM purchasing.PurchaseOrders purchaseOrder WITH(UPDLOCK,HOLDLOCK)
+                WHERE purchaseOrder.BusinessId=@BusinessId AND purchaseOrder.PurchaseOrderId=@OrderId)
+              AND EXISTS (SELECT 1 FROM dbo.GoodsReceipts receipt
+                WHERE receipt.BusinessId=@BusinessId AND receipt.PurchaseOrderId=@OrderId AND receipt.Status=N'Accepted')
+                THROW 51749,N'Espera a que se procese la recepción pendiente de esta orden.',1;
+            SELECT input.LineNumber,MIN(line.LineId)
+            FROM OPENJSON(@Added) WITH(LineNumber int,ProductId uniqueidentifier,
+                 UnitsPerPresentation decimal(19,6)) input
+            JOIN purchasing.PurchaseOrderLines line ON line.PurchaseOrderId=@OrderId
+              AND line.ProductId=input.ProductId AND line.UnitsPerPresentation=input.UnitsPerPresentation
+            JOIN purchasing.PurchaseOrders purchaseOrder ON purchaseOrder.PurchaseOrderId=line.PurchaseOrderId
+              AND purchaseOrder.BusinessId=@BusinessId
+            GROUP BY input.LineNumber HAVING COUNT(*)=1;
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@BusinessId", businessId);
+        command.Parameters.AddWithValue("@OrderId", orderId);
+        command.Parameters.Add("@Added", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(added);
+        var result = new Dictionary<int, Guid>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            result.Add(reader.GetInt32(0), reader.GetGuid(1));
+        return result;
+    }
+
+    private static async Task ReserveInvoiceCorrectionAsync(SqlConnection connection, SqlTransaction transaction,
+        PurchasingUserIdentity user, GoodsReceiptDocumentPayload receipt, GoodsReceiptInvoiceChange change,
+        CancellationToken cancellationToken)
+    {
+        if (change.Current.EvidenceType != change.Previous.EvidenceType &&
+            (change.Previous.EvidenceType != PurchaseEvidenceTypes.InternalReceiptVoucher ||
+             change.Current.EvidenceType != PurchaseEvidenceTypes.SupplierElectronicInvoice))
+            throw new PurchasingValidationException("La compra admite vincular la factura electrónica de su proveedor.");
+        await using var command = new SqlCommand("""
+            IF NOT EXISTS (SELECT 1 FROM dbo.AccountingPeriods period WITH(UPDLOCK,HOLDLOCK)
+               WHERE period.TenantId=@TenantId AND period.Status=N'Open'
+                 AND CONVERT(date,@IssuedAt) BETWEEN period.StartsOn AND period.EndsOn)
+                 THROW 51748,N'La fecha de emisión de la factura debe pertenecer a un período contable abierto.',1;
+            IF @InvoiceNumber IS NOT NULL
+            BEGIN
+                DECLARE @Claims NVARCHAR(MAX)=(SELECT @SupplierId SupplierId,@InvoiceNumber InvoiceNumber FOR JSON PATH);
+                EXEC purchasing.SupplierInvoiceCheck @BusinessId,@Claims,@ReceiptId;
+                UPDATE dbo.GoodsReceipts SET ReservedSupplierInvoiceNumber=@InvoiceNumber
+                WHERE GoodsReceiptId=@ReceiptId AND BusinessId=@BusinessId AND ReservedSupplierInvoiceNumber IS NULL;
+                IF @@ROWCOUNT<>1 THROW 51748,N'La compra ya tiene una factura pendiente de vincular.',1;
+            END;
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@TenantId", user.TenantId);
+        command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+        command.Parameters.AddWithValue("@ReceiptId", receipt.DocumentId);
+        command.Parameters.AddWithValue("@SupplierId", receipt.SupplierId);
+        command.Parameters.AddWithValue("@IssuedAt", change.Current.IssuedAt!.Value);
+        command.Parameters.Add("@InvoiceNumber", SqlDbType.NVarChar, 80).Value = (object?)change.Current.Number ?? DBNull.Value;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task RequireValidReturnLimitsAsync(SqlConnection connection,
+        SqlTransaction transaction, Guid businessId, Guid receiptId,
+        IReadOnlyList<GoodsReceiptLineSnapshot> changed, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand("""
+            SELECT TOP(1) desired.LineNumber
+            FROM dbo.PurchaseReturns r WITH(UPDLOCK,HOLDLOCK)
+            JOIN dbo.PurchaseReturnLines returned ON returned.PurchaseReturnId=r.PurchaseReturnId
+            JOIN OPENJSON(@Lines) WITH(LineNumber int,Quantity decimal(19,6),
+              NetAmount decimal(19,4),TaxAmount decimal(19,4)) desired
+              ON desired.LineNumber=returned.OriginalLineNumber
+            WHERE r.OriginalGoodsReceiptId=@ReceiptId AND r.BusinessId=@BusinessId
+              AND r.Status IN(N'Accepted',N'Processed')
+            GROUP BY desired.LineNumber,desired.Quantity,desired.NetAmount,desired.TaxAmount
+            HAVING SUM(returned.Quantity)>desired.Quantity OR SUM(returned.NetAmount)>desired.NetAmount
+              OR SUM(returned.TaxAmount)>desired.TaxAmount
+            ORDER BY desired.LineNumber;
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@BusinessId", businessId);
+        command.Parameters.AddWithValue("@ReceiptId", receiptId);
+        command.Parameters.Add("@Lines", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(changed);
+        if (await command.ExecuteScalarAsync(cancellationToken) is int lineNumber)
+            throw new PurchasingConflictException(
+                $"La nueva cantidad o valor de la partida {lineNumber} es inferior a lo devuelto al proveedor.");
     }
 
     private static async Task RequireCostEditDraftAsync(SqlConnection connection,
         SqlTransaction transaction, PurchasingUserIdentity user,
-        ConfirmGoodsReceiptRequest request, CancellationToken cancellationToken)
+        ConfirmGoodsReceiptRequest request, IReadOnlyList<GoodsReceiptLineSnapshot> calculatedLines,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.DraftConcurrencyToken))
             throw new PurchasingValidationException("Guarda el borrador de costos antes de confirmarlo.");
         await using var command = new SqlCommand("""
+            DECLARE @Invalid TABLE(LineNumber int);
+            INSERT @Invalid EXEC purchasing.GoodsReceiptRevisionLinesCheck @ReceiptId,@TenantId,@SupplierId,@Requested;
+            IF EXISTS(SELECT 1 FROM @Invalid)
+                THROW 51749,N'Cambió una partida de la compra o un producto nuevo ya no está disponible para este proveedor.',1;
             SELECT d.RowVersion FROM dbo.GoodsReceiptDrafts d WITH(UPDLOCK,HOLDLOCK)
             WHERE d.GoodsReceiptDraftId=@DraftId AND d.BusinessId=@BusinessId
               AND d.CostEditOfReceiptId=@ReceiptId
               AND d.BaseCostRevisionNumber=@RevisionNumber;
             """, connection, transaction);
         command.Parameters.AddWithValue("@DraftId", request.CostEditDraftId!.Value);
+        command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+        command.Parameters.AddWithValue("@SupplierId", request.SupplierId);
         command.Parameters.AddWithValue("@ReceiptId", request.CostEditOfReceiptId!.Value);
         command.Parameters.AddWithValue("@RevisionNumber", request.BaseCostRevisionNumber!.Value);
+        command.Parameters.Add("@Requested", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(request.Lines);
         var token = await command.ExecuteScalarAsync(cancellationToken) as byte[];
         if (token is null || !token.AsSpan().SequenceEqual(
             SqlGoodsReceiptWorkspaceStore.ParseToken(request.DraftConcurrencyToken)))
@@ -439,16 +578,28 @@ public sealed partial class SqlGoodsReceiptStore
         var draft = await SqlGoodsReceiptWorkspaceStore.LoadDraftAsync(connection,
             transaction, user.BusinessId, request.CostEditDraftId.Value, cancellationToken);
         var submittedLines = request.Lines.OrderBy(line => line.LineNumber).ToArray();
+        var submittedTax = calculatedLines.ToDictionary(line => line.LineNumber, line => line.TaxAmount);
         var savedLines = draft?.Lines.OrderBy(line => line.LineNumber).ToArray();
         if (draft is null || savedLines is null || savedLines.Length != submittedLines.Length ||
             savedLines.Where((line, index) =>
                 line.LineNumber != submittedLines[index].LineNumber ||
+                line.ProductId != submittedLines[index].ProductId ||
+                line.TaxCode != submittedLines[index].TaxCode || line.TaxRate != submittedLines[index].TaxRate ||
+                line.TaxTreatment != submittedLines[index].TaxTreatment ||
+                line.PurchaseOrderLineId != submittedLines[index].PurchaseOrderLineId ||
+                line.UnitsPerPresentation != submittedLines[index].UnitsPerPresentation ||
+                line.Quantity != submittedLines[index].Quantity ||
+                line.PresentationQuantity != submittedLines[index].PresentationQuantity ||
                 line.UnitCost != submittedLines[index].UnitCost ||
+                !submittedTax.TryGetValue(line.LineNumber, out var tax) || line.TaxAmount != tax ||
                 line.DiscountAmount != submittedLines[index].DiscountAmount ||
                 line.CommercialDiscountPercent != submittedLines[index].CommercialDiscountPercent ||
                 line.TotalGrossWeightKg != submittedLines[index].TotalGrossWeightKg ||
                 line.TotalVolumeM3 != submittedLines[index].TotalVolumeM3).Any() ||
-            draft.FinancialDiscount != request.FinancialDiscount ||
+            draft.Notes != request.Notes || draft.FinancialDiscount != request.FinancialDiscount ||
+            draft.PurchaseEvidenceType != request.PurchaseEvidenceType ||
+            draft.SupplierInvoiceNumber != request.SupplierInvoiceNumber ||
+            draft.SupplierInvoiceDate != request.SupplierInvoiceDate || draft.DueDate != request.DueDate ||
             draft.WithholdingConceptCode != request.WithholdingConceptCode ||
             JsonSerializer.Serialize(draft.AdditionalCostDocuments ?? []) !=
                 JsonSerializer.Serialize(request.AdditionalCostDocuments ?? []) ||
@@ -525,11 +676,12 @@ public sealed partial class SqlGoodsReceiptStore
               JOIN dbo.Products inventoryProduct
                 ON inventoryProduct.ProductId=COALESCE(link.ParentProductId,product.ProductId)
                 AND inventoryProduct.TenantId=business.TenantId
-              LEFT JOIN dbo.InventoryMovements movement
-                ON movement.DocumentId=@ReceiptId AND movement.DocumentType=N'GoodsReceipt'
-               AND movement.BusinessId=@BusinessId AND movement.LineNumber=line.LineNumber
-               AND movement.MovementType=N'GoodsReceipt'
-               AND movement.ProductId=inventoryProduct.ProductId
+              OUTER APPLY (
+                SELECT TOP(1) entry.InventoryMovementId
+                FROM purchasing.ReceiptLineEntries(@ReceiptId,@BusinessId) entry
+                WHERE entry.LineNumber=line.LineNumber AND entry.ProductId=inventoryProduct.ProductId
+                ORDER BY entry.RevisionNumber
+              ) movement
               WHERE inventoryProduct.ManageStock=1 AND
                 (movement.InventoryMovementId IS NULL OR NOT EXISTS(
                   SELECT 1 FROM inventory.MovementOrigins origin

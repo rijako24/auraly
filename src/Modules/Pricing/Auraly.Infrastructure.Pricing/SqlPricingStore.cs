@@ -143,6 +143,7 @@ public sealed class SqlPricingStore(
               INNER JOIN dbo.Businesses receiptBusiness
                 ON receiptBusiness.BusinessId=receipt.BusinessId
               WHERE receiptLine.ProductId=candidate.ProductId
+                AND receiptLine.IsRemoved=0
                 AND receipt.Status=N'Processed'
                 AND receiptBusiness.TenantId=@TenantId
                 AND (candidate.SharesProductPrices=1 AND receiptBusiness.SharesProductPrices=1

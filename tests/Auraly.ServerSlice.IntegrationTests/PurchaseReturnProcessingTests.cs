@@ -340,6 +340,63 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
     }
 
     [Fact]
+    public async Task Purchase_correction_rejects_quantity_below_returns_and_a_decrease_exceeding_the_unpaid_balance()
+    {
+        var receipt = await CreateReceiptAsync(10m);
+        using var returns = CreateReturnClient();
+        var returned = CreateReturn(receipt.Acceptance.DocumentId, 4m);
+        using var acceptedReturn = await SendAsync(returns, returned, returned.ReturnId.ToString("N"));
+        Assert.True(acceptedReturn.IsSuccessStatusCode, await acceptedReturn.Content.ReadAsStringAsync());
+        using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts,
+            PurchasingPermissionCodes.CreateGoodsReceipts, PurchasingPermissionCodes.ConfirmGoodsReceipts);
+        var receiptId = receipt.Acceptance.DocumentId;
+        var detail = (await client.GetFromJsonAsync<GoodsReceiptDetail>($"/api/commerce/v1/goods-receipts/{receiptId:D}"))!;
+        var stock = await InventoryAsync(receipt.ProductId, "QuantityOnHand");
+        var draftId = Guid.NewGuid();
+        string? draftToken = null;
+
+        async Task RejectCorrectionAsync(decimal quantity, string expectedReason)
+        {
+            GoodsReceiptLineRequest line = new(1, receipt.ProductId, "Producto devolución", quantity,
+                6_000m, quantity*1_000m, "01", 19m, PurchasingTaxTreatments.DeductibleInputVat);
+            var draftRequest = new SaveGoodsReceiptDraftRequest(draftId, fixture.BusinessId, detail.WarehouseId,
+                detail.SupplierId, detail.SupplierInvoiceNumber, detail.SupplierInvoiceDate, detail.ReceivedAt,
+                true, detail.DueDate, "COP", detail.Notes, [line], draftToken, detail.PurchaseEvidenceType, null,
+                detail.ExchangeRate, detail.ExchangeRateDate, detail.ExchangeRateSource, PartySiteId: detail.PartySiteId,
+                CostEditOfReceiptId: receiptId, BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
+            using var saved = await client.PutAsJsonAsync($"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
+            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+            var draft = (await saved.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+            draftToken = draft.ConcurrencyToken;
+            var editId = Guid.NewGuid();
+            var edit = new ConfirmGoodsReceiptRequest(editId, fixture.BusinessId, detail.WarehouseId,
+                detail.SupplierId, detail.SupplierInvoiceNumber, detail.SupplierInvoiceDate, detail.ReceivedAt,
+                true, detail.DueDate, "COP", detail.Notes, [line], DraftConcurrencyToken: draft.ConcurrencyToken,
+                PurchaseEvidenceType: detail.PurchaseEvidenceType, ExchangeRate: detail.ExchangeRate,
+                ExchangeRateDate: detail.ExchangeRateDate, ExchangeRateSource: detail.ExchangeRateSource,
+                PartySiteId: detail.PartySiteId, CostEditOfReceiptId: receiptId, CostEditDraftId: draftId,
+                BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
+            using var command = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
+            { Content = JsonContent.Create(edit) };
+            command.Headers.Add("Idempotency-Key", editId.ToString("N"));
+            using var rejected = await client.SendAsync(command);
+            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+            Assert.Contains(expectedReason, await rejected.Content.ReadAsStringAsync());
+            Assert.Equal(0, await CountAsync("DocumentProcessingJobs","DocumentId",editId));
+            Assert.Equal(0, await CountAsync("InventoryMovements","DocumentId",editId));
+        }
+
+        await RejectCorrectionAsync(3m, "inferior a lo devuelto");
+        await ExecuteAsync("""
+            UPDATE dbo.Payables SET OutstandingAmount=0,Status=N'Paid'
+            WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt';
+            """, receiptId);
+        await RejectCorrectionAsync(6m, "pagos y cruces");
+        Assert.Equal(stock, await InventoryAsync(receipt.ProductId, "QuantityOnHand"));
+        Assert.Equal(0m, await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id", receiptId));
+    }
+
+    [Fact]
     public async Task Paid_receipt_creates_supplier_credit_and_excess_is_rejected()
     {
         var receipt=await CreateReceiptAsync(5m);

@@ -254,6 +254,7 @@ export interface GoodsReceiptListItem {
   fiscalStatus?: string | null;
   fiscalErrorMessage?: string | null;
   accountingRetryQueued?: boolean;
+  correctionPending?: boolean;
 }
 
 export interface GoodsReceiptPage {
@@ -326,6 +327,7 @@ export interface GoodsReceiptAcceptance {
 export interface GoodsReceiptCostEditState {
   goodsReceiptId: string;
   baseCostRevisionNumber: number;
+  lastLineNumber?: number;
   draft: GoodsReceiptDraft | null;
 }
 

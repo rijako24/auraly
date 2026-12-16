@@ -115,12 +115,13 @@ BEGIN
     LEFT JOIN
     (
         SELECT line.ProductId,
-          SUM(CASE WHEN line.OrderedQuantity-line.ReceivedQuantity-line.CancelledQuantity>0
-            THEN line.OrderedQuantity-line.ReceivedQuantity-line.CancelledQuantity ELSE 0 END) Quantity
+          SUM(CASE WHEN line.OrderedQuantity-COALESCE(received.ReceivedQuantity,line.ReceivedQuantity)-line.CancelledQuantity>0
+            THEN line.OrderedQuantity-COALESCE(received.ReceivedQuantity,line.ReceivedQuantity)-line.CancelledQuantity ELSE 0 END) Quantity
         FROM purchasing.PurchaseOrderLines line
+      CROSS APPLY purchasing.OrderLineReceiptTotals(@BusinessId,line.LineId) received
         JOIN purchasing.PurchaseOrders purchaseOrder ON purchaseOrder.PurchaseOrderId=line.PurchaseOrderId
         WHERE purchaseOrder.BusinessId=@BusinessId AND purchaseOrder.WarehouseId=@WarehouseId
-          AND purchaseOrder.Status IN(N'Open',N'PartiallyReceived')
+          AND purchaseOrder.Status IN(N'Open',N'PartiallyReceived',N'Received')
         GROUP BY line.ProductId
     ) incoming ON incoming.ProductId=product.ProductId
     WHERE product.TenantId=@TenantId;

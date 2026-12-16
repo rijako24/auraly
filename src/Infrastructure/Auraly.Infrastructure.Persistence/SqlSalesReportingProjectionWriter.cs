@@ -226,7 +226,7 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             await document.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await using (var items = new SqlCommand("""
+        var itemsSql = """
             INSERT reporting.PurchaseReportLineFacts
               (PurchaseFactId,TenantId,BusinessId,SourceDocumentId,SourceDocumentType,
                SourceLineNumber,OriginalGoodsReceiptId,OriginalLineNumber,OccurredAt,
@@ -246,7 +246,12 @@ public sealed partial class SqlSalesReportingProjectionWriter(
               AND originalLine.SourceDocumentType=N'GoodsReceipt' AND originalLine.SourceLineNumber=line.OriginalLineNumber
               AND originalLine.TenantId=@Tenant AND originalLine.BusinessId=@Business;
             IF @@ROWCOUNT<>@LineCount THROW 51606,N'No fue posible guardar todas las partidas de la proyección de compras.',1;
-            """, session.Connection, session.Transaction))
+            """;
+        // The initial projection can run after a revision without another database trip.
+        if (documentType == "GoodsReceipt")
+            itemsSql += "\nDECLARE @ReceiptId uniqueidentifier=@Document,@BusinessId uniqueidentifier=@Business,@TenantId uniqueidentifier=@Tenant;\n" +
+                RefreshGoodsReceiptAmountsSql;
+        await using (var items = new SqlCommand(itemsSql, session.Connection, session.Transaction))
         {
             items.Parameters.AddWithValue("@Tenant", tenantId);
             items.Parameters.AddWithValue("@Business", businessId);
@@ -274,6 +279,67 @@ public sealed partial class SqlSalesReportingProjectionWriter(
         await UpdateCheckpointAsync(
             session, businessId, documentId, documentType,
             timeProvider.GetUtcNow(), cancellationToken);
+    }
+
+    private const string RefreshGoodsReceiptAmountsSql = """
+            IF NOT EXISTS (SELECT 1 FROM purchasing.GoodsReceiptCostRevisions revision
+                WHERE revision.GoodsReceiptId=@ReceiptId AND revision.BusinessId=@BusinessId
+                  AND revision.Status=N'Processed') RETURN;
+
+            UPDATE report SET NetAmount=receipt.NetAmount,TaxAmount=receipt.TaxAmount,
+                TotalAmount=receipt.GrandTotal,FunctionalNetAmount=receipt.FunctionalNetAmount,
+                FunctionalTaxAmount=receipt.FunctionalTaxAmount,FunctionalTotalAmount=receipt.FunctionalGrandTotal
+            FROM reporting.PurchaseReportDocuments report
+            JOIN dbo.GoodsReceipts receipt ON receipt.GoodsReceiptId=report.SourceDocumentId
+              AND receipt.BusinessId=report.BusinessId
+            WHERE report.TenantId=@TenantId AND report.BusinessId=@BusinessId
+              AND report.SourceDocumentId=@ReceiptId AND report.SourceDocumentType=N'GoodsReceipt';
+
+            UPDATE fact SET Quantity=line.Quantity,UnitCost=line.UnitCost,DiscountAmount=line.DiscountAmount,
+                NetAmount=line.NetAmount,TaxAmount=line.TaxAmount,TotalAmount=line.LineTotal,
+                FunctionalNetAmount=line.FunctionalNetAmount,FunctionalTaxAmount=line.FunctionalTaxAmount,
+                FunctionalTotalAmount=line.FunctionalLineTotal
+            FROM reporting.PurchaseReportLineFacts fact
+            JOIN dbo.GoodsReceiptLines line ON line.GoodsReceiptId=fact.SourceDocumentId
+              AND line.LineNumber=fact.SourceLineNumber
+            WHERE fact.TenantId=@TenantId AND fact.BusinessId=@BusinessId
+              AND fact.SourceDocumentId=@ReceiptId AND fact.SourceDocumentType=N'GoodsReceipt';
+
+            DELETE fact FROM reporting.PurchaseReportLineFacts fact
+            JOIN dbo.GoodsReceiptLines line ON line.GoodsReceiptId=fact.SourceDocumentId
+              AND line.LineNumber=fact.SourceLineNumber AND line.IsRemoved=1
+            WHERE fact.TenantId=@TenantId AND fact.BusinessId=@BusinessId
+              AND fact.SourceDocumentId=@ReceiptId AND fact.SourceDocumentType=N'GoodsReceipt';
+
+            INSERT reporting.PurchaseReportLineFacts
+              (PurchaseFactId,TenantId,BusinessId,SourceDocumentId,SourceDocumentType,SourceLineNumber,
+               OccurredAt,BusinessLocalDate,SupplierId,SupplierName,WarehouseId,WarehouseName,ProductId,
+               ProductName,Quantity,UnitCost,DiscountAmount,NetAmount,TaxAmount,TotalAmount,CurrencyCode,
+               ProjectionVersion,ProjectedAt,FunctionalNetAmount,FunctionalTaxAmount,FunctionalTotalAmount,
+               ExchangeRate,CategoryHierarchyJson)
+            SELECT NEWID(),report.TenantId,report.BusinessId,report.SourceDocumentId,report.SourceDocumentType,
+              line.LineNumber,report.OccurredAt,report.BusinessLocalDate,report.SupplierId,report.SupplierName,
+              report.WarehouseId,report.WarehouseName,line.ProductId,line.DescriptionSnapshot,line.Quantity,
+              line.UnitCost,line.DiscountAmount,line.NetAmount,line.TaxAmount,line.LineTotal,report.CurrencyCode,
+              report.ProjectionVersion,SYSDATETIMEOFFSET(),line.FunctionalNetAmount,line.FunctionalTaxAmount,
+              line.FunctionalLineTotal,report.ExchangeRate,line.CategoryHierarchySnapshotJson
+            FROM reporting.PurchaseReportDocuments report
+            JOIN dbo.GoodsReceiptLines line ON line.GoodsReceiptId=report.SourceDocumentId AND line.IsRemoved=0
+            WHERE report.TenantId=@TenantId AND report.BusinessId=@BusinessId
+              AND report.SourceDocumentId=@ReceiptId AND report.SourceDocumentType=N'GoodsReceipt'
+              AND NOT EXISTS (SELECT 1 FROM reporting.PurchaseReportLineFacts fact WITH(UPDLOCK,HOLDLOCK)
+                WHERE fact.SourceDocumentId=report.SourceDocumentId AND fact.SourceDocumentType=report.SourceDocumentType
+                  AND fact.SourceLineNumber=line.LineNumber);
+            """;
+
+    public async Task RefreshGoodsReceiptAmountsAsync(SalesReportingSqlSession session, Guid tenantId,
+        Guid businessId, Guid receiptId, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(RefreshGoodsReceiptAmountsSql, session.Connection, session.Transaction);
+        command.Parameters.AddWithValue("@TenantId", tenantId);
+        command.Parameters.AddWithValue("@BusinessId", businessId);
+        command.Parameters.AddWithValue("@ReceiptId", receiptId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task<(string Supplier, string Warehouse)> ResolvePurchaseNamesAsync(

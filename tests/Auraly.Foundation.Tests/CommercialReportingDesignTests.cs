@@ -39,6 +39,7 @@ public sealed class CommercialReportingDesignTests
 
         Assert.Equal(new[]
         {
+            "SqlGoodsReceiptDocumentHandler.CostRevisions.cs",
             "SqlGoodsReceiptDocumentHandler.cs",
             "SqlPosSaleDocumentHandler.cs",
             "SqlPurchaseReturnDocumentHandler.cs",

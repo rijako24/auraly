@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Auraly.Contracts.Purchasing;
 using Auraly.Contracts.Inventory;
 using Microsoft.Data.SqlClient;
@@ -309,6 +310,57 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
         var completed = await WaitForOrderAsync(order.PurchaseOrderId, PurchaseOrderStatuses.Received);
         Assert.Equal(10m, completed.Lines.Single().ReceivedQuantity);
         Assert.Equal(0m, completed.Lines.Single().RemainingQuantity);
+    }
+
+    [Fact]
+    public async Task Correcting_a_fully_received_purchase_changes_order_availability_without_writing_the_order()
+    {
+        using var client = CreateClient();
+        var order = await ConfirmOrderAsync(client, 10m);
+        var orderPath = $"/api/commerce/v1/purchase-orders/{order.PurchaseOrderId:D}";
+        var source = (await client.GetFromJsonAsync<PurchaseOrderReceiptSource>($"{orderPath}/receipt-source"))!;
+        using var initial = CreateReceiptMessage(source, 10m, null);
+        var original = JsonSerializer.Deserialize<ConfirmGoodsReceiptRequest>(
+            await initial.Content!.ReadAsStringAsync(), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        using var response = await client.SendAsync(initial);
+        Assert.True(response.StatusCode == HttpStatusCode.Accepted, await response.Content.ReadAsStringAsync());
+        var completed = await WaitForOrderAsync(order.PurchaseOrderId, PurchaseOrderStatuses.Received);
+        var receiptPath = $"/api/commerce/v1/goods-receipts/{original.DocumentId:D}";
+        var detail = (await client.GetFromJsonAsync<GoodsReceiptDetail>(receiptPath))!;
+        var changedLine = original.Lines.Single() with { LineNumber = 2, Quantity = 6m,
+            PresentationQuantity = 6m, PurchaseOrderLineId = null };
+        var draftId = Guid.NewGuid();
+        var draft = new SaveGoodsReceiptDraftRequest(draftId, fixture.BusinessId, original.WarehouseId,
+            original.SupplierId, original.SupplierInvoiceNumber, original.SupplierInvoiceDate, original.ReceivedAt,
+            true, original.DueDate, "COP", original.Notes, [changedLine], null, original.PurchaseEvidenceType,
+            order.PurchaseOrderId, detail.ExchangeRate, detail.ExchangeRateDate, detail.ExchangeRateSource,
+            CostEditOfReceiptId: original.DocumentId, BaseCostRevisionNumber: 0, CostCenterId: fixture.BusinessId);
+        using var saved = await client.PutAsJsonAsync($"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draft);
+        Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+        var savedDraft = (await saved.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+        var edit = original with { DocumentId = Guid.NewGuid(), Lines = [changedLine],
+            ExchangeRate = detail.ExchangeRate, ExchangeRateDate = detail.ExchangeRateDate,
+            ExchangeRateSource = detail.ExchangeRateSource, DraftConcurrencyToken = savedDraft.ConcurrencyToken,
+            CostEditOfReceiptId = original.DocumentId, CostEditDraftId = draftId, BaseCostRevisionNumber = 0 };
+        using var confirmation = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/goods-receipts/confirm")
+        { Content = JsonContent.Create(edit) };
+        confirmation.Headers.Add("Idempotency-Key", $"purchase-order-edit-{edit.DocumentId:N}");
+        using var corrected = await client.SendAsync(confirmation);
+        Assert.True(corrected.IsSuccessStatusCode, await corrected.Content.ReadAsStringAsync());
+        var reopened = await WaitForOrderAsync(order.PurchaseOrderId, PurchaseOrderStatuses.PartiallyReceived);
+        Assert.Equal(completed.ConcurrencyToken, reopened.ConcurrencyToken);
+        Assert.Equal(completed.UpdatedAt, reopened.UpdatedAt);
+        Assert.Equal(10m, Assert.Single(reopened.Lines).OrderedQuantity);
+        Assert.Equal(6m, Assert.Single(reopened.Lines).ReceivedQuantity);
+        Assert.Equal(4m, Assert.Single(reopened.Lines).RemainingQuantity);
+        var recovered = (await client.GetFromJsonAsync<PurchaseOrderReceiptSource>($"{orderPath}/receipt-source"))!;
+        Assert.Equal(4m, Assert.Single(recovered.Lines).RemainingQuantity);
+        var listed = (await client.GetFromJsonAsync<PurchaseOrderPage>(
+            $"/api/commerce/v1/purchase-orders?status=PartiallyReceived&search={completed.DocumentNumber}"))!;
+        Assert.Equal(60m, Assert.Single(listed.Items).FulfillmentPercent);
+        await ConfirmReceiptAsync(client, recovered, 4m);
+        Assert.Equal(0m, Assert.Single((await WaitForOrderAsync(order.PurchaseOrderId,
+            PurchaseOrderStatuses.Received)).Lines).RemainingQuantity);
     }
 
     [Fact]

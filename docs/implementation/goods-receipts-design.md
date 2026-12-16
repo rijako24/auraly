@@ -13,15 +13,47 @@ reservas, y expone las aperturas sin conciliar antes de capturar un pago.
 Guardar y contabilizar reutilizan los comandos y el motor actuales. Este acceso
 no altera el formulario del egreso ni el pago asistido del detalle de compra.
 
-> **Decisión vigente del usuario (2026-10-30):** una recepción confirmada
-> conserva su identidad y cantidades. «Editar costos» guarda un borrador
-> vinculado a esa recepción; al confirmarlo, una revisión inmutable procesa
-> únicamente las diferencias de costos, descuentos, facturas y comprobantes
-> asociados por los motores existentes. No se crea otra entrada de inventario.
-> Los soportes ya enviados a la DIAN y la edición de importes de facturas ya
-> contabilizadas requieren una corrección fiscal vinculada antes de habilitarse.
+## Correcciones de compras contabilizadas
 
-Fecha de actualización: 2026-10-30
+La compra conserva su identidad. **Editar compra** usa el formulario y el
+borrador existentes. Cada confirmación aplica una revisión versionada mediante
+los motores de operaciones, contabilidad e informes. Las órdenes de origen y los
+pagos se administran desde sus documentos. La revisión respeta el saldo disponible
+y las cantidades e importes devueltos, con comprobaciones bajo el bloqueo de la
+recepción. El soporte electrónico emitido por Auraly usa la nota de ajuste. Para
+aceptar la revisión deben estar abiertos el período del asiento original y el de
+la corrección. El cierre verifica también las revisiones aceptadas por operaciones.
+
+La revisión admite cantidades, costos, IVA capturado, observaciones y partidas.
+Las bajas conservan el identificador histórico y las altas reciben uno nuevo.
+La diferencia física usa el escritor de kárdex:
+la recepción adicional usa costo de adquisición, la salida usa costo promedio y
+puede cruzar cero. La diferencia de costo de las unidades anteriores se asigna a
+las existencias trazables y el asiento toma el cambio real del valor almacenado.
+La proyección comercial actualiza importes en la misma compra. El historial
+operativo y el asiento original conservan sus documentos de origen.
+
+La factura principal se vincula desde el tipo de soporte en el mismo formulario.
+La aceptación reserva el número de factura y verifica compras, gastos y cargos
+adicionales para evitar duplicar la obligación. La revisión conserva la cuenta
+por pagar original y ajusta saldo y vencimiento cuando corresponde. La orden
+conserva sus datos y su versión. El saldo pendiente usa las cantidades vigentes
+de sus recepciones, incluso si la orden figuraba completa antes de la corrección.
+Para una partida agregada, el producto y la presentación identifican su línea
+de orden cuando la coincidencia es única. El cambio de cantidad e importe del
+producto, el retiro de un costo y la referencia a una factura principal se
+procesan en la misma revisión.
+
+La regresión local cubre alta, baja y reemplazo de productos, aumento y reducción
+con ventas previas, cambio simultáneo de cantidad y costo, factura duplicada,
+reparto de comprobantes, una factura de costo retirada junto con su producto,
+reintentos, saldo disponible, devoluciones, período cerrado y soporte DIAN.
+La prueba de la orden verifica el mismo token y la posterior recepción del
+pendiente. La confirmación normal conserva el presupuesto de viajes SQL y pasa
+el control de una frente a veinte partidas. El formulario fue recorrido en
+1440, 768 y 390 píxeles, incluida la captura de la factura principal.
+
+Fecha de actualización: 2026-12-16
 
 > **Ampliación histórica 2026-10-20:** la sección final define asociaciones de comprobantes
 > existentes, reparto parcial entre recepciones y cargos posteriores. La decisión
@@ -1890,9 +1922,9 @@ Rollback de presentación conserva los documentos y pagos registrados. Esta es
 la auditoría de estos ajustes; la auditoría completa del diseño ampliado y las
 capacidades marcadas pendientes en sus secciones siguen abiertas.
 
-### Revisiones de costo posteriores — verificación local del 2026-10-25
+### Revisiones de costo posteriores — registro histórico del 2026-10-25
 
-> Registro histórico de una implementación anterior. Decisión vigente del
+> Registro histórico de una implementación anterior del
 > 2026-10-30: la recepción confirmada conserva su misma
 > identidad y sus cantidades físicas. «Editar costos» guarda primero un borrador
 > de cambios ligado a esa recepción; al confirmarlo, una revisión inmutable

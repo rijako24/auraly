@@ -228,6 +228,8 @@ public sealed partial class SqlGoodsReceiptStore(
         {
             if (transaction.Connection?.State == ConnectionState.Open)
                 await transaction.RollbackAsync(CancellationToken.None);
+            if (exception is SqlException { Number: 51748 } duplicate)
+                throw new PurchasingConflictException(duplicate.Message, duplicate);
             if (exception is SqlException { Number: 2601 or 2627 })
                 throw new PurchasingConflictException(
                     "El número de recepción, la factura del proveedor o la clave de confirmación ya está en uso.", exception);
@@ -522,6 +524,11 @@ public sealed partial class SqlGoodsReceiptStore(
         DateTimeOffset now, CancellationToken cancellationToken)
     {
         const string sql = """
+            IF @SupplierInvoiceNumber IS NOT NULL
+            BEGIN
+                DECLARE @Claims NVARCHAR(MAX)=(SELECT @SupplierId SupplierId,@SupplierInvoiceNumber InvoiceNumber FOR JSON PATH);
+                EXEC purchasing.SupplierInvoiceCheck @BusinessId,@Claims;
+            END;
             INSERT dbo.GoodsReceipts
               (GoodsReceiptId,BusinessId,CostCenterId,WarehouseId,SupplierId,PartySiteId,DocumentSeriesId,DocumentNumber,
                DocumentPrefix,DocumentSeriesCode,DocumentConsecutive,IdempotencyKey,PayloadHash,
@@ -578,11 +585,13 @@ public sealed partial class SqlGoodsReceiptStore(
     }
 
     private static async Task InsertLinesAsync(SqlConnection connection, SqlTransaction transaction, Guid documentId,
-        IReadOnlyList<GoodsReceiptLineSnapshot> lines, CancellationToken cancellationToken)
+        IReadOnlyList<GoodsReceiptLineSnapshot> lines, CancellationToken cancellationToken, bool inactive = false)
     {
+        if (lines.Count == 0) return;
         await using var command = new SqlCommand("purchasing.GoodsReceiptLinesInsert", connection, transaction)
         { CommandType = CommandType.StoredProcedure };
         command.Parameters.Add("@DocumentId", SqlDbType.UniqueIdentifier).Value = documentId;
+        command.Parameters.Add("@IsRemoved", SqlDbType.Bit).Value = inactive;
         command.Parameters.Add("@LinesJson", SqlDbType.NVarChar, -1).Value =
             JsonSerializer.Serialize(lines);
         await command.ExecuteNonQueryAsync(cancellationToken);

@@ -41,7 +41,7 @@ public sealed class SqlPurchaseReturnStore(
               FROM dbo.GoodsReceipts r
               INNER JOIN dbo.Suppliers s ON s.SupplierId=r.SupplierId
               INNER JOIN dbo.Warehouses w ON w.WarehouseId=r.WarehouseId
-              INNER JOIN dbo.GoodsReceiptLines l ON l.GoodsReceiptId=r.GoodsReceiptId
+              INNER JOIN dbo.GoodsReceiptLines l ON l.GoodsReceiptId=r.GoodsReceiptId AND l.IsRemoved=0
               LEFT JOIN Returned x ON x.OriginalGoodsReceiptId=l.GoodsReceiptId
                                   AND x.OriginalLineNumber=l.LineNumber
               WHERE r.BusinessId=@BusinessId AND r.Status=N'Processed'
@@ -131,7 +131,7 @@ public sealed class SqlPurchaseReturnStore(
               ON prl.OriginalGoodsReceiptId=l.GoodsReceiptId
              AND prl.OriginalLineNumber=l.LineNumber
             LEFT JOIN dbo.PurchaseReturns pr ON pr.PurchaseReturnId=prl.PurchaseReturnId
-            WHERE l.GoodsReceiptId=@Id
+            WHERE l.GoodsReceiptId=@Id AND l.IsRemoved=0
             GROUP BY l.LineNumber,l.ProductId,l.DescriptionSnapshot,l.Quantity,
                      l.UnitCost,l.NetAmount,l.TaxAmount,l.LineTotal
             ORDER BY l.LineNumber;
@@ -292,7 +292,17 @@ public sealed class SqlPurchaseReturnStore(
             SELECT r.WarehouseId,r.SupplierId,r.ReceivedAt,r.CurrencyCode,
                    fiscal.FiscalNumber,fiscal.UniqueCode,fiscal.IssuedAt,
                    fiscal.FiscalStatus,snapshot.SnapshotJson,payload.PayloadJson,
-                   discountApplication.FinancialDiscountEarned,discountPayment.Status
+                   discountApplication.FinancialDiscountEarned,discountPayment.Status,
+                   CONVERT(bit,CASE WHEN EXISTS (
+                       SELECT 1 FROM purchasing.GoodsReceiptCostRevisions revision
+                       LEFT JOIN dbo.AccountingPostingJobs posting
+                         ON posting.SourceDocumentId=revision.RevisionId
+                        AND posting.BusinessId=revision.BusinessId
+                        AND posting.SourceDocumentType=N'GoodsReceiptCostRevision'
+                       WHERE revision.GoodsReceiptId=r.GoodsReceiptId AND revision.BusinessId=r.BusinessId
+                         AND (revision.Status=N'Accepted' OR posting.Status IS NULL
+                              OR posting.Status NOT IN(N'Posted',N'CommercialEffectsApplied'))
+                   ) THEN 1 ELSE 0 END)
             FROM dbo.GoodsReceipts r WITH (UPDLOCK,HOLDLOCK)
             INNER JOIN dbo.Businesses b ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
             LEFT JOIN dbo.Payables originalBalance WITH(UPDLOCK,HOLDLOCK)
@@ -323,6 +333,9 @@ public sealed class SqlPurchaseReturnStore(
         if(!await reader.ReadAsync(cancellationToken))
             throw new PurchasingValidationException(
                 "The original goods receipt is not processed or is outside the authenticated business.");
+        if(reader.GetBoolean(12))
+            throw new PurchasingConflictException(
+                "La compra tiene una corrección pendiente. Espera a que termine antes de devolver mercancía.");
         SupportDocumentReference? support = null;
         if (!reader.IsDBNull(4))
         {
@@ -391,7 +404,7 @@ public sealed class SqlPurchaseReturnStore(
                        COALESCE(SUM(prl.FinancialDiscountAmount),0),requested.OriginalLineNumber
                 FROM @Requested requested
                 LEFT JOIN dbo.GoodsReceiptLines l WITH (UPDLOCK,HOLDLOCK)
-                  ON l.GoodsReceiptId=@ReceiptId AND l.LineNumber=requested.OriginalLineNumber
+                  ON l.GoodsReceiptId=@ReceiptId AND l.LineNumber=requested.OriginalLineNumber AND l.IsRemoved=0
                 LEFT JOIN dbo.PurchaseReturnLines prl WITH (UPDLOCK,HOLDLOCK)
                   ON prl.OriginalGoodsReceiptId=l.GoodsReceiptId
                  AND prl.OriginalLineNumber=l.LineNumber

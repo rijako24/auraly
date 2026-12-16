@@ -1,17 +1,18 @@
 CREATE PROCEDURE [purchasing].[GoodsReceiptLinesInsert]
     @DocumentId UNIQUEIDENTIFIER,
-    @LinesJson NVARCHAR(MAX)
+    @LinesJson NVARCHAR(MAX),
+    @IsRemoved BIT=0
 AS
 BEGIN
     SET NOCOUNT ON;
     INSERT dbo.GoodsReceiptLines
-        (GoodsReceiptId,LineNumber,ProductId,DescriptionSnapshot,Quantity,UnitCost,
+        (GoodsReceiptId,LineNumber,IsRemoved,ProductId,DescriptionSnapshot,Quantity,UnitCost,
          DiscountAmount,CommercialDiscountPercent,TaxCode,TaxRate,TaxTreatment,
          NetAmount,TaxAmount,LineTotal,PresentationNameSnapshot,PresentationQuantity,
          UnitsPerPresentation,PurchaseOrderLineId,OverReceiptReason,OverReceiptAuthorized,
          TotalGrossWeightKg,TotalVolumeM3,FunctionalNetAmount,FunctionalTaxAmount,
          FunctionalLineTotal,AllocatedLandedCostAmount,RecognizedInventoryCostAmount,CategoryHierarchySnapshotJson)
-    SELECT @DocumentId,LineNumber,ProductId,Description,Quantity,UnitCost,
+    SELECT @DocumentId,LineNumber,@IsRemoved,ProductId,Description,Quantity,UnitCost,
          DiscountAmount,CommercialDiscountPercent,TaxCode,TaxRate,TaxTreatment,
          NetAmount,TaxAmount,LineTotal,PresentationName,PresentationQuantity,
          UnitsPerPresentation,PurchaseOrderLineId,OverReceiptReason,OverReceiptAuthorized,

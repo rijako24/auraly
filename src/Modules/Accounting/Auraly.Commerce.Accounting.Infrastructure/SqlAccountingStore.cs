@@ -957,6 +957,18 @@ public sealed partial class SqlAccountingStore(
                    WHERE TenantId=@TenantId AND CAST(OccurredAt AS date) BETWEEN @StartsOn AND @EndsOn
                      AND Status NOT IN(N'Posted',N'CommercialEffectsApplied'))
                   +
+                  (SELECT COUNT(*) FROM purchasing.GoodsReceiptCostRevisions revision
+                   JOIN dbo.Businesses business ON business.BusinessId=revision.BusinessId
+                     AND business.TenantId=@TenantId
+                   JOIN dbo.AccountingEntries originalEntry
+                     ON originalEntry.SourceDocumentId=revision.GoodsReceiptId
+                     AND originalEntry.SourceDocumentType=N'GoodsReceipt'
+                     AND originalEntry.BusinessId=revision.BusinessId AND originalEntry.TenantId=@TenantId
+                   WHERE revision.Status=N'Accepted'
+                     AND (originalEntry.PeriodId=@PeriodId OR
+                          revision.InvoiceIssueDate BETWEEN @StartsOn AND @EndsOn OR
+                          CAST(revision.AcceptedAt AS date) BETWEEN @StartsOn AND @EndsOn))
+                  +
                   (SELECT COUNT(*) FROM dbo.AccountingSourceDocuments source
                    WHERE source.TenantId=@TenantId
                      AND CAST(source.OccurredAt AS date) BETWEEN @StartsOn AND @EndsOn
@@ -969,6 +981,7 @@ public sealed partial class SqlAccountingStore(
                 """, connection, transaction))
             {
                 pending.Parameters.AddWithValue("@TenantId", user.TenantId); pending.Parameters.AddWithValue("@StartsOn", startsOn); pending.Parameters.AddWithValue("@EndsOn", endsOn);
+                pending.Parameters.AddWithValue("@PeriodId", periodId);
                 if (Convert.ToInt32(await pending.ExecuteScalarAsync(cancellationToken)) > 0)
                     throw new AccountingConflictException("El periodo tiene documentos pendientes de configuración o contabilización.");
             }
