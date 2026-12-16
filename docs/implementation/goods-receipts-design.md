@@ -39,6 +39,19 @@ adicionales para evitar duplicar la obligación. La revisión conserva la cuenta
 por pagar original y ajusta saldo y vencimiento cuando corresponde. La orden
 conserva sus datos y su versión. El saldo pendiente usa las cantidades vigentes
 de sus recepciones, incluso si la orden figuraba completa antes de la corrección.
+Para una partida agregada, el producto y la presentación identifican su línea
+de orden cuando la coincidencia es única. El cambio de cantidad e importe del
+producto, el retiro de un costo y la referencia a una factura principal se
+procesan en la misma revisión.
+
+La regresión local cubre alta, baja y reemplazo de productos, aumento y reducción
+con ventas previas, cambio simultáneo de cantidad y costo, factura duplicada,
+reparto de comprobantes, una factura de costo retirada junto con su producto,
+reintentos, saldo disponible, devoluciones, período cerrado y soporte DIAN.
+La prueba de la orden verifica el mismo token y la posterior recepción del
+pendiente. La confirmación normal conserva el presupuesto de viajes SQL y pasa
+el control de una frente a veinte partidas. El formulario fue recorrido en
+1440, 768 y 390 píxeles, incluida la captura de la factura principal.
 
 Fecha de actualización: 2026-12-16
 
