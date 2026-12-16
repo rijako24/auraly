@@ -45,10 +45,11 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
   }
   const product = await associate(productName);
   const replacement = withCosts ? await associate(replacementName) : product;
-  const centers = await scopedJson<{ items: Array<{ costCenterId: string }> }>(
+  const centers = await scopedJson<{ items: Array<{ costCenterId: string; code: string; name: string }> }>(
     "GET", "/api/commerce/v1/accounting/cost-centers?isActive=true&pageSize=10");
-  const costCenterId = centers.items[0]?.costCenterId;
-  expect(costCenterId).toBeTruthy();
+  const center = centers.items[0];
+  expect(center).toBeTruthy();
+  const costCenterId = center.costCenterId;
   const receiptId = randomUUID();
   const receivedAt = `${proposedAccountingDate(context.timeZone).slice(0, 4)}-01-01T10:00:00-05:00`;
   const dueDate = `${proposedAccountingDate(context.timeZone).slice(0, 4)}-01-31T10:00:00-05:00`;
@@ -206,10 +207,12 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
     await page.goto(`/dashboard/purchasing/goods-receipts?receiptId=${receiptId}`);
     await detail.getByRole("button", { name: "Pagar", exact: true }).click();
     await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
+    const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
+    await checkout.getByRole("combobox", { name: "Centro de costo del pago" }).click();
+    await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
     await page.getByLabel(`Abono para ${receipt.documentNumber}`, { exact: true }).fill("60000");
     await page.getByRole("button", { name: "Ir a pagar", exact: true }).click();
     await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
-    const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
     await selectRealCashForm(page, checkout);
     const paying = page.waitForResponse(response => response.request().method() === "POST" &&
       response.url().endsWith("/payable-payments/confirm"));

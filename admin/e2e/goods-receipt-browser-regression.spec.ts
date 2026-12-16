@@ -417,10 +417,12 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await receiptDialog.getByRole("button", { name: "Pagar", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   await expect(receiptDialog).toBeHidden();
+  const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
+  await checkout.getByRole("combobox", { name: "Centro de costo del pago" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await page.getByLabel(`Abono para ${documentNumber}`, { exact: true }).fill("1000");
   await page.getByRole("button", { name: "Ir a pagar", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
-  const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
   await selectRealCashForm(page, checkout);
   const paying = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/payable-payments/confirm"));
   await checkout.getByRole("button", { name: "Sin imprimir", exact: true }).click();
@@ -448,11 +450,13 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await page.getByRole("button", { name: `Pagar compra ${documentNumber}`, exact: true }).click();
   await page.getByRole("menuitem", { name: "Comprobante de egreso", exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard\/financial-traceability\?new=1&payable=/);
-  await expect(page.getByRole("region", { name: "Formas de pago del comprobante" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Formas de pago del comprobante" })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(supplierName);
   const obligation = page.getByRole("row", { name: "Partida 1", exact: true });
   await expect(obligation.getByLabel("Débito de la partida", { exact: true })).toHaveValue(/53[.,\s]000/);
   await obligation.getByLabel("Débito de la partida", { exact: true }).fill("1000");
+  await obligation.getByRole("combobox", { name: "Centro de costo de la partida 1" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   const cashForms = await scopedJson<{ items: Array<{ accountCode: string }> }>("GET", "/api/commerce/v1/payment-methods?usage=VoucherPayments&methodCode=Cash&page=1&pageSize=1");
   const cash = cashForms.items[0]; expect(cash).toBeTruthy();
   await page.getByRole("button", { name: "Agregar partida", exact: true }).click();
@@ -460,6 +464,8 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await treasury.getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true }).click();
   await page.getByPlaceholder("Buscar por código o nombre…").fill(cash.accountCode);
   await page.getByRole("option", { name: new RegExp(`^${cash.accountCode} · `) }).click();
+  await treasury.getByRole("combobox", { name: "Centro de costo de la partida 2" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await treasury.getByLabel("Descripción de la partida", { exact: true }).fill(`Pago de ${documentNumber}`);
   await treasury.getByLabel("Crédito de la partida", { exact: true }).fill("1000");
   const savingManual = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/manual/drafts/"));
