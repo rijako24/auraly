@@ -33,6 +33,13 @@ las existencias trazables y el asiento toma el cambio real del valor almacenado.
 La proyección comercial actualiza importes en la misma compra. El historial
 operativo y el asiento original conservan sus documentos de origen.
 
+En Precios y rentabilidad, los costos vigentes se leen de las partidas activas
+de compras procesadas por fecha de recepción. Una corrección de una compra
+anterior conserva la referencia de una compra posterior cuando rige el último
+costo. Cuando cambia la base efectiva, se sustituye la preparación pendiente o
+se crea una nueva después de una publicación. El precio público sigue vigente
+hasta que se publique la nueva preparación.
+
 La factura principal se vincula desde el tipo de soporte en el mismo formulario.
 La aceptación reserva el número de factura y verifica compras, gastos y cargos
 adicionales para evitar duplicar la obligación. La revisión conserva la cuenta

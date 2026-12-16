@@ -482,8 +482,10 @@ Al elegir, sustituir o quitar un canal se recalculan todas las partidas con
 el resolvedor habitual, descartando precios y descuentos manuales anteriores.
 Se conservan las reglas de costo mínimo y promociones. Sin selección explícita
 se resuelve el canal aplicable del cliente y, en su ausencia, el precio normal.
-Recuperar un pedido conserva los importes capturados hasta que se ordene un
-cambio. La selección pertenece al borrador, no modifica la ficha del cliente.
+Recuperar un pedido conserva los importes capturados. Cambiar solo una cantidad
+recalcula el total de esa partida con el precio unitario vigente en el borrador.
+Una selección explícita de canal sigue recalculando las partidas. La selección
+pertenece al borrador y la ficha del cliente conserva su configuración.
 
 Publicar primero el esquema y los servicios compatibles. La caja anterior no
 ofrece estos controles. En una reversión se deben terminar antes los borradores

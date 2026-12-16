@@ -209,22 +209,27 @@ public sealed partial class SqlOnlineSalesDraftStore(
         var affected = await ExecuteAsync(connection, transaction, """
             UPDATE dbo.SalesDraftLines
             SET Quantity=@Quantity,
-                PublicLineTotal=CASE WHEN PriceSource=N'Manual'
+                PublicLineTotal=CASE WHEN @PreserveOrderPrices=1 OR PriceSource=N'Manual'
                     THEN ROUND(PublicUnitPrice*@Quantity-DiscountAmount-PromotionDiscountAmount,2)
                     ELSE PublicLineTotal END
-            WHERE SalesDraftId=@DraftId AND SalesDraftLineId=@LineId;
+            WHERE SalesDraftId=@DraftId AND SalesDraftLineId=@LineId
+              AND (@PreserveOrderPrices=0 OR PublicUnitPrice*@Quantity>=DiscountAmount+PromotionDiscountAmount);
             """,
             [
                 P("@Quantity", quantity),
-                P("@DraftId", draftId), P("@LineId", lineId)
+                P("@DraftId", draftId), P("@LineId", lineId),
+                P("@PreserveOrderPrices", state.SourceOrderId.HasValue)
             ],
             cancellationToken);
         if (affected != 1)
             throw new OnlineSalesDraftValidationException(
-                "La línea no pertenece al borrador activo.");
+                state.SourceOrderId.HasValue
+                    ? "El descuento del pedido supera el valor de la línea con esa cantidad."
+                    : "La línea no pertenece al borrador activo.");
 
-        await RepriceDraftAsync(
-            connection, transaction, state, draftId, state.CustomerId, cancellationToken);
+        if (state.SourceOrderId is null)
+            await RepriceDraftAsync(
+                connection, transaction, state, draftId, state.CustomerId, cancellationToken);
 
         var version = await AdvanceVersionAsync(
             connection, transaction, draftId, expectedVersion, cancellationToken);

@@ -1308,6 +1308,7 @@ public static class PosEdgeHostApplication
                                 Discount: promotion ? 0m : line.DiscountAmount,
                                 AllowsFractionalSale: line.Quantity != decimal.Truncate(line.Quantity),
                                 DocumentUnitCost: line.DocumentUnitCost,
+                                AllowsDocumentCostOverride: line.IsGenericProductSnapshot,
                                 PromotionDiscount: promotion ? line.DiscountAmount : 0m,
                                 PublicLineTotal: line.LineTotal,
                                 SourceOrderItemId: order.Source == 3 ? line.OrderItemId : null);
@@ -1443,16 +1444,17 @@ public static class PosEdgeHostApplication
             IAuralyIdGenerator ids,
             CancellationToken ct) =>
         {
-            var result = await capture.ChangeQuantityAsync(
-                new DraftId(draftId),
-                lineId,
-                request.Quantity,
-                context.WarehouseAllowsNegativeStock || !connection.IsConnected,
-                ids.NewId(),
-                ct);
-            return result.Status == PosCaptureStatus.Added
-                ? Results.Ok(result)
-                : Results.Conflict(result);
+            try
+            {
+                var result = await capture.ChangeQuantityAsync(
+                    new DraftId(draftId), lineId, request.Quantity,
+                    context.WarehouseAllowsNegativeStock || !connection.IsConnected, ids.NewId(), ct);
+                return result.Status == PosCaptureStatus.Added ? Results.Ok(result) : Results.Conflict(result);
+            }
+            catch (ArgumentException error)
+            {
+                return Results.BadRequest(new { detail = error.Message });
+            }
         });
         edge.MapGet("/drafts/{draftId:guid}/inventory-validation", async (
             Guid draftId,

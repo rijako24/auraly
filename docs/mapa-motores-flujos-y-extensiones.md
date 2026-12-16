@@ -103,8 +103,9 @@ precio efectivo, origen, canal y descuento promocional.
   mismo comando e invoca una vez `CommercePriceResolver`. El cliente recibe nombre,
   precio efectivo, origen y descuento promocional ya resueltos; no consulta ni
   recalcula por producto.
-- Recuperar un pedido o venta pausada hidrata su snapshot sin resolver. La siguiente
-  mutación comercial usa nuevamente el coordinador común.
+- Recuperar un pedido o venta pausada hidrata su snapshot. Al cambiar solo la
+  cantidad de una partida del pedido recuperado, se calcula su total con el precio
+  guardado en el borrador. Los cambios de canal usan el coordinador común.
 
 ## Fiscal/DIAN
 

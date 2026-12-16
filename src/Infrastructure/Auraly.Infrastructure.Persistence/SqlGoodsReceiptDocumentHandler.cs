@@ -139,10 +139,9 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
             var recognized = legacyPayload ? line.NetAmount +
                 (line.TaxTreatment == PurchasingTaxTreatments.CapitalizedCost ? line.TaxAmount : 0m)
                 : line.RecognizedInventoryCostAmount;
-            var supplier = legacyPayload ? recognized : line.FunctionalNetAmount +
-                (line.TaxTreatment == PurchasingTaxTreatments.CapitalizedCost ? line.FunctionalTaxAmount : 0m);
             return (Acquisition: decimal.Round(recognized / line.Quantity, 6, MidpointRounding.AwayFromZero),
-                Supplier: decimal.Round(supplier / line.Quantity, 6, MidpointRounding.AwayFromZero));
+                Supplier: legacyPayload ? decimal.Round(recognized / line.Quantity, 6, MidpointRounding.AwayFromZero)
+                    : SupplierReceiptUnitCost(line));
         }).ToArray();
         var postings = lines.Select((line, index) => (line, index))
             .Where(item => states[item.line.ProductId].ManageStock)
@@ -174,16 +173,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
                 families.Add(new(parent, null, line.ProductId, receipt.DocumentId, line.LineNumber));
             else
             {
-                if (state.TargetMarginPercent is null or <= 0 or >= 100)
-                    throw new InvalidOperationException("The product requires a valid target margin before receiving merchandise.");
-                var targetMargin = state.TargetMarginPercent.Value;
-                var raw = PriceMargin.CalculateGrossSalePrice(observed, targetMargin, state.SalesTaxRate);
-                var rounded = PriceMargin.RoundPrice(raw, state.RoundingIncrement, state.RoundingMode);
-                proposal = new(observed, observed <= 0 ? null : PriceMargin.CalculateMarginPercentFromGross(
-                        observed, state.CurrentSalePrice, state.SalesTaxRate), targetMargin, raw, rounded,
-                    PriceMargin.CalculateMarginPercentFromGross(observed, rounded, state.SalesTaxRate),
-                    state.PriceFormationCostBasis == "WeightedAverageCost" ? "WeightedAverageCost" : "LatestReceiptCost",
-                    state.RoundingIncrement, state.RoundingMode);
+                proposal = PrepareReceiptPrice(state, observed, state.PriceFormationCostBasis == "WeightedAverageCost");
                 families.Add(new(line.ProductId, observed, null, receipt.DocumentId, line.LineNumber));
             }
             effects.Add(new(ids.NewId(), line.LineNumber, line.ProductId, costs[index].Supplier,
@@ -205,6 +195,23 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
     // An invoiced VAT amount on a free unit is not a new commercial purchase price.
     private static bool IsSupplierBonus(GoodsReceiptLineSnapshot line) =>
         line.UnitCost == 0m && line.TaxAmount > 0m;
+
+    private static decimal SupplierReceiptUnitCost(GoodsReceiptLineSnapshot line) => decimal.Round(
+        (line.FunctionalNetAmount + (line.TaxTreatment == PurchasingTaxTreatments.CapitalizedCost
+            ? line.FunctionalTaxAmount : 0m)) / line.Quantity, 6, MidpointRounding.AwayFromZero);
+
+    private static ReceiptPriceProposal PrepareReceiptPrice(ReceiptLineState state, decimal cost, bool useAverage)
+    {
+        if (state.TargetMarginPercent is null or <= 0 or >= 100)
+            throw new InvalidOperationException("El producto requiere un margen válido para preparar el precio.");
+        var targetMargin = state.TargetMarginPercent.Value;
+        var rawPrice = PriceMargin.CalculateGrossSalePrice(cost, targetMargin, state.SalesTaxRate);
+        var roundedPrice = PriceMargin.RoundPrice(rawPrice, state.RoundingIncrement, state.RoundingMode);
+        return new(cost, cost <= 0 ? null : PriceMargin.CalculateMarginPercentFromGross(
+                cost, state.CurrentSalePrice, state.SalesTaxRate), targetMargin, rawPrice, roundedPrice,
+            PriceMargin.CalculateMarginPercentFromGross(cost, roundedPrice, state.SalesTaxRate),
+            useAverage ? "WeightedAverageCost" : "LatestReceiptCost", state.RoundingIncrement, state.RoundingMode);
+    }
 
     private static async Task<IReadOnlyDictionary<Guid, ReceiptLineState>> LoadLineStatesAsync(
         SqlDocumentProcessingSessionAccessor.Session session, Guid businessId, Guid warehouseId,
@@ -258,7 +265,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
         Guid businessId, Guid supplierId, Guid sourceDocumentId, Guid userId,
         DateTimeOffset observedAt, IReadOnlyList<ReceiptLineEffects> effects, DateTimeOffset now,
         CancellationToken cancellationToken, int sourceRevision = 0, bool persistSupplierCosts = true,
-        bool updateLatestSupplierCosts = false)
+        bool captureAddedObservations = false)
     {
         await using var command = new SqlCommand("""
             DECLARE @TenantId uniqueidentifier,@SharesPrices bit;
@@ -297,29 +304,15 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
                 WHERE cost.BusinessId=@BusinessId AND cost.SupplierId=@SupplierId AND cost.ProductId=line.ProductId)
               OPTION(RECOMPILE);
             END;
-            IF @UpdateLatestSupplierCosts=1
+            IF @CaptureAddedObservations=1
             BEGIN
               DECLARE @ReceiptDate datetimeoffset=(SELECT ReceivedAt FROM dbo.GoodsReceipts WHERE GoodsReceiptId=@DocumentId);
               INSERT dbo.SupplierCostObservations(SupplierCostObservationId,BusinessId,SupplierId,ProductId,
                 SourceDocumentId,SourceLineNumber,UnitCost,CurrencyCode,ObservedAt,CreatedAt)
               SELECT line.ObservationId,@BusinessId,@SupplierId,line.ProductId,@DocumentId,line.LineNumber,
                 line.SupplierCost,N'COP',@ReceiptDate,@Now FROM @Lines line
-              WHERE NOT EXISTS(SELECT 1 FROM dbo.SupplierCostObservations observed
+              WHERE line.SupplierCost IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.SupplierCostObservations observed
                 WHERE observed.SourceDocumentId=@DocumentId AND observed.SourceLineNumber=line.LineNumber);
-              UPDATE cost SET PreviousUnitCost=cost.LatestUnitCost,
-                LatestUnitCost=line.SupplierCost,ObservedAt=@ReceiptDate,SourceLineNumber=line.LineNumber,
-                SourceDocumentId=@DocumentId
-              FROM dbo.SupplierProductLatestCosts cost
-              JOIN @Latest last ON last.ProductId=cost.ProductId
-              JOIN @Lines line ON line.LineNumber=last.LineNumber
-              WHERE cost.BusinessId=@BusinessId AND cost.SupplierId=@SupplierId
-                AND (cost.SourceDocumentId=@DocumentId OR cost.ObservedAt<@ReceiptDate);
-              INSERT dbo.SupplierProductLatestCosts(BusinessId,SupplierId,ProductId,PreviousUnitCost,LatestUnitCost,
-                CurrencyCode,SourceDocumentId,SourceLineNumber,ObservedAt)
-              SELECT @BusinessId,@SupplierId,line.ProductId,NULL,line.SupplierCost,N'COP',@DocumentId,
-                line.LineNumber,@ReceiptDate FROM @Latest last JOIN @Lines line ON line.LineNumber=last.LineNumber
-              WHERE NOT EXISTS(SELECT 1 FROM dbo.SupplierProductLatestCosts cost WITH(UPDLOCK,HOLDLOCK)
-                WHERE cost.BusinessId=@BusinessId AND cost.SupplierId=@SupplierId AND cost.ProductId=line.ProductId);
             END;
             DECLARE @Changes TABLE(CatalogChangeId bigint);
             INSERT dbo.CatalogChanges(BusinessId,ProductId,ChangeKind,OccurredAt)
@@ -380,7 +373,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
         command.Parameters.AddWithValue("@LineCount", effects.Count);
         command.Parameters.AddWithValue("@SourceRevision", sourceRevision);
         command.Parameters.AddWithValue("@PersistSupplierCosts", persistSupplierCosts);
-        command.Parameters.AddWithValue("@UpdateLatestSupplierCosts", updateLatestSupplierCosts);
+        command.Parameters.AddWithValue("@CaptureAddedObservations", captureAddedObservations);
         command.Parameters.Add("@LinesJson", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(effects.Select(line => new
         {
             line.ObservationId, line.LineNumber, line.ProductId, SupplierCost = line.SupplierUnitCost,
@@ -446,7 +439,7 @@ public sealed partial class SqlGoodsReceiptDocumentHandler(
     }
 
     private sealed record ReceiptLineEffects(Guid ObservationId,int LineNumber,Guid ProductId,
-        decimal SupplierUnitCost,decimal? PreviousObservedUnitCost,ReceiptPriceProposal? Proposal);
+        decimal? SupplierUnitCost,decimal? PreviousObservedUnitCost,ReceiptPriceProposal? Proposal);
     private sealed record ReceiptPriceProposal(decimal ObservedCost,decimal? CurrentMargin,decimal TargetMargin,
         decimal RawPrice,decimal RoundedPrice,decimal? EffectiveMargin,string CostBasisType,
         decimal RoundingIncrement,string RoundingMode);

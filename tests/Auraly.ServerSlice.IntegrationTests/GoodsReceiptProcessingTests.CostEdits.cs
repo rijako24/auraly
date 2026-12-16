@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Auraly.Commerce.Accounting.Contracts;
 using Auraly.Contracts.Expenses;
 using Auraly.Contracts.Inventory;
+using Auraly.Contracts.Pricing;
 using Auraly.Contracts.Purchasing;
 using Microsoft.Data.SqlClient;
 
@@ -10,6 +11,121 @@ namespace Auraly.ServerSlice.IntegrationTests;
 
 public sealed partial class GoodsReceiptProcessingTests
 {
+    [Theory]
+    [InlineData("LatestReceiptCost", 10_000, 11_000, 12_000, 7_000)]
+    [InlineData("WeightedAverageCost", 8_500, 9_000, 9_500, 9_500)]
+    public async Task Cost_edit_prepares_from_the_effective_cost_and_preserves_the_publication(
+        string basis, int afterHistoricalEdit, int afterPendingEdit, int afterPublishedEdit, int afterRemoval)
+    {
+        using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts,
+            PurchasingPermissionCodes.CreateGoodsReceipts, PurchasingPermissionCodes.ConfirmGoodsReceipts,
+            PricingPermissionCodes.Read, PricingPermissionCodes.ReadCostBasis, PricingPermissionCodes.PublishPrices,
+            PricingPermissionCodes.BulkPublish);
+        var template = await CreateIsolatedCostEditRequestAsync();
+        var product = template.Lines.Single() with { DiscountAmount = 0m, TaxCode = "IVA-0",
+            TaxRate = 0m, TaxTreatment = PurchasingTaxTreatments.NotApplicable };
+        var otherProduct = (await CreateIsolatedCostEditRequestAsync()).Lines.Single().ProductId;
+        var otherLine = product with { ProductId = otherProduct, LineNumber = 2 };
+        var older = template with { CurrencyCode = "COP", PurchaseEvidenceType = PurchaseEvidenceTypes.InternalReceiptVoucher,
+            SupplierInvoiceNumber = null, Lines = [product] };
+        var newer = older with
+        {
+            DocumentId = Guid.NewGuid(), ReceivedAt = older.ReceivedAt.AddHours(1),
+            Lines = [product with { UnitCost = 10_000m }, otherLine]
+        };
+        await SetPrimaryCostPolicyAsync(false, basis);
+        try
+        {
+            await ConfirmAsync(older);
+            await ConfirmAsync(newer);
+            var initialPending = await PendingAsync();
+            var publicBefore = await ScalarAsync<decimal>(
+                "SELECT Amount FROM dbo.ProductPrices WHERE ProductId=@Id AND IsActive=1", product.ProductId);
+
+            var historical = older with { Lines = [product with { UnitCost = 7_000m }] };
+            await EditAsync(historical, 0);
+            var pendingAfterHistorical = await PendingAsync();
+            Assert.Equal(afterHistoricalEdit, pendingAfterHistorical.ObservedUnitCost);
+            Assert.Equal(10_000m, pendingAfterHistorical.LatestUnitCost);
+            if (basis == "LatestReceiptCost") Assert.Equal(initialPending.ProposalId, pendingAfterHistorical.ProposalId);
+
+            var higher = newer with { Lines = [product with { UnitCost = 11_000m }, otherLine] };
+            await EditAsync(higher, 0);
+            var pendingAfterIncrease = await PendingAsync();
+            Assert.NotEqual(pendingAfterHistorical.ProposalId, pendingAfterIncrease.ProposalId);
+            Assert.Equal(afterPendingEdit, pendingAfterIncrease.ObservedUnitCost);
+            Assert.Equal(11_000m, pendingAfterIncrease.LatestUnitCost);
+            Assert.Equal(11_000m, pendingAfterIncrease.LatestLandedUnitCost);
+            Assert.Equal(publicBefore, pendingAfterIncrease.CurrentSalePrice);
+
+            using var published = await client.PostAsJsonAsync("/api/commerce/v1/pricing/publish",
+                new PublishPricesRequest([product.ProductId]));
+            Assert.True(published.IsSuccessStatusCode, await published.Content.ReadAsStringAsync());
+            var publicAfter = await ScalarAsync<decimal>(
+                "SELECT Amount FROM dbo.ProductPrices WHERE ProductId=@Id AND IsActive=1", product.ProductId);
+
+            var next = higher with { Lines = [product with { UnitCost = 12_000m }, otherLine] };
+            await EditAsync(next, 1);
+            var preparedAgain = await PendingAsync();
+            Assert.NotEqual(pendingAfterIncrease.ProposalId, preparedAgain.ProposalId);
+            Assert.Equal(afterPublishedEdit, preparedAgain.ObservedUnitCost);
+            Assert.Equal(12_000m, preparedAgain.LatestUnitCost);
+            Assert.Equal(publicAfter, preparedAgain.CurrentSalePrice);
+            Assert.Equal("Published", await ScalarAsync<string>(
+                "SELECT Status FROM dbo.PriceRevisionProposals WHERE PriceRevisionProposalId=@Id", pendingAfterIncrease.ProposalId));
+
+            await EditAsync(next with { Lines = [otherLine] }, 2);
+            var afterRemovingLatest = await PendingAsync();
+            Assert.Equal(afterRemoval, afterRemovingLatest.ObservedUnitCost);
+            Assert.Equal(7_000m, afterRemovingLatest.LatestUnitCost);
+            Assert.Equal(7_000m, afterRemovingLatest.LatestLandedUnitCost);
+            Assert.Equal(publicAfter, afterRemovingLatest.CurrentSalePrice);
+        }
+        finally
+        {
+            await SetPrimaryCostPolicyAsync(false, "LatestReceiptCost");
+        }
+
+        async Task ConfirmAsync(ConfirmGoodsReceiptRequest request)
+        {
+            using var message = CreateMessage(request, $"price-receipt-{request.DocumentId:N}");
+            using var response = await client.SendAsync(message);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        }
+
+        async Task EditAsync(ConfirmGoodsReceiptRequest purchase, int baseRevision)
+        {
+            var details = (await client.GetFromJsonAsync<GoodsReceiptDetail>(
+                $"/api/commerce/v1/goods-receipts/{purchase.DocumentId:D}"))!;
+            var draftRequest = new SaveGoodsReceiptDraftRequest(Guid.NewGuid(), fixture.BusinessId,
+                purchase.WarehouseId, purchase.SupplierId, null, purchase.SupplierInvoiceDate, purchase.ReceivedAt,
+                true, purchase.DueDate, "COP", purchase.Notes, purchase.Lines, null, purchase.PurchaseEvidenceType,
+                purchase.PurchaseOrderId, purchase.ExchangeRate, details.ExchangeRateDate, purchase.ExchangeRateSource,
+                PartySiteId: purchase.PartySiteId, CostEditOfReceiptId: purchase.DocumentId,
+                BaseCostRevisionNumber: baseRevision, CostCenterId: fixture.BusinessId);
+            using var saved = await client.PutAsJsonAsync($"/api/commerce/v1/goods-receipts/drafts/{draftRequest.DraftId:D}", draftRequest);
+            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+            var draft = (await saved.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+            var revision = purchase with { DocumentId = Guid.NewGuid(), CostEditOfReceiptId = purchase.DocumentId,
+                BaseCostRevisionNumber = baseRevision, CostEditDraftId = draft.DraftId,
+                DraftConcurrencyToken = draft.ConcurrencyToken, ExchangeRateDate = details.ExchangeRateDate };
+            using var message = CreateMessage(revision, $"price-revision-{revision.DocumentId:N}");
+            using var response = await client.SendAsync(message);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            Assert.Equal("Completed", await ScalarAsync<string>("""
+                SELECT CONCAT(Status,CASE WHEN Status<>N'Completed' THEN N': '+COALESCE(LastError,N'') END)
+                FROM dbo.DocumentProcessingJobs WHERE DocumentId=@Id
+                """, revision.DocumentId));
+        }
+
+        async Task<PriceRevisionListItem> PendingAsync()
+        {
+            var page = (await client.GetFromJsonAsync<PriceRevisionPage>(
+                $"/api/commerce/v1/pricing/proposals?search={product.ProductId:D}&status=PendingReview"))!;
+            return Assert.Single(page.Items);
+        }
+    }
+
     [Fact]
     public async Task Cost_edit_reduces_the_original_quantity_even_after_stock_was_consumed()
     {

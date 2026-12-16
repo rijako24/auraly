@@ -471,7 +471,8 @@ public sealed partial class PosDraftStore
               json_extract(value,'$.PriceChannelId'),json_extract(value,'$.Discount'),
               json_extract(value,'$.Note'),json_extract(value,'$.AllowsFractionalSale'),
               json_extract(value,'$.DocumentUnitCost'),json_extract(value,'$.AllowsDocumentCostOverride'),
-              json_extract(value,'$.Position'),0,json_extract(value,'$.PromotionDiscount'),
+              json_extract(value,'$.Position'),json_extract(value,'$.AllowsDocumentCostOverride'),
+              json_extract(value,'$.PromotionDiscount'),
               json_extract(value,'$.PublicLineTotal'),json_extract(value,'$.SourceOrderItemId')
             FROM json_each(@LinesJson);
             """,
@@ -493,6 +494,8 @@ public sealed partial class PosDraftStore
             ?? throw new KeyNotFoundException("The draft line does not exist.");
         var total = CloseLineTotal(
             quantity, line.UnitPrice, line.Discount, line.PromotionDiscount);
+        if (current.SourceOrderId.HasValue && line.TotalDiscount > quantity * line.UnitPrice)
+            throw new ArgumentException("El descuento del pedido supera el valor de la línea con esa cantidad.");
         await MutateLineAsync(
             draftId,
             lineId,

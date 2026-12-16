@@ -654,6 +654,10 @@ public sealed partial class OrderRecoveryTests(
             replay.EnsureSuccessStatusCode();
         Assert.Equal((2m, 0m, 5m, 2m), await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId));
 
+        await ExecuteAsync("""
+            UPDATE dbo.OrderItems SET UnitPrice=1110.75,LineTotal=5553.75
+            WHERE OrderId=@OrderId AND ProductId=@ProductId AND RemovedAt IS NULL;
+            """, new("@OrderId", orderId), new("@ProductId", firstProductId));
         using (var reduceAndRemove = await client.PutAsJsonAsync($"/api/commerce/v1/seller-orders/{orderId:D}", new
         {
             customerId,
@@ -662,10 +666,14 @@ public sealed partial class OrderRecoveryTests(
             idempotencyKey = Guid.NewGuid().ToString("N"),
             lines = new[]
             {
-                new { productId = firstProductId, quantity = 3m, unitPrice = 1111m, discountAmount = 0m, priceSource = "PriceChannel" },
+                new { productId = firstProductId, quantity = 3m, unitPrice = 1110.75m, discountAmount = 0m, priceSource = "PriceChannel" },
             },
         }))
             reduceAndRemove.EnsureSuccessStatusCode();
+        var savedOrder = (await client.GetFromJsonAsync<OrderDetail>($"/api/commerce/v1/orders/{orderId:D}"))!;
+        var retainedLine = Assert.Single(savedOrder.Lines);
+        Assert.Equal(1_110.75m, retainedLine.UnitPrice);
+        Assert.Equal(3_332.25m, retainedLine.LineTotal);
         Assert.Equal((4m, 2m, 3m, 0m), await ReadBalancesAsync(firstProductId, secondProductId, ordersWarehouseId));
 
         using (var increaseAndAdd = await client.PutAsJsonAsync($"/api/commerce/v1/seller-orders/{orderId:D}", new
@@ -1593,7 +1601,7 @@ public sealed partial class OrderRecoveryTests(
     }
 
     [Fact]
-    public async Task Recovering_order_hydrates_the_saved_snapshot_before_later_mutations_reprice()
+    public async Task Recovered_order_keeps_its_price_on_quantity_changes_and_reprices_on_channel_selection()
     {
         var userId = Guid.NewGuid();
         var orderId = Guid.NewGuid();
@@ -1687,6 +1695,18 @@ public sealed partial class OrderRecoveryTests(
                 line.PublicLineTotal);
             Assert.Equal(4_358.62m, recovered.PayableAmount);
 
+            using var capturedQuantity = new HttpRequestMessage(HttpMethod.Put,
+                $"/api/commerce/v1/pos/drafts/{draft.DraftId:D}/lines/{line.LineId:D}/quantity")
+            { Content = JsonContent.Create(new ChangeOnlineSalesDraftQuantityRequest(2m, recovered.Version)) };
+            capturedQuantity.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
+            using var capturedQuantityResponse = await client.SendAsync(capturedQuantity);
+            Assert.True(capturedQuantityResponse.IsSuccessStatusCode, await capturedQuantityResponse.Content.ReadAsStringAsync());
+            var capturedDraft = (await capturedQuantityResponse.Content.ReadFromJsonAsync<OnlineSalesDraft>())!;
+            var resizedLine = Assert.Single(capturedDraft.Lines);
+            Assert.Equal(4_549.71m, resizedLine.PublicUnitPrice);
+            Assert.Equal(9_099.42m, resizedLine.PublicLineTotal);
+            Assert.Equal("Captured", resizedLine.PriceSource);
+
             var channelId = Guid.NewGuid();
             await ExecuteAsync("""
                 INSERT dbo.PriceChannels(PriceChannelId,TenantId,Code,Name,Strategy,Value,IsActive,CreatedAt,ScopeKind)
@@ -1703,7 +1723,7 @@ public sealed partial class OrderRecoveryTests(
                 updated.EnsureSuccessStatusCode();
                 return Assert.IsType<OnlineSalesDraft>(await updated.Content.ReadFromJsonAsync<OnlineSalesDraft>());
             }
-            var overrideDraft = await ChangeChannel(channelId,recovered.Version);
+            var overrideDraft = await ChangeChannel(channelId,capturedDraft.Version);
             Assert.Equal(orderId,overrideDraft.SourceOrderId);
             Assert.Equal(6000m,Assert.Single(overrideDraft.Lines).PublicUnitPrice);
             var restored = await ChangeChannel(null,overrideDraft.Version);
@@ -1725,7 +1745,8 @@ public sealed partial class OrderRecoveryTests(
             var repricedLine = Assert.Single(repriced.Lines);
             Assert.Equal("Producto del pedido", repricedLine.Description);
             Assert.Equal(3m, repricedLine.Quantity);
-            Assert.NotEqual(7_777m, repricedLine.UnitPrice);
+            Assert.Equal(10_000m, repricedLine.PublicUnitPrice);
+            Assert.Equal(30_000m, repricedLine.PublicLineTotal);
             Assert.Equal("Base", repricedLine.PriceSource);
             Assert.Equal(0m, repricedLine.TaxRate);
 
