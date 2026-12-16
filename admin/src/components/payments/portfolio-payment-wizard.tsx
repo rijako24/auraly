@@ -200,20 +200,29 @@ export function PortfolioPaymentWizard({boxCenter,direction,open,onOpenChange,in
     if(!costCenterId)throw new Error("Selecciona el centro de costo.");
     if (hasPaymentDate && !paymentDate) throw new Error("Selecciona la fecha del pago.");
     const selectedDay = hasPaymentDate ? paymentDate : undefined;
-    const previousFingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders});
-    const fingerprint=JSON.stringify({direction,businessId,partyId,workSessionId,allocations,discountDecisions,tenders,costCenterId,paidOn:selectedDay});
+    const paymentDetails = { direction, businessId, partyId, workSessionId, allocations, discountDecisions, tenders };
+    const fingerprint = JSON.stringify({ ...paymentDetails, costCenterId, paidOn: selectedDay });
+    const matchingFingerprints = [fingerprint, JSON.stringify(paymentDetails)];
+    if (printOnPos && direction === "receivable") {
+      matchingFingerprints.push(JSON.stringify({ ...paymentDetails, costCenterId }));
+    }
     let attempt=pendingAttempt.current;
-    if(!attempt){const saved=sessionStorage.getItem(attemptStorageKey);if(saved){const parsed=JSON.parse(saved) as PaymentAttempt;if((parsed?.fingerprint===fingerprint||parsed?.fingerprint===previousFingerprint)&&parsed.paymentId&&parsed.paidAt)attempt=parsed;}}
-    if(!attempt||(attempt.fingerprint!==fingerprint&&attempt.fingerprint!==previousFingerprint)){
+    if (!attempt) {
+      const saved = sessionStorage.getItem(attemptStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as PaymentAttempt;
+        if (parsed?.paymentId && parsed.paidAt && matchingFingerprints.includes(parsed.fingerprint)) attempt = parsed;
+      }
+    }
+    if (!attempt || !matchingFingerprints.includes(attempt.fingerprint)) {
       const sessionId=workSessionId===undefined?(await workSessionsApi.currentOrOpen(businessId,costCenterId)).workSessionId:workSessionId;
       attempt={fingerprint,paymentId:crypto.randomUUID(),paidAt:new Date().toISOString(),sessionId:sessionId??null,paidOn:selectedDay};
     }
     sessionStorage.setItem(attemptStorageKey,JSON.stringify(attempt));
     pendingAttempt.current=attempt;
-    const {paymentId,paidAt,sessionId}=attempt;
     // An uncertain command created before date selection was introduced must replay
     // its original payload, including the absence of PaidOn, with the same identity.
-    const paidOn=attempt.fingerprint===previousFingerprint?undefined:attempt.paidOn??selectedDay;
+    const {paymentId,paidAt,sessionId,paidOn}=attempt;
     const printedAllocations=allocations.map(x=>({documentNumber:selectedNumbers[x.id],amount:x.amount}));
     if(printOnPos&&printedAllocations.some(x=>!x.documentNumber))throw new Error("Falta el número de una factura seleccionada.");
     const printContext={paidAt,tenders,printedAllocations,partyName:party?.displayName??"",partyIdentification:party?.identification??"",total,printChoice,methodLabels,
