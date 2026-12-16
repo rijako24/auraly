@@ -96,7 +96,7 @@ public sealed partial class SqlInventoryLedgerWriter(IAuralyIdGenerator ids, Tim
                 if (valueAdjustment == 0m)
                 {
                     results[target.Position] = new(balance.QuantityOnHand, balance.AverageUnitCost,
-                        balance.InventoryValue, 0m, 0m);
+                        balance.InventoryValue, 0m, 0m, balance.AverageUnitCost);
                     continue;
                 }
             }
@@ -139,7 +139,7 @@ public sealed partial class SqlInventoryLedgerWriter(IAuralyIdGenerator ids, Tim
                 poolQuantity, poolKeys.Sum(poolKey => balances[poolKey].QuantityOnHand), poolValue, poolValueAfter, epochId));
             if (valuation.AverageUnitCostAfter != valuation.AverageUnitCostBefore) changedProducts.Add(target.ProductId);
             results[target.Position] = new(valuation.QuantityAfter, valuation.AverageUnitCostAfter,
-                valuation.InventoryValueAfter, valuation.RecognizedUnitCost, bookValueChange);
+                valuation.InventoryValueAfter, valuation.RecognizedUnitCost, bookValueChange, valuation.AverageUnitCostBefore);
         }
         if (movements.Count > 0)
             await PersistAsync(session, scope, loaded, balances.Values.ToArray(), movements, changedProducts, contexts, origins, cancellationToken);
@@ -375,8 +375,9 @@ public sealed record InventoryLedgerPostingResult(
     decimal AverageUnitCostAfter,
     decimal InventoryValueAfter,
     decimal RecognizedUnitCost,
-    decimal ValueChange)
+    decimal ValueChange,
+    decimal AverageUnitCostBefore)
 {
     public static InventoryLedgerPostingResult NotManaged { get; } =
-        new(0m, 0m, 0m, 0m, 0m);
+        new(0m, 0m, 0m, 0m, 0m, 0m);
 }
