@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { realAccountingWorkspace, realPartyRequest, waitForRealPosting } from "./support/real-accounting-workspace";
+import { realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
 import { createRealProduct } from "./support/real-product";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
 import type { GoodsReceiptAcceptance, GoodsReceiptCostDocument, GoodsReceiptDetail, GoodsReceiptOptions,
@@ -11,7 +11,7 @@ import type { PayablePage } from "../src/services/api/payables";
 
 for (const withCosts of [false, true]) {
 test(`corrige productos y factura de una compra contabilizada y recupera el pendiente de la orden (${withCosts ? "con cargos" : "sencilla"})`, async ({ page }) => {
-  test.setTimeout(360_000);
+  test.setTimeout(420_000);
   const context = await realAccountingWorkspace(page);
   const { scopedJson, businessId } = context;
   const supplierName = `Proveedor recepción ${randomUUID().slice(0, 8)}`;
@@ -202,6 +202,37 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
     const refilled = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
     expect(refilled).toMatchObject({ concurrencyToken: originalOrder.concurrencyToken, status: "Received",
       lines: [{ orderedQuantity: 5, receivedQuantity: 5, remainingQuantity: 0 }] });
+
+    await page.goto(`/dashboard/purchasing/goods-receipts?receiptId=${receiptId}`);
+    await detail.getByRole("button", { name: "Pagar", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
+    await page.getByLabel(`Abono para ${receipt.documentNumber}`, { exact: true }).fill("60000");
+    await page.getByRole("button", { name: "Ir a pagar", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
+    const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
+    await selectRealCashForm(page, checkout);
+    const paying = page.waitForResponse(response => response.request().method() === "POST" &&
+      response.url().endsWith("/payable-payments/confirm"));
+    await checkout.getByRole("button", { name: "Sin imprimir", exact: true }).click();
+    const paid = await paying;
+    expect(paid.ok(), await paid.text()).toBe(true);
+    const payment = await paid.json() as { paymentId: string };
+    await waitForRealPosting(context, payment.paymentId);
+
+    await page.goto(`/dashboard/purchasing/goods-receipts?receiptId=${receiptId}`);
+    await detail.getByRole("button", { name: "Editar compra" }).click();
+    await editor.getByRole("row").filter({ hasText: productName })
+      .getByRole("textbox", { name: "Cantidad en Unidad" }).fill("4");
+    const requestAfterPayment = page.waitForResponse(response => response.request().method() === "POST" &&
+      response.url().includes("/goods-receipts/confirm"));
+    await editor.getByRole("button", { name: "Guardar cambios" }).click();
+    const rejected = await requestAfterPayment;
+    expect(rejected.status()).toBe(409);
+    expect(await rejected.text()).toContain("pagos y cruces");
+    await expect(editor).toBeVisible();
+    const afterPayment = await scopedJson<GoodsReceiptDetail>("GET", receiptPath);
+    expect(afterPayment.payable).toMatchObject({ payableId: before.payable!.payableId, outstandingAmount: 0 });
+    expect(afterPayment.lines).toMatchObject([{ productId: product.productId, quantity: 5, unitCost: 12000 }]);
   }
 });
 }
