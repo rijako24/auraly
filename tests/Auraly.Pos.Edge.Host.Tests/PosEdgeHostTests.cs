@@ -9,6 +9,7 @@ using Auraly.Contracts.Authorization;
 using Auraly.Contracts.Catalog;
 using Auraly.Contracts.Fiscal;
 using Auraly.Contracts.Organization;
+using Auraly.Contracts.Orders;
 using Auraly.Contracts.Parties;
 using Auraly.Contracts.Sales;
 using Auraly.Contracts.WorkSessions;
@@ -978,6 +979,70 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Equal(HttpStatusCode.Forbidden, page.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, recover.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, invoice.StatusCode);
+    }
+
+    [Fact]
+    public async Task Enrolled_register_recovers_the_order_prices_and_preserves_the_generic_line_on_recalculation()
+    {
+        var active = (await Client.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!;
+        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={_path}"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO PosOfflineUserPermissions(UserId,PermissionCode) VALUES($user,$permission);";
+            command.Parameters.AddWithValue("$user", active.Scope.UserId.Value.ToString("D"));
+            command.Parameters.AddWithValue("$permission", OrderPermissionCodes.Recover);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var generic = new PosCatalogItem(Guid.NewGuid(), "GEN", null, "Genérico", "EA", "01", 19m,
+            0m, "COP", IsActive: true, IsWeighable: false, AllowsFractionalSale: false,
+            Scale: null, Barcodes: [], Identifiers: [], ManagesStock: false, IsGenericProduct: true);
+        var ordinary = generic with { ProductId = Guid.NewGuid(), ProductCode = "REG", Name = "Regular",
+            UnitPrice = 5_000m, IsGenericProduct = false };
+        var catalog = _factory!.Services.GetRequiredService<PosCatalogStore>();
+        var cursor = (await catalog.StatusAsync()).Cursor;
+        await catalog.ApplyChangesAsync(new CatalogDeltaPage(cursor, cursor + 2, false,
+            [new(cursor + 1, "Upsert", generic), new(cursor + 2, "Upsert", ordinary)]));
+
+        var orderId = Guid.NewGuid();
+        var customerId = Guid.NewGuid();
+        var partySiteId = Guid.NewGuid();
+        var route = $"/api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery";
+        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == route
+            ? new(HttpStatusCode.OK) { Content = JsonContent.Create(new EdgePreparedOrderRecovery(
+                new OrderDetail(orderId, active.Scope.BusinessId.Value, "PED-1", "Available", 1,
+                    customerId, "Cliente", null, null, null, null, null, "COP", 31_300m, 0m,
+                    31_300m, null, null, DateTimeOffset.UtcNow, true, null, null,
+                    [new(Guid.NewGuid(), generic.ProductId, generic.ProductCode, null, generic.Name,
+                        "EA", 2m, 11_900m, 0m, 23_800m, 7_000m, PriceSource: "Manual",
+                        TaxRate: 19m, IsGenericProductSnapshot: true),
+                     new(Guid.NewGuid(), ordinary.ProductId, ordinary.ProductCode, null, ordinary.Name,
+                        "EA", 1m, 7_500m, 0m, 7_500m, 4_000m)],
+                    active.Scope.WarehouseId.Value, partySiteId), true)) }
+            : null;
+
+        using var response = await Client.PostAsync($"/edge/v1/orders/{orderId:D}/recover", null);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var recovered = (await response.Content.ReadFromJsonAsync<PosDraft>())!;
+        Assert.Equal(orderId, recovered.SourceOrderId);
+        var genericLine = Assert.Single(recovered.Lines, line => line.ProductId.Value == generic.ProductId);
+        Assert.Equal(11_900m, genericLine.PublicUnitPrice);
+        Assert.Equal(23_800m, genericLine.PublicLineTotal);
+        Assert.Equal(7_000m, genericLine.DocumentUnitCost);
+        Assert.True(genericLine.AllowsDocumentCostOverride);
+        Assert.True(genericLine.IsPriceOverridden);
+        Assert.Equal(7_500m, Assert.Single(recovered.Lines, line => line.ProductId.Value == ordinary.ProductId).PublicUnitPrice);
+
+        using var quantity = await Client.PutAsJsonAsync(
+            $"/edge/v1/drafts/{recovered.DraftId.Value:D}/lines/{genericLine.LineId:D}/quantity", new QuantityRequest(3m));
+        Assert.True(quantity.IsSuccessStatusCode, await quantity.Content.ReadAsStringAsync());
+        var resized = (await quantity.Content.ReadFromJsonAsync<PosCaptureResult>())!.Draft!;
+        var saved = Assert.Single(resized.Lines, line => line.LineId == genericLine.LineId);
+        Assert.Equal(11_900m, saved.PublicUnitPrice);
+        Assert.Equal(35_700m, saved.PublicLineTotal);
+        Assert.Equal(7_000m, saved.DocumentUnitCost);
+        Assert.True(saved.IsPriceOverridden);
     }
 
     [Fact]

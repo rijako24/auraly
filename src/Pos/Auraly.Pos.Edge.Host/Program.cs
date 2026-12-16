@@ -1308,6 +1308,7 @@ public static class PosEdgeHostApplication
                                 Discount: promotion ? 0m : line.DiscountAmount,
                                 AllowsFractionalSale: line.Quantity != decimal.Truncate(line.Quantity),
                                 DocumentUnitCost: line.DocumentUnitCost,
+                                AllowsDocumentCostOverride: line.IsGenericProductSnapshot,
                                 PromotionDiscount: promotion ? line.DiscountAmount : 0m,
                                 PublicLineTotal: line.LineTotal,
                                 SourceOrderItemId: order.Source == 3 ? line.OrderItemId : null);

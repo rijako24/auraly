@@ -471,7 +471,8 @@ public sealed partial class PosDraftStore
               json_extract(value,'$.PriceChannelId'),json_extract(value,'$.Discount'),
               json_extract(value,'$.Note'),json_extract(value,'$.AllowsFractionalSale'),
               json_extract(value,'$.DocumentUnitCost'),json_extract(value,'$.AllowsDocumentCostOverride'),
-              json_extract(value,'$.Position'),0,json_extract(value,'$.PromotionDiscount'),
+              json_extract(value,'$.Position'),json_extract(value,'$.AllowsDocumentCostOverride'),
+              json_extract(value,'$.PromotionDiscount'),
               json_extract(value,'$.PublicLineTotal'),json_extract(value,'$.SourceOrderItemId')
             FROM json_each(@LinesJson);
             """,
