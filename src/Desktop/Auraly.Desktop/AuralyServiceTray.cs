@@ -7,7 +7,7 @@ using WinFormsApplication = System.Windows.Forms.Application;
 
 namespace Auraly.Desktop;
 
-internal sealed class AuralyServiceTray(DesktopConfiguration configuration) : ApplicationContext(new Form
+internal sealed class AuralyServiceTray(DesktopConfiguration configuration, string exitSignalName) : ApplicationContext(new Form
 {
     ShowInTaskbar = false,
     Opacity = 0,
@@ -46,12 +46,30 @@ internal sealed class AuralyServiceTray(DesktopConfiguration configuration) : Ap
         _ = MainForm!.Handle;
         statusLabel.Text = "Conectando con el servicio";
         retry.Click += async (_, _) => await RetryAsync();
-        menu.Items.AddRange([statusLabel, warningLabel, new ToolStripSeparator(), retry]);
+        var exit = new ToolStripMenuItem("Salir de Auraly");
+        exit.Click += (_, _) => ExitDesktop();
+        menu.Items.AddRange([statusLabel, warningLabel, new ToolStripSeparator(), retry, exit]);
         icon.ContextMenuStrip = menu;
         icon.Icon = unavailableIcon;
         icon.Text = "Auraly · Conectando con el servicio";
         icon.Visible = true;
         WinFormsApplication.Idle += StartOnIdle;
+    }
+
+    internal void ExitDesktop()
+    {
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(exitSignalName, out var signal))
+            {
+                using (signal) signal.Set();
+            }
+            ExitThread();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            SetWarning("Windows no permitió cerrar la ventana de Auraly.");
+        }
     }
 
     private async void StartOnIdle(object? sender, EventArgs args)

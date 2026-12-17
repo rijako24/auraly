@@ -74,6 +74,8 @@
                             Account="NT SERVICE\AuralyPosEdge"
                             Arguments="--windows-service"
                             Vital="yes">
+              <!-- Interactive users can start the one installed service, but cannot stop or reconfigure it. -->
+              <PermissionEx Sddl="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)" />
               <util:ServiceConfig FirstFailureActionType="restart"
                                   SecondFailureActionType="restart"
                                   ThirdFailureActionType="none"

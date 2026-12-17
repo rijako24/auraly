@@ -60,6 +60,7 @@ function LoginForm() {
   const [wasTenantRemembered, setWasTenantRemembered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [edgeClient, setEdgeClient] = useState<PosEdgeClient | null>(null);
+  const [edgeUnavailable, setEdgeUnavailable] = useState(false);
   const [preparedBusinessName, setPreparedBusinessName] = useState("");
   const [tenantKeyRequired, setTenantKeyRequired] = useState(false);
   const [localPosAvailable, setLocalPosAvailable] = useState(false);
@@ -74,18 +75,23 @@ function LoginForm() {
     }
     let active = true;
     const resolveInstalledRuntime = async () => {
-      const edgeToken = readEdgeTokenFromLaunch();
+      const edgeToken = forceCloud ? null : readEdgeTokenFromLaunch();
       let installedEdgeClient: PosEdgeClient | null = null;
+      let unavailable = false;
       if (edgeToken) {
         const client = new PosEdgeClient(edgeToken, readEdgeUserSession());
         const health = await client.health().catch(() => null);
-        if (active && health && resolvePosExecutionMode(true, health) === "edge") {
+        unavailable = health === null;
+        if (health && resolvePosExecutionMode(true, health) === "edge") {
           installedEdgeClient = client;
-          setEdgeClient(client);
-          setPreparedBusinessName(health.businessName);
+          if (active) setPreparedBusinessName(health.businessName);
         }
       }
-      if (active && !installedEdgeClient) {
+      if (active) {
+        setEdgeClient(installedEdgeClient);
+        setEdgeUnavailable(unavailable);
+      }
+      if (active && !forceCloud && !installedEdgeClient && !unavailable) {
         const auth = useAuthStore.getState();
         if (auth.isAuthenticated && auth.user?.userId) {
           const { isSellerLocalModeEnabled, loadLatestSellerOfflinePreparation } = await import("@/lib/seller-order-offline-store");
@@ -103,7 +109,7 @@ function LoginForm() {
     };
     void resolveInstalledRuntime();
     return () => { active = false; };
-  }, [tenantFromUrl]);
+  }, [forceCloud, tenantFromUrl]);
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
@@ -146,10 +152,25 @@ function LoginForm() {
         return verifiedUser;
       };
 
-      if (edgeClient && !forceCloud) {
-        const localSession = await edgeClient.login(username, password);
+      let localClient = forceCloud ? null : edgeClient;
+      if (!forceCloud && edgeUnavailable) {
+        const edgeToken = readEdgeTokenFromLaunch();
+        const client = edgeToken ? new PosEdgeClient(edgeToken, readEdgeUserSession()) : null;
+        const health = await client?.health().catch(() => null);
+        if (!client || !health) {
+          throw new Error("El servicio local aún no está disponible. Vuelve a intentar el acceso.");
+        }
+        setEdgeUnavailable(false);
+        if (resolvePosExecutionMode(true, health) === "edge") {
+          localClient = client;
+          setEdgeClient(client);
+          setPreparedBusinessName(health.businessName);
+        }
+      }
+      if (localClient) {
+        const localSession = await localClient.login(username, password);
         if (requiresCloudWorkspace(localSession.permissions)) {
-          const health = await edgeClient.health();
+          const health = await localClient.health();
           if (health.serverConnected) {
             const verifiedUser = await loginToCloud(localSession.userId).catch((error: unknown) => {
               setLocalPosAvailable(true);
@@ -185,7 +206,8 @@ function LoginForm() {
             Acceso seguro
           </span>
           <span className="text-xs text-[#77918f]">
-            {edgeClient && !forceCloud ? "Equipo preparado" : "Auraly Cloud"}
+            {edgeUnavailable && !forceCloud ? "Servicio local no disponible" :
+              edgeClient && !forceCloud ? "Equipo preparado" : "Auraly Cloud"}
           </span>
         </div>
         <h2 className="text-3xl font-semibold tracking-[-0.035em] text-[#07161a]">
@@ -212,7 +234,7 @@ function LoginForm() {
           useAuthStore.getState().clearAuth();
           window.location.replace("/pos");
         }}>Entrar a Punto de venta local</Button>}
-        {(forceCloud || tenantKeyRequired || (isHydrated && !edgeClient)) && <div className="space-y-2">
+        {(forceCloud || tenantKeyRequired || (isHydrated && !edgeClient && !edgeUnavailable)) && <div className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="tenantKey" className="font-medium text-[#17383c]">
               Empresa

@@ -65,6 +65,50 @@ test.describe("enterprise login experience", () => {
 });
 
 test.describe("login on a prepared register", () => {
+  test("keeps login local when Edge is initially unavailable and recovers on submit", async ({ page }) => {
+    let edgeReady = false;
+    let cloudLogins = 0;
+    let localLogins = 0;
+    await page.route("**/api/auth/login", async (route) => {
+      cloudLogins++;
+      await route.abort();
+    });
+    await page.route("**/edge/v1/**", async (route) => {
+      const headers = {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-headers": "content-type,x-auraly-edge-session,x-auraly-user-session",
+      };
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (!edgeReady) return route.fulfill({ status: 503, headers });
+      if (request.url().endsWith("/health")) return route.fulfill({ headers, json: {
+        status: "LoginRequired", identityReady: true, pointOfSaleMode: "DirectSale",
+        businessName: "Caja de prueba", serverConnected: false,
+      } });
+      if (!request.url().endsWith("/auth/login")) return route.abort();
+      localLogins++;
+      return route.fulfill({ headers, json: {
+        token: "synthetic-local-session", userId: "test-cashier", permissions: ["sales.create"],
+      } });
+    });
+    await page.route("**/pos", (route) => route.fulfill({ body: "Punto de venta" }));
+
+    await page.goto("/login#edgeToken=synthetic-launch-token");
+    await expect(page.getByText("Servicio local no disponible", { exact: true })).toBeVisible();
+    await page.getByLabel("Usuario", { exact: true }).fill("test-cashier");
+    await page.getByLabel("Contraseña", { exact: true }).fill("test-password");
+    const submit = page.getByRole("button", { name: "Iniciar sesión", exact: true });
+    await submit.click();
+    await expect(page.getByText("El servicio local aún no está disponible. Vuelve a intentar el acceso.")).toBeVisible();
+    expect(cloudLogins).toBe(0);
+    edgeReady = true;
+    await submit.click();
+    await expect(page).toHaveURL(/\/pos$/);
+    expect(localLogins).toBe(1);
+    expect(cloudLogins).toBe(0);
+  });
+
   test("releases a local session that belongs to a different signed-in cloud user", async ({ page }) => {
     const cloudUser = { userId: "cloud-cashier", permissions: ["sales.create"], roles: ["Cajero"] };
     await page.addInitScript((user) => {

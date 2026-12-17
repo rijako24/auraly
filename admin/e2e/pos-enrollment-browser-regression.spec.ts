@@ -11,6 +11,8 @@ test("enrolamiento se recupera en la misma pantalla sin filtrar la URL técnica"
   const warehouseId = "33333333-3333-3333-3333-333333333333";
   const userId = "44444444-4444-4444-4444-444444444444";
   const workSessionId = "55555555-5555-5555-5555-555555555555";
+  const costCenterId = "99999999-9999-9999-9999-999999999999";
+  const costCenter = { costCenterId, tenantId, code: "PRINCIPAL", name: "Operación principal", isActive: true };
   const user = {
     userId,
     tenantId,
@@ -154,6 +156,8 @@ test("enrolamiento se recupera en la misma pantalla sin filtrar la URL técnica"
           businessName: redeemed ? "Sede prueba" : "",
           timeZone: "America/Bogota",
           warehouseName: redeemed ? "Principal" : "",
+          costCenterId: redeemed ? costCenterId : null,
+          costCenterName: redeemed ? "PRINCIPAL · Operación principal" : null,
           warehouseAllowsNegativeStockSales: false,
           userDisplayName: completed && !loggedOut ? "Admin Prueba" : "",
           userId: completed && !loggedOut ? userId : null,
@@ -280,13 +284,16 @@ test("enrolamiento se recupera en la misma pantalla sin filtrar la URL técnica"
         activeEnrolledDeviceCount: 0,
         maximumEnrolledDevices: 5,
       };
+    } else if (path.endsWith("/accounting/cost-centers")) {
+      body = { items: [costCenter], page: 1, pageSize: 1, totalCount: 1, totalPages: 1 };
     } else if (path === "/api/commerce/v1/pos/enrollments") {
+      expect(route.request().postDataJSON()).toMatchObject({ costCenterId });
       authorizationCalls += 1;
       body = {
         enrollmentSessionId: "88888888-8888-8888-8888-888888888888",
         redemptionCode: "123456",
         expiresAt: new Date(now.getTime() + 60_000).toISOString(),
-        workspace,
+        workspace: { ...workspace, costCenterId, costCenterName: "PRINCIPAL · Operación principal" },
       };
     } else if (path === "/api/commerce/v1/sales-returns/sales") cookieReturnCalls += 1;
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -294,6 +301,7 @@ test("enrolamiento se recupera en la misma pantalla sin filtrar la URL técnica"
 
   await page.goto("/pos#edgeToken=test-session-token-with-at-least-32-bytes");
   await expect(page.getByRole("heading", { name: "Prepara facturación" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Centro de costo de facturación" })).toContainText(costCenter.name);
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Continuar a ventas" }).click();
 

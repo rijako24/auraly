@@ -13,6 +13,7 @@ for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{
   const workspace={businessId,warehouseId,businessName:"Sede de prueba",warehouseName:"Bodega principal",warehouseCode:"VEN",warehouseAllowsNegativeStockSales:true,hasActiveEdgeEnrollment:false,pointOfSaleMode:"DirectSale"};
   let centerQueries=0,draftReads=0;
   const selections:Array<{costCenterId:string|null}>=[];
+  const openedSessions:Array<{costCenterId:string|null}>=[];
   await page.context().addCookies([{name:"auth_token",value:"e2e",url:baseURL!,httpOnly:true,sameSite:"Lax"}]);
   await page.addInitScript(({tenantId,businessId,user})=>{
    localStorage.setItem("selected_tenant_id",tenantId);localStorage.setItem("selected_business_id",businessId);
@@ -34,7 +35,10 @@ for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{
     const items=[{costCenterId:centerId,tenantId,code:"BOX",name,isActive:true},
       {costCenterId:"aaaa1111-1111-4111-8111-000000000001",tenantId,code:"ALT",name:"Otra caja",isActive:true}];
     body={items:items.slice(0,Math.min(available,pageSize)),page:1,pageSize,totalCount:available,totalPages:Math.ceil(available/pageSize)};
-   }else if(path.endsWith("/work-sessions/current"))body={workSessionId:"session"};
+   }else if(path.endsWith("/work-sessions/current")){
+    if(route.request().method()==="POST") openedSessions.push(route.request().postDataJSON());
+    body={workSessionId:"session"};
+   }
    else if(path.endsWith("/drafts/active")){draftReads++;body={draftId:"draft",...workspace,userId:user.userId,workSessionId:"session",status:"Active",version:1,lines:[],untaxedAmount:0,taxAmount:0,payableAmount:0};}
    else if(path.includes("/orders"))body={items:[],totalCount:0,totalPages:1,page:1,pageSize:25};
    await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(body)});
@@ -47,6 +51,7 @@ for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{
     await expect(page.getByText("Activa un centro de costo para configurar la caja.")).toBeVisible();
     await proceed.click();
     expect(selections).toHaveLength(0);
+    expect(openedSessions).toHaveLength(0);
     return;
   }
   if(available>1){
@@ -68,6 +73,7 @@ for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{
   await page.getByRole("button",{name:"Continuar a ventas",exact:true}).click();
   await expect(page.locator("#pos-scanner")).toBeEnabled();
   expect(selections.at(-1)?.costCenterId).toBe(centerId);await expect.poll(()=>draftReads,{timeout:5000}).toBe(1);expect(centerQueries).toBe(available);
+  expect(openedSessions).toEqual([expect.objectContaining({costCenterId:centerId})]);
   const saved=await page.evaluate(({tenantId,userId,businessId,warehouseId})=>JSON.parse(localStorage.getItem(`auraly.pos.sales-workspace:${tenantId}:${userId}:cost-center:${businessId}:${warehouseId}`)!),{tenantId,userId:user.userId,businessId,warehouseId});
   expect(saved.costCenterId).toBe(centerId);
   await page.goto("/pos?workspace=change");await expect(picker).toContainText(name);
