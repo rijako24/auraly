@@ -17,6 +17,7 @@ on:
           - browser
           - dev-browser
           - pos-installed-rehearsal
+          - rc99-schema-rehearsal
       integration_test_filter:
         description: Filtro explícito de las pruebas seleccionadas
         required: true
@@ -70,7 +71,7 @@ jobs:
             throw 'El publicador de respaldo debe usar la agenda documental configurable.'
           }
   backend:
-    if: github.event_name != 'workflow_dispatch' || (inputs.test_suite != 'browser' && inputs.test_suite != 'dev-browser' && inputs.test_suite != 'pos-installed-rehearsal')
+    if: github.event_name != 'workflow_dispatch' || (inputs.test_suite != 'browser' && inputs.test_suite != 'dev-browser' && inputs.test_suite != 'pos-installed-rehearsal' && inputs.test_suite != 'rc99-schema-rehearsal')
     # Keep SQL latency gates on the same fixed Windows generation used to build
     # immutable releases; a floating image is not a stable performance baseline.
     runs-on: windows-2022
@@ -181,6 +182,34 @@ jobs:
       - name: Rehearse signed RC101 in a fresh Windows installation
         shell: pwsh
         run: ./tests/PosInstalledRehearsal/Invoke-Rehearsal.ps1
+
+  rc99-schema-rehearsal:
+    if: github.event_name == 'workflow_dispatch' && inputs.test_suite == 'rc99-schema-rehearsal'
+    runs-on: windows-2022
+    environment: dev
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Prepare isolated SQL and the canonical package tool
+        shell: pwsh
+        run: |
+          ./infrastructure/azure/Start-AuralyLocalDbTests.ps1
+          dotnet tool install --global Microsoft.SqlPackage --version 170.4.83
+          if ($LASTEXITCODE) { throw 'No se instaló la versión canónica de SQLPackage.' }
+      - name: Rehearse the direct RC97 to RC99 transition in LocalDB
+        shell: pwsh
+        run: ./tests/PosInstalledRehearsal/Invoke-SchemaRehearsal.ps1
 
   dev-browser:
     if: github.event_name == 'workflow_dispatch' && inputs.test_suite == 'dev-browser'
