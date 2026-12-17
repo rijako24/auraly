@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
@@ -10,6 +11,7 @@ namespace Auraly.Desktop;
 
 internal sealed class AuralyDesktopApplicationContext : ApplicationContext
 {
+    private static readonly TimeSpan LocalStartupTimeout = TimeSpan.FromSeconds(45);
     private readonly string root;
     private readonly DesktopConfiguration configuration;
     private readonly CancellationTokenSource shutdown;
@@ -17,22 +19,27 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
     private readonly string webOrigin;
     private readonly string edgeOrigin;
     private readonly AuralySplashForm splash;
+    private readonly bool installed;
     private readonly Stopwatch splashDuration = Stopwatch.StartNew();
+    private CancellationTokenSource? serviceConnection;
 
     public AuralyDesktopApplicationContext(
         string root,
         DesktopConfiguration configuration,
-        CancellationTokenSource shutdown)
+        CancellationTokenSource shutdown,
+        bool installed)
     {
         this.root = root;
         this.configuration = configuration;
         this.shutdown = shutdown;
+        this.installed = installed;
         data = Program.DataDirectory;
         Directory.CreateDirectory(data);
         Directory.CreateDirectory(Path.Combine(data, "logs"));
         webOrigin = $"http://127.0.0.1:{configuration.WebPort}";
         edgeOrigin = $"http://127.0.0.1:{configuration.EdgePort}";
         splash = new AuralySplashForm(root);
+        splash.FormClosed += OnSplashClosed;
         splash.Show();
         _ = StartAsync();
     }
@@ -50,34 +57,19 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
                     "Pide al supervisor que revise la caja antes de continuar. Sus datos siguen guardados.");
                 return;
             }
-            splash.SetStage("Iniciando servicios locales", 0);
+            var sessionToken = await ConnectToLocalServiceAsync();
+            splash.SetStage("Preparando la interfaz local", 1);
             Program.StopStaleLocalComponents(root);
             var web = Program.StartWeb(root, configuration, data, webOrigin);
             Program.RegisterChild(web);
-            var connection = new PosDesktopConnection(configuration.Version, HandleDesktopActionAsync,
-                NotifyServiceConnectedAsync, LogLocalFailure);
-            _ = connection.RunAsync(shutdown.Token);
 
             await Program.WaitUntilReadyAsync(
-                $"{webOrigin}/login", TimeSpan.FromSeconds(45), shutdown.Token);
-            splash.SetStage("Preparando Auraly", 1);
-            var sessionToken = await connection.FirstConnection.WaitAsync(TimeSpan.FromSeconds(45), shutdown.Token);
-            await Program.WaitUntilReadyAsync(
-                $"{edgeOrigin}/edge/v1/health", TimeSpan.FromSeconds(45), shutdown.Token,
-                new Dictionary<string, string>
-                {
-                    ["X-Auraly-Edge-Session"] = sessionToken
-                });
+                $"{webOrigin}/login", LocalStartupTimeout, shutdown.Token);
             await ImportLegacyPrinterSettingsAsync(sessionToken, shutdown.Token);
 
             splash.SetStage("Abriendo Auraly", 2);
             var target = $"{webOrigin}/login#edgeToken={Uri.EscapeDataString(sessionToken)}";
             var window = new AuralyPosForm(root, data, webOrigin, configuration, shutdown);
-            window.FormClosed += (_, _) =>
-            {
-                shutdown.Cancel();
-                ExitThread();
-            };
             MainForm = window;
             window.Show();
             await window.InitializeAsync(target, shutdown.Token);
@@ -85,6 +77,7 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
             var remainingSplash = TimeSpan.FromMilliseconds(1400) - splashDuration.Elapsed;
             if (remainingSplash > TimeSpan.Zero)
                 await Task.Delay(remainingSplash, shutdown.Token);
+            splash.FormClosed -= OnSplashClosed;
             await splash.FadeOutAsync();
 
         }
@@ -111,6 +104,67 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
                 "Auraly no pudo iniciar",
                 $"Revisa la conexión o informa al supervisor. Detalle técnico: {log}");
         }
+    }
+
+    private async Task<string> ConnectToLocalServiceAsync()
+    {
+        while (true)
+        {
+            var attempt = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+            serviceConnection = attempt;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token);
+            deadline.CancelAfter(LocalStartupTimeout);
+            var connectionTask = Task.CompletedTask;
+            splash.SetStage("Iniciando el servicio local", 0);
+            try
+            {
+                if (installed)
+                    await Task.Run(() => PosDesktopConnection.EnsureServiceStartedAsync(deadline.Token), deadline.Token);
+                var connection = new PosDesktopConnection(configuration.Version, HandleDesktopActionAsync,
+                    NotifyServiceConnectedAsync, LogLocalFailure);
+                // Keep the authenticated desktop connection alive until the window exits.
+                connectionTask = connection.RunAsync(attempt.Token);
+                var sessionToken = await connection.FirstConnection.WaitAsync(deadline.Token);
+                await Program.WaitUntilReadyAsync(
+                    $"{edgeOrigin}/edge/v1/health", LocalStartupTimeout, deadline.Token,
+                    new Dictionary<string, string> { ["X-Auraly-Edge-Session"] = sessionToken });
+                return sessionToken;
+            }
+            catch (Exception exception) when (!shutdown.IsCancellationRequested &&
+                exception is Win32Exception or InvalidOperationException or UnauthorizedAccessException or
+                    OperationCanceledException or TimeoutException)
+            {
+                attempt.Cancel();
+                await connectionTask;
+                attempt.Dispose();
+                serviceConnection = null;
+                LogLocalFailure($"No se pudo iniciar el servicio local. {exception}");
+                var detail = exception switch
+                {
+                    Win32Exception { NativeErrorCode: 5 } => "Windows negó el permiso para iniciar Auraly POS Edge.",
+                    Win32Exception { NativeErrorCode: 1058 } => "Auraly POS Edge está deshabilitado en Windows.",
+                    Win32Exception { NativeErrorCode: 1060 } => "Auraly POS Edge no está instalado en Windows.",
+                    Win32Exception windowsError => $"Windows no pudo iniciar el servicio ({windowsError.NativeErrorCode}).",
+                    TimeoutException or OperationCanceledException => "El servicio local no respondió a tiempo.",
+                    _ => exception.Message
+                };
+                var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                splash.ShowFailure("El servicio local no está disponible", detail, () => retry.TrySetResult());
+                await retry.Task.WaitAsync(shutdown.Token);
+            }
+        }
+    }
+
+    private void OnSplashClosed(object? sender, FormClosedEventArgs args)
+    {
+        if (!shutdown.IsCancellationRequested) ExitThread();
+    }
+
+    internal void RequestExit()
+    {
+        if (shutdown.IsCancellationRequested) return;
+        if (MainForm is { IsDisposed: false } window) window.Close();
+        else ExitThread();
     }
 
     private async Task ImportLegacyPrinterSettingsAsync(string token, CancellationToken cancellationToken)
@@ -206,6 +260,7 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
     protected override void ExitThreadCore()
     {
         shutdown.Cancel();
+        serviceConnection?.Dispose();
         splash.Close();
         Program.StopChildren();
         base.ExitThreadCore();
@@ -345,6 +400,17 @@ internal sealed class AuralySplashForm : Form
     private int stage;
     private float phase;
     private bool failed;
+    private Action? retryAction;
+    private readonly Button retryButton = new()
+    {
+        Text = "Reintentar",
+        Visible = false,
+        Size = new Size(120, 31),
+        Location = new Point(250, 350),
+        BackColor = Color.FromArgb(94, 234, 212),
+        ForeColor = Color.FromArgb(7, 26, 29),
+        FlatStyle = FlatStyle.Flat
+    };
 
     public AuralySplashForm(string root)
     {
@@ -356,6 +422,12 @@ internal sealed class AuralySplashForm : Form
         TopMost = true;
         DoubleBuffered = true;
         Icon = AuralyDesktopVisuals.LoadIcon();
+        retryButton.Click += (_, _) =>
+        {
+            retryButton.Enabled = false;
+            retryAction?.Invoke();
+        };
+        Controls.Add(retryButton);
         var logoPath = Path.Combine(root, "auraly-splash-logo.png");
         if (File.Exists(logoPath)) logo = Image.FromFile(logoPath);
         animation.Tick += (_, _) =>
@@ -375,19 +447,25 @@ internal sealed class AuralySplashForm : Form
         }
         status = value;
         stage = valueStage;
+        failed = false;
+        retryAction = null;
+        retryButton.Visible = false;
         Invalidate();
     }
 
-    public void ShowFailure(string title, string message)
+    public void ShowFailure(string title, string message, Action? retry = null)
     {
         if (InvokeRequired)
         {
-            BeginInvoke(() => ShowFailure(title, message));
+            BeginInvoke(() => ShowFailure(title, message, retry));
             return;
         }
         failed = true;
         status = title;
         detail = message;
+        retryAction = retry;
+        retryButton.Enabled = true;
+        retryButton.Visible = retry is not null;
         TopMost = false;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;

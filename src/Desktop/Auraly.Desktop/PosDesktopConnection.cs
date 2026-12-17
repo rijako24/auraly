@@ -14,10 +14,49 @@ internal sealed class PosDesktopConnection(
     Action<string> reportFailure,
     bool monitorOnly = false)
 {
+    private const uint ConnectToServiceManager = 0x0001;
+    private const uint QueryStatus = 0x0004;
+    private const uint Start = 0x0010;
+    private const int ServiceAlreadyRunning = 1056;
+
     private readonly TaskCompletionSource<string> firstConnection =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task<string> FirstConnection => firstConnection.Task;
+
+    internal static async Task EnsureServiceStartedAsync(CancellationToken cancellationToken)
+    {
+        using var manager = OpenSCManager(null, null, ConnectToServiceManager);
+        if (manager.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        using var service = OpenService(manager, PosDesktopChannel.ServiceName, QueryStatus);
+        if (service.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!QueryServiceStatusEx(service, 0, out var status, Marshal.SizeOf<ServiceProcessStatus>(), out _))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (status.CurrentState is ServiceState.Running or ServiceState.StartPending)
+                return;
+            if (status.CurrentState is ServiceState.StopPending)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken);
+                continue;
+            }
+            if (status.CurrentState is not ServiceState.Stopped)
+                throw new InvalidOperationException("El servicio local de Auraly está en pausa. Pide al supervisor que lo reanude.");
+
+            using var starter = OpenService(manager, PosDesktopChannel.ServiceName, Start);
+            if (starter.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!StartService(starter, 0, IntPtr.Zero))
+            {
+                var error = Marshal.GetLastWin32Error();
+                // Windows may have started the same service after the status read.
+                if (error != ServiceAlreadyRunning) throw new Win32Exception(error);
+            }
+            return;
+        }
+    }
 
     public async Task RunAsync(CancellationToken stoppingToken)
     {
@@ -115,11 +154,9 @@ internal sealed class PosDesktopConnection(
     // registered with Windows, rather than the contents of its handshake.
     private static bool IsInstalledService(SafePipeHandle pipe)
     {
-        const uint connectToServiceManager = 0x0001;
-        const uint queryStatus = 0x0004;
-        using var manager = OpenSCManager(null, null, connectToServiceManager);
+        using var manager = OpenSCManager(null, null, ConnectToServiceManager);
         if (manager.IsInvalid) return false;
-        using var service = OpenService(manager, PosDesktopChannel.ServiceName, queryStatus);
+        using var service = OpenService(manager, PosDesktopChannel.ServiceName, QueryStatus);
         return !service.IsInvalid && GetNamedPipeServerProcessId(pipe, out var serverProcess) &&
             QueryServiceStatusEx(service, 0, out var status, Marshal.SizeOf<ServiceProcessStatus>(), out _) &&
             status.ProcessId != 0 && status.ProcessId == serverProcess;
@@ -128,8 +165,18 @@ internal sealed class PosDesktopConnection(
     [StructLayout(LayoutKind.Sequential)]
     private struct ServiceProcessStatus
     {
-        public uint ServiceType, CurrentState, ControlsAccepted, ExitCode, ServiceExitCode,
+        public uint ServiceType;
+        public ServiceState CurrentState;
+        public uint ControlsAccepted, ExitCode, ServiceExitCode,
             CheckPoint, WaitHint, ProcessId, ServiceFlags;
+    }
+
+    private enum ServiceState : uint
+    {
+        Stopped = 1,
+        StartPending = 2,
+        StopPending = 3,
+        Running = 4
     }
 
     private sealed class ServiceHandle : SafeHandleZeroOrMinusOneIsInvalid
@@ -143,6 +190,9 @@ internal sealed class PosDesktopConnection(
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ServiceHandle OpenService(ServiceHandle manager, string name, uint access);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool StartService(ServiceHandle service, uint argumentCount, IntPtr arguments);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

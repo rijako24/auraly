@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.ComponentModel;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -15,6 +16,15 @@ internal sealed record DesktopConfiguration(
 
 internal static class Program
 {
+    internal static string DesktopExitSignalName
+    {
+        get
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return $@"Local\Auraly.Desktop.Exit.{identity.User?.Value}";
+        }
+    }
+
     internal static string DataDirectory { get; } = ResolveDataDirectory();
 
     private static string ResolveDataDirectory()
@@ -58,12 +68,35 @@ internal static class Program
         try
         {
             var configuration = LoadConfiguration(AppContext.BaseDirectory);
-            if (IsInstalledDesktop()) StartServiceTray();
+            var installed = IsInstalledDesktop();
+            using var exitSignal = installed
+                ? new EventWaitHandle(false, EventResetMode.AutoReset, DesktopExitSignalName)
+                : null;
             using var context = new AuralyDesktopApplicationContext(
                 AppContext.BaseDirectory,
                 configuration,
-                Shutdown);
-            System.Windows.Forms.Application.Run(context);
+                Shutdown,
+                installed);
+            using var ui = installed ? new WindowsFormsSynchronizationContext() : null;
+            var registration = exitSignal is null ? null : ThreadPool.RegisterWaitForSingleObject(
+                exitSignal, (_, _) =>
+                {
+                    if (Shutdown.IsCancellationRequested) return;
+                    try { ui!.Post(_ => context.RequestExit(), null); }
+                    catch (InvalidAsynchronousStateException) when (Shutdown.IsCancellationRequested) { }
+                    catch (InvalidOperationException) when (Shutdown.IsCancellationRequested) { }
+                }, null,
+                Timeout.Infinite, executeOnlyOnce: true);
+            try
+            {
+                if (installed) StartServiceTray();
+                System.Windows.Forms.Application.Run(context);
+            }
+            finally
+            {
+                Shutdown.Cancel();
+                registration?.Unregister(null);
+            }
         }
         finally
         {
@@ -77,7 +110,7 @@ internal static class Program
         if (!IsInstalledDesktop()) return 1;
         using var mutex = new Mutex(true, "Local\\Auraly.ServiceTray", out var first);
         if (!first) return 0;
-        using var tray = new AuralyServiceTray(LoadConfiguration(AppContext.BaseDirectory));
+        using var tray = new AuralyServiceTray(LoadConfiguration(AppContext.BaseDirectory), DesktopExitSignalName);
         tray.Show();
         System.Windows.Forms.Application.Run(tray);
         return 0;
@@ -268,7 +301,8 @@ internal static class Program
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? headers = null)
     {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false })
+            { Timeout = TimeSpan.FromSeconds(2) };
         if (headers is not null)
             foreach (var header in headers)
                 client.DefaultRequestHeaders.Add(header.Key, header.Value);
