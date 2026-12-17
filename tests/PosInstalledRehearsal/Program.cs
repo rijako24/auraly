@@ -28,7 +28,7 @@ var connection = $"Data Source={database}";
 var catalog = new PosCatalogStore(connection);
 await catalog.InitializeAsync();
 var product = new PosCatalogItem(Guid.NewGuid(), "QA-1", "QA", "Producto QA", "EA", "VAT19",
-    19m, 100m, true, null, ["770123"], []);
+    19m, 100m, "COP", true, null, ["770123"], []);
 var bootstrap = Guid.NewGuid();
 await catalog.BeginBootstrapAsync(new CatalogSyncSessionResponse(bootstrap, 0, 1, now.AddHours(1)));
 await catalog.ApplyBootstrapPageAsync(new(bootstrap, 0, null, false,
