@@ -8,17 +8,21 @@ for (const installed of [false, true]) {
     const businessId = "22222222-2222-2222-2222-222222222222";
     const directBusinessId = "33333333-3333-3333-3333-333333333333";
     const warehouseId = "44444444-4444-4444-4444-444444444444";
+    const costCenterId = "66666666-6666-6666-6666-666666666666";
+    const costCenter = { costCenterId, tenantId, code: "PRINCIPAL", name: "Operación principal", isActive: true };
     const user = { userId: "55555555-5555-5555-5555-555555555555", tenantId, username: "qa",
       roles: ["Administrador"], permissions: ["sales.create", "restaurant.attend"] };
     const restaurant = { businessId, warehouseId, businessName: "Restaurante", warehouseName: "Principal", pointOfSaleMode: "RestaurantBar", hasDianDocumentQuota: false };
     await page.context().addCookies([{ name: "auth_token", value: "qa", url: baseURL!, httpOnly: true }]);
-    await page.addInitScript(({ user, tenantId, businessId, directBusinessId, warehouseId, installed }) => {
+    await page.addInitScript(({ user, tenantId, businessId, directBusinessId, warehouseId, installed, costCenterId }) => {
       localStorage.setItem("selected_tenant_id", tenantId);
       localStorage.setItem("selected_business_id", businessId);
       localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
       localStorage.setItem(`auraly.pos.sales-workspace:${tenantId}:${user.userId}`, `${directBusinessId}:${warehouseId}`);
+      localStorage.setItem(`auraly.pos.sales-workspace:${tenantId}:${user.userId}:cost-center:${businessId}:${warehouseId}`,
+        JSON.stringify({ costCenterId, costCenterName: "PRINCIPAL · Operación principal" }));
       if (installed) sessionStorage.setItem("auraly.pos.edge-token", "qa");
-    }, { user, tenantId, businessId, directBusinessId, warehouseId, installed });
+    }, { user, tenantId, businessId, directBusinessId, warehouseId, installed, costCenterId });
     const localWrites: string[] = [];
     const selections: string[] = [];
     let bootstrapReads = 0;
@@ -42,7 +46,13 @@ for (const installed of [false, true]) {
       if (path.endsWith("/auth/me")) value = user;
       else if (path.endsWith("/workspace/bootstrap")) { bootstrapReads++; value = { tenantId, userId: user.userId, userDisplayName: "QA", tenantName: "QA",
         options: [restaurant, { ...restaurant, businessId: directBusinessId, pointOfSaleMode: "DirectSale" }] }; }
-      else if (path.endsWith("/workspace/select")) { selections.push(route.request().postDataJSON().businessId); value = restaurant; }
+      else if (path.endsWith("/accounting/cost-centers")) value = { items: [costCenter], page: 1, pageSize: 1, totalCount: 1, totalPages: 1 };
+      else if (path.endsWith("/workspace/select")) {
+        const selection = route.request().postDataJSON();
+        expect(selection.costCenterId).toBe(costCenterId);
+        selections.push(selection.businessId);
+        value = { ...restaurant, costCenterId, costCenterName: "PRINCIPAL · Operación principal" };
+      }
       else if (path.endsWith("/work-sessions/current")) value = { workSessionId: "qa-session" };
       else if (path.endsWith("/rooms") || path.endsWith("/tables")) value = { items: [], totalCount: 0 };
       else if (path.endsWith("/occupancy")) value = [];
