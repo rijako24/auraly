@@ -96,13 +96,10 @@ internal sealed class AuralyDesktopApplicationContext : ApplicationContext
         }
         catch (Exception exception)
         {
-            var log = Path.Combine(data, "logs", "desktop-error.log");
-            await File.AppendAllTextAsync(
-                log,
-                $"{DateTimeOffset.Now:O} {exception}{Environment.NewLine}");
+            LogLocalFailure($"Falló el arranque de Auraly Desktop. {exception}");
             splash.ShowFailure(
                 "Auraly no pudo iniciar",
-                $"Revisa la conexión o informa al supervisor. Detalle técnico: {log}");
+                "Informa al supervisor y comparte el registro desktop-error.log.");
         }
     }
 
