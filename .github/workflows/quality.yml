@@ -16,6 +16,7 @@ on:
           - foundation
           - browser
           - dev-browser
+          - pos-installed-rehearsal
       integration_test_filter:
         description: Filtro explícito de las pruebas seleccionadas
         required: true
@@ -69,7 +70,7 @@ jobs:
             throw 'El publicador de respaldo debe usar la agenda documental configurable.'
           }
   backend:
-    if: github.event_name != 'workflow_dispatch' || (inputs.test_suite != 'browser' && inputs.test_suite != 'dev-browser')
+    if: github.event_name != 'workflow_dispatch' || (inputs.test_suite != 'browser' && inputs.test_suite != 'dev-browser' && inputs.test_suite != 'pos-installed-rehearsal')
     # Keep SQL latency gates on the same fixed Windows generation used to build
     # immutable releases; a floating image is not a stable performance baseline.
     runs-on: windows-2022
@@ -155,6 +156,31 @@ jobs:
           path: ${{ runner.temp }}/targeted-integration-results
           retention-days: 7
           if-no-files-found: ignore
+
+  pos-installed-rehearsal:
+    if: github.event_name == 'workflow_dispatch' && inputs.test_suite == 'pos-installed-rehearsal'
+    runs-on: windows-2022
+    environment: dev
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Rehearse signed RC101 in a fresh Windows installation
+        shell: pwsh
+        run: ./tests/PosInstalledRehearsal/Invoke-Rehearsal.ps1
 
   dev-browser:
     if: github.event_name == 'workflow_dispatch' && inputs.test_suite == 'dev-browser'
