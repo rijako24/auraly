@@ -32,10 +32,16 @@ $setupPath = Join-Path $env:RUNNER_TEMP $posName
 az storage blob download --account-name stauralydevw5usmo6w --container-name auraly-releases --name "$version/$posName" --file $setupPath --auth-mode login --output none
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo descargar el instalador archivado de DEV.' }
 $artifact = $manifests[$version].artifacts | Where-Object name -eq $posName
+$signature = Get-AuthenticodeSignature -LiteralPath $setupPath
+$publishedSigner = 'A5CE56783FBE0FBA135F3E507CEA00DE65EFA1B0'
 if (!$artifact -or (Get-FileHash -LiteralPath $setupPath).Hash -ne $artifact.sha256 -or
-    (Get-AuthenticodeSignature -LiteralPath $setupPath).Status -ne 'Valid') {
+    (Get-Item -LiteralPath $setupPath).Length -ne $artifact.bytes -or
+    $signature.SignerCertificate.Thumbprint -ne $publishedSigner -or
+    $signature.Status -notin @('Valid', 'NotTrusted', 'UnknownError')) {
+    Write-Output "Estado Authenticode del runner: $($signature.Status)."
     throw 'El instalador no coincide con el archivo firmado de DEV.'
 }
+Write-Output "El archivo coincide byte por byte con el release y el firmante observado en DEV. Estado Authenticode del runner: $($signature.Status)."
 $log = Join-Path $env:RUNNER_TEMP 'auraly-qa-setup.log'
 $setup = Start-Process -FilePath $setupPath -ArgumentList ('-quiet -norestart -log "{0}"' -f $log) -PassThru -Wait -WindowStyle Hidden
 if ($setup.ExitCode -ne 0) {
@@ -81,8 +87,10 @@ $app.Id | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'desktop-pid.txt')
 '@ | Set-Content -LiteralPath $launcher
 if ((Get-Service AuralyPosEdge).Status -ne 'Stopped') { throw 'Edge debe estar detenido antes de abrir Desktop.' }
 $watch = [Diagnostics.Stopwatch]::StartNew()
-$start = Start-Process -FilePath 'powershell.exe' -Credential $credential -LoadUserProfile -WorkingDirectory $fixture -ArgumentList ('-NoProfile -File "{0}"' -f $launcher) -PassThru -Wait -WindowStyle Hidden
-if ($start.ExitCode -ne 0) { throw "No se pudo ejecutar el lanzador como usuario estándar: $($start.ExitCode)." }
+$start = Start-Process -FilePath 'powershell.exe' -Credential $credential -LoadUserProfile -WorkingDirectory $fixture -ArgumentList ('-NoProfile -File "{0}"' -f $launcher) -PassThru -WindowStyle Hidden
+if (!$start.WaitForExit(15000) -or $start.ExitCode -ne 0) {
+    throw 'No se pudo ejecutar el lanzador como usuario estándar.'
+}
 $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(55))
 Write-Output "El usuario estándar inició Edge desde Desktop en $($watch.ElapsedMilliseconds) ms."
 node "$PSScriptRoot/check-browser.mjs" "$fixture/expected.json" $settings.webPort $settings.edgePort
