@@ -191,6 +191,7 @@ CREATE TABLE [dbo].[SupplierProducts] (
     [ProductId] UNIQUEIDENTIFIER NOT NULL,
     [SupplierId] UNIQUEIDENTIFIER NOT NULL,
     [SupplierProductCode] NVARCHAR(120) NULL,
+    -- Legacy values kept only as the source for the product package backfill and rollback.
     [PurchasePresentationName] NVARCHAR(80) NOT NULL CONSTRAINT [DF_SupplierProducts_PurchasePresentationName] DEFAULT N'Unidad',
     [UnitsPerPresentation] DECIMAL(19,6) NOT NULL CONSTRAINT [DF_SupplierProducts_UnitsPerPresentation] DEFAULT 1,
     [IsPrimary] BIT NOT NULL,

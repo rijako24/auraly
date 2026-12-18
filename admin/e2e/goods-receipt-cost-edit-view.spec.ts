@@ -2,7 +2,8 @@ import { expect, test, type WebSocketRoute } from "@playwright/test";
 
 test.use({ timezoneId: "Pacific/Kiritimati" });
 
-test("actualiza la recepción en proceso y permite modificar su cantidad en el formulario existente", async ({ page, baseURL }) => {
+for (const missingCostCenter of [false, true]) {
+test(`actualiza y edita la recepción con ${missingCostCenter ? "centro pendiente" : "centro registrado"}`, async ({ page, baseURL }) => {
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
   const documentId = "33333333-3333-3333-3333-333333333333";
@@ -19,7 +20,7 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
   await page.routeWebSocket("wss://qa.invalid/receipts", socket => { sockets.push(socket); });
   const listRequests: URLSearchParams[] = [];
   const detail = { documentId, documentNumber: "EMC-EDITAR", status: "Processed",
-    businessId, costCenterId: businessId, supplierId, supplierName: "Proveedor de prueba", warehouseId,
+    businessId, costCenterId: missingCostCenter ? null : businessId, supplierId, supplierName: "Proveedor de prueba", warehouseId,
     warehouseName: "Principal", partySiteId: null, supplierInvoiceNumber: null,
     supplierInvoiceDate: receivedAt, receivedAt, updatedAt: receivedAt,
     acceptedAt: receivedAt, processedAt: receivedAt, dueDate: receivedAt,
@@ -47,13 +48,14 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
     const { pathname: path, searchParams } = new URL(route.request().url());
     if (path.includes("/goods-receipts/drafts/") && route.request().method() === "PUT") {
       const submitted = route.request().postDataJSON() as {
-        draftId: string; costEditOfReceiptId: string; baseCostRevisionNumber: number;
+        draftId: string; costEditOfReceiptId: string; baseCostRevisionNumber: number; costCenterId: string;
         lines: { lineNumber: number; productId: string; quantity: number }[];
         receivedAt: string; supplierInvoiceDate: string; dueDate: string;
         supplierInvoiceNumber: string; purchaseEvidenceType: string;
       };
       expect(submitted.costEditOfReceiptId).toBe(documentId);
       expect(submitted.baseCostRevisionNumber).toBe(0);
+      expect(submitted.costCenterId).toBe(businessId);
       expect(submitted.lines).toEqual([expect.objectContaining({
         lineNumber: 2, productId: "88888888-8888-8888-8888-888888888888", quantity: 4,
       })]);
@@ -75,7 +77,7 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: user.roles, permissions };
     else if (path.endsWith("/accounting/cost-centers")) body = {
       items: [{ costCenterId: businessId, code: "01", name: "Operación principal", isActive: true }],
-      page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+      page: 1, pageSize: 1, totalCount: missingCostCenter ? 2 : 1, totalPages: missingCostCenter ? 2 : 1,
     };
     else if (path.endsWith(`/goods-receipts/${documentId}/cost-edit`))
       body = { goodsReceiptId: documentId, baseCostRevisionNumber: 0, lastLineNumber: 1, draft: null };
@@ -145,7 +147,23 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
   const editor = page.getByRole("dialog", { name: "Editar compra" });
   await expect(editor).toBeVisible();
   await expect(editor.getByText(/La compra genera su cuenta por pagar/)).toHaveCount(0);
-  await expect(editor.getByText("Operación principal", { exact: false })).toBeVisible();
+  const center = editor.getByRole("combobox", { name: "Centro de costo de compra" });
+  if (missingCostCenter) {
+    await page.setViewportSize({ width: 390, height: 700 });
+    await expect(center).toBeEnabled();
+    await editor.getByRole("button", { name: "Guardar cambios" }).click();
+    const warning = editor.getByRole("alert").filter({ hasText: "Selecciona el centro de costo." });
+    await expect(warning).toBeInViewport({ ratio: 1 });
+    expect(await warning.evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
+    await expect(center).toBeFocused();
+    await center.click();
+    await page.getByRole("option", { name: "01 · Operación principal" }).click();
+    await expect(warning).toHaveCount(0);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  } else {
+    await expect(center).toBeDisabled();
+  }
+  await expect(center).toHaveText(/Operación principal/);
   await expect(editor.getByText("Peso colombiano", { exact: true })).toBeVisible();
   await expect(editor.getByRole("columnheader", { name: "Cantidad recibida" })).toBeVisible();
   await expect(editor.getByRole("combobox", { name: "IVA de compra de Producto de prueba" })).toHaveCount(0);
@@ -173,3 +191,4 @@ test("actualiza la recepción en proceso y permite modificar su cantidad en el f
   await expect(newReceipt.getByText("Fecha de emisión", { exact: true })).toBeVisible();
   await expect(newReceipt.getByText("Fecha de vencimiento", { exact: true })).toBeVisible();
 });
+}

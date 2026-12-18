@@ -652,8 +652,12 @@ public sealed partial class GoodsReceiptProcessingTests
             associated.Lines.Single().RecognizedInventoryCostAmount);
     }
 
-    [Fact]
-    public async Task Cost_edit_keeps_the_same_receipt_and_quantity_and_adjusts_its_payable_once()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Cost_edit_keeps_the_receipt_and_can_complete_its_missing_cost_center(
+        bool missingCostCenter, bool changeUnitCost)
     {
         using var client = fixture.CreateAdminClient(
             PurchasingPermissionCodes.ReadGoodsReceipts,
@@ -692,6 +696,17 @@ public sealed partial class GoodsReceiptProcessingTests
             command.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
             command.Parameters.AddWithValue("@ProductId", line.ProductId);
             await command.ExecuteNonQueryAsync();
+            if (missingCostCenter)
+            {
+                await using var legacy = new SqlCommand("""
+                    UPDATE dbo.GoodsReceipts SET CostCenterId=NULL WHERE GoodsReceiptId=@ReceiptId;
+                    UPDATE dbo.DocumentProcessingPayloads
+                    SET PayloadJson=JSON_MODIFY(PayloadJson,'$.costCenterId',NULL)
+                    WHERE DocumentId=@ReceiptId AND DocumentType=N'GoodsReceipt';
+                    """, connection);
+                legacy.Parameters.AddWithValue("@ReceiptId", original.DocumentId);
+                Assert.Equal(2, await legacy.ExecuteNonQueryAsync());
+            }
         }
         var originalPayable = await ScalarAsync<decimal>(
             "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt'",
@@ -700,7 +715,8 @@ public sealed partial class GoodsReceiptProcessingTests
             $"/api/commerce/v1/goods-receipts/{original.DocumentId:D}/cost-edit"))!;
         Assert.Equal(0, state.BaseCostRevisionNumber);
         var draftId = Guid.NewGuid();
-        var changedLine = original.Lines.Single() with { UnitCost = original.Lines.Single().UnitCost + 100m };
+        var costDifference = changeUnitCost ? 100m : 0m;
+        var changedLine = original.Lines.Single() with { UnitCost = original.Lines.Single().UnitCost + costDifference };
         var draftRequest = new SaveGoodsReceiptDraftRequest(draftId, fixture.BusinessId,
             original.WarehouseId, original.SupplierId, null, original.SupplierInvoiceDate,
             original.ReceivedAt, true, original.DueDate, "COP", original.Notes, [changedLine],
@@ -754,14 +770,21 @@ public sealed partial class GoodsReceiptProcessingTests
             "SELECT Quantity FROM dbo.GoodsReceiptLines WHERE GoodsReceiptId=@Id", original.DocumentId));
         Assert.Equal(changedLine.UnitCost, await ScalarAsync<decimal>(
             "SELECT UnitCost FROM dbo.GoodsReceiptLines WHERE GoodsReceiptId=@Id", original.DocumentId));
-        Assert.Equal(originalPayable + changedLine.Quantity * 100m, await ScalarAsync<decimal>(
+        Assert.Equal(originalPayable + changedLine.Quantity * costDifference, await ScalarAsync<decimal>(
             "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt'",
             original.DocumentId));
         Assert.Equal(1, await ScalarAsync<int>(
             "SELECT COUNT(*) FROM purchasing.GoodsReceiptCostRevisions WHERE GoodsReceiptId=@Id", original.DocumentId));
-        Assert.Equal("Posted", await ScalarAsync<string>(
+        Assert.Equal(changeUnitCost ? "Posted" : "CommercialEffectsApplied", await ScalarAsync<string>(
             "SELECT Status FROM dbo.AccountingPostingJobs WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceiptCostRevision'",
             revisionId));
+        Assert.Equal(fixture.BusinessId, (await client.GetFromJsonAsync<GoodsReceiptDetail>(
+            $"/api/commerce/v1/goods-receipts/{original.DocumentId:D}"))!.CostCenterId);
+        if (missingCostCenter)
+            Assert.Equal(0, await ScalarAsync<int>("""
+                SELECT COUNT(*) FROM dbo.DocumentProcessingPayloads WHERE DocumentId=@Id
+                AND DocumentType=N'GoodsReceipt' AND JSON_VALUE(PayloadJson,'$.costCenterId') IS NOT NULL
+                """, original.DocumentId));
 
         var nextState = (await client.GetFromJsonAsync<GoodsReceiptCostEditState>(
             $"/api/commerce/v1/goods-receipts/{original.DocumentId:D}/cost-edit"))!;
@@ -789,7 +812,7 @@ public sealed partial class GoodsReceiptProcessingTests
         var afterDiscount = (await client.GetFromJsonAsync<GoodsReceiptDetail>(
             $"/api/commerce/v1/goods-receipts/{original.DocumentId:D}"))!;
         Assert.NotNull(afterDiscount.FinancialDiscount);
-        Assert.Equal(originalPayable + changedLine.Quantity * 100m -
+        Assert.Equal(originalPayable + changedLine.Quantity * costDifference -
             afterDiscount.FinancialDiscount.FunctionalAmount,
             await ScalarAsync<decimal>(
                 "SELECT OutstandingAmount FROM dbo.Payables WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceipt'",

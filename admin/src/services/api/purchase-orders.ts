@@ -10,6 +10,9 @@ export interface PurchaseOrderLine {
   rotation90Days: number; dailyDemand90Days: number; currentStock: number; incomingQuantity: number;
   rotationCalculatedAt: string | null;
   unitGrossWeightKg?: number | null;
+  baseUnitCode?: string | null;
+  preferredPresentationName?: string | null;
+  preferredUnitsPerPresentation?: number | null;
 }
 export interface PurchaseOrderDetail {
   purchaseOrderId: string; documentNumber: string | null; status: PurchaseOrderStatus;

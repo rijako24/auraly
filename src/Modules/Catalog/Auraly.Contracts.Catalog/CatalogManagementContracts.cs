@@ -38,9 +38,9 @@ public sealed record SupplierCostInput(
     string Name,
     string? SupplierProductCode,
     decimal BaseUnitCost,
-    bool IsPrimary = true,
-    string PurchasePresentationName = "Unidad",
-    decimal UnitsPerPresentation = 1);
+    bool IsPrimary = true);
+
+public sealed record ProductPurchasePackage(string? Code, decimal? UnitsPerPackage);
 public sealed record ScaleConfigurationInput(
     string ScaleCode,
     string BarcodePrefix,
@@ -81,7 +81,8 @@ public sealed record SaveProductRequest(
     int? RecipeExpectedVersion = null,
     string? CompositionKind = null,
     ProductVariantInput? Variant = null,
-    ProductChannelChanges? ChannelChanges = null);
+    ProductChannelChanges? ChannelChanges = null,
+    ProductPurchasePackage? PurchasePackage = null);
 
 public sealed record ProductChannelChanges(Guid OperationId, IReadOnlyList<ProductChannelTierChange> Rows);
 public sealed record ProductChannelTierChange(Guid? ChannelId, string? NewChannelName, decimal MinimumQuantity,
@@ -110,7 +111,8 @@ public sealed record ProductDetail(
     bool IsIngredient = false,
     bool HasIngredients = false,
     bool IsCombo = false,
-    ProductChannelTierSummary? ChannelTiers = null);
+    ProductChannelTierSummary? ChannelTiers = null,
+    ProductPurchasePackage? PurchasePackage = null);
 
 public sealed record ProductChannelTierSummary(decimal? CostBasisAmount, IReadOnlyList<SavedProductChannelTier> Rows);
 public sealed record SavedProductChannelTier(Guid ChannelId, string ChannelName, Guid OriginalItemId, string OriginalVersion,

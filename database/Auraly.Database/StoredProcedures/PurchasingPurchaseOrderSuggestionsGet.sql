@@ -23,7 +23,7 @@ BEGIN
 
     SELECT p.ProductId,COALESCE(r.NetUnitsSold30Days,0),COALESCE(r.NetUnitsSold90Days,0),
         COALESCE(r.DailyDemand90Days,0),COALESCE(b.QuantityOnHand,0),COALESCE(incoming.Quantity,0),
-        COALESCE(sp.PurchasePresentationName,N'Unidad'),COALESCE(NULLIF(sp.UnitsPerPresentation,0),1),
+        COALESCE(package.Label,p.BaseUnitCode,N'Unidad'),CASE WHEN package.OptionId IS NULL THEN 1 ELSE p.UnitsPerPurchasePackage END,
         r.CalculatedAt,COALESCE(productUnit.Name,NULLIF(p.BaseUnitCode,N''),N'Unidad')
     FROM @ProductIds ids
     JOIN dbo.Products p ON p.ProductId=ids.ProductId
@@ -31,14 +31,8 @@ BEGIN
       AND p.TenantId=business.TenantId
     LEFT JOIN dbo.ProductUnits productUnit ON productUnit.TenantId=p.TenantId
       AND productUnit.Code=p.BaseUnitCode
-    OUTER APPLY
-    (
-      SELECT TOP(1) supplierProduct.PurchasePresentationName,supplierProduct.UnitsPerPresentation
-      FROM dbo.SupplierProducts supplierProduct
-      WHERE supplierProduct.TenantId=@TenantId AND supplierProduct.SupplierId=@SupplierId
-        AND supplierProduct.ProductId=p.ProductId AND supplierProduct.IsActive=1
-      ORDER BY supplierProduct.IsPrimary DESC,supplierProduct.SupplierProductId
-    ) sp
+    LEFT JOIN reference.Options package ON package.CatalogCode=N'purchase-presentation'
+      AND package.Code=p.PurchasePackageCode AND package.IsActive=1
     LEFT JOIN reporting.ProductRotationSnapshots r ON r.BusinessId=@BusinessId
       AND r.WarehouseId=@WarehouseId AND r.ProductId=p.ProductId
     LEFT JOIN dbo.InventoryBalances b ON b.BusinessId=@BusinessId

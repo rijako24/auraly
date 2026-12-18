@@ -326,6 +326,10 @@ Recuperar una orden propone el saldo pendiente, pero no bloquea la cantidad:
 - sin motivo o permiso, el servidor rechaza el excedente;
 - el cumplimiento puede superar 100 %, mientras el pendiente nunca es negativo.
 
+Las partidas recuperadas de una orden y los borradores guardados en el servidor
+muestran la unidad base del catálogo junto con la presentación de compra
+guardada. La consulta existente trae ambos datos por partida.
+
 La recepción congela `PurchaseOrderId`, `PurchaseOrderLineId`, motivo y autorización del excedente. El handler bloquea orden y líneas, acumula lo recibido y deriva el estado en la misma transacción que aplica inventario. Esto evita dobles aplicaciones por reintentos.
 
 Una recepción confirmada en estado `Accepted` cuenta como cantidad pendiente de aplicar mientras espera el motor. La recuperación descuenta ese pendiente y una confirmación concurrente lo valida bajo aislamiento serializable. Esto no reserva ni modifica inventario: evita que dos capturas consuman silenciosamente el mismo saldo documental de la orden.
@@ -371,8 +375,17 @@ costos e inventario para esos productos. La orden de compra comparte este
 selector y el mismo contrato, por lo que tampoco descarga ni enriquece el
 catálogo completo.
 
-Al agregar un producto sin relación activa desde el catálogo general, la orden
-usa la asociación explícita existente con el permiso `catalog.costs.manage`.
+El empaque opcional de compra y su contenido pertenecen a la ficha del producto,
+junto a la unidad base. Orden y recepción sin orden comienzan en la unidad base.
+El selector ofrece el empaque del producto si su contenido es distinto de uno.
+El sugerido conserva las cantidades base y propone múltiplos del empaque vigente.
+Las partidas guardadas conservan su presentación y factor al recuperarse.
+
+Al agregar un producto sin relación activa desde el catálogo general, la orden y
+la recepción sin orden reutilizan el comando de asociación con permiso
+`catalog.costs.manage`. Buscar no escribe. Agregar guarda el vínculo una sola vez
+y reutiliza el producto devuelto por el comando. El proveedor conserva el código
+y el estado de principal de los vínculos existentes.
 Confirmar la orden exige que sus productos estén activos y asociados al proveedor.
 La recepción vinculada conserva los renglones, el proveedor y la bodega de la
 orden, y permite ajustar las cantidades recibidas. El listado y la recuperación
@@ -1954,6 +1967,18 @@ otras recepciones siguen viendo la reserva hasta que se contabilice el retiro.
 Una nueva edición espera a que la recepción, su revisión anterior y las
 facturas asociadas terminen de contabilizarse; así no consume saldos a medio
 procesar.
+Si una recepción histórica procesada carece de centro de costo, la edición
+permite completar el dato con un centro activo de la empresa. El borrador
+conserva la selección y la revisión aplica el centro al procesar la recepción.
+La selección por sí sola no genera asiento y el asiento original conserva
+sus partidas. Los ajustes posteriores conservan el centro de la recepción.
+Para medir una recepción desde el navegador se registran por separado la
+respuesta de aceptación, el inicio y fin del trabajo durable, y la
+contabilización. En el ensayo local con el transporte de `Testing`, la
+respuesta tardó 39,7 s. Entre la marca de aceptación y el inicio del trabajo
+transcurrieron 29,0 s, y el trabajo duró 2,9 s. En ese transporte la solicitud
+espera la ejecución en el mismo proceso. DEV usa el publicador de Service Bus
+y el consumidor independiente, por lo que se valida allí la latencia visible.
 La comprobación del origen de inventario se limita a la bodega de la recepción;
 un saldo histórico del mismo producto en otra bodega no bloquea la edición.
 La medición local aislada de la solicitud completa de una edición de una

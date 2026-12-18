@@ -1,9 +1,10 @@
 "use client";
 
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
-  goodsReceiptsApi, type GoodsReceiptPage, type GoodsReceiptStatus, type SaveGoodsReceiptDraftRequest,
+  goodsReceiptsApi, type GoodsReceiptPage, type GoodsReceiptProduct, type GoodsReceiptProductPage, type GoodsReceiptStatus, type SaveGoodsReceiptDraftRequest,
 } from "@/services/api/goods-receipts";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 
@@ -69,15 +70,38 @@ export function useGoodsReceiptProducts(
   });
 }
 
-export function useAssociateGoodsReceiptProduct() {
+export function useSelectSupplierProduct(supplierId: string | null | undefined, canAssociate: boolean) {
   const client = useQueryClient();
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
-  return useMutation({
+  const scope = useRef({ supplierId, businessId });
+  useEffect(() => { scope.current = { supplierId, businessId }; }, [supplierId, businessId]);
+  const inFlight = useRef(false);
+  const association = useMutation({
     mutationFn: goodsReceiptsApi.associateProduct,
-    onSuccess: () => client.invalidateQueries({
-      queryKey: ["goods-receipt-products", businessId],
-    }),
+    onSuccess: (product, request) => {
+      const queryKey = ["goods-receipt-products", request.businessId, request.supplierId];
+      client.setQueriesData<InfiniteData<GoodsReceiptProductPage>>({ queryKey }, data => data && ({
+        ...data, pages: data.pages.map(page => ({
+          ...page, items: page.items.map(item => item.productId === product.productId ? product : item),
+        })),
+      }));
+      return client.invalidateQueries({ queryKey, refetchType: "none" });
+    },
+    onError: (error) => toast.error("No se pudo asociar el producto al proveedor.", { description: error.message }),
+    onSettled: () => { inFlight.current = false; },
   });
+  const selectProduct = (product: GoodsReceiptProduct, onSelected: (item: GoodsReceiptProduct) => void) => {
+    if (inFlight.current || !supplierId || !businessId) return;
+    if (product.isAssociated) { onSelected(product); return; }
+    if (!canAssociate) { toast.error("Necesitas permiso para asociar productos a este proveedor."); return; }
+    inFlight.current = true;
+    association.mutate({ supplierId, productId: product.productId, businessId }, {
+      onSuccess: item => {
+        if (scope.current.supplierId === supplierId && scope.current.businessId === businessId) onSelected(item);
+      },
+    });
+  };
+  return { selectProduct, isAssociating: association.isPending };
 }
 
 export function useSaveGoodsReceiptDraft() {

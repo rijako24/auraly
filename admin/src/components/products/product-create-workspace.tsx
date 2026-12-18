@@ -18,7 +18,8 @@ import { normalizeProductPurchaseTaxTreatment } from "@/lib/product-purchase-tax
 import { useReferenceOptions } from "@/hooks/use-reference-options";
 import { formatCurrency } from "@/lib/utils";
 import { productMerchandisingApi, type LinkedProduct, type ProductBarcode } from "@/services/api/product-merchandising";
-import { productsApi } from "@/services/api/products";
+import { productsApi, type ProductPurchasePackage } from "@/services/api/products";
+import { noPurchasePackage, ProductPurchasePackageFields } from "@/components/products/product-purchase-package-fields";
 import { productOffersApi } from "@/services/api/product-offers";
 import { PendingProductImagePicker, type PendingProductImage } from "@/components/products/product-image-gallery";
 import { ProductPicker } from "@/components/products/product-picker";
@@ -63,7 +64,7 @@ interface CreateState {
   cost: number; margin: number; salePrice: number;
   barcodes: ProductBarcode[];
   scaleCode: string; scalePrefix: string; scaleDecimals: number;
-  supplierId: string | null; supplierProductCode: string; packageName: string; unitsPerPackage: number;
+  supplierId: string | null; supplierProductCode: string; purchasePackage: ProductPurchasePackage;
 }
 
 interface ProductCreateDraft {
@@ -85,7 +86,7 @@ const initialState: CreateState = {
   isWeighable: false, salesTaxProfileId: "", purchaseTaxProfileId: "",
   purchaseTaxTreatment: "DeductibleInputVat", cost: 0, margin: 0, salePrice: 0, barcodes: [],
   scaleCode: "", scalePrefix: "", scaleDecimals: 3, supplierId: null, supplierProductCode: "",
-  packageName: "Unidad", unitsPerPackage: 1,
+  purchasePackage: noPurchasePackage,
 };
 
 export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props) {
@@ -145,7 +146,6 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
   });
   const categories = useProductCategories(false, open);
   const compositionKinds = useReferenceOptions("product-composition-kind", open);
-  const purchasePresentations = useReferenceOptions("purchase-presentation", open);
   const brands = useQuery({ queryKey: ["product-brands",businessId], queryFn: productMerchandisingApi.brands, enabled: open, staleTime: 5 * 60 * 1000 });
   const units = useQuery({ queryKey: ["product-units"], queryFn: productMerchandisingApi.units, enabled: open, staleTime: 5 * 60 * 1000 });
   const taxes = useQuery({ queryKey: ["tax-profiles", businessId], queryFn: () => taxProfilesApi.list(false), enabled: open && !!businessId, staleTime: 5 * 60 * 1000 });
@@ -213,8 +213,8 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
           : { amount: form.salePrice, currencyCode: "COP", costBasisAmount: form.cost, targetMarginPercent: form.margin }],
         suppliers: !form.isGenericProduct && supplier ? [{ supplierId: supplier.supplierId, identification: supplier.identification,
           name: supplier.name, supplierProductCode: form.supplierProductCode.trim() || null,
-          baseUnitCost: form.cost, isPrimary: true, purchasePresentationName: form.packageName.trim() || "Unidad",
-          unitsPerPresentation: form.unitsPerPackage }] : [],
+          baseUnitCost: form.cost, isPrimary: true }] : [],
+        purchasePackage: form.purchasePackage,
         scale: form.isWeighable ? { scaleCode: form.scaleCode.trim(), barcodePrefix: form.scalePrefix.trim(),
           embeddedValueType: "Weight", valueStart: 0, valueLength: 5, decimalPlaces: form.scaleDecimals } : null,
         productCategoryId: form.productCategoryId, productBrandId: form.productBrandId,
@@ -321,6 +321,8 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
                 <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">{["Área", "Línea", "Grupo", "Subgrupo"].map((label, depth) => { const parent = depth === 0 ? null : chain[depth - 1]?.productCategoryId ?? null; const items = (categories.data ?? []).filter((item) => item.depth === depth && item.parentProductCategoryId === parent); return <Field key={label} label={label}><Select value={chain[depth]?.productCategoryId ?? none} disabled={depth > 0 && !parent} onValueChange={(value) => setCategory(depth, value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value={none}>Sin {label.toLowerCase()}</SelectItem>{items.map((item) => <SelectItem key={item.productCategoryId} value={item.productCategoryId}>{item.name}</SelectItem>)}</SelectContent></Select></Field>; })}</div>
                 <ProductVariantFields value={form} onChange={value => setForm({ ...form, ...value })} />
                 <div className="mt-4 space-y-4"><Field label="Marca"><Select value={form.productBrandId ?? none} onValueChange={(value) => setForm({ ...form, productBrandId: value === none ? null : value })}><SelectTrigger><SelectValue placeholder="Sin marca" /></SelectTrigger><SelectContent><SelectItem value={none}>Sin marca</SelectItem>{(brands.data ?? []).map((item) => <SelectItem key={item.productBrandId} value={item.productBrandId}>{item.name}</SelectItem>)}</SelectContent></Select></Field><div className="grid gap-4 md:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]"><Field label="Unidad en la que se vende" error={fieldErrors.baseUnitCode}><Select value={form.baseUnitCode} onValueChange={(value) => setForm({ ...form, baseUnitCode: value })}><SelectTrigger aria-invalid={Boolean(fieldErrors.baseUnitCode)}><SelectValue /></SelectTrigger><SelectContent>{(units.data ?? []).map((item) => <SelectItem key={item.productUnitId} value={item.code}>{item.name} · {item.symbol}</SelectItem>)}</SelectContent></Select><p className="text-xs text-muted-foreground">Describe qué cantidad se vende; la regla de fracciones pertenece al producto.</p></Field><Field label="Peso del producto (kg)"><Input aria-label="Peso del producto en kilogramos" type="number" inputMode="decimal" min="0.000001" step="0.000001" value={form.unitGrossWeightKg ?? ""} onChange={(event) => setForm({ ...form, unitGrossWeightKg: event.target.value === "" ? null : Number(event.target.value) })} /><p className="text-xs text-muted-foreground">Peso bruto de una unidad base, siempre en kg; se usa para prorratear fletes.</p></Field></div></div>
+                {!form.isGenericProduct && <ProductPurchasePackageFields value={form.purchasePackage} baseUnitCode={form.baseUnitCode}
+                  onChange={purchasePackage => setForm({ ...form, purchasePackage })} />}
               </Section>
               <Section id="new-sale" icon={Barcode} title="Captura, cantidad y balanza" description="Varios códigos de barras y reglas de cantidad en un mismo lugar.">
                 <div className="flex gap-2"><Input value={barcode} onChange={(e) => setBarcode(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addBarcode(); } }} placeholder="Escanea o escribe un código" /><Button type="button" variant="outline" onClick={addBarcode}>Agregar</Button></div>
@@ -364,8 +366,8 @@ export function ProductCreateWorkspace({ open, onOpenChange, onCreated }: Props)
                 </div>
               </Section>}
 
-              {!form.isGenericProduct && <Section id="new-supplier" icon={Truck} title="Proveedor principal y empaque habitual" description="Requerido para que cada producto tenga trazabilidad de compra desde su creación.">
-                <div className="grid items-start gap-4 lg:grid-cols-3"><Field label="Proveedor principal *" error={fieldErrors.supplierId}><PartyRoleSelect role="Supplier" value={form.supplierId??""} placeholder="Busca un proveedor" onResolved={(party) => setSelectedSupplier({ name: party.displayName, identification: party.identification ?? "" })} onChange={(value, party) => { setForm((current) => ({ ...current, supplierId:value })); if (party) setSelectedSupplier({ name: party.displayName, identification: party.identification ?? "" }); }}/></Field><Field label="Código del proveedor"><Input value={form.supplierProductCode} onChange={(e) => setForm({ ...form, supplierProductCode: e.target.value })} /></Field><Field label="Empaque en que lo entrega"><Select value={form.packageName} onValueChange={(value) => setForm({ ...form, packageName: value })}><SelectTrigger><SelectValue placeholder="Selecciona el empaque" /></SelectTrigger><SelectContent>{(purchasePresentations.data ?? []).map((option) => <SelectItem key={option.id} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select></Field><Field label="Contenido por empaque"><Input type="number" min="0.000001" step="0.001" value={form.unitsPerPackage} onChange={(e) => setForm({ ...form, unitsPerPackage: Number(e.target.value) })} /></Field></div>
+              {!form.isGenericProduct && <Section id="new-supplier" icon={Truck} title="Proveedor principal" description="Proveedor y código con el que identifica el producto.">
+                <div className="grid items-start gap-4 md:grid-cols-2"><Field label="Proveedor principal *" error={fieldErrors.supplierId}><PartyRoleSelect role="Supplier" value={form.supplierId??""} placeholder="Busca un proveedor" onResolved={(party) => setSelectedSupplier({ name: party.displayName, identification: party.identification ?? "" })} onChange={(value, party) => { setForm((current) => ({ ...current, supplierId:value })); if (party) setSelectedSupplier({ name: party.displayName, identification: party.identification ?? "" }); }}/></Field><Field label="Código del proveedor"><Input value={form.supplierProductCode} onChange={(e) => setForm({ ...form, supplierProductCode: e.target.value })} /></Field></div>
               </Section>}
               <Section id="new-taxes" icon={CircleDollarSign} title="IVA, costo y precio" description={recipeLines.length > 0 ? "Costo automático con IVA de los componentes. El precio queda preparado para publicación manual." : "El IVA se incluye en el precio público. El precio preparado y el público nacen con el mismo valor."}>
                 <div className={`grid gap-4 ${form.isGenericProduct ? "md:grid-cols-1" : "md:grid-cols-3"}`}><Field label="IVA de venta *" error={fieldErrors.salesTaxProfileId}><Select value={form.salesTaxProfileId} onValueChange={(value) => { const rate = taxes.data?.find((item) => item.taxProfileId === value)?.rate ?? 0; const next = recalculateProductPricing("cost", form.cost, { cost: form.cost, margin: form.margin, salePrice: form.salePrice, salesTaxRate: rate }); setForm({ ...form, salesTaxProfileId: value, salePrice: next.salePrice }); }}><SelectTrigger aria-invalid={Boolean(fieldErrors.salesTaxProfileId)}><SelectValue placeholder="Selecciona" /></SelectTrigger><SelectContent>{(taxes.data ?? []).filter(tax => form.compositionKind !== "Combo" || tax.rate === 0).map((tax) => <SelectItem key={tax.taxProfileId} value={tax.taxProfileId}>{tax.name} · {tax.rate}%</SelectItem>)}</SelectContent></Select></Field>{!form.isGenericProduct && <><Field label="IVA de compra *" error={fieldErrors.purchaseTaxProfileId}><Select value={form.purchaseTaxProfileId} onValueChange={(value) => { const rate = taxes.data?.find((item) => item.taxProfileId === value)?.rate; setForm({ ...form, purchaseTaxProfileId: value, purchaseTaxTreatment: normalizeProductPurchaseTaxTreatment(rate, form.purchaseTaxTreatment) }); }}><SelectTrigger aria-invalid={Boolean(fieldErrors.purchaseTaxProfileId)}><SelectValue placeholder="Selecciona" /></SelectTrigger><SelectContent>{(taxes.data ?? []).map((tax) => <SelectItem key={tax.taxProfileId} value={tax.taxProfileId}>{tax.name} · {tax.rate}%</SelectItem>)}</SelectContent></Select></Field><Field label="Tratamiento del IVA de compra"><Select value={form.purchaseTaxTreatment} disabled={(purchaseTax?.rate ?? 0) === 0} onValueChange={(value) => setForm({ ...form, purchaseTaxTreatment: value as CreateState["purchaseTaxTreatment"] })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="DeductibleInputVat">IVA descontable</SelectItem><SelectItem value="CapitalizedCost">Mayor valor del costo</SelectItem><SelectItem value="NotApplicable">No aplica</SelectItem></SelectContent></Select></Field></>}</div>

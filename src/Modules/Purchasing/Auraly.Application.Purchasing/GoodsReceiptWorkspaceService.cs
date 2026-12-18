@@ -65,14 +65,9 @@ public sealed class GoodsReceiptWorkspaceService(IGoodsReceiptWorkspaceStore sto
         Require(user, "catalog.costs.manage");
         if (request.SupplierId == Guid.Empty) throw new PurchasingValidationException("Selecciona un proveedor.");
         if (request.ProductId == Guid.Empty) throw new PurchasingValidationException("Selecciona un producto.");
-        var presentation = Normalize(request.PurchasePresentationName, 80)
-            ?? throw new PurchasingValidationException("Indica la presentación de compra.");
-        if (request.UnitsPerPresentation <= 0)
-            throw new PurchasingValidationException("Las unidades por presentación deben ser mayores que cero.");
         return store.AssociateProductAsync(user, request with
         {
-            SupplierProductCode = Normalize(request.SupplierProductCode, 80),
-            PurchasePresentationName = presentation
+            SupplierProductCode = Normalize(request.SupplierProductCode, 80)
         }, cancellationToken);
     }
 

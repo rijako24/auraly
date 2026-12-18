@@ -80,7 +80,8 @@ public sealed record ProductMerchandisingConfiguration(
     decimal? UnitGrossWeightKg = null,
     bool IsGenericProduct = false,
     Guid? ProductColorId = null, string? ProductColorName = null,
-    Guid? ProductSizeId = null, string? ProductSizeName = null);
+    Guid? ProductSizeId = null, string? ProductSizeName = null,
+    ProductPurchasePackage? PurchasePackage = null);
 
 public sealed record SaveProductMerchandisingRequest(
     Guid? ProductCategoryId,
@@ -96,4 +97,5 @@ public sealed record SaveProductMerchandisingRequest(
     decimal? ConversionMaximumLossPercent = null,
     decimal? UnitGrossWeightKg = null,
     bool IsGenericProduct = false,
-    ProductVariantInput? Variant = null);
+    ProductVariantInput? Variant = null,
+    ProductPurchasePackage? PurchasePackage = null);

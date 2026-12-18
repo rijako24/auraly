@@ -168,6 +168,15 @@ Para el MVP:
 - conversiones y empaques de compra complejos siguen fuera del MVP;
 - desasociar significa desactivar, no borrar historial.
 
+La presentación simple de compra pertenece a `dbo.Products`. Un producto tiene
+su unidad base y, cuando aplica, un empaque del catálogo `purchase-presentation`
+con un contenido expresado en esa unidad. Las líneas documentales guardan la
+conversión que aplicaron. La migración del empaque anterior copia únicamente el
+alterno vigente cuando es único y reconocible en el catálogo. Si hay empaques
+distintos o un nombre desconocido, las capturas nuevas empiezan en la unidad
+base hasta que se configure el producto. Los campos anteriores del proveedor se
+conservan para reconciliación y reversión del despliegue durante la transición.
+
 Restricciones:
 
 - no puede repetirse una asociación activa para el mismo negocio, producto y proveedor;

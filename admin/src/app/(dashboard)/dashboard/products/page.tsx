@@ -324,6 +324,7 @@ export default function ProductsPage() {
         name: form.name.trim(),
         description: form.description.trim() || null,
         baseUnitCode: merchandising.baseUnitCode,
+        purchasePackage: merchandising.purchasePackage,
         taxProfileId: taxes.salesTaxProfileId,
         purchaseTaxProfileId: taxes.purchaseTaxProfileId,
         purchaseTaxTreatment: taxes.purchaseTaxTreatment,
@@ -690,7 +691,7 @@ export default function ProductsPage() {
                   <p className="px-1 text-xs text-muted-foreground">La receta se guarda con el producto. La cantidad de cada ingrediente corresponde a una unidad terminada y se expresa en su unidad base de inventario.</p>
                 </div>}
 
-                {editCapabilities.supplier && <ProductFormSection id="product-supplier" icon={Truck} title="Proveedor principal y empaque habitual" description="Requerido. Permite recibir por caja, bulto o paquete y convertir a la unidad del producto.">
+                {editCapabilities.supplier && <ProductFormSection id="product-supplier" icon={Truck} title="Proveedor principal" description="Proveedor y código con el que identifica el producto.">
                   <ProductSupplierEditor ref={supplierEditorRef} embedded productId={selectedProduct.productId} initialDraft={restoredEditDraft?.supplier} onDraftChange={setSupplierDraft} />
                 </ProductFormSection>}
 

@@ -57,15 +57,22 @@ async function readLocalOrder(page: Page) {
 test("la orden precarga y explica el sugerido semanal y permite recalcularlo", async ({ page }, testInfo) => {
   const partyRequests: URL[] = [];
   const productSearches: string[] = [];
+  let associations = 0;
+  let finishAssociation!: () => void;
+  const associationResponse = new Promise<void>(resolve => { finishAssociation = resolve; });
   const unrelatedProduct = { productId: "88888888-8888-8888-8888-888888888888", productCode: "PRD-002", name: "Té verde",
     latestUnitCost: 4000, taxCode: "01", taxRate: 19, taxTreatment: "DeductibleInputVat", barcodes: [],
-    isAssociated: false, purchasePresentationName: "Unidad", unitsPerPresentation: 1 };
+    baseUnitCode: "KG", isAssociated: false, purchasePresentationName: "Unidad", unitsPerPresentation: 1 };
   await page.route("**/api/auth/me", route => json(route, { userId, tenantId, tenantKey: "AURALY", username: "e2e", email: "e2e@auraly.test", firstName: "Prueba", lastName: "E2E", avatarUrl: null, roles: ["Administrator"], permissions }));
   await page.route("**/api/execution-context/tenants", route => json(route, [{ tenantId, name: "Auraly" }]));
   await page.route("**/api/execution-context/businesses", route => json(route, [{ tenantId, businessId, name: "Auraly", timeZone: "America/Bogota" }]));
   await page.route(`**/api/businesses/${businessId}`, route => json(route, { tenantId, businessId, name: "Auraly", pointOfSaleMode: "Retail" }));
   await page.route("**/api/execution-context/access", route => json(route, { tenantId, businessId, roles: ["Administrator"], permissions }));
   await page.route("**/api/commerce/v1/purchase-orders?**", route => json(route, { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 }));
+  await page.route("**/api/commerce/v1/accounting/cost-centers?**", route => json(route, {
+    items: [{ costCenterId: businessId, code: "01", name: "Principal", isActive: true }],
+    page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+  }));
   await page.route("**/api/commerce/v1/goods-receipts/options", route => json(route, {
     warehouses: [{ warehouseId, code: "PPL", name: "Principal" }, { warehouseId: "77777777-7777-7777-7777-777777777777", code: "AUX", name: "Auxiliar" }],
     suppliers: [], purchaseEvidenceTypes: [], withholdingConcepts: [], withholdingJurisdictions: [],
@@ -83,12 +90,14 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
     if (params.get("includeUnassociated") === "true")
       return json(route, { items: [unrelatedProduct], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 });
     return json(route, {
-    items: [{ productId, productCode: "PRD-001", reference: null, name: "Café tostado", supplierProductCode: null, latestUnitCost: 20_000, averageUnitCost: 19_000, taxCode: "01", taxRate: 19, taxTreatment: "DeductibleInputVat", barcodes: [], baseUnitCode: "94", isAssociated: true, purchasePresentationName: "Caja", unitsPerPresentation: 6, isPrimary: true }],
+    items: [{ productId, productCode: "PRD-001", reference: null, name: "Café tostado", supplierProductCode: null, latestUnitCost: 20_000, averageUnitCost: 19_000, taxCode: "01", taxRate: 19, taxTreatment: "DeductibleInputVat", barcodes: [], baseUnitCode: "KG", isAssociated: true, purchasePresentationName: "Caja", unitsPerPresentation: 6, isPrimary: true }],
     page: 1, pageSize: 50, totalCount: 1, totalPages: 1,
     });
   });
-  await page.route("**/api/commerce/v1/goods-receipts/supplier-products", route => {
-    expect(route.request().postDataJSON()).toMatchObject({ supplierId, productId: unrelatedProduct.productId, isPrimary: false });
+  await page.route("**/api/commerce/v1/goods-receipts/supplier-products", async route => {
+    associations++;
+    expect(route.request().postDataJSON()).toEqual({ supplierId, productId: unrelatedProduct.productId });
+    await associationResponse;
     return json(route, { ...unrelatedProduct, isAssociated: true });
   });
   await page.route("**/api/commerce/v1/purchase-orders/suggestions", async route => {
@@ -137,8 +146,12 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
   await page.getByRole("option", { name: /Café tostado/ }).click();
 
   const quantity = dialog.getByRole("textbox", { name: "Cantidad de Café tostado" });
-  await expect(quantity).toHaveValue("2");
+  await expect(quantity).toHaveValue("12");
   await expect(dialog.getByRole("button", { name: /12.*Kilogramo/ })).toBeVisible();
+  const presentation = dialog.getByRole("combobox", { name: "Presentación de Café tostado" });
+  await expect(presentation).toHaveText("KG");
+  await presentation.click();
+  await page.getByRole("option", { name: "Caja · 6 KG", exact: true }).click();
   await quantity.fill("");
   await quantity.blur();
   await expect(quantity).toHaveValue("");
@@ -185,11 +198,20 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
   await page.getByRole("option", { name: /Proveedor Andino/ }).click();
   await restored.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
   await restored.getByTestId("supplier-product-picker-search").fill("Té verde");
-  await page.getByRole("option", { name: /Té verde/ }).click();
-  await expect(restored.getByRole("heading", { name: "Asociar producto al proveedor" })).toBeVisible();
-  await expect(restored.getByRole("textbox", { name: "Cantidad de Té verde" })).toHaveCount(0);
-  await restored.getByRole("button", { name: "Asociar y agregar" }).click();
+  const tea = page.getByRole("option", { name: /Té verde/ });
+  await expect(tea).toBeVisible();
+  expect(associations).toBe(0);
+  await tea.click();
+  try {
+    await expect(restored.getByRole("status")).toContainText("Agregando producto…");
+    await expect(restored.getByRole("button", { name: "Guardar borrador" })).toBeDisabled();
+    await expect(restored.getByRole("button", { name: "Confirmar orden" })).toBeDisabled();
+  } finally {
+    finishAssociation();
+  }
   await expect(restored.getByRole("textbox", { name: "Cantidad de Té verde" })).toHaveValue("1");
+  await expect(restored.getByRole("heading", { name: "Asociar producto al proveedor" })).toHaveCount(0);
+  expect(associations).toBe(1);
   await restored.getByRole("button", { name: "Descartar captura" }).click();
   await expect(restored).toBeHidden();
   await expect.poll(() => readLocalOrder(page)).toBeNull();

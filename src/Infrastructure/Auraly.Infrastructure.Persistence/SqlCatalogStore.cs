@@ -141,19 +141,21 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
                     TargetMarginPercent = targetMargin
                 }] };
             }
-            await ExecuteAsync(connection, transaction, create
+            await ExecuteAsync(connection, transaction, ValidatePurchasePackageSql + (create
                 ? """
                   INSERT dbo.Products
                     (ProductId,TenantId,ProductCode,Reference,Sku,Name,Description,ProductCategoryId,CategoryName,ProductBrandId,BaseUnitCode,TaxProfileId,
-                     PurchaseTaxProfileId,PurchaseTaxTreatment,ManageStock,IsGenericProduct,IsIngredient,UnitGrossWeightKg,ConversionMaximumLossPercent,AllowsFractionalSale,IsWeighable,IsActive,Source,Currency,CreatedAt,UpdatedAt,CreatedByUserId,UpdatedByUserId)
+                     PurchaseTaxProfileId,PurchaseTaxTreatment,ManageStock,IsGenericProduct,IsIngredient,UnitGrossWeightKg,ConversionMaximumLossPercent,AllowsFractionalSale,IsWeighable,IsActive,Source,Currency,CreatedAt,UpdatedAt,CreatedByUserId,UpdatedByUserId,PurchasePackageCode,UnitsPerPurchasePackage)
                   VALUES
                     (@ProductId,@TenantId,@ProductCode,@Reference,@Reference,@Name,@Description,@ProductCategoryId,(SELECT Name FROM dbo.ProductCategories WHERE ProductCategoryId=@ProductCategoryId),@ProductBrandId,@BaseUnitCode,@TaxProfileId,
-                     @PurchaseTaxProfileId,@PurchaseTaxTreatment,@ManageInventory,@IsGenericProduct,COALESCE(@IsIngredient,0),@UnitGrossWeightKg,@ConversionMaximumLossPercent,@AllowsFractionalSale,@IsWeighable,1,0,N'COP',@Now,NULL,@UserId,NULL);
+                     @PurchaseTaxProfileId,@PurchaseTaxTreatment,@ManageInventory,@IsGenericProduct,COALESCE(@IsIngredient,0),@UnitGrossWeightKg,@ConversionMaximumLossPercent,@AllowsFractionalSale,@IsWeighable,1,0,N'COP',@Now,NULL,@UserId,NULL,@PackageCode,COALESCE(@PackageUnits,1));
                   """
                 : """
                   UPDATE dbo.Products SET ProductCode=@ProductCode,Reference=@Reference,Sku=@Reference,Name=@Name,
                     Description=@Description,ProductCategoryId=@ProductCategoryId,CategoryName=(SELECT Name FROM dbo.ProductCategories WHERE ProductCategoryId=@ProductCategoryId),ProductBrandId=@ProductBrandId,BaseUnitCode=@BaseUnitCode,TaxProfileId=@TaxProfileId,
-                    PurchaseTaxProfileId=@PurchaseTaxProfileId,PurchaseTaxTreatment=@PurchaseTaxTreatment,ManageStock=@ManageInventory,IsGenericProduct=@IsGenericProduct,IsIngredient=COALESCE(@IsIngredient,IsIngredient),UnitGrossWeightKg=@UnitGrossWeightKg,ConversionMaximumLossPercent=@ConversionMaximumLossPercent,AllowsFractionalSale=@AllowsFractionalSale,IsWeighable=@IsWeighable,UpdatedAt=@Now,UpdatedByUserId=@UserId
+                    PurchaseTaxProfileId=@PurchaseTaxProfileId,PurchaseTaxTreatment=@PurchaseTaxTreatment,ManageStock=@ManageInventory,IsGenericProduct=@IsGenericProduct,IsIngredient=COALESCE(@IsIngredient,IsIngredient),UnitGrossWeightKg=@UnitGrossWeightKg,ConversionMaximumLossPercent=@ConversionMaximumLossPercent,AllowsFractionalSale=@AllowsFractionalSale,IsWeighable=@IsWeighable,UpdatedAt=@Now,UpdatedByUserId=@UserId,
+                    PurchasePackageCode=CASE WHEN @SetPackage=1 THEN @PackageCode ELSE PurchasePackageCode END,
+                    UnitsPerPurchasePackage=CASE WHEN @SetPackage=1 THEN COALESCE(@PackageUnits,1) ELSE UnitsPerPurchasePackage END
                   WHERE ProductId=@ProductId AND TenantId=@TenantId;
                   IF @@ROWCOUNT=0 THROW 51010, N'No se encontró el producto en la empresa autorizada.', 1;
                   IF @IsGenericProduct=1
@@ -168,7 +170,7 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
                   DELETE FROM dbo.ProductBarcodes WHERE ProductId=@ProductId;
                   DELETE FROM dbo.ProductIdentifiers WHERE ProductId=@ProductId;
                   DELETE FROM dbo.ProductScaleConfigurations WHERE ProductId=@ProductId;
-                  """, ProductParameters(user, productId, request, now), ct);
+                  """), ProductParameters(user, productId, request, now), ct);
             if (create)
                 await ExecuteAsync(connection, transaction, """
                     INSERT dbo.InventoryBalances
@@ -1018,6 +1020,16 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
         return result;
     }
 
+    internal const string ValidatePurchasePackageSql = """
+        IF @PackageCode IS NOT NULL AND NOT EXISTS(
+            SELECT 1 FROM reference.Options WITH (HOLDLOCK)
+            WHERE CatalogCode=N'purchase-presentation' AND Code=@PackageCode AND IsActive=1)
+            AND NOT EXISTS(SELECT 1 FROM dbo.Products WHERE TenantId=@TenantId AND ProductId=@ProductId
+                AND PurchasePackageCode=@PackageCode AND UnitsPerPurchasePackage=@PackageUnits)
+            THROW 51020,N'El empaque de compra seleccionado no está disponible.',1;
+
+        """;
+
     private const string ProductSelect = """
         SELECT p.ProductId,@BusinessId,COALESCE(p.ProductCode,p.Sku),p.Reference,p.Name,p.IsActive,
           (SELECT Barcode AS [Value] FROM dbo.ProductBarcodes barcode WHERE barcode.ProductId=p.ProductId AND barcode.TenantId=@TenantId AND barcode.IsActive=1 FOR JSON PATH),
@@ -1040,11 +1052,12 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
              ) preparation
              WHERE price.ProductId=p.ProductId AND price.BusinessId=@BusinessId
                AND price.IsActive=1 FOR JSON PATH),
-          (SELECT s.SupplierId,s.Identification,s.Name,sp.SupplierProductCode,c.BaseUnitCost,sp.IsPrimary,sp.PurchasePresentationName,sp.UnitsPerPresentation
+          (SELECT s.SupplierId,s.Identification,s.Name,sp.SupplierProductCode,c.BaseUnitCost,sp.IsPrimary
              FROM dbo.SupplierProducts sp JOIN dbo.Suppliers s ON s.SupplierId=sp.SupplierId
              JOIN dbo.SupplierCostAgreements c ON c.SupplierProductId=sp.SupplierProductId AND c.IsActive=1
              WHERE sp.ProductId=p.ProductId AND sp.TenantId=@TenantId AND sp.IsActive=1 FOR JSON PATH),
-          p.TaxProfileId,p.PurchaseTaxProfileId,p.PurchaseTaxTreatment,p.Description,p.BaseUnitCode,p.ManageStock,p.IsWeighable,p.UnitGrossWeightKg,p.IsGenericProduct,p.IsIngredient,p.HasIngredients,p.IsCombo
+          p.TaxProfileId,p.PurchaseTaxProfileId,p.PurchaseTaxTreatment,p.Description,p.BaseUnitCode,p.ManageStock,p.IsWeighable,p.UnitGrossWeightKg,p.IsGenericProduct,p.IsIngredient,p.HasIngredients,p.IsCombo,
+          p.PurchasePackageCode,p.UnitsPerPurchasePackage
         FROM dbo.Products p
         JOIN dbo.Businesses b ON b.BusinessId=@BusinessId
         """;
@@ -1084,7 +1097,8 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
             reader.GetBoolean(15),
             reader.IsDBNull(16) ? null : reader.GetDecimal(16),
             reader.GetBoolean(17),
-            reader.GetBoolean(18),reader.GetBoolean(19),reader.GetBoolean(20));
+            reader.GetBoolean(18),reader.GetBoolean(19),reader.GetBoolean(20),
+            PurchasePackage: reader.IsDBNull(21) ? null : new(reader.GetString(21), reader.GetDecimal(22)));
     }
 
     private async Task<List<PosCatalogItem>> PosItemsAsync(
@@ -1264,8 +1278,6 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
             supplier.Name,
             Code = supplier.SupplierProductCode,
             supplier.IsPrimary,
-            PresentationName = supplier.PurchasePresentationName.Trim(),
-            supplier.UnitsPerPresentation,
             Cost = supplier.BaseUnitCost
         });
         await ExecuteAsync(connection, transaction, """
@@ -1278,12 +1290,10 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
               Name NVARCHAR(200) NOT NULL,
               Code NVARCHAR(120) NULL,
               IsPrimary BIT NOT NULL,
-              PresentationName NVARCHAR(80) NOT NULL,
-              UnitsPerPresentation DECIMAL(19,6) NOT NULL,
               Cost DECIMAL(19,4) NOT NULL);
             INSERT @Input
             SELECT SupplierId,PartyId,SupplierProductId,CostId,Identification,Name,
-                   Code,IsPrimary,PresentationName,UnitsPerPresentation,Cost
+                   Code,IsPrimary,Cost
             FROM OPENJSON(@SuppliersJson) WITH (
               SupplierId UNIQUEIDENTIFIER '$.SupplierId',
               PartyId UNIQUEIDENTIFIER '$.PartyId',
@@ -1293,8 +1303,6 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
               Name NVARCHAR(200) '$.Name',
               Code NVARCHAR(120) '$.Code',
               IsPrimary BIT '$.IsPrimary',
-              PresentationName NVARCHAR(80) '$.PresentationName',
-              UnitsPerPresentation DECIMAL(19,6) '$.UnitsPerPresentation',
               Cost DECIMAL(19,4) '$.Cost');
 
             UPDATE input SET SupplierId=existing.SupplierId
@@ -1322,17 +1330,15 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
               WHERE TenantId=@TenantId AND ProductId=@ProductId AND IsActive=1;
             UPDATE existing
             SET SupplierProductCode=input.Code,
-                PurchasePresentationName=input.PresentationName,
-                UnitsPerPresentation=input.UnitsPerPresentation,
                 IsPrimary=input.IsPrimary,IsActive=1
             FROM dbo.SupplierProducts existing
             JOIN @Input input ON input.SupplierId=existing.SupplierId
             WHERE existing.TenantId=@TenantId AND existing.ProductId=@ProductId;
             INSERT dbo.SupplierProducts
               (SupplierProductId,TenantId,ProductId,SupplierId,SupplierProductCode,
-               PurchasePresentationName,UnitsPerPresentation,IsPrimary,IsActive,CreatedAt)
+               IsPrimary,IsActive,CreatedAt)
             SELECT input.SupplierProductId,@TenantId,@ProductId,input.SupplierId,input.Code,
-                   input.PresentationName,input.UnitsPerPresentation,input.IsPrimary,1,@Now
+                   input.IsPrimary,1,@Now
             FROM @Input input
             WHERE NOT EXISTS (
               SELECT 1 FROM dbo.SupplierProducts existing WITH(UPDLOCK,HOLDLOCK)
@@ -1375,6 +1381,8 @@ public sealed partial class SqlCatalogStore(SqlServerConnectionFactory connectio
          P("@TaxProfileId", r.TaxProfileId), P("@PurchaseTaxProfileId", r.PurchaseTaxProfileId),
          P("@PurchaseTaxTreatment", r.PurchaseTaxTreatment), P("@ManageInventory", r.ManageInventory), P("@IsGenericProduct", r.IsGenericProduct), P("@IsIngredient", r.IsIngredient), P("@IsWeighable", r.IsWeighable),
          P("@UnitGrossWeightKg", r.UnitGrossWeightKg),
+         P("@SetPackage", r.PurchasePackage is not null), P("@PackageCode", r.PurchasePackage?.Code),
+         P("@PackageUnits", r.PurchasePackage?.UnitsPerPackage),
          P("@ConversionMaximumLossPercent", r.ConversionMaximumLossPercent),
          P("@ProductCategoryId", r.ProductCategoryId), P("@ProductBrandId", r.ProductBrandId), P("@AllowsFractionalSale", r.AllowsFractionalSale),
          P("@ParentProductId", r.Link?.ParentProductId),
