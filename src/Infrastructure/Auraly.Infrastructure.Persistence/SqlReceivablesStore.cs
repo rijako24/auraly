@@ -246,8 +246,13 @@ public sealed partial class SqlReceivablesStore(
             -- Capture only filtered keys/amounts, then aggregate their applications.
             -- An advance has no invoice; its site comes from the accepted group.
             CREATE TABLE #FilteredPayments(PaymentId uniqueidentifier PRIMARY KEY,TotalAmount decimal(19,4),
-              PaidAt datetimeoffset(7),PartyName nvarchar(300) COLLATE DATABASE_DEFAULT,DocumentNumber nvarchar(100) COLLATE DATABASE_DEFAULT);
-            INSERT #FilteredPayments SELECT payment.PaymentId,payment.TotalAmount,payment.PaidAt,{partyNameSql},origin.DocumentNumber
+              PaidAt datetimeoffset(7),PartyName nvarchar(300) COLLATE DATABASE_DEFAULT,DocumentNumber nvarchar(100) COLLATE DATABASE_DEFAULT,
+              PartySiteId uniqueidentifier,MatchesSearch bit NOT NULL);
+            INSERT #FilteredPayments
+            SELECT payment.PaymentId,payment.TotalAmount,payment.PaidAt,{partyNameSql},origin.DocumentNumber,payment.PartySiteId,
+              CASE WHEN @Search IS NULL OR origin.DocumentNumber LIKE N'%' + @Search + N'%'
+                OR party.DisplayName LIKE N'%' + @Search + N'%' OR party.LegalName LIKE N'%' + @Search + N'%'
+                OR party.Identification LIKE N'%' + @Search + N'%' THEN 1 ELSE 0 END
             FROM dbo.CustomerPayments payment
             INNER JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
               AND origin.SubledgerKind=N'Receivable' AND origin.BusinessId=payment.BusinessId
@@ -257,48 +262,68 @@ public sealed partial class SqlReceivablesStore(
             WHERE payment.BusinessId=@BusinessId AND business.TenantId=@TenantId
               AND (@CustomerId IS NULL OR payment.CustomerId=@CustomerId)
               AND (@From IS NULL OR payment.PaidAt>=@From)
-              AND (@To IS NULL OR payment.PaidAt<@To)
-              AND (@Status IS NULL AND @Overdue IS NULL OR EXISTS(
-                SELECT 1 FROM accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,payment.PaymentId) application
-                JOIN dbo.Receivables invoice ON invoice.ReceivableId=application.ReceivableId
-                WHERE application.PaymentId=payment.PaymentId
-                  AND (@PartySiteId IS NULL OR invoice.PartySiteId=@PartySiteId)
+              AND (@To IS NULL OR payment.PaidAt<@To);
+            DECLARE @ApplicationsFilter bit=CASE WHEN @PartySiteId IS NOT NULL OR @Status IS NOT NULL OR @Overdue IS NOT NULL
+              OR (@Search IS NOT NULL AND EXISTS(SELECT 1 FROM #FilteredPayments WHERE MatchesSearch=0)) THEN 1 ELSE 0 END;
+            DECLARE @Page TABLE(PaymentId uniqueidentifier PRIMARY KEY);
+            CREATE TABLE #ApplicationScope(PaymentId uniqueidentifier PRIMARY KEY);
+            IF @ApplicationsFilter=0
+            BEGIN
+              INSERT @Page SELECT filtered.PaymentId FROM #FilteredPayments filtered
+              ORDER BY {pageOrder} OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+              INSERT #ApplicationScope SELECT PaymentId FROM @Page;
+            END
+            ELSE INSERT #ApplicationScope SELECT PaymentId FROM #FilteredPayments;
+
+            -- Resolve corrected applications once, and use only the page when
+            -- the application facts are not needed for filtering or totals.
+            SELECT moved.PaymentId,moved.ReceivableId,moved.Amount INTO #Reapplied
+            FROM accounting.ReceiptReappliedAmounts moved
+            JOIN #ApplicationScope selected ON selected.PaymentId=moved.PaymentId
+            WHERE moved.TenantId=@TenantId AND moved.BusinessId=@BusinessId;
+            CREATE CLUSTERED INDEX IX_Reapplied_Payment ON #Reapplied(PaymentId);
+            SELECT original.PaymentId,original.ReceivableId,original.Amount,original.LineNumber
+            INTO #ReceiptApplications
+            FROM dbo.CustomerPaymentApplications original
+            JOIN #ApplicationScope selected ON selected.PaymentId=original.PaymentId
+            WHERE NOT EXISTS(SELECT 1 FROM #Reapplied moved WHERE moved.PaymentId=original.PaymentId)
+            UNION ALL SELECT PaymentId,ReceivableId,Amount,0 FROM #Reapplied;
+            CREATE CLUSTERED INDEX IX_ReceiptApplications_Payment ON #ReceiptApplications(PaymentId);
+            IF @ApplicationsFilter=1
+            BEGIN
+              SELECT application.PaymentId,SUM(application.Amount) TotalApplied,
+                SUM(CASE WHEN invoice.PartySiteId=@PartySiteId THEN application.Amount ELSE 0 END) SiteApplied,
+                MAX(CASE WHEN invoice.PartySiteId=@PartySiteId THEN 1 ELSE 0 END) HasSite,
+                MAX(CASE WHEN invoice.ReceivableId IS NOT NULL AND (@PartySiteId IS NULL OR invoice.PartySiteId=@PartySiteId)
                   AND (@Status IS NULL OR invoice.Status=@Status)
                   AND (@Overdue IS NULL OR (@Overdue=1 AND invoice.OutstandingAmount>0 AND invoice.DueDate<@Now)
-                    OR (@Overdue=0 AND (invoice.OutstandingAmount=0 OR invoice.DueDate>=@Now)))))
-              AND (@Search IS NULL OR origin.DocumentNumber LIKE N'%' + @Search + N'%'
-                OR party.DisplayName LIKE N'%' + @Search + N'%' OR party.LegalName LIKE N'%' + @Search + N'%'
-                OR party.Identification LIKE N'%' + @Search + N'%'
-                OR EXISTS(SELECT 1 FROM accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,payment.PaymentId) application
-                  JOIN dbo.Receivables invoice ON invoice.ReceivableId=application.ReceivableId
-                  WHERE application.PaymentId=payment.PaymentId
-                    AND (@PartySiteId IS NULL OR invoice.PartySiteId=@PartySiteId)
-                    AND invoice.DocumentNumber LIKE N'%' + @Search + N'%'));
-            IF @PartySiteId IS NOT NULL
-            BEGIN
-              SELECT filtered.PaymentId,
-                COALESCE(SUM(CASE WHEN invoice.PartySiteId=@PartySiteId THEN application.Amount ELSE 0 END),0)
-                  +CASE WHEN payment.PartySiteId=@PartySiteId THEN payment.TotalAmount-COALESCE(SUM(application.Amount),0)
-                    ELSE 0 END AppliedAmount
-              INTO #SiteApplied
-              FROM #FilteredPayments filtered JOIN dbo.CustomerPayments payment ON payment.PaymentId=filtered.PaymentId
-              OUTER APPLY accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,filtered.PaymentId) application
+                    OR (@Overdue=0 AND (invoice.OutstandingAmount=0 OR invoice.DueDate>=@Now)))
+                  THEN 1 ELSE 0 END) MatchesStatus,
+                MAX(CASE WHEN (@PartySiteId IS NULL OR invoice.PartySiteId=@PartySiteId)
+                  AND invoice.DocumentNumber LIKE N'%' + @Search + N'%' THEN 1 ELSE 0 END) MatchesSearch
+              INTO #ApplicationFilters
+              FROM #ReceiptApplications application
               LEFT JOIN dbo.Receivables invoice ON invoice.ReceivableId=application.ReceivableId AND invoice.BusinessId=@BusinessId
-              GROUP BY filtered.PaymentId,payment.PartySiteId,payment.TotalAmount
-              HAVING payment.PartySiteId=@PartySiteId OR MAX(CASE WHEN invoice.PartySiteId=@PartySiteId THEN 1 ELSE 0 END)=1;
-              DELETE filtered FROM #FilteredPayments filtered
-                WHERE NOT EXISTS(SELECT 1 FROM #SiteApplied siteApplied WHERE siteApplied.PaymentId=filtered.PaymentId);
-              UPDATE filtered SET TotalAmount=siteApplied.AppliedAmount
-                FROM #FilteredPayments filtered JOIN #SiteApplied siteApplied ON siteApplied.PaymentId=filtered.PaymentId;
+              GROUP BY application.PaymentId;
+              DELETE filtered FROM #FilteredPayments filtered LEFT JOIN #ApplicationFilters criteria ON criteria.PaymentId=filtered.PaymentId
+              WHERE ((@Status IS NOT NULL OR @Overdue IS NOT NULL) AND COALESCE(criteria.MatchesStatus,0)=0)
+                 OR (filtered.MatchesSearch=0 AND COALESCE(criteria.MatchesSearch,0)=0)
+                 OR (@PartySiteId IS NOT NULL AND (filtered.PartySiteId IS NULL OR filtered.PartySiteId<>@PartySiteId)
+                   AND COALESCE(criteria.HasSite,0)=0);
+              IF @PartySiteId IS NOT NULL
+                UPDATE filtered SET TotalAmount=COALESCE(criteria.SiteApplied,0)
+                  +CASE WHEN filtered.PartySiteId=@PartySiteId THEN filtered.TotalAmount-COALESCE(criteria.TotalApplied,0) ELSE 0 END
+                FROM #FilteredPayments filtered LEFT JOIN #ApplicationFilters criteria ON criteria.PaymentId=filtered.PaymentId;
+              INSERT @Page SELECT filtered.PaymentId FROM #FilteredPayments filtered
+              ORDER BY {pageOrder} OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
             END;
             SELECT COUNT(*),COALESCE(SUM(TotalAmount),0) FROM #FilteredPayments;
-            DECLARE @Page TABLE(PaymentId uniqueidentifier PRIMARY KEY);
-            INSERT @Page(PaymentId)
-            -- Reuse the same filter/sort facts, including the amount already
-            -- scoped to the selected site, before hydrating only this page.
-            SELECT filtered.PaymentId FROM #FilteredPayments filtered
-            ORDER BY {pageOrder}
-            OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+            SELECT application.PaymentId,application.ReceivableId,application.Amount,application.LineNumber
+            INTO #PageApplications
+            FROM @Page page
+            JOIN #ReceiptApplications application ON application.PaymentId=page.PaymentId
+            WHERE @PartySiteId IS NULL OR EXISTS(SELECT 1 FROM dbo.Receivables invoice
+              WHERE invoice.ReceivableId=application.ReceivableId AND invoice.BusinessId=@BusinessId AND invoice.PartySiteId=@PartySiteId);
             SELECT payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               filtered.TotalAmount,payment.Status,
               COUNT(application.ReceivableId) AppliedDocumentCount,payment.CustomerId,
@@ -314,10 +339,7 @@ public sealed partial class SqlReceivablesStore(
             LEFT JOIN dbo.AccountingSourceDocuments correction ON correction.TenantId=@TenantId AND correction.BusinessId=@BusinessId
               AND correction.ReversesDocumentId=payment.PaymentId
               AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(correction.PayloadJson,N'$.ReallocatedReceiptId'))=payment.PaymentId
-            OUTER APPLY (SELECT application.ReceivableId
-              FROM accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,payment.PaymentId) application
-              WHERE @PartySiteId IS NULL OR EXISTS(SELECT 1 FROM dbo.Receivables invoice
-                WHERE invoice.ReceivableId=application.ReceivableId AND invoice.PartySiteId=@PartySiteId)) application
+            LEFT JOIN #PageApplications application ON application.PaymentId=page.PaymentId
             WHERE payment.BusinessId=@BusinessId AND business.TenantId=@TenantId
             GROUP BY payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               filtered.TotalAmount,payment.Status,payment.CustomerId,
@@ -331,12 +353,10 @@ public sealed partial class SqlReceivablesStore(
             ORDER BY tender.PaymentId,tender.LineNumber;
             SELECT application.PaymentId,application.ReceivableId,receivable.DocumentNumber,application.Amount,
               sale.DocumentNumber,COALESCE(sale.FiscalNumber,fiscal.FiscalNumber)
-            FROM @Page page
-            CROSS APPLY accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,page.PaymentId) application
+            FROM #PageApplications application
             INNER JOIN dbo.Receivables receivable ON receivable.ReceivableId=application.ReceivableId AND receivable.BusinessId=@BusinessId
             LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=receivable.SourceDocumentId AND sale.BusinessId=@BusinessId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=receivable.SourceDocumentId AND fiscal.BusinessId=@BusinessId
-            WHERE @PartySiteId IS NULL OR receivable.PartySiteId=@PartySiteId
             ORDER BY application.PaymentId,application.LineNumber,application.ReceivableId;
             SELECT applied.PaymentId,SUM(applied.Amount) NetAppliedAmount
             FROM accounting.PortfolioAppliedAmounts(@BusinessId,N'Receivable') applied

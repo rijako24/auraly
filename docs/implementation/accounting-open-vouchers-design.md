@@ -6240,3 +6240,9 @@ caja, Editar recibo abre la edición de aplicaciones dentro del mismo documento.
 El historial de recaudos usa el mismo editor para los abonos generados desde
 cartera. Al volver a abrir un recibo de caja con un recaudo, la consulta del
 documento recupera el asiento vinculado por la identidad de ese pago.
+
+El historial resuelve las aplicaciones vigentes en un conjunto. Si los filtros
+o el total de la sede requieren leer aplicaciones, se consultan sobre los
+recaudos que ya coinciden con los filtros de cliente y fecha. Para el resto,
+se pagina primero y se leen únicamente las aplicaciones de la página. La misma
+proyección alimenta el conteo, el total y el detalle sin llamadas adicionales.

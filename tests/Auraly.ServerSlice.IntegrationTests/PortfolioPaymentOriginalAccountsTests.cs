@@ -143,6 +143,13 @@ public sealed partial class ReceivablesVerticalSliceTests
         Assert.Equal(700m, receipt.NetAppliedAmount);
         Assert.Equal(destination, Assert.Single(receipt.Applications).ReceivableId);
         Assert.Equal(700m, Assert.Single(receipt.Payments).Amount);
+        var moved = (await client.GetFromJsonAsync<CustomerPaymentHistoryPage>(
+            $"{api}/receivable-payments?customerId={customerId:D}&search=REALLOC-{destination:N}&page=1&pageSize=25"))!;
+        Assert.Equal(1, moved.TotalCount);
+        Assert.Equal(payment.PaymentId, Assert.Single(moved.Items).PaymentId);
+        var previous = (await client.GetFromJsonAsync<CustomerPaymentHistoryPage>(
+            $"{api}/receivable-payments?customerId={customerId:D}&search=REALLOC-{original:N}&page=1&pageSize=25"))!;
+        Assert.Equal(0, previous.TotalCount);
     }
 
     [Fact]
