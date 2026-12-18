@@ -94,15 +94,16 @@ try {
     if (!capture) throw new Error("La caja anterior no guardó el producto en el borrador.");
   }
   const draft = await edgeRequest("/drafts/active");
-  if (draft?.lines?.length !== 1 || !draft.draftId) throw new Error("No quedó un borrador con el producto de prueba.");
-  const state = { turn: health.workSessionId, draft: draft.draftId, lines: draft.lines.length };
+  if (draft?.lines?.length !== 1 || !draft.draftId?.value) throw new Error("No quedó un borrador con el producto de prueba.");
+  const state = { turn: health.workSessionId, draft: draft.draftId.value, lines: draft.lines.length };
   if (phase === "before") {
     await writeFile(beforePath, JSON.stringify(state));
     console.log(JSON.stringify({ version: "RC92", enrolled: true, offlineLogin: true, openShift: true, draftWithLine: true }));
   } else {
     const before = JSON.parse(await readFile(beforePath, "utf8"));
-    if (before.turn !== state.turn || before.draft !== state.draft || before.lines !== state.lines) {
-      throw new Error("La actualización no conservó el mismo turno y borrador.");
+    if (before.turn !== state.turn) throw new Error("La actualización no conservó el mismo turno.");
+    if (before.draft !== state.draft || before.lines !== state.lines) {
+      throw new Error("La actualización no conservó el mismo borrador.");
     }
     console.log(JSON.stringify({ from: "RC92", to: "RC101", offlineLogin: true, enrollmentPreserved: true, centerPreserved: true, shiftPreserved: true, draftPreserved: true }));
   }
