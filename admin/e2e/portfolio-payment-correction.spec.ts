@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 
 for (const direction of ["receivables", "payables"] as const) for (const width of [1440, 390]) {
-  test(`${direction} muestra números de factura y una sola anulación, ancho ${width}`, async ({ page, baseURL }) => {
+  const exerciseReallocation = direction === "receivables" && width === 390;
+  const scenario = exerciseReallocation ? "corrige aplicaciones con el historial pendiente" : "muestra facturas y una sola anulación";
+  test(`${direction} ${scenario}, ancho ${width}`, async ({ page, baseURL }) => {
     await page.setViewportSize({ width, height: 900 });
     const tenantId = "11111111-1111-1111-1111-111111111111";
     const businessId = "22222222-2222-2222-2222-222222222222";
@@ -11,7 +13,6 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     const destinationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const permissions = ["accounting.read", "accounting.manual.create", "accounting.manual.send",
       "receivables.read", "receivables.payments.create", "payables.read", "payables.payments.create"];
-    const exerciseReallocation = direction === "receivables" && width === 390;
     if (exerciseReallocation) permissions.push("accounting.manual.correct-journal");
     const user = { userId: "66666666-6666-6666-6666-666666666666", tenantId, tenantKey: "@auraly",
       username: "correction-e2e", firstName: "Prueba", lastName: "Cartera", roles: [], permissions };
@@ -26,6 +27,9 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     let sessionCalls = 0;
     let historyCalls = 0;
     let reallocationWrites = 0;
+    let reallocated = false;
+    let resumeHistory!: () => void;
+    const slowHistory = new Promise<void>(resolve => { resumeHistory = resolve; });
     let annulled = false;
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url());
@@ -40,10 +44,12 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
       else if (path.endsWith("/reference-options/accounting-voucher-type")) body = [{ id: "accounting", code: "Accounting", label: "Comprobante contable" }];
       else if (path.endsWith("/receivable-payments") || path.endsWith("/payable-payments")) {
         historyCalls++;
+        if (reallocated) await slowHistory;
         body = {
         items: [{ paymentId, paidAt: "2026-10-28T12:00:00Z", documentNumber: "RCC-100",
           currencyCode: "COP", totalAmount: 10000, status: "Processed", netAppliedAmount: annulled ? 0 : 10000,
           appliedDocumentCount: 1, payments: [{ methodCode: "Cash" }],
+          allocationCorrectionId: reallocated ? destinationId : null,
           applications: [{ receivableId: paymentId, payableId: paymentId, documentNumber: "FAC-1",
             internalDocumentNumber: "VTA-100", fiscalNumber: "FE1234", amount: 10000 }],
           customerName: "Cliente A", supplierName: "Proveedor A" }],
@@ -56,7 +62,12 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
           expect(route.request().postDataJSON().allocations).toEqual([
             expect.objectContaining({ receivableId: destinationId, accountId, amount: 10000 }),
           ]);
-          await route.fulfill({ status: 409, json: { detail: "La sesión original del recaudo está cerrada." } });
+          if (reallocationWrites === 1) {
+            await route.fulfill({ status: 409, json: { detail: "La sesión original del recaudo está cerrada." } });
+          } else {
+            reallocated = true;
+            await route.fulfill({ status: 202, json: { documentId: destinationId, status: "Accepted" } });
+          }
           return;
         }
         body = { partyId, partyName: "Cliente A", documentNumber: "RCC-100", amount: 10000,
@@ -121,10 +132,19 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
       await expect(dialog.getByRole("alert")).toHaveText("La sesión original del recaudo está cerrada.");
       await expect(dialog.getByLabel("Motivo de la corrección")).toHaveValue("Documento equivocado");
       expect(reallocationWrites).toBe(1);
-      await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
-    } else {
-      await expect(row.getByRole("button", { name: "Corregir aplicaciones" })).toHaveCount(0);
+      try {
+        await save.click();
+        await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
+        await expect(row.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
+        await expect(row.getByRole("button", { name: "Corregir aplicaciones" })).toHaveCount(0);
+        expect(reallocationWrites).toBe(2);
+        expect(sessionCalls).toBe(0);
+      } finally {
+        resumeHistory();
+      }
+      return;
     }
+    await expect(row.getByRole("button", { name: "Corregir aplicaciones" })).toHaveCount(0);
     await row.getByRole("button", { name: action }).click();
     await expect(page.getByRole("dialog").getByRole("heading", {
       name: action,
