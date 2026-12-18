@@ -27,7 +27,7 @@ public sealed partial class SqlAccountingPostingProcessor
         foreach (var item in reversals)
         {
             var payable = item.SubledgerKind == AccountingSubledgerKinds.Payable;
-            if (item.ReversedTransactionType is not (null or "CreditApplication" or "PaymentReturn") ||
+            if (item.ReversedTransactionType is not (null or "CreditApplication" or "PaymentReturn" or "ReceiptReallocation") ||
                 item.SubledgerKind is not (AccountingSubledgerKinds.Payable or AccountingSubledgerKinds.Receivable) ||
                 item.EffectId == Guid.Empty || item.GroupId == Guid.Empty || item.ReversesTransactionId == Guid.Empty || item.Amount <= 0 ||
                 !claimed.Add(item.PositionSourceLineId) || !raw.TryGetValue(item.PositionSourceLineId, out var line) ||
@@ -42,11 +42,22 @@ public sealed partial class SqlAccountingPostingProcessor
                     (item.AdvanceSourceLineId is not { } creditLineId || !raw.TryGetValue(creditLineId, out var credit) || credit.PartyId != line.PartyId ||
                      credit.ExistingPosition is not { ReversesTransactionId: null } creditTarget || creditTarget.SubledgerId != item.AdvancePositionId ||
                      creditTarget.SubledgerKind != (payable ? AccountingSubledgerKinds.SupplierCredit : AccountingSubledgerKinds.CustomerCredit))) ||
-                item.ReversedTransactionType == "PaymentReturn" && (item.AdvancePositionId is not null || item.AdvanceSourceLineId is not null))
+                item.ReversedTransactionType is "PaymentReturn" or "ReceiptReallocation" &&
+                    (item.AdvancePositionId is not null || item.AdvanceSourceLineId is not null))
                 throw new InvalidOperationException("The accepted unapplication does not match its original transaction and advance lines.");
         }
         foreach (var group in reversals.GroupBy(item => (item.AdvancePositionId, item.GroupId)))
         {
+            if (group.First().ReversedTransactionType == "ReceiptReallocation")
+            {
+                if (request.ReallocatedReceiptId is null || group.Key.GroupId != request.VoucherId ||
+                    group.Any(item => item.ReversedTransactionType != "ReceiptReallocation" ||
+                        item.SubledgerKind != AccountingSubledgerKinds.Receivable ||
+                        raw[item.PositionSourceLineId].PartyId != request.MainPartyId) ||
+                    group.Sum(item => item.Amount) != effects.Positions.Sum(item => item.Amount))
+                    throw new InvalidOperationException("The receipt reallocation must preserve the full amount and customer.");
+                continue;
+            }
             if (group.First().ReversedTransactionType == "PaymentReturn")
             {
                 var first = group.First();
@@ -174,5 +185,34 @@ public sealed partial class SqlAccountingPostingProcessor
             while (await reader.ReadAsync(token)) if (!reader.IsDBNull(0)) customers.Add(reader.GetGuid(0));
         }
         return customers.ToArray();
+    }
+
+    private async Task ApplyReceiptReallocationAsync(SqlConnection connection, SqlTransaction transaction,
+        SourceEnvelope source, IReadOnlyList<VoucherFinancialPositionEffect> applications, CancellationToken token)
+    {
+        await using var command = new SqlCommand(DeclarePortfolioBalanceChangesSql + """
+            DECLARE @Applications TABLE(EffectId uniqueidentifier PRIMARY KEY,PositionId uniqueidentifier,
+              SourceLineId uniqueidentifier,Amount decimal(19,4));
+            INSERT @Applications SELECT EffectId,SubledgerId,SourceLineId,Amount
+              FROM accounting.SourcePositionIndex
+              WHERE TenantId=@TenantId AND BusinessId=@BusinessId AND SourceDocumentId=@DocumentId
+                AND SourceDocumentType=@DocumentType AND SubledgerKind=N'Receivable' AND EffectKind=N'Reapplication';
+            IF @@ROWCOUNT<>@Count THROW 51850,'The accepted receipt reallocation is incomplete.',1;
+            INSERT @PortfolioChanges SELECT PositionId,-SUM(Amount) FROM @Applications GROUP BY PositionId;
+            """ + PortfolioBalanceChangesSql("Receivables", "ReceivableId", PortfolioBalanceChangeKind.Settlement) + """
+            INSERT dbo.ReceivableTransactions(ReceivableTransactionId,ReceivableId,TransactionType,Amount,
+              SourceDocumentId,SourceDocumentType,SourceLineId,OccurredAt,CreatedAt)
+            SELECT EffectId,PositionId,N'Payment',Amount,@DocumentId,@DocumentType,SourceLineId,@At,@Now
+              FROM @Applications;
+            IF @@ROWCOUNT<>@Count THROW 51850,'The receipt reallocation history is incomplete.',1;
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@Count", applications.Count);
+        command.Parameters.AddWithValue("@TenantId", source.TenantId);
+        command.Parameters.AddWithValue("@BusinessId", source.BusinessId);
+        command.Parameters.AddWithValue("@DocumentId", source.DocumentId);
+        command.Parameters.AddWithValue("@DocumentType", source.DocumentType);
+        command.Parameters.AddWithValue("@At", source.OccurredAt);
+        command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());
+        await command.ExecuteNonQueryAsync(token);
     }
 }

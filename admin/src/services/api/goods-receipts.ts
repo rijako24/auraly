@@ -119,6 +119,7 @@ export interface GoodsReceiptLineSnapshot extends GoodsReceiptLine {
 }
 
 export interface GoodsReceiptDraft {
+  purchaseOrderAmendment?: number | null;
   costEditOfReceiptId?: string | null;
   baseCostRevisionNumber?: number | null;
   financialDiscount?: GoodsReceiptFinancialDiscount | null;
@@ -204,6 +205,7 @@ export interface GoodsReceiptDetail {
 }
 
 export interface SaveGoodsReceiptDraftRequest {
+  purchaseOrderAmendment?: number | null;
   costEditOfReceiptId?: string | null;
   baseCostRevisionNumber?: number | null;
   financialDiscount?: GoodsReceiptFinancialDiscount | null;
@@ -379,6 +381,7 @@ export const goodsReceiptsApi = {
     "/commerce/v1/goods-receipts/cost-withholdings-preview", request,
   ),
   confirm: (request: {
+    purchaseOrderAmendment?: number | null;
     financialDiscount?: GoodsReceiptFinancialDiscount | null;
     referencedCostDocuments?: GoodsReceiptVoucherCost[] | null;
   costCenterId?: string | null;

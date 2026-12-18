@@ -628,18 +628,8 @@ public sealed partial class SqlGoodsReceiptStore(
             return result;
         }
 
-        await using var command = new SqlCommand(
-            "purchasing.ReceiptOrderValidate", connection, transaction)
-        {
-            CommandType = CommandType.StoredProcedure
-        };
-        command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
-        command.Parameters.AddWithValue("@PurchaseOrderId", request.PurchaseOrderId.Value);
-        command.Parameters.AddWithValue("@WarehouseId", request.WarehouseId);
-        command.Parameters.AddWithValue("@SupplierId", request.SupplierId);
-        command.Parameters.AddWithValue("@CanAuthorizeOverReceipt",
-            user.Permissions.Contains(PurchasingPermissionCodes.AuthorizeOverReceipt));
-        command.Parameters.AddWithValue("@LinesJson", JsonSerializer.Serialize(request.Lines.Select(line => new
+        await using var command = ReceiptOrderCommand(connection, transaction, user, request.PurchaseOrderId.Value,
+            request.WarehouseId, request.SupplierId, request.PurchaseOrderAmendment, JsonSerializer.Serialize(request.Lines.Select(line => new
         {
             line.PurchaseOrderLineId,
             line.ProductId,
@@ -660,6 +650,26 @@ public sealed partial class SqlGoodsReceiptStore(
             throw new PurchasingValidationException(exception.Message);
         }
         return result;
+    }
+
+    internal static SqlCommand ReceiptOrderCommand(SqlConnection connection, SqlTransaction transaction,
+        PurchasingUserIdentity user, Guid orderId, Guid? warehouseId, Guid? supplierId,
+        int? amendment, string linesJson, bool forDraft = false)
+    {
+        var command = new SqlCommand("purchasing.ReceiptOrderValidate", connection, transaction)
+        {
+            CommandType = CommandType.StoredProcedure
+        };
+        command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+        command.Parameters.AddWithValue("@PurchaseOrderId", orderId);
+        command.Parameters.Add("@WarehouseId", SqlDbType.UniqueIdentifier).Value = (object?)warehouseId ?? DBNull.Value;
+        command.Parameters.Add("@SupplierId", SqlDbType.UniqueIdentifier).Value = (object?)supplierId ?? DBNull.Value;
+        command.Parameters.AddWithValue("@CanAuthorizeOverReceipt",
+            user.Permissions.Contains(PurchasingPermissionCodes.AuthorizeOverReceipt));
+        command.Parameters.Add("@PurchaseOrderAmendment", SqlDbType.Int).Value = (object?)amendment ?? DBNull.Value;
+        command.Parameters.AddWithValue("@LinesJson", linesJson);
+        command.Parameters.AddWithValue("@ForDraft", forDraft);
+        return command;
     }
 
     internal static async Task<SupportFiscalAllocation> AllocateSupportFiscalAsync(

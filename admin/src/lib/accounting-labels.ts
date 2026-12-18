@@ -23,12 +23,13 @@ export function canRetryAccountingPosting(status: string | null | undefined, err
     status === "NeedsIntervention" || status === "DeadLettered" || status === "Failed" ||
     (status === "Pending" && Boolean(error));
 }
-export function accountingReversalStatusLabel(documentId:string|null|undefined,status:string|null|undefined){
+export function accountingReversalStatusLabel(documentId:string|null|undefined,status:string|null|undefined,isCorrection=false){
   if(!documentId)return null;
-  if(status==="Posted")return "Anulado";
-  if(status==="AccountingPendingConfiguration")return "Anulación pendiente de configuración";
-  if(status==="NeedsIntervention"||status==="DeadLettered"||status==="Failed")return "Anulación requiere revisión";
-  return "Anulación en proceso";
+  if(status==="Posted")return isCorrection ? "Corregido" : "Anulado";
+  const action = isCorrection ? "Corrección" : "Anulación";
+  if(status==="AccountingPendingConfiguration")return `${action} pendiente de configuración`;
+  if(status==="NeedsIntervention"||status==="DeadLettered"||status==="Failed")return `${action} requiere revisión`;
+  return `${action} en proceso`;
 }
 export function fiscalStatusLabel(value:string|null|undefined){return value?fiscalStatuses[value]??humanize(value):"Sin envío fiscal"}
 export function businessStatusLabel(value:string|null|undefined){return value?businessStatuses[value]??humanize(value):"Sin estado"}

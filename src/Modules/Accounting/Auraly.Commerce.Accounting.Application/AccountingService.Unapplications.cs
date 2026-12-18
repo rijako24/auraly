@@ -14,12 +14,78 @@ public sealed record UnapplicationCandidate(Guid? AccountId, string? AccountCode
 public sealed record PaymentCorrectionTender(Guid? AccountId, string? AccountCode, string? AccountName,
     string MethodCode, decimal Amount);
 
+public sealed record PaymentCorrectionApplication(Guid PositionId, Guid TransactionId, UnapplicationCandidate Original, decimal Amount);
+
 public sealed record PaymentCorrectionCandidate(Guid PaymentId, string DocumentNumber, decimal TotalAmount,
-    IReadOnlyList<(Guid PositionId, Guid TransactionId, UnapplicationCandidate Original)> Applications,
+    IReadOnlyList<PaymentCorrectionApplication> Applications,
     IReadOnlyList<PaymentCorrectionTender> Tenders);
 
 public sealed partial class AccountingService
 {
+    public async Task<ReceiptCorrectionCapture?> GetReceiptReallocationCaptureAsync(AccountingUserIdentity user,
+        Guid paymentId, CancellationToken token)
+    {
+        DemandReceiptReallocation(user);
+        var payment = await store.GetPaymentCorrectionAsync(user, "Receivable", paymentId, token);
+        if (payment is null) return null;
+        var party = ValidateReceiptReallocationShape(payment);
+        foreach (var application in payment.Applications) ValidateUnapplicationCandidate(application.Original);
+        if (payment.Applications.Any(item => item.Original.AvailableAmount != item.Amount))
+            throw new AccountingConflictException("El recibo tiene aplicaciones previamente corregidas.");
+        return new(party.PartyId, party.PartyName, payment.DocumentNumber, payment.TotalAmount,
+            payment.Applications.Select(item => new ReceiptOriginalApplication(item.PositionId, item.Original.DocumentNumber, item.Amount)).ToArray());
+    }
+
+    public async Task<AccountingManualDocumentAcceptance> ReallocateReceiptAsync(AccountingUserIdentity user,
+        Guid paymentId, ReceiptAllocationCorrectionRequest request, CancellationToken token)
+    {
+        DemandReceiptReallocation(user);
+        if (paymentId == Guid.Empty || request.CorrectionId == Guid.Empty || paymentId == request.CorrectionId ||
+            request.OccurredAt == default || request.CostCenterId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length > 500 ||
+            request.Allocations is not { Count: >= 1 and <= 100 } || request.Allocations.Any(item => item is null || item.Amount <= 0 ||
+                item.LineId == Guid.Empty || item.ReceivableId == Guid.Empty || item.AccountId == Guid.Empty) ||
+            request.Allocations.Select(item => item.ReceivableId).Distinct().Count() != request.Allocations.Count)
+            throw new AccountingValidationException("Indica el motivo, los documentos de destino y el valor que se aplicará a cada uno.");
+        var payment = await store.GetPaymentCorrectionAsync(user, "Receivable", paymentId, token)
+            ?? throw new AccountingConflictException("El recaudo original no tiene aplicaciones contabilizadas en esta sede.");
+        var party = ValidateReceiptReallocationShape(payment);
+        if (request.Allocations.Any(item => item.Amount > payment.TotalAmount) ||
+            request.Allocations.Sum(item => item.Amount) != payment.TotalAmount)
+            throw new AccountingValidationException("Las aplicaciones deben sumar el importe registrado en el recibo.");
+        var originalPositions = payment.Applications.Select(item => item.PositionId).ToHashSet();
+        if (request.Allocations.Any(item => originalPositions.Contains(item.ReceivableId)))
+            throw new AccountingValidationException("Selecciona documentos distintos de los que figuran en el recibo original.");
+        var inverse = payment.Applications.Select(item => new ManualVoucherLineRequest(item.Original.AccountId!.Value,
+            party.PartyId, request.CostCenterId, "Reabrir documento del recibo", item.Amount, 0m, LineId: item.TransactionId,
+            ExistingPosition: new("Receivable", item.PositionId, item.TransactionId)));
+        var destinations = request.Allocations.Select(item => new ManualVoucherLineRequest(item.AccountId, party.PartyId,
+            request.CostCenterId, "Aplicar recibo al documento", 0m, item.Amount, LineId: item.LineId,
+            ExistingPosition: new("Receivable", item.ReceivableId)));
+        return await AcceptJournalAsync(user, new ConfirmManualAccountingVoucherRequest(request.CorrectionId, user.BusinessId,
+            request.OccurredAt, "MANUAL_VOUCHER", "Corrección de aplicaciones del recibo", [.. inverse, .. destinations],
+            party.PartyId, Reference: payment.DocumentNumber, PayloadVersion: 4, VoucherTypeCode: "Accounting", CurrencyCode: "COP",
+            ReversesDocumentId: paymentId, CorrectionReason: request.Reason.Trim(), ReallocatedReceiptId: paymentId), token);
+    }
+
+    private static void DemandReceiptReallocation(AccountingUserIdentity user)
+    {
+        Demand(user, AccountingPermissionCodes.Read);
+        Demand(user, AccountingPermissionCodes.CorrectJournalVoucher);
+        Demand(user, AccountingPermissionCodes.ManualSend);
+        AccountingVoucherFinancialValidation.DemandPaymentPermission(user, payable: false);
+    }
+
+    private static UnapplicationCandidate ValidateReceiptReallocationShape(PaymentCorrectionCandidate payment)
+    {
+        if (payment.Applications.Count is < 1 or > 100 || payment.Tenders.Count is < 1 or > 100 ||
+            payment.Applications.Select(item => item.Original.PartyId).Distinct().Count() != 1 ||
+            payment.Applications.Any(item => item.Original.AccountId is null || item.Original.CurrencyCode != "COP") ||
+            payment.Tenders.Sum(item => item.Amount) != payment.TotalAmount)
+            throw new AccountingConflictException("Este recibo requiere la corrección propia de sus anticipos, moneda o distribución de medios.");
+        return payment.Applications[0].Original;
+    }
+
     public async Task<VoucherDraftPreparation?> GetPaymentCorrectionCaptureAsync(AccountingUserIdentity user,
         string kind, Guid paymentId, CancellationToken token = default)
     {

@@ -8,8 +8,11 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     const paymentId = "33333333-3333-3333-3333-333333333333";
     const partyId = "44444444-4444-4444-4444-444444444444";
     const accountId = "55555555-5555-5555-5555-555555555555";
+    const destinationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const permissions = ["accounting.read", "accounting.manual.create", "accounting.manual.send",
       "receivables.read", "receivables.payments.create", "payables.read", "payables.payments.create"];
+    const exerciseReallocation = direction === "receivables" && width === 390;
+    if (exerciseReallocation) permissions.push("accounting.manual.correct-journal");
     const user = { userId: "66666666-6666-6666-6666-666666666666", tenantId, tenantKey: "@auraly",
       username: "correction-e2e", firstName: "Prueba", lastName: "Cartera", roles: [], permissions };
     await page.context().addCookies([{ name: "auth_token", value: "correction-e2e", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
@@ -22,6 +25,7 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     const captures: string[] = [];
     let sessionCalls = 0;
     let historyCalls = 0;
+    let reallocationWrites = 0;
     let annulled = false;
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url());
@@ -46,6 +50,25 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
         page: 1, pageSize: 20, totalCount: 1, totalPages: 1,
       };
       }
+      else if (path.endsWith("/allocation-correction")) {
+        if (route.request().method() === "POST") {
+          reallocationWrites++;
+          expect(route.request().postDataJSON().allocations).toEqual([
+            expect.objectContaining({ receivableId: destinationId, accountId, amount: 10000 }),
+          ]);
+          await route.fulfill({ status: 409, json: { detail: "La sesión original del recaudo está cerrada." } });
+          return;
+        }
+        body = { partyId, partyName: "Cliente A", documentNumber: "RCC-100", amount: 10000,
+          applications: [{ receivableId: paymentId, documentNumber: "FAC-1", amount: 10000 }] };
+      }
+      else if (path.endsWith("/accounting/cost-centers")) body = {
+        items: [{ costCenterId: businessId, code: "LOCAL", name: "Sede", isActive: true }], totalCount: 1, page: 1, pageSize: 1,
+      };
+      else if (path.endsWith("/accounting/open-positions")) body = {
+        items: [{ subledgerId: destinationId, partyId, documentNumber: "FAC-2", currencyCode: "COP", availableAmount: 10000,
+          accountId, accountIsActive: true }], totalCount: 1, page: 1, pageSize: 10,
+      };
       else if (path.endsWith("/payment-correction-capture")) {
         captures.push(url.searchParams.toString());
         const payable = direction === "payables";
@@ -81,6 +104,27 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     const action = direction === "receivables" ? "Anular recaudo" : "Anular pago";
     await expect(row.getByRole("button", { name: action })).toBeVisible();
     await expect(row.getByRole("button", { name: "Registrar devolución" })).toHaveCount(0);
+    if (exerciseReallocation) {
+      await row.getByRole("button", { name: "Corregir aplicaciones" }).click();
+      const dialog = page.getByRole("dialog", { name: "Corregir aplicaciones del recibo" });
+      await expect(dialog.getByText("FAC-1", { exact: true })).toBeVisible();
+      const save = dialog.getByRole("button", { name: "Guardar corrección" });
+      await expect(save).toBeDisabled();
+      await dialog.getByLabel("Motivo de la corrección").fill("Documento equivocado");
+      await dialog.getByRole("combobox", { name: "Agregar factura" }).click();
+      await dialog.getByRole("option").filter({ hasText: "FAC-2" }).click();
+      await dialog.getByLabel("Valor para FAC-2").fill("10001");
+      await expect(save).toBeDisabled();
+      expect(reallocationWrites).toBe(0);
+      await dialog.getByLabel("Valor para FAC-2").fill("10000");
+      await save.click();
+      await expect(dialog.getByRole("alert")).toHaveText("La sesión original del recaudo está cerrada.");
+      await expect(dialog.getByLabel("Motivo de la corrección")).toHaveValue("Documento equivocado");
+      expect(reallocationWrites).toBe(1);
+      await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+    } else {
+      await expect(row.getByRole("button", { name: "Corregir aplicaciones" })).toHaveCount(0);
+    }
     await row.getByRole("button", { name: action }).click();
     await expect(page.getByRole("dialog").getByRole("heading", {
       name: action,

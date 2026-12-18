@@ -93,14 +93,23 @@ public sealed partial class SqlAccountingStore(
                 }
                 if (request.ReversesDocumentId is not null)
                     await ValidateJournalCancellationAsync(connection, transaction, user, request, token);
-                await ValidateVoucherDimensionsAsync(connection, transaction, user,
+                var correction = request.CorrectionReason is not null;
+                var validated = await ValidateVoucherDimensionsAsync(connection, transaction, user,
                     request.Lines.Select(line => new VoucherDraftLine(line.AccountId, line.PartyId,
                         line.CostCenterId, line.Description, line.Debit, line.Credit)).ToArray(),
-                    request.OccurredAt, request.ConceptCode, final: true, token, validateDraftReadiness: draftVersion is not null,
-                    mainPartyId: request.MainPartyId);
+                    request.OccurredAt, request.ConceptCode, final: true, token,
+                    validateDraftReadiness: correction || draftVersion is not null,
+                    mainPartyId: request.MainPartyId, financialCapture: correction,
+                    voucherTypeCode: correction ? "Accounting" : null);
+                if (correction && validated!.Accounts.Any(account => account.Function != "General"))
+                    throw new AccountingConflictException("La corrección de diario exige auxiliares sin efectos de caja, bancos, cartera ni anticipos.");
             }, cancellationToken, draftVersion, request.PayloadVersion == 4
                 ? async (connection, transaction, raw, token) =>
                 {
+                    if (raw.ReversesDocumentId is not null && raw.CorrectionReason is not null)
+                        return raw.ReallocatedReceiptId is not null
+                            ? await PrepareReceiptReallocationAsync(connection, transaction, user, raw, token)
+                            : await PrepareOpeningCorrectionAsync(connection, transaction, user, raw, token);
                     raw = AccountingVoucherFinancialValidation.BindSourceReferences(raw);
                     if (raw.MainPartyId is null)
                         throw new AccountingValidationException("Selecciona el tercero principal antes de contabilizar el comprobante.");
@@ -108,10 +117,7 @@ public sealed partial class SqlAccountingStore(
                     var fiscalCalculation = hasFiscalEffect
                         ? await fiscalParticipant.ReviewAsync(connection, transaction, user, raw, token) : null;
                     var context = await ValidateVoucherDimensionsAsync(connection, transaction, user,
-                        raw.Lines.Select(line => new VoucherDraftLine(line.AccountId, line.PartyId, line.CostCenterId,
-                            line.Description, line.Debit, line.Credit, line.Reference, line.LineId, line.BaseAmount,
-                            line.ExistingPosition, line.FinancialGroupId, line.DueDate, line.PartySiteId, line.PaymentEvidence,
-                            line.FinancialDiscountEarned,line.FinancialConceptId,line.FinancialConceptTargetLineId)).ToArray(),
+                        raw.Lines.Select(ToCapturedVoucherLine).ToArray(),
                         raw.OccurredAt, raw.ConceptCode, final: true, token, mainPartyId: raw.MainPartyId, financialCapture: true,
                         voucherTypeCode: raw.VoucherTypeCode, workSessionId: raw.WorkSessionId);
                     VoucherFiscalPreview? fiscalProof = null;
@@ -139,6 +145,11 @@ public sealed partial class SqlAccountingStore(
         }
     }
 
+    private static VoucherDraftLine ToCapturedVoucherLine(ManualVoucherLineRequest line) => new(
+        line.AccountId, line.PartyId, line.CostCenterId, line.Description, line.Debit, line.Credit,
+        line.Reference, line.LineId, line.BaseAmount, line.ExistingPosition, line.FinancialGroupId, line.DueDate,
+        line.PartySiteId, line.PaymentEvidence, line.FinancialDiscountEarned, line.FinancialConceptId, line.FinancialConceptTargetLineId);
+
     private async Task<AccountingManualDocumentAcceptance> AcceptManualDocumentAsync<T>(
         AccountingUserIdentity user, Guid documentId, string documentType,
         DateTimeOffset occurredAt, T payload,
@@ -147,6 +158,8 @@ public sealed partial class SqlAccountingStore(
         Func<SqlConnection, SqlTransaction, T, CancellationToken, Task<T>>? prepare = null)
     {
         var json = JsonSerializer.Serialize(payload);
+        var directCorrection = payload is ConfirmManualAccountingVoucherRequest { PayloadVersion: 4,
+            CorrectionReason: not null, ReversesDocumentId: not null };
         var now = timeProvider.GetUtcNow();
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
@@ -157,6 +170,7 @@ public sealed partial class SqlAccountingStore(
             var draftWasSent = false;
             var draftExists = false;
             string? frozenPayload = null;
+            string? directCorrectionStatus = null;
             string? capturedReference = null;
             // Lock the position before publishing its reservation key, in the same
             // order as native payments. Otherwise concurrent adjustments can hold
@@ -201,10 +215,19 @@ public sealed partial class SqlAccountingStore(
                     AND source.SourceDocumentType=captured.DocumentType AND source.TenantId=captured.TenantId
                     AND source.BusinessId=captured.BusinessId;
                 SELECT TenantId,BusinessId,DocumentType,[RowVersion],SentAt,FrozenPayload,CapturedReference FROM @Draft;
+                IF @DirectCorrection=1
+                    SELECT source.PayloadJson,job.Status
+                    FROM dbo.AccountingSourceDocuments source WITH(UPDLOCK,HOLDLOCK)
+                    JOIN dbo.AccountingPostingJobs job ON job.AccountingPostingJobId=source.AccountingPostingJobId
+                      AND job.TenantId=source.TenantId AND job.BusinessId=source.BusinessId
+                    WHERE source.SourceDocumentId=@Id AND source.SourceDocumentType=N'ManualAccountingVoucher'
+                      AND source.TenantId=@TenantId AND source.BusinessId=@BusinessId;
                 """, connection, transaction))
             {
                 draft.Parameters.AddWithValue("@Id", documentId);
                 draft.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+                draft.Parameters.AddWithValue("@TenantId", user.TenantId);
+                draft.Parameters.AddWithValue("@DirectCorrection", directCorrection);
                 var adjustment = payload as ConfirmAccountAdjustmentRequest;
                 draft.Parameters.AddWithValue("@SubledgerKind", (object?)adjustment?.SubledgerKind ?? DBNull.Value);
                 draft.Parameters.AddWithValue("@SubledgerId", (object?)adjustment?.SubledgerId ?? DBNull.Value);
@@ -221,13 +244,18 @@ public sealed partial class SqlAccountingStore(
                     throw new AccountingConflictException("El comprobante cambió o debe contabilizarse desde su captura guardada.");
                 if (!draftExists && draftVersion is not null)
                     throw new AccountingConflictException("El comprobante no existe en esta sede.");
+                if (directCorrection && await reader.NextResultAsync(cancellationToken) && await reader.ReadAsync(cancellationToken))
+                {
+                    frozenPayload = reader.GetString(0);
+                    directCorrectionStatus = reader.GetString(1);
+                }
             }
 
             if (prepare is not null)
             {
-                if (!draftExists || draftVersion is null)
+                if (!directCorrection && (!draftExists || draftVersion is null))
                     throw new AccountingConflictException("La versión financiera requiere su captura guardada.");
-                if (draftWasSent && frozenPayload is not null)
+                if ((draftWasSent || directCorrection) && frozenPayload is not null)
                 {
                     var accepted = JsonSerializer.Deserialize<T>(frozenPayload)
                         ?? throw new AccountingConflictException("La fuente financiera aceptada requiere revisión.");
@@ -247,11 +275,16 @@ public sealed partial class SqlAccountingStore(
                     if (capturedReference is null && payload is ConfirmManualAccountingVoucherRequest { Reference: null } &&
                         stored.VoucherTypeCode is "SupportDocument" or "SupportDocumentCancellation")
                         comparable = comparable with { Reference = null };
-                    var comparableJson = JsonSerializer.Serialize(AccountingVoucherFinancialValidation.BindSourceReferences(comparable));
-                    var capturedJson = payload is ConfirmManualAccountingVoucherRequest captured
+                    var comparableJson = JsonSerializer.Serialize(directCorrection ? comparable : AccountingVoucherFinancialValidation.BindSourceReferences(comparable));
+                    var capturedJson = !directCorrection && payload is ConfirmManualAccountingVoucherRequest captured
                         ? JsonSerializer.Serialize(AccountingVoucherFinancialValidation.BindSourceReferences(captured)) : json;
                     if (comparableJson != capturedJson)
                         throw new AccountingConflictException("La captura no coincide con su fuente financiera aceptada.");
+                    if (directCorrectionStatus is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                        return new(documentId, documentType, directCorrectionStatus, true);
+                    }
                     payload = accepted;
                     json = frozenPayload;
                 }
@@ -1397,7 +1430,7 @@ public sealed partial class SqlAccountingStore(
                 reader.IsDBNull(17) ? null : reader.GetString(17), reader.GetBoolean(18),
                 NullableId(reader, 19), NullableText(reader, 20), NullableText(reader, 21),
                 NullableId(reader, 22), NullableText(reader, 23),NullableText(reader,24),NullableText(reader,25),
-                reader.GetBoolean(26)));
+                reader.GetBoolean(26), reader.GetBoolean(27)));
         }
         await reader.NextResultAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);

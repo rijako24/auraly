@@ -105,6 +105,7 @@ type EditorDraft = {
   withholdingAdjustments?: WithholdingAdjustment[];
   lines: GoodsReceiptLine[]; concurrencyToken: string | null;
   purchaseOrderId: string;
+  purchaseOrderAmendment?: number | null;
   currencyCode: string; exchangeRate: number; exchangeRateDate: string; exchangeRateSource: string;
   additionalCostDocuments: GoodsReceiptCostDocument[];
   referencedCostDocuments: GoodsReceiptVoucherCost[];
@@ -1009,29 +1010,30 @@ function ReceiptEditor({
     }
     setPendingSupplierChange({ supplier });
   };
-  const request = (): SaveGoodsReceiptDraftRequest => ({
-    draftId: draft.draftId, businessId,
-    costEditOfReceiptId: draft.costEditOfReceiptId ?? null,
-    baseCostRevisionNumber: draft.baseCostRevisionNumber ?? null,
-    costCenterId: centerId,
-    warehouseId: draft.warehouseId || null, supplierId: draft.supplierId || null,
-    partySiteId: draft.partySiteId || null,
-    supplierInvoiceNumber: ["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(draft.purchaseEvidenceType)
-      ? draft.supplierInvoiceNumber.trim() || null : null,
-    supplierInvoiceDate: toIsoOrNull(draft.supplierInvoiceDate, timeZone),
-    receivedAt: draft.originalReceivedAt ?? goodsReceiptConfirmationReceivedAt(businessDateTimeAt(draft.receivedAt, timeZone)), createsPayable: true,
-    dueDate: toIsoOrNull(draft.dueDate, timeZone),
-    currencyCode: draft.currencyCode, notes: draft.notes.trim() || null,
-    lines: draft.lines.map(withDerivedWeight), concurrencyToken: draft.concurrencyToken,
-    purchaseEvidenceType: draft.purchaseEvidenceType || null,
-    purchaseOrderId: draft.purchaseOrderId || null,
-    exchangeRate: draft.exchangeRate, exchangeRateDate: draft.exchangeRateDate || null,
-    exchangeRateSource: draft.exchangeRateSource,
-    withholdingConceptCode: draft.withholdingConceptCode || null,
-    withholdingAdjustments: draft.withholdingAdjustments ?? null,
-    additionalCostDocuments: serializeCostDocuments(draft.additionalCostDocuments, timeZone),
-    referencedCostDocuments: draft.referencedCostDocuments.length ? draft.referencedCostDocuments : null,
-    financialDiscount: draft.financialDiscount,
+  const request = (snapshot = draft, selectedCenter = centerId): SaveGoodsReceiptDraftRequest => ({
+    draftId: snapshot.draftId, businessId,
+    costEditOfReceiptId: snapshot.costEditOfReceiptId ?? null,
+    baseCostRevisionNumber: snapshot.baseCostRevisionNumber ?? null,
+    costCenterId: selectedCenter,
+    warehouseId: snapshot.warehouseId || null, supplierId: snapshot.supplierId || null,
+    partySiteId: snapshot.partySiteId || null,
+    supplierInvoiceNumber: ["SupplierElectronicInvoice", "ForeignCommercialInvoice"].includes(snapshot.purchaseEvidenceType)
+      ? snapshot.supplierInvoiceNumber.trim() || null : null,
+    supplierInvoiceDate: toIsoOrNull(snapshot.supplierInvoiceDate, timeZone),
+    receivedAt: snapshot.originalReceivedAt ?? goodsReceiptConfirmationReceivedAt(businessDateTimeAt(snapshot.receivedAt, timeZone)), createsPayable: true,
+    dueDate: toIsoOrNull(snapshot.dueDate, timeZone),
+    currencyCode: snapshot.currencyCode, notes: snapshot.notes.trim() || null,
+    lines: snapshot.lines.map(withDerivedWeight), concurrencyToken: snapshot.concurrencyToken,
+    purchaseEvidenceType: snapshot.purchaseEvidenceType || null,
+    purchaseOrderId: snapshot.purchaseOrderId || null,
+    purchaseOrderAmendment: snapshot.purchaseOrderAmendment ?? null,
+    exchangeRate: snapshot.exchangeRate, exchangeRateDate: snapshot.exchangeRateDate || null,
+    exchangeRateSource: snapshot.exchangeRateSource,
+    withholdingConceptCode: snapshot.withholdingConceptCode || null,
+    withholdingAdjustments: snapshot.withholdingAdjustments ?? null,
+    additionalCostDocuments: serializeCostDocuments(snapshot.additionalCostDocuments, timeZone),
+    referencedCostDocuments: snapshot.referencedCostDocuments.length ? snapshot.referencedCostDocuments : null,
+    financialDiscount: snapshot.financialDiscount,
   });
 
   const focusCostCenter = () => {
@@ -1238,6 +1240,7 @@ function ReceiptEditor({
         withholdingReviewHash: withholdingPreview.data?.reviewHash ?? null,
         purchaseEvidenceType,
         purchaseOrderId: draft.purchaseOrderId || null,
+        purchaseOrderAmendment: draft.purchaseOrderAmendment ?? null,
         exchangeRate: draft.exchangeRate, exchangeRateDate: draft.exchangeRateDate || null,
         exchangeRateSource: draft.exchangeRateSource,
         referencedCostDocuments: draft.referencedCostDocuments.length ? draft.referencedCostDocuments : null,
@@ -1285,7 +1288,7 @@ function ReceiptEditor({
     }
   };
 
-  return <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
+  return <Dialog open={open} onOpenChange={(value) => !value && !loadingOrder && onClose()}>
     <DialogContent onEscapeKeyDown={(event) => { if (productMenuOpen) { event.preventDefault(); setProductMenuOpen(false); } }} className="flex max-h-[94dvh] w-[94vw] max-w-6xl flex-col overflow-hidden p-0">
       <DialogHeader className="shrink-0 border-b px-6 py-5">
         <DialogTitle className="flex items-center gap-2">
@@ -1300,7 +1303,8 @@ function ReceiptEditor({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+      {loadingOrder && <p role="status" className="px-6 py-2 text-sm text-muted-foreground">Guardando vínculo con la orden…</p>}
+      <div inert={loadingOrder} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
         {options.isError && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           <span className="flex min-w-0 items-start gap-2"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
             <span>No fue posible cargar los catálogos de recepción. Los campos dependientes y el guardado quedan bloqueados hasta recuperarlos.</span>
@@ -1311,23 +1315,19 @@ function ReceiptEditor({
         </div>}
         {!costEdit && <section className="rounded-2xl border border-primary/20 bg-primary/5 p-4">
           <Field label="Orden de compra (opcional)">
-            <Select value={draft.purchaseOrderId || "__none"} disabled={loadingOrder} onValueChange={async (value) => {
-              if (value === "__none") {
-                change({ purchaseOrderId: "", lines: [] });
-                return;
-              }
+            <Select value={draft.purchaseOrderId || "__none"} disabled={loadingOrder || save.isPending || confirm.isPending} onValueChange={async (value) => {
               const controller = new AbortController();
               orderRequest.current = controller;
               setLoadingOrder(true);
               try {
-                const order = await purchaseOrdersApi.receiptSource(value, controller.signal);
+                const order = value === "__none" ? null : await purchaseOrdersApi.receiptSource(value, controller.signal);
                 const current = draftRef.current;
                 if (controller.signal.aborted || !current) return;
-                const sameSupplier = order.supplierId === current.supplierId;
-                setSelectedSupplier(null);
-                onChange({
+                const sameSupplier = order?.supplierId === current.supplierId;
+                const next: EditorDraft = order ? {
                   ...current,
                   purchaseOrderId: order.purchaseOrderId,
+                  purchaseOrderAmendment: order.amendmentNumber ?? null,
                   costCenterId: order.costCenterId,
                   warehouseId: order.warehouseId,
                   supplierId: order.supplierId,
@@ -1343,6 +1343,9 @@ function ReceiptEditor({
                     quantity: line.remainingQuantity,
                     unitCost: line.unitCost,
                     discountAmount: 0,
+                    commercialDiscountPercent: line.discountAmount > 0 && line.unitCost > 0
+                      ? Math.min(100, 100 * line.discountAmount / (line.orderedQuantity * line.unitCost))
+                      : null,
                     taxCode: line.taxCode, taxRate: line.taxRate,
                     taxTreatment: line.taxTreatment as GoodsReceiptLine["taxTreatment"],
                     baseUnitCode: line.baseUnitCode ?? undefined,
@@ -1360,10 +1363,17 @@ function ReceiptEditor({
                       ? Math.round(line.remainingQuantity * line.unitGrossWeightKg * 1_000_000) / 1_000_000
                       : null,
                   })),
-                });
-                toast.success(`${order.documentNumber} fue recuperada. Puedes ajustar las cantidades realmente recibidas.`);
-              } catch {
-                if (!controller.signal.aborted) toast.error("No fue posible recuperar la orden de compra.");
+                } : {...current, purchaseOrderId: "", purchaseOrderAmendment: null, lines: []};
+                if (order || current.concurrencyToken) {
+                  const input = request(next, next.costCenterId ?? centerId);
+                  const saved = await save.mutateAsync({...input, createsPayable: input.dueDate !== null});
+                  next.concurrencyToken = saved.concurrencyToken;
+                }
+                setSelectedSupplier(null);
+                onChange(next);
+                if (order) toast.success(`${order.documentNumber} fue recuperada. Puedes ajustar las cantidades realmente recibidas.`);
+              } catch (error) {
+                if (!controller.signal.aborted) toast.error(apiErrorMessage(error, "No fue posible cambiar la orden de compra."));
               } finally {
                 if (!controller.signal.aborted) {
                   orderRequest.current = null;
@@ -1975,10 +1985,10 @@ function ReceiptEditor({
       </div>}
       <DialogFooter className="shrink-0 border-t bg-background px-6 py-4 sm:justify-between">
         {draft.concurrencyToken
-          ? <Button type="button" variant="ghost" className="text-destructive" disabled={remove.isPending} onClick={deleteDraft}>
+          ? <Button type="button" variant="ghost" className="text-destructive" disabled={loadingOrder || remove.isPending} onClick={deleteDraft}>
               <Trash2 className="mr-2 h-4 w-4" /> Descartar borrador
             </Button>
-          : <Button type="button" variant="ghost" className="text-destructive" onClick={onClear}>
+          : <Button type="button" variant="ghost" className="text-destructive" disabled={loadingOrder} onClick={onClear}>
               <Trash2 className="mr-2 h-4 w-4" /> Descartar borrador
             </Button>}
         <div className="grid w-full gap-2 sm:flex sm:w-auto sm:justify-end">
@@ -2110,6 +2120,7 @@ function fromDraft(draft: GoodsReceiptDraft, timeZone: string | undefined): Edit
     withholdingConceptCode: draft.withholdingConceptCode ?? "", withholdingJurisdictionCode: "",
     withholdingAdjustments: draft.withholdingAdjustments ?? [],
     purchaseOrderId: draft.purchaseOrderId ?? "",
+    purchaseOrderAmendment: draft.purchaseOrderAmendment ?? null,
     concurrencyToken: draft.concurrencyToken,
     currencyCode: draft.currencyCode, exchangeRate: draft.exchangeRate ?? 1,
     exchangeRateDate: draft.exchangeRateDate ?? (draft.supplierInvoiceDate ? businessDateInput(draft.supplierInvoiceDate, timeZone) : proposedAccountingDate(timeZone).slice(0,10)),

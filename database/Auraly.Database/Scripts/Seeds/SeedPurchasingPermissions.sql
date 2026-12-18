@@ -4,6 +4,7 @@ INSERT @PurchasingPermissions VALUES
     (N'Read',N'purchasing.purchase-orders.read',N'Consultar órdenes de compra'),
     (N'Create',N'purchasing.purchase-orders.create',N'Crear y guardar órdenes de compra'),
     (N'Confirm',N'purchasing.purchase-orders.confirm',N'Confirmar órdenes de compra'),
+    (N'Edit',N'purchasing.purchase-orders.edit-confirmed',N'Editar órdenes de compra confirmadas'),
     (N'Close',N'purchasing.purchase-orders.close',N'Cerrar saldos pendientes de órdenes de compra'),
     (N'Authorize',N'purchasing.goods-receipts.over-receive',N'Autorizar cantidades recibidas superiores a la orden'),
     (N'Read',N'purchasing.goods-receipts.read',N'Consultar recepciones de compra'),

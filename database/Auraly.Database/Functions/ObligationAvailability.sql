@@ -73,7 +73,7 @@ AS RETURN
       FROM (
       SELECT target.Amount,target.EffectKind FROM accounting.SourcePositionIndex target
       WHERE target.BusinessId=@BusinessId AND target.SubledgerKind=@SubledgerKind AND target.SubledgerId=@SubledgerId
-        AND target.EffectKind IN(N'CreditApplication',N'Cancellation',N'Adjustment')
+        AND target.EffectKind IN(N'CreditApplication',N'Cancellation',N'Adjustment',N'Reapplication')
         -- EffectId is the immutable transaction PK. A cached plan optimized
         -- for one adjustment otherwise seeks only by obligation and repeatedly
         -- reads its entire history for each indexed effect (quadratic growth).
@@ -87,7 +87,8 @@ AS RETURN
           WITH(FORCESEEK(PK_ReceivableTransactions(ReceivableTransactionId))) WHERE @SubledgerKind=N'Receivable'
           AND applied.ReceivableTransactionId=target.EffectId AND applied.ReceivableId=@SubledgerId
           AND applied.SourceDocumentId=target.SourceDocumentId AND applied.SourceDocumentType=target.SourceDocumentType
-          AND applied.TransactionType=CASE WHEN target.EffectKind=N'Adjustment' THEN N'Adjustment' ELSE N'CreditApplication' END)
+          AND applied.TransactionType=CASE target.EffectKind WHEN N'Cancellation' THEN N'Reversal' WHEN N'Adjustment' THEN N'Adjustment'
+            WHEN N'Reapplication' THEN N'Payment' ELSE N'CreditApplication' END)
         AND NOT EXISTS(SELECT 1 FROM dbo.SupplierCreditTransactions applied WHERE @SubledgerKind=N'SupplierCredit'
           AND applied.SupplierCreditTransactionId=target.EffectId AND applied.SupplierCreditId=@SubledgerId
           AND applied.SourceDocumentId=target.SourceDocumentId AND applied.SourceDocumentType=target.SourceDocumentType

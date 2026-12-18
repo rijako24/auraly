@@ -83,8 +83,18 @@ public sealed class PurchaseOrderService(IPurchaseOrderStore store, TimeProvider
     public Task<PurchaseOrderConfirmation> ConfirmAsync(PurchasingUserIdentity user, string idempotencyKey,
         ConfirmPurchaseOrderRequest request, CancellationToken cancellationToken = default)
     {
-        Require(user, PurchasingPermissionCodes.CreatePurchaseOrders);
-        Require(user, PurchasingPermissionCodes.ConfirmPurchaseOrders);
+        if (request.AmendmentReason is null)
+        {
+            Require(user, PurchasingPermissionCodes.CreatePurchaseOrders);
+            Require(user, PurchasingPermissionCodes.ConfirmPurchaseOrders);
+        }
+        else
+        {
+            Require(user, PurchasingPermissionCodes.EditConfirmedPurchaseOrders);
+            if (string.IsNullOrWhiteSpace(request.DraftConcurrencyToken) ||
+                string.IsNullOrWhiteSpace(request.AmendmentReason) || request.AmendmentReason.Trim().Length > 500)
+                throw new PurchasingValidationException("Se requiere la versión de la orden y un motivo de hasta 500 caracteres.");
+        }
         Scope(user, request.BusinessId);
         ValidateHeader(request.PurchaseOrderId, request.OrderedAt, request.ExpectedAt, request.CurrencyCode);
         if (request.WarehouseId == Guid.Empty || request.SupplierId == Guid.Empty)
@@ -96,7 +106,7 @@ public sealed class PurchaseOrderService(IPurchaseOrderStore store, TimeProvider
         return store.ConfirmAsync(user, idempotencyKey.Trim(), request with
         {
             CurrencyCode = request.CurrencyCode.Trim().ToUpperInvariant(),
-            Notes = Normalize(request.Notes, 1000), Lines = lines
+            Notes = Normalize(request.Notes, 1000), Lines = lines, AmendmentReason = request.AmendmentReason?.Trim()
         }, calculation, cancellationToken);
     }
 

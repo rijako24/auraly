@@ -24,7 +24,7 @@ export function PageError({
           <Sparkles className="absolute left-9 top-1 h-6 w-6 text-amber-400" />
           <Sparkles className="absolute bottom-7 right-8 h-5 w-5 text-cyan-500" />
           <span className="absolute left-1/2 top-1/2 grid h-24 w-24 -translate-x-1/2 -translate-y-1/2 place-items-center overflow-hidden rounded-[1.75rem] bg-white shadow-xl ring-1 ring-teal-900/10">
-            <Image src="/brand/auraly-app-icon-192-v4.png" width={96} height={96} alt="" className="h-full w-full object-cover" />
+            <Image src="/brand/auraly-app-icon.png" width={96} height={96} alt="" className="h-full w-full object-cover" />
           </span>
         </div>
         <p className="mt-2 text-xs font-bold uppercase tracking-[.2em] text-teal-700">Auraly sigue contigo</p>

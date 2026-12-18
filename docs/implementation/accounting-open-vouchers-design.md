@@ -50,6 +50,32 @@ implementación; la evidencia de las secciones anteriores conserva su alcance.
 > cuentas por pagar; la anulación del soporte conserva su captura fiscal propia.
 > Aún no hay una acción única desde el comprobante para todos esos tipos.
 
+> **Corrección de comprobantes, 2026-12-18.** «Corregir comprobante» abre las
+> partidas de un comprobante contable ya contabilizado y pide un motivo. El
+> tercero principal permanece fijo. La captura propone la fecha contable del
+> día y la aceptación exige que tanto esa fecha como la del original estén en
+> períodos abiertos. La acción admite diario puro y aperturas de cartera
+> sin movimientos. Tesorería y efectos fiscales usan sus flujos propios.
+> El permiso `accounting.manual.correct-journal`
+> se verifica junto con los permisos de consulta y envío.
+>
+> `AccountingService` usa el asiento autoritativo para invertir las partidas
+> originales, incluida su base, y adjunta las partidas corregidas en un solo
+> asiento balanceado. La aceptación del motor valida la inversión bajo la
+> transacción de la fuente. `ReversesDocumentId` enlaza el original y sigue
+> admitiendo una sola corrección o anulación por original. Repetir el mismo
+> comando devuelve su identidad. El motivo queda en la fuente inmutable y en la
+> consulta del comprobante. «Corregido» identifica el original cuando el nuevo
+> asiento está contabilizado. El documento de corrección se abre desde ese enlace.
+>
+> La edición reutiliza el detalle cargado y envía un POST al confirmar. La
+> respuesta actualiza el enlace. Si el resultado sigue pendiente, «Actualizar
+> estado» conserva la consulta explícita del detalle. La validación y lectura
+> contable son por comprobante, con un máximo de 500 partidas entre las
+> originales y las corregidas. Se conservan el escritor, la cola y el flujo de
+> contabilización existentes. Las aperturas y las aplicaciones de recibos
+> se corrigen dentro de la misma transacción que escribe el asiento.
+
 > **Decisión posterior del usuario (2026-10-29):** «Guardar borrador» conserva una
 > captura editable y permite varios comprobantes en proceso; «Guardar comprobante»
 > guarda los cambios y solicita inmediatamente la contabilización mediante el
@@ -6188,3 +6214,23 @@ orígenes y la misma exclusión, sin modificar el cierre ni sus movimientos.
 La validación conserva dos comandos SQL, las fuentes, permisos, bloqueos y
 writer existentes. El gate mantiene veinte muestras, 10.500 movimientos y
 correcciones de una y cincuenta filas; no se aumenta su límite de dos segundos.
+
+## Corrección de obligaciones y aplicaciones contabilizadas
+
+La corrección de un comprobante con cartera usa el asiento original para capturar
+su inverso y el comprobante de reemplazo. Las obligaciones de origen deben seguir
+abiertas por el valor inicial, con su único movimiento de apertura y sin reservas
+activas de pago, cruce, cancelación o ajuste. La aceptación toma las reservas en
+el índice de posiciones del motor contable. El procesador cancela las aperturas
+originales y registra las nuevas en la transacción del asiento de corrección.
+
+La corrección de aplicaciones de un recibo conserva su importe, tercero y medios.
+El asiento reabre las obligaciones de origen y aplica el mismo importe a otros
+documentos elegibles de la sede. El procesador usa los efectos de cartera de la
+misma fuente contable para ambos movimientos. El historial de recaudos toma el
+destino de los movimientos contabilizados y conserva el recibo original como
+soporte. La corrección exige el período original abierto y, cuando el recaudo
+pertenece a una sesión de caja, que esa sesión esté abierta. Las partidas a
+reaplicar conservan el centro de costo de las aplicaciones originales. Los recaudos ya
+conciliados, las aplicaciones previamente corregidas y los recibos que contienen
+anticipos requieren su flujo de corrección correspondiente.

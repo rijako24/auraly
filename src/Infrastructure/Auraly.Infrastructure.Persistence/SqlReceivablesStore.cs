@@ -259,7 +259,7 @@ public sealed partial class SqlReceivablesStore(
               AND (@From IS NULL OR payment.PaidAt>=@From)
               AND (@To IS NULL OR payment.PaidAt<@To)
               AND (@Status IS NULL AND @Overdue IS NULL OR EXISTS(
-                SELECT 1 FROM dbo.CustomerPaymentApplications application
+                SELECT 1 FROM accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,payment.PaymentId) application
                 JOIN dbo.Receivables invoice ON invoice.ReceivableId=application.ReceivableId
                 WHERE application.PaymentId=payment.PaymentId
                   AND (@PartySiteId IS NULL OR invoice.PartySiteId=@PartySiteId)
@@ -269,7 +269,7 @@ public sealed partial class SqlReceivablesStore(
               AND (@Search IS NULL OR origin.DocumentNumber LIKE N'%' + @Search + N'%'
                 OR party.DisplayName LIKE N'%' + @Search + N'%' OR party.LegalName LIKE N'%' + @Search + N'%'
                 OR party.Identification LIKE N'%' + @Search + N'%'
-                OR EXISTS(SELECT 1 FROM dbo.CustomerPaymentApplications application
+                OR EXISTS(SELECT 1 FROM accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,payment.PaymentId) application
                   JOIN dbo.Receivables invoice ON invoice.ReceivableId=application.ReceivableId
                   WHERE application.PaymentId=payment.PaymentId
                     AND (@PartySiteId IS NULL OR invoice.PartySiteId=@PartySiteId)
@@ -282,7 +282,7 @@ public sealed partial class SqlReceivablesStore(
                     ELSE 0 END AppliedAmount
               INTO #SiteApplied
               FROM #FilteredPayments filtered JOIN dbo.CustomerPayments payment ON payment.PaymentId=filtered.PaymentId
-              LEFT JOIN dbo.CustomerPaymentApplications application ON application.PaymentId=filtered.PaymentId
+              OUTER APPLY accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,filtered.PaymentId) application
               LEFT JOIN dbo.Receivables invoice ON invoice.ReceivableId=application.ReceivableId AND invoice.BusinessId=@BusinessId
               GROUP BY filtered.PaymentId,payment.PartySiteId,payment.TotalAmount
               HAVING payment.PartySiteId=@PartySiteId OR MAX(CASE WHEN invoice.PartySiteId=@PartySiteId THEN 1 ELSE 0 END)=1;
@@ -303,7 +303,7 @@ public sealed partial class SqlReceivablesStore(
               filtered.TotalAmount,payment.Status,
               COUNT(application.ReceivableId) AppliedDocumentCount,payment.CustomerId,
               COALESCE(party.DisplayName,party.LegalName,party.Identification) CustomerName,
-              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId
+              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId,correction.SourceDocumentId
             FROM @Page page INNER JOIN dbo.CustomerPayments payment ON payment.PaymentId=page.PaymentId
             JOIN #FilteredPayments filtered ON filtered.PaymentId=page.PaymentId
             INNER JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
@@ -311,14 +311,18 @@ public sealed partial class SqlReceivablesStore(
             INNER JOIN dbo.Businesses business ON business.BusinessId=payment.BusinessId
             LEFT JOIN dbo.Customers customer ON customer.CustomerId=payment.CustomerId AND customer.TenantId=@TenantId
             INNER JOIN dbo.Parties party ON party.PartyId=COALESCE(payment.PartyId,customer.PartyId) AND party.TenantId=@TenantId
-            LEFT JOIN dbo.CustomerPaymentApplications application ON application.PaymentId=payment.PaymentId
-              AND (@PartySiteId IS NULL OR EXISTS(SELECT 1 FROM dbo.Receivables invoice
-                WHERE invoice.ReceivableId=application.ReceivableId AND invoice.PartySiteId=@PartySiteId))
+            LEFT JOIN dbo.AccountingSourceDocuments correction ON correction.TenantId=@TenantId AND correction.BusinessId=@BusinessId
+              AND correction.ReversesDocumentId=payment.PaymentId
+              AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(correction.PayloadJson,N'$.ReallocatedReceiptId'))=payment.PaymentId
+            OUTER APPLY (SELECT application.ReceivableId
+              FROM accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,payment.PaymentId) application
+              WHERE @PartySiteId IS NULL OR EXISTS(SELECT 1 FROM dbo.Receivables invoice
+                WHERE invoice.ReceivableId=application.ReceivableId AND invoice.PartySiteId=@PartySiteId)) application
             WHERE payment.BusinessId=@BusinessId AND business.TenantId=@TenantId
             GROUP BY payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               filtered.TotalAmount,payment.Status,payment.CustomerId,
               party.DisplayName,party.LegalName,party.Identification,
-              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId
+              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId,correction.SourceDocumentId
             ORDER BY {paymentOrder};
             SELECT tender.PaymentId,tender.LineNumber,tender.MethodCode,tender.Amount,tender.TenderedAmount,
               tender.BankAccountId,tender.Reference,tender.Notes,tender.CardFranchiseCode,tender.ApprovalNumber,
@@ -327,13 +331,13 @@ public sealed partial class SqlReceivablesStore(
             ORDER BY tender.PaymentId,tender.LineNumber;
             SELECT application.PaymentId,application.ReceivableId,receivable.DocumentNumber,application.Amount,
               sale.DocumentNumber,COALESCE(sale.FiscalNumber,fiscal.FiscalNumber)
-            FROM dbo.CustomerPaymentApplications application
-            INNER JOIN @Page page ON page.PaymentId=application.PaymentId
+            FROM @Page page
+            CROSS APPLY accounting.ReceiptHistoryApplications(@TenantId,@BusinessId,page.PaymentId) application
             INNER JOIN dbo.Receivables receivable ON receivable.ReceivableId=application.ReceivableId AND receivable.BusinessId=@BusinessId
             LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=receivable.SourceDocumentId AND sale.BusinessId=@BusinessId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=receivable.SourceDocumentId AND fiscal.BusinessId=@BusinessId
             WHERE @PartySiteId IS NULL OR receivable.PartySiteId=@PartySiteId
-            ORDER BY application.PaymentId,application.LineNumber;
+            ORDER BY application.PaymentId,application.LineNumber,application.ReceivableId;
             SELECT applied.PaymentId,SUM(applied.Amount) NetAppliedAmount
             FROM accounting.PortfolioAppliedAmounts(@BusinessId,N'Receivable') applied
             JOIN @Page page ON page.PaymentId=applied.PaymentId
@@ -359,7 +363,8 @@ public sealed partial class SqlReceivablesStore(
         while(await reader.ReadAsync(token)) items.Add(new(reader.GetGuid(0),reader.GetString(1),
             reader.GetDateTimeOffset(2),reader.GetString(3),reader.GetDecimal(4),reader.GetString(5),reader.GetInt32(6),
             [],[],reader.IsDBNull(7)?null:reader.GetGuid(7),reader.GetString(8),reader.IsDBNull(11)?null:reader.GetGuid(9),
-            reader.IsDBNull(11)?null:reader.GetString(10),reader.IsDBNull(11)?null:reader.GetGuid(11)));
+            reader.IsDBNull(11)?null:reader.GetString(10),reader.IsDBNull(11)?null:reader.GetGuid(11),
+            AllocationCorrectionId: reader.IsDBNull(12)?null:reader.GetGuid(12)));
         var byPayment=items.ToDictionary(item=>item.PaymentId,_=>new List<CustomerPaymentTenderSnapshot>());
         var applications=items.ToDictionary(item=>item.PaymentId,_=>new List<CustomerPaymentHistoryApplication>());
         await reader.NextResultAsync(token);

@@ -11,22 +11,10 @@
   "orientation": "landscape-primary",
   "icons": [
     {
-      "src": "/brand/auraly-app-icon-192-v4.png?v=5",
-      "sizes": "192x192",
+      "src": "/brand/auraly-app-icon.png",
+      "sizes": "256x256",
       "type": "image/png",
       "purpose": "any"
-    },
-    {
-      "src": "/brand/auraly-app-icon-512-v4.png?v=5",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/brand/auraly-maskable-512-v4.png?v=5",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
     }
   ]
 }

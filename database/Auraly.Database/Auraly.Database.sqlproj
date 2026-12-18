@@ -60,6 +60,7 @@
     <Build Include="Functions\CashMovementConcepts.sql" />
     <Build Include="StoredProcedures\CashConceptDefaultsProvision.sql" />
     <Build Include="Functions\ObligationAvailability.sql" />
+    <Build Include="Functions\PurchasingOrderEditBlock.sql" />
     <Build Include="Functions\GoodsReceiptFinancialDiscount.sql" />
     <Build Include="Functions\GoodsReceiptFinancialDiscountLines.sql" />
     <Build Include="Functions\ObligationOpeningAccount.sql" />

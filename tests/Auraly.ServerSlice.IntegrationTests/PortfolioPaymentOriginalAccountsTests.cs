@@ -86,6 +86,66 @@ public sealed partial class PayablesVerticalSliceTests
 public sealed partial class ReceivablesVerticalSliceTests
 {
     [Fact]
+    public async Task Receipt_reallocation_reuses_the_payment_and_rejects_unavailable_destinations()
+    {
+        var (customerId, userId, _) = await ConfigureAsync();
+        using var client = fixture.CreateUserClient(userId, ReceivablesPermissionCodes.ManageCredit,
+            ReceivablesPermissionCodes.Read, ReceivablesPermissionCodes.RegisterPayment, AccountingPermissionCodes.Read,
+            AccountingPermissionCodes.CorrectJournalVoucher, AccountingPermissionCodes.ManualSend);
+        const string api = "/api/commerce/v1";
+        var date = new DateTimeOffset(2026, 8, 2, 12, 0, 0, TimeSpan.FromHours(-5));
+        var counterpart = await AccountIdByCodeAsync("413595");
+        var original = Guid.NewGuid();
+        var destination = Guid.NewGuid();
+        using var imported = await client.PostAsJsonAsync(api + "/receivables/preexisting/import",
+            new ImportPreexistingReceivablesRequest(fixture.BusinessId, [.. new[] { original, destination }.Select(id =>
+                new PreexistingReceivableItemRequest(id, customerId, null, null, $"REALLOC-{id:N}", date, date.AddDays(30),
+                    1_000m, counterpart, null))], CostCenterId: fixture.BusinessId));
+        Assert.True(imported.IsSuccessStatusCode, await imported.Content.ReadAsStringAsync());
+        var payment = new ConfirmCustomerPaymentRequest(Guid.NewGuid(), fixture.BusinessId, customerId, null,
+            date.AddDays(1), "COP", null, [new(original, 700m)], [new("Cash", 700m, 700m)], CostCenterId: fixture.BusinessId);
+        using var paid = await SendAsync(client, api + "/receivable-payments/confirm", payment, payment.PaymentId.ToString("N"));
+        Assert.True(paid.IsSuccessStatusCode, await paid.Content.ReadAsStringAsync());
+        var positions = (await client.GetFromJsonAsync<AccountingOpenPositionPage>(
+            $"{api}/accounting/open-positions?subledgerKind=Receivable&subledgerId={destination:D}"))!;
+        var accountId = Assert.Single(positions.Items).AccountId!.Value;
+        var path = $"{api}/accounting/manual/receipts/{payment.PaymentId:D}/allocation-correction";
+        var capture = (await client.GetFromJsonAsync<ReceiptCorrectionCapture>(path))!;
+        Assert.Equal(700m, capture.Amount);
+        Assert.Equal(original, Assert.Single(capture.Applications).ReceivableId);
+        var item = new ReceiptCorrectionAllocation(Guid.NewGuid(), destination, accountId, 700m);
+        var destinationEntry = (await client.GetFromJsonAsync<AccountingEntryView>(
+            $"{api}/accounting/entries/by-document/{destination:D}"))!;
+        var earliestCorrection = new[] { date.AddDays(2), destinationEntry.OccurredAt.ToOffset(date.Offset) }.Max();
+        var change = new ReceiptAllocationCorrectionRequest(Guid.NewGuid(), earliestCorrection,
+            "Aplicar al documento correcto", fixture.BusinessId, [item]);
+        using var beforeOpening = await client.PostAsJsonAsync(path, change with
+        {
+            OccurredAt = destinationEntry.OccurredAt.ToOffset(date.Offset).AddDays(-1)
+        });
+        Assert.Equal(HttpStatusCode.Conflict, beforeOpening.StatusCode);
+        Assert.Contains("apertura contable", await beforeOpening.Content.ReadAsStringAsync());
+        using var wrongTotal = await client.PostAsJsonAsync(path, change with { Allocations = [item with { Amount = 699m }] });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongTotal.StatusCode);
+        using var unknown = await client.PostAsJsonAsync(path, change with { Allocations = [item with { ReceivableId = Guid.NewGuid() }] });
+        Assert.Equal(HttpStatusCode.Conflict, unknown.StatusCode);
+        using var accepted = await client.PostAsJsonAsync(path, change);
+        Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
+        using var replay = await client.PostAsJsonAsync(path, change);
+        Assert.True(replay.IsSuccessStatusCode, await replay.Content.ReadAsStringAsync());
+        Assert.True((await replay.Content.ReadFromJsonAsync<AccountingManualDocumentAcceptance>())!.IsDuplicate);
+        var history = (await client.GetFromJsonAsync<CustomerPaymentHistoryPage>(
+            $"{api}/customers/{customerId:D}/payments?page=1&pageSize=25"))!;
+        var receipt = Assert.Single(history.Items);
+        Assert.Equal(payment.PaymentId, receipt.PaymentId);
+        Assert.Equal(change.CorrectionId, receipt.AllocationCorrectionId);
+        Assert.Equal(700m, receipt.TotalAmount);
+        Assert.Equal(700m, receipt.NetAppliedAmount);
+        Assert.Equal(destination, Assert.Single(receipt.Applications).ReceivableId);
+        Assert.Equal(700m, Assert.Single(receipt.Payments).Amount);
+    }
+
+    [Fact]
     public async Task Native_payment_uses_each_original_receivable_account_after_the_mapping_changes()
     {
         var (customerId, userId, _) = await ConfigureAsync();

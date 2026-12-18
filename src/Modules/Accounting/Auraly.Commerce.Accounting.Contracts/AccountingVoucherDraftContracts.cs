@@ -78,4 +78,5 @@ public sealed record VoucherDraftView(
     VoucherFiscalCapture? FiscalCapture = null,
     Guid? ReversalDocumentId = null,
     string? ReversalStatus = null,
-    IReadOnlyList<VoucherAppliedPaymentMethod>? AppliedPaymentMethods = null);
+    IReadOnlyList<VoucherAppliedPaymentMethod>? AppliedPaymentMethods = null,
+    string? ReversalCorrectionReason = null);

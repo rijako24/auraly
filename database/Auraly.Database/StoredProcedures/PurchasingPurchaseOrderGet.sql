@@ -8,7 +8,8 @@ BEGIN
     DECLARE @TenantId UNIQUEIDENTIFIER=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId);
 
     SELECT PurchaseOrderId,DocumentNumber,Status,WarehouseId,WarehouseName,SupplierId,SupplierName,
-        OrderedAt,ExpectedAt,CurrencyCode,Notes,NetAmount,TaxAmount,GrandTotal,UpdatedAt,ConcurrencyToken,IsDraft,CostCenterId
+        OrderedAt,ExpectedAt,CurrencyCode,Notes,NetAmount,TaxAmount,GrandTotal,UpdatedAt,ConcurrencyToken,IsDraft,CostCenterId,
+        EditBlockReason,AmendmentNumber
     INTO #Header
     FROM
     (
@@ -16,7 +17,8 @@ BEGIN
             d.SupplierId,s.Name SupplierName,d.OrderedAt,d.ExpectedAt,d.CurrencyCode,d.Notes,d.NetAmount,d.TaxAmount,d.GrandTotal,d.UpdatedAt,
             CAST(N'' AS XML).value(
                 'xs:base64Binary(xs:hexBinary(sql:column("d.RowVersion")))',
-                'varchar(64)') ConcurrencyToken,CONVERT(bit,1) IsDraft,d.CostCenterId
+                'varchar(64)') ConcurrencyToken,CONVERT(bit,1) IsDraft,d.CostCenterId,
+            CONVERT(nvarchar(200),NULL) EditBlockReason,0 AmendmentNumber
         FROM purchasing.PurchaseOrderDrafts d
         LEFT JOIN dbo.Warehouses w ON w.WarehouseId=d.WarehouseId AND w.BusinessId=d.BusinessId
         LEFT JOIN dbo.Suppliers s ON s.SupplierId=d.SupplierId AND s.TenantId=@TenantId
@@ -28,11 +30,12 @@ BEGIN
             o.NetAmount,o.TaxAmount,o.GrandTotal,o.UpdatedAt,
             CAST(N'' AS XML).value(
                 'xs:base64Binary(xs:hexBinary(sql:column("o.RowVersion")))',
-                'varchar(64)'),CONVERT(bit,0),o.CostCenterId
+                'varchar(64)'),CONVERT(bit,0),o.CostCenterId,editBlock.Reason,o.AmendmentNumber
         FROM purchasing.PurchaseOrders o
         JOIN dbo.Warehouses w ON w.WarehouseId=o.WarehouseId AND w.BusinessId=o.BusinessId
         JOIN dbo.Suppliers s ON s.SupplierId=o.SupplierId AND s.TenantId=@TenantId
         CROSS APPLY purchasing.OrderFulfillment(@BusinessId,o.PurchaseOrderId) fulfillment
+        CROSS APPLY purchasing.OrderEditBlock(@BusinessId,o.PurchaseOrderId,o.Status) editBlock
         WHERE o.BusinessId=@BusinessId AND o.PurchaseOrderId=@PurchaseOrderId
           AND (@ReceiptOnly=0 OR (o.Status IN(N'Open',N'PartiallyReceived',N'Received') AND fulfillment.Status<>N'Received'))
     ) source;

@@ -11,23 +11,45 @@ import { proposedAccountingDate } from "../src/lib/accounting-document-date";
 import type { PayablePage } from "../src/services/api/payables";
 import type { WarehouseMasterItem } from "../src/services/api/inventory";
 import type { PurchaseReturnAcceptance, ReturnableReceipt } from "../src/services/api/purchase-returns";
+import type { CatalogProductDetail, CreateCatalogProductRequest } from "../src/services/api/products";
+import type { TaxProfile } from "../src/services/api/tax-profiles";
 
 function field(scope: Locator, label: RegExp | string) {
   return scope.getByText(label, { exact: typeof label === "string" }).locator("..");
 }
 
-test("recibe una orden de compra asociada con cantidad decimal y proveedor heredado", async ({ page }) => {
+test("edita una orden de compra y la bloquea al confirmar su recepción", async ({ page }) => {
   test.setTimeout(300_000);
   const context = await realAccountingContext(page);
   const { scopedJson, scopedResponse, businessId } = context;
-  const productName = await createRealProduct(page);
+  const productName = `Producto QA orden ${randomUUID().slice(0, 8)}`;
+  const originalSupplierName = `Proveedor original QA ${randomUUID().slice(0, 8)}`;
+  const originalSupplierRequest = await realPartyRequest(context, originalSupplierName);
+  const originalSupplier = await scopedJson<SupplierAcceptance>("POST", "/api/commerce/v1/suppliers", {
+    ...originalSupplierRequest, purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 15,
+  });
+  const tax = (await scopedJson<TaxProfile[]>("GET", "/api/commerce/v1/tax-profiles")).find(profile => profile.isActive && profile.rate === 0);
+  expect(tax).toBeTruthy();
+  await scopedJson<CatalogProductDetail>("POST", "/api/commerce/v1/products", {
+    businessId, productCode: "", reference: randomUUID().slice(0, 8), name: productName, description: "Prueba de edición de orden",
+    baseUnitCode: "EA", manageInventory: true, allowsFractionalSale: true, isWeighable: false, scale: null,
+    isGenericProduct: false, productCategoryId: null, productBrandId: null, link: null, taxProfileId: tax!.taxProfileId,
+    purchaseTaxProfileId: tax!.taxProfileId, purchaseTaxTreatment: "NotApplicable", barcodes: [], identifiers: [],
+    prices: [{ amount: 12500, currencyCode: "COP", costBasisAmount: 10000, targetMarginPercent: 20 }],
+    suppliers: [{ supplierId: originalSupplier.supplierId, name: originalSupplierName, isPrimary: true,
+      identification: originalSupplierRequest.party.identification, supplierProductCode: null, baseUnitCost: 10000 }],
+    purchasePackage: null,
+  } satisfies CreateCatalogProductRequest);
   const supplierName = `QA orden proveedor ${randomUUID().slice(0, 8)}`;
   const supplier = await scopedJson<SupplierAcceptance>("POST", "/api/commerce/v1/suppliers", {
     ...await realPartyRequest(context, supplierName), purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 15,
   });
   const options = await scopedJson<GoodsReceiptOptions>("GET", "/api/commerce/v1/goods-receipts/options");
-  const warehouse = options.warehouses[0];
-  expect(warehouse, "La sede de pruebas necesita una bodega activa de recepción.").toBeTruthy();
+  const warehouse = options.warehouses[0] ?? await scopedJson<WarehouseMasterItem>("POST",
+    "/api/commerce/v1/inventory/warehouse-masters", {
+      name: `Bodega QA orden ${randomUUID().slice(0, 8)}`, allowNegativeStockSales: false,
+      priceFormationCostBasis: "LatestReceiptCost", useForSales: true, isActive: true,
+    });
   const catalog = await scopedJson<GoodsReceiptProductPage>("GET",
     `/api/commerce/v1/goods-receipts/products?supplierId=${supplier.supplierId}&includeUnassociated=true&search=${encodeURIComponent(productName)}&pageSize=10`);
   const product = catalog.items.find(item => item.name === productName);
@@ -59,7 +81,6 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
   await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await order.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
   await order.getByTestId("supplier-product-picker-search").fill(productName);
-  await page.getByRole("option").filter({ hasText: productName }).click();
   let releaseSuggestion!: () => void;
   const pendingSuggestion = new Promise<void>(resolve => { releaseSuggestion = resolve; });
   await page.route("**/purchase-orders/suggestions", async route => {
@@ -68,7 +89,7 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
   }, { times: 1 });
   const quantity = order.getByRole("textbox", { name: `Cantidad de ${productName}` });
   try {
-    await order.getByRole("button", { name: "Asociar y agregar" }).click();
+    await page.getByRole("option").filter({ hasText: productName }).click();
     await quantity.fill("2,75");
   } finally {
     releaseSuggestion();
@@ -81,6 +102,25 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
   expect(confirmedOrderResponse.status(), await confirmedOrderResponse.text()).toBe(201);
   const confirmedOrder = await confirmedOrderResponse.json() as { purchaseOrderId: string; documentNumber: string };
   await expect(order).toBeHidden();
+  const orderPath = `/api/commerce/v1/purchase-orders/${confirmedOrder.purchaseOrderId}`;
+  await page.getByText(confirmedOrder.documentNumber, { exact: true }).click();
+  await page.getByRole("button", { name: "Editar orden", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: `Editar orden ${confirmedOrder.documentNumber}` });
+  const save = editor.getByRole("button", { name: "Guardar cambios", exact: true });
+  await expect(save).toBeDisabled();
+  await editor.getByRole("textbox", { name: `Cantidad de ${productName}` }).fill("3.25");
+  await editor.getByRole("textbox", { name: `Costo unitario de ${productName}` }).fill("8200");
+  await editor.getByRole("textbox", { name: `Descuento de ${productName}` }).fill("50");
+  await editor.getByLabel("Motivo de la edición").fill("Cantidad corregida después de confirmar");
+  const amending = page.waitForResponse(response => response.request().method() === "POST" &&
+    response.url().endsWith("/purchase-orders/confirm"));
+  await save.click();
+  const amended = await amending;
+  expect(amended.ok(), await amended.text()).toBe(true);
+  await expect(editor).toBeHidden();
+  const revisedOrder = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
+  expect(revisedOrder).toMatchObject({ documentNumber: confirmedOrder.documentNumber, amendmentNumber: 1,
+    lines: [{ productId: product!.productId, orderedQuantity: 3.25, unitCost: 8200, discountAmount: 50 }] });
 
   await page.goto("/dashboard/purchasing/goods-receipts");
   await page.getByRole("button", { name: "Nueva compra" }).click();
@@ -97,7 +137,7 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
   await expect(field(receipt, "Bodega").getByRole("combobox")).toBeDisabled();
   await expect(receipt.getByRole("button", { name: /Asociar/ })).toHaveCount(0);
   await expect(receipt.getByRole("row", { name: new RegExp(productName) })
-    .getByRole("textbox", { name: "Cantidad en Unidad" })).toHaveValue("2.75");
+    .getByRole("textbox", { name: "Cantidad en Unidad" })).toHaveValue("3.25");
   await expect(validation).toHaveCount(0);
   const receiptResponse = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/goods-receipts/confirm"));
   await receipt.getByRole("button", { name: "Confirmar entrada" }).click();
@@ -106,9 +146,13 @@ test("recibe una orden de compra asociada con cantidad decimal y proveedor hered
   const accepted = await acceptedReceiptResponse.json() as GoodsReceiptAcceptance;
   await expect.poll(async () => (await scopedJson<GoodsReceiptDetail>("GET", `/api/commerce/v1/goods-receipts/${accepted.documentId}`)).status,
     { timeout: 45_000 }).toBe("Processed");
-  const completed = await scopedJson<PurchaseOrderDetail>("GET", `/api/commerce/v1/purchase-orders/${confirmedOrder.purchaseOrderId}`);
+  const completed = await scopedJson<PurchaseOrderDetail>("GET", orderPath);
   expect(completed).toMatchObject({ status: "Received", supplierId: supplier.supplierId, warehouseId: warehouse.warehouseId,
-    lines: [{ productId: product!.productId, receivedQuantity: 2.75, remainingQuantity: 0 }] });
+    lines: [{ productId: product!.productId, receivedQuantity: 3.25, remainingQuantity: 0 }] });
+  await page.goto("/dashboard/purchasing/purchase-orders");
+  await page.getByText(confirmedOrder.documentNumber, { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Editar orden", exact: true })).toHaveCount(0);
+  await expect(page.getByText(completed.editBlockReason!, { exact: true })).toBeVisible();
 });
 
 

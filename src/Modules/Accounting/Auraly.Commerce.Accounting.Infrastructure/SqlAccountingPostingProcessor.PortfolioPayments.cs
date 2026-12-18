@@ -26,15 +26,30 @@ public sealed partial class SqlAccountingPostingProcessor
             .ToLookup(line => line.FinancialGroupId);
         var unapplications = effects.Unapplications ?? [];
         var cancellation = request.VoucherTypeCode == "SupportDocumentCancellation";
+        var reallocatingReceipt = request.ReallocatedReceiptId is { };
+        var correctingOpening = request is { VoucherTypeCode: "Accounting", ReversesDocumentId: not null, CorrectionReason: not null, ReallocatedReceiptId: null };
+        var cancellations = effects.Positions.Where(item => item.EffectKind == "Cancellation").ToArray();
         if (request.VoucherTypeCode == "SupportDocument" && (request.FiscalCapture is null || request.MainPartyId is null ||
             effects.Positions.Count != 1 || effects.Positions[0].SubledgerKind != AccountingSubledgerKinds.Payable ||
             effects.Positions[0].PartyId != request.MainPartyId || effects.Payments.Count != 0 ||
             effects.CreditApplications.Count != 0 || effects.DirectMovements.Count != 0 || unapplications.Count != 0))
             throw new InvalidOperationException("The accepted support document must recognize its supplier obligation without money or settlement effects.");
         if (cancellation && (request.FiscalCapture is not { Acquisitions.Count: 0, CalculationHash: not null } ||
-            effects.Positions.Count != 1 || effects.Payments.Count != 0 || effects.CreditApplications.Count != 0 ||
+            effects.Positions.Count != 1 || cancellations.Length != 1 || effects.Payments.Count != 0 || effects.CreditApplications.Count != 0 ||
             effects.DirectMovements.Count != 0 || unapplications.Count != 0 || request.WorkSessionId is not null))
             throw new InvalidOperationException("The support cancellation must reverse its original obligation without money or other effects.");
+        if (correctingOpening && (request.FiscalCapture is not null || request.WorkSessionId is not null ||
+            cancellations.Length == 0 || effects.Payments.Count != 0 || effects.CreditApplications.Count != 0 ||
+            effects.DirectMovements.Count != 0 || unapplications.Count != 0 ||
+            effects.Positions.Any(item => item.SubledgerKind is not ("Payable" or "Receivable") || item.EffectKind is not ("Open" or "Cancellation"))))
+            throw new InvalidOperationException("The opening correction must only reverse and open obligations.");
+        if (reallocatingReceipt && (request.ReallocatedReceiptId != request.ReversesDocumentId ||
+            request.VoucherTypeCode != "Accounting" || request.MainPartyId is null ||
+            request.WorkSessionId is not null || request.FiscalCapture is not null || effects.Payments.Count != 0 ||
+            effects.CreditApplications.Count != 0 || effects.DirectMovements.Count != 0 || unapplications.Count == 0 ||
+            unapplications.Any(item => item.ReversedTransactionType != "ReceiptReallocation") ||
+            effects.Positions.Count == 0 || effects.Positions.Any(item => item.EffectKind != "Reapplication")))
+            throw new InvalidOperationException("The receipt reallocation must contain only matched receivable effects.");
         var adjustmentAmounts = ValidateAcceptedConceptAdjustments(request, effects, raw, claimed, acceptedConceptIds);
         ValidateAcceptedCreditApplications(request, effects, raw, claimed, adjustmentAmounts);
         ValidateAcceptedUnapplications(request, effects, raw, claimed);
@@ -49,23 +64,38 @@ public sealed partial class SqlAccountingPostingProcessor
         }
         foreach (var opening in effects.Positions)
         {
+            var payable = opening.SubledgerKind == AccountingSubledgerKinds.Payable;
             if (opening.EffectKind == "Adjustment") continue;
-            if (cancellation)
+            if (opening.EffectKind == "Reapplication")
             {
-                if (opening.EffectKind != "Cancellation" || opening.SubledgerKind != AccountingSubledgerKinds.Payable ||
-                    opening.EffectId == Guid.Empty || opening.PositionId == Guid.Empty || opening.CounterpartyRoleId is null ||
-                    opening.PartySiteId is null || opening.PartyId != request.MainPartyId || opening.Amount <= 0 ||
+                if (!reallocatingReceipt || opening.SubledgerKind != AccountingSubledgerKinds.Receivable ||
+                    opening.EffectId == Guid.Empty || opening.PositionId == Guid.Empty || opening.Amount <= 0 ||
+                    opening.GroupId != request.VoucherId || opening.PartyId != request.MainPartyId ||
+                    !claimed.Add(opening.SourceLineId) || !raw.TryGetValue(opening.SourceLineId, out var applied) ||
+                    applied.Debit != 0m || applied.Credit != opening.Amount || applied.PaymentEvidence is not null ||
+                    applied.PartyId != opening.PartyId || applied.AccountId != opening.AccountId ||
+                    applied.ExistingPosition is not { SubledgerKind: "Receivable", ReversesTransactionId: null } target ||
+                    target.SubledgerId != opening.PositionId)
+                    throw new InvalidOperationException("The new allocation differs from its accepted receipt line.");
+                continue;
+            }
+            if (opening.EffectKind == "Cancellation")
+            {
+                if (!cancellation && !correctingOpening ||
+                    cancellation && (!payable || opening.PartyId != request.MainPartyId) ||
+                    opening.EffectId == Guid.Empty || opening.PositionId == Guid.Empty || opening.PartyId == Guid.Empty ||
+                    payable && opening.CounterpartyRoleId is null ||
+                    opening.CounterpartyRoleId.HasValue != opening.PartySiteId.HasValue || opening.Amount <= 0 ||
                     opening.GroupId != opening.SourceLineId || opening.TargetSourceLineId is not null || !claimed.Add(opening.SourceLineId) ||
                     !raw.TryGetValue(opening.SourceLineId, out var reversed) || reversed.AccountId != opening.AccountId ||
                     reversed.PartyId != opening.PartyId || reversed.PartySiteId != opening.PartySiteId ||
-                    reversed.Debit != opening.Amount || reversed.Credit != 0 ||
-                    reversed.ExistingPosition is not { SubledgerKind: "Payable", ReversesTransactionId: null } target ||
-                    target.SubledgerId != opening.PositionId || reversed.PaymentEvidence is not null ||
+                    (payable ? reversed.Debit != opening.Amount || reversed.Credit != 0 : reversed.Credit != opening.Amount || reversed.Debit != 0) ||
+                    reversed.ExistingPosition is not { ReversesTransactionId: null } target ||
+                    target.SubledgerKind != opening.SubledgerKind || target.SubledgerId != opening.PositionId || reversed.PaymentEvidence is not null ||
                     reversed.FinancialGroupId is not null || reversed.DueDate is not null || opening.DueDate is not null)
-                    throw new InvalidOperationException("The accepted support cancellation differs from its original payable binding.");
+                    throw new InvalidOperationException("The accepted cancellation differs from its original obligation binding.");
                 continue;
             }
-            var payable = opening.SubledgerKind == AccountingSubledgerKinds.Payable;
             var advance = opening.SubledgerKind is "SupplierCredit" or "CustomerCredit";
             var creditSide = payable || opening.SubledgerKind == "CustomerCredit";
             if (opening.EffectKind != "Open" || opening.SubledgerKind is not (AccountingSubledgerKinds.Payable or AccountingSubledgerKinds.Receivable or "SupplierCredit" or "CustomerCredit") ||
@@ -149,10 +179,11 @@ public sealed partial class SqlAccountingPostingProcessor
                 .Concat(unapplications.Select(item => item.EffectId)).Distinct().Count()
                 != effects.Positions.Count + effects.CreditApplications.Count + unapplications.Count)
             throw new InvalidOperationException("The financial voucher has unclaimed or repeated effects.");
-        if (effects.CreditApplications.Count > 0 || unapplications.Count > 0 || cancellation || adjustmentAmounts.Count > 0)
+        if (effects.CreditApplications.Count > 0 || unapplications.Count > 0 || cancellations.Length > 0 || adjustmentAmounts.Count > 0)
             await LockManualFinancialPositionsAsync(connection, transaction, source, token);
-        if (cancellation)
-            await ApplyManualSupportCancellationAsync(connection, transaction, source, effects.Positions.Single(), token);
+        foreach (var group in cancellations.GroupBy(item => item.SubledgerKind))
+            await ApplyManualObligationCancellationsAsync(connection, transaction, source, group.Key,
+                group.ToArray(), request.ReversesDocumentId, token);
         var payableOpenings = effects.Positions.Where(item => item.EffectKind == "Open" && item.SubledgerKind == AccountingSubledgerKinds.Payable).ToArray();
         if (payableOpenings.Length > 0)
             await OpenPayablesAsync(connection, transaction, source.BusinessId, payableOpenings.Select(opening =>
@@ -178,6 +209,8 @@ public sealed partial class SqlAccountingPostingProcessor
             effects.AcceptedByUserId, discountedPayments, token);
         var creditCustomers = await ApplyCreditApplicationsAsync(connection, transaction, source, effects.CreditApplications, raw, token);
         var unapplicationCustomers = await ApplyUnapplicationsAsync(connection, transaction, source, unapplications, token);
+        if (reallocatingReceipt)
+            await ApplyReceiptReallocationAsync(connection, transaction, source, effects.Positions, token);
         if (request.WorkSessionId is { } sessionId && effects.DirectMovements.Count > 0)
             await InsertSessionMovementsAsync(connection, transaction, effects.DirectMovements.Select(item =>
                 new SessionMovementWrite(item.MovementId, sessionId, source.DocumentId,
@@ -187,6 +220,8 @@ public sealed partial class SqlAccountingPostingProcessor
         return effects.Payments.Where(group => group.SubledgerKind == AccountingSubledgerKinds.Receivable && group.CounterpartyRoleId.HasValue)
             .Select(group => group.CounterpartyRoleId!.Value)
             .Concat(receivableOpenings.Where(item => item.CounterpartyRoleId.HasValue).Select(item => item.CounterpartyRoleId!.Value))
+            .Concat(cancellations.Where(item => item.SubledgerKind == AccountingSubledgerKinds.Receivable && item.CounterpartyRoleId.HasValue)
+                .Select(item => item.CounterpartyRoleId!.Value))
             .Concat(creditOpenings.Where(item => item.SubledgerKind == "CustomerCredit" && item.CounterpartyRoleId.HasValue)
                 .Select(item => item.CounterpartyRoleId!.Value))
             .Concat(creditCustomers)
@@ -212,27 +247,48 @@ public sealed partial class SqlAccountingPostingProcessor
         }
     }
 
-    private async Task ApplyManualSupportCancellationAsync(SqlConnection connection, SqlTransaction transaction,
-        SourceEnvelope source, VoucherFinancialPositionEffect cancellation, CancellationToken token)
+    private async Task ApplyManualObligationCancellationsAsync(SqlConnection connection, SqlTransaction transaction,
+        SourceEnvelope source, string kind, IReadOnlyList<VoucherFinancialPositionEffect> cancellations,
+        Guid? originalDocumentId, CancellationToken token)
     {
-        await using var command = new SqlCommand(DeclarePortfolioBalanceChangesSql + """
-            INSERT @PortfolioChanges
-            SELECT payable.PayableId,-@Amount FROM dbo.Payables payable
-            JOIN dbo.Suppliers supplier ON supplier.SupplierId=payable.SupplierId AND supplier.TenantId=@TenantId
-              AND supplier.SupplierId=@SupplierId AND supplier.PartyId=@PartyId
-            JOIN dbo.AccountingEntryLines opening ON opening.EntryId=payable.OpeningEntryId
-              AND opening.LineNumber=payable.OpeningEntryLineNumber AND opening.AccountId=@AccountId
-              AND opening.SourceLineId=@SourceLineId AND opening.PartyId=@PartyId
-            WHERE payable.PayableId=@PayableId AND payable.BusinessId=@BusinessId
-              AND payable.SourceDocumentType=N'ManualAccountingVoucher' AND payable.CurrencyCode=N'COP'
-              AND payable.PartySiteId=@PartySiteId AND payable.Status=N'Open'
-              AND payable.OriginalAmount=@Amount AND payable.OutstandingAmount=@Amount;
-            IF @@ROWCOUNT<>1 THROW 51850,'The original support obligation changed before cancellation.',1;
-            """ + PortfolioBalanceChangesSql("Payables", "PayableId", PortfolioBalanceChangeKind.Cancellation) + """
-            INSERT dbo.PayableTransactions(PayableTransactionId,PayableId,TransactionType,Amount,
+        var payable = kind == AccountingSubledgerKinds.Payable;
+        var table = payable ? "Payables" : "Receivables";
+        var positionId = payable ? "PayableId" : "ReceivableId";
+        var history = payable ? "PayableTransactions" : "ReceivableTransactions";
+        var transactionId = payable ? "PayableTransactionId" : "ReceivableTransactionId";
+        var partyJoin = payable
+            ? "JOIN dbo.Suppliers owner ON owner.SupplierId=position.SupplierId AND owner.TenantId=@TenantId"
+            : "LEFT JOIN dbo.Customers owner ON owner.CustomerId=position.CustomerId AND owner.TenantId=@TenantId";
+        var partyMatch = payable ? "owner.PartyId=input.PartyId AND owner.SupplierId=input.CounterpartyRoleId"
+            : "COALESCE(position.PartyId,owner.PartyId)=input.PartyId AND (owner.CustomerId=input.CounterpartyRoleId OR position.CustomerId IS NULL AND input.CounterpartyRoleId IS NULL)";
+        await using var command = new SqlCommand(DeclarePortfolioBalanceChangesSql + $"""
+            DECLARE @Cancellations TABLE(PositionId uniqueidentifier PRIMARY KEY,EffectId uniqueidentifier,SourceLineId uniqueidentifier,
+              PartyId uniqueidentifier,CounterpartyRoleId uniqueidentifier,PartySiteId uniqueidentifier,AccountId uniqueidentifier,
+              Amount decimal(19,4));
+            INSERT @Cancellations SELECT PositionId,EffectId,SourceLineId,PartyId,CounterpartyRoleId,PartySiteId,AccountId,Amount
+            FROM OPENJSON(@Rows) WITH(PositionId uniqueidentifier,EffectId uniqueidentifier,SourceLineId uniqueidentifier,
+              PartyId uniqueidentifier,CounterpartyRoleId uniqueidentifier,PartySiteId uniqueidentifier,AccountId uniqueidentifier,
+              Amount decimal(19,4));
+            INSERT @PortfolioChanges SELECT input.PositionId,-input.Amount
+            FROM @Cancellations input JOIN dbo.[{table}] position ON position.[{positionId}]=input.PositionId
+              AND position.BusinessId=@BusinessId
+            {partyJoin}
+            JOIN dbo.AccountingEntryLines opening ON opening.EntryId=position.OpeningEntryId
+              AND opening.LineNumber=position.OpeningEntryLineNumber AND opening.AccountId=input.AccountId
+              AND opening.SourceLineId=input.SourceLineId AND opening.PartyId=input.PartyId
+            WHERE {partyMatch}
+              AND position.SourceDocumentType=N'ManualAccountingVoucher' AND position.CurrencyCode=N'COP'
+              AND (position.PartySiteId=input.PartySiteId OR position.PartySiteId IS NULL AND input.PartySiteId IS NULL)
+              AND position.Status=N'Open' AND position.OriginalAmount=input.Amount AND position.OutstandingAmount=input.Amount
+              AND (@OriginalDocumentId IS NULL OR (position.SourceDocumentId=@OriginalDocumentId AND NOT EXISTS(
+                SELECT 1 FROM dbo.[{history}] movement WHERE movement.[{positionId}]=input.PositionId AND movement.TransactionType<>N'Opening')));
+            IF @@ROWCOUNT<>@Count THROW 51850,'La obligación original cambió. No se aplicó la corrección.',1;
+            """ + PortfolioBalanceChangesSql(table, positionId, PortfolioBalanceChangeKind.Cancellation) + $"""
+            INSERT dbo.[{history}]([{transactionId}],[{positionId}],TransactionType,Amount,
               SourceDocumentId,SourceDocumentType,SourceLineId,OccurredAt,CreatedAt)
-            VALUES(@EffectId,@PayableId,N'Credit',@Amount,@DocumentId,@DocumentType,@SourceLineId,@OccurredAt,@Now);
-            IF @@ROWCOUNT<>1 THROW 51850,'The support cancellation history is incomplete.',1;
+            SELECT EffectId,PositionId,{(payable ? "N'Credit'" : "N'Reversal'")},Amount,
+              @DocumentId,@DocumentType,SourceLineId,@OccurredAt,@Now FROM @Cancellations;
+            IF @@ROWCOUNT<>@Count THROW 51850,'The obligation cancellation history is incomplete.',1;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", source.TenantId);
         command.Parameters.AddWithValue("@BusinessId", source.BusinessId);
@@ -240,14 +296,9 @@ public sealed partial class SqlAccountingPostingProcessor
         command.Parameters.AddWithValue("@DocumentType", source.DocumentType);
         command.Parameters.AddWithValue("@OccurredAt", source.OccurredAt);
         command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());
-        command.Parameters.AddWithValue("@EffectId", cancellation.EffectId);
-        command.Parameters.AddWithValue("@PayableId", cancellation.PositionId);
-        command.Parameters.AddWithValue("@SupplierId", cancellation.CounterpartyRoleId!.Value);
-        command.Parameters.AddWithValue("@PartyId", cancellation.PartyId);
-        command.Parameters.AddWithValue("@PartySiteId", cancellation.PartySiteId!.Value);
-        command.Parameters.AddWithValue("@AccountId", cancellation.AccountId);
-        command.Parameters.AddWithValue("@SourceLineId", cancellation.SourceLineId);
-        AddMoney(command, "@Amount", cancellation.Amount);
+        command.Parameters.AddWithValue("@Count", cancellations.Count);
+        command.Parameters.Add("@OriginalDocumentId", SqlDbType.UniqueIdentifier).Value = (object?)originalDocumentId ?? DBNull.Value;
+        command.Parameters.Add("@Rows", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(cancellations);
         await command.ExecuteNonQueryAsync(token);
     }
 

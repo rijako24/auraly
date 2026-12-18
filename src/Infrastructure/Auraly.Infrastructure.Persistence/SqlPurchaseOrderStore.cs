@@ -30,7 +30,7 @@ public sealed class SqlPurchaseOrderStore(SqlServerConnectionFactory connections
     {
         await using var connection=connections.Create();await connection.OpenAsync(ct);var detail=await ReadAsync(connection,user.BusinessId,id,true,ct);
         if(detail is null||detail.DocumentNumber is null||detail.WarehouseId is null||detail.SupplierId is null)return null;
-        return new(detail.PurchaseOrderId,detail.DocumentNumber,detail.Status,detail.WarehouseId.Value,detail.SupplierId.Value,detail.OrderedAt,detail.ExpectedAt,detail.CurrencyCode,detail.Notes,detail.Lines.Where(x=>x.RemainingQuantity>0).ToArray(),detail.CostCenterId);
+        return new(detail.PurchaseOrderId,detail.DocumentNumber,detail.Status,detail.WarehouseId.Value,detail.SupplierId.Value,detail.OrderedAt,detail.ExpectedAt,detail.CurrencyCode,detail.Notes,detail.Lines.Where(x=>x.RemainingQuantity>0).ToArray(),detail.CostCenterId,detail.AmendmentNumber);
     }
 
     public async Task<PurchaseOrderDetail> SaveDraftAsync(PurchasingUserIdentity user,SavePurchaseOrderDraftRequest request,PurchaseOrderCalculation? calculation,CancellationToken ct)
@@ -74,7 +74,9 @@ public sealed class SqlPurchaseOrderStore(SqlServerConnectionFactory connections
             AddCommon(command,user,request.PurchaseOrderId,request.WarehouseId,request.SupplierId,request.OrderedAt,request.ExpectedAt,request.CurrencyCode,request.Notes,calculation);
             command.Parameters.AddWithValue("@CostCenterId",(object?)request.CostCenterId??DBNull.Value);
             command.Parameters.AddWithValue("@IdempotencyKey",idempotencyKey);command.Parameters.Add("@PayloadHash",SqlDbType.Binary,32).Value=hash;
-            command.Parameters.Add("@DraftRowVersion",SqlDbType.VarBinary,8).Value=DBNull.Value;
+            command.Parameters.Add("@DraftRowVersion",SqlDbType.VarBinary,8).Value=request.AmendmentReason is null
+                ? DBNull.Value : (object?)DecodeToken(request.DraftConcurrencyToken) ?? DBNull.Value;
+            command.Parameters.Add("@AmendmentReason", SqlDbType.NVarChar, 500).Value=(object?)request.AmendmentReason??DBNull.Value;
             command.Parameters.AddWithValue("@LinesJson",BuildLinesJson(request.Lines,calculation));command.Parameters.AddWithValue("@Now",timeProvider.GetUtcNow());
             await using var reader=await command.ExecuteReaderAsync(ct);await reader.ReadAsync(ct);var result=new PurchaseOrderConfirmation(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetBoolean(3));await reader.CloseAsync();await transaction.CommitAsync(ct);return result;
         }
@@ -139,6 +141,8 @@ public sealed class SqlPurchaseOrderStore(SqlServerConnectionFactory connections
         await using var command=Procedure("purchasing.PurchaseOrderGet",connection);command.Parameters.AddWithValue("@BusinessId",businessId);command.Parameters.AddWithValue("@PurchaseOrderId",id);command.Parameters.AddWithValue("@ReceiptOnly",receiptOnly);
         await using var reader=await command.ExecuteReaderAsync(ct);if(!await reader.ReadAsync(ct))return null;
         var header=new{Center=reader.IsDBNull(17)?(Guid?)null:reader.GetGuid(17),Id=reader.GetGuid(0),Number=reader.IsDBNull(1)?null:reader.GetString(1),Status=reader.GetString(2),WarehouseId=reader.IsDBNull(3)?(Guid?)null:reader.GetGuid(3),Warehouse=reader.IsDBNull(4)?null:reader.GetString(4),SupplierId=reader.IsDBNull(5)?(Guid?)null:reader.GetGuid(5),Supplier=reader.IsDBNull(6)?null:reader.GetString(6),Ordered=reader.GetFieldValue<DateTimeOffset>(7),Expected=reader.IsDBNull(8)?(DateTimeOffset?)null:reader.GetFieldValue<DateTimeOffset>(8),Currency=reader.GetString(9),Notes=reader.IsDBNull(10)?null:reader.GetString(10),Net=reader.GetDecimal(11),Tax=reader.GetDecimal(12),Total=reader.GetDecimal(13),Updated=reader.GetFieldValue<DateTimeOffset>(14),Token=reader.GetString(15)};
+        var editBlockReason = reader.IsDBNull(18) ? null : reader.GetString(18);
+        var amendmentNumber = reader.GetInt32(19);
         await reader.NextResultAsync(ct);var lines=new List<PurchaseOrderLine>();
         while (await reader.ReadAsync(ct))
         {
@@ -155,7 +159,7 @@ public sealed class SqlPurchaseOrderStore(SqlServerConnectionFactory connections
                 PreferredPresentationName: reader.IsDBNull(28) ? null : reader.GetString(28),
                 PreferredUnitsPerPresentation: reader.IsDBNull(29) ? null : reader.GetDecimal(29)));
         }
-        return new(header.Id,header.Number,header.Status,header.WarehouseId,header.Warehouse,header.SupplierId,header.Supplier,header.Ordered,header.Expected,header.Currency,header.Notes,header.Net,header.Tax,header.Total,header.Updated,header.Token,lines,header.Center);
+        return new(header.Id,header.Number,header.Status,header.WarehouseId,header.Warehouse,header.SupplierId,header.Supplier,header.Ordered,header.Expected,header.Currency,header.Notes,header.Net,header.Tax,header.Total,header.Updated,header.Token,lines,header.Center,editBlockReason,amendmentNumber);
     }
 
     private static string BuildLinesJson(IReadOnlyCollection<PurchaseOrderLineRequest> source,PurchaseOrderCalculation? calculation)

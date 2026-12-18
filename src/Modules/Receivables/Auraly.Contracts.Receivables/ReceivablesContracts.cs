@@ -117,7 +117,7 @@ public sealed record CustomerPaymentHistoryItem(Guid PaymentId, string DocumentN
     string? SourceDocumentType = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     Guid? SourceGroupId = null,
-    decimal? NetAppliedAmount = null);
+    decimal? NetAppliedAmount = null, Guid? AllocationCorrectionId = null);
 public sealed record CustomerPaymentHistoryApplication(Guid ReceivableId,string DocumentNumber,decimal Amount)
 {
     public string? InternalDocumentNumber { get; init; }

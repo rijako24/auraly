@@ -15,7 +15,7 @@ const json = (route: Route, body: unknown) => route.fulfill({
   body: JSON.stringify(body),
 });
 
-async function authenticate(page: Page) {
+async function authenticate(page: Page, grantedPermissions = permissions) {
   await page.context().addCookies([{
     name: "auth_token",
     value: "e2e",
@@ -30,8 +30,73 @@ async function authenticate(page: Page) {
       isAuthenticated: true,
       user: { userId: user, tenantId: tenant, tenantKey: "AURALY", username: "e2e", email: "e2e@auraly.test", firstName: "Prueba", lastName: "E2E", avatarUrl: null, roles: ["Administrator"], permissions: granted },
     }, version: 0 }));
-  }, { tenant: tenantId, business: businessId, user: userId, granted: permissions });
+  }, { tenant: tenantId, business: businessId, user: userId, granted: grantedPermissions });
 }
+
+test("una orden confirmada se edita con motivo y se bloquea al vincular una compra", async ({ page }) => {
+  const editPermissions = [...permissions, "purchasing.purchase-orders.edit-confirmed"];
+  await authenticate(page, editPermissions);
+  let editBlockReason: string | null = null;
+  let observations = "Observación original";
+  let saves = 0;
+  const order = {
+    purchaseOrderId: "77777777-7777-7777-7777-777777777777",
+    documentNumber: "OCP01-00000001", status: "Open", fulfillmentPercent: 0, businessId,
+    warehouseId, warehouseName: "Bodega principal", supplierId, supplierName: "Proveedor",
+    orderedAt: "2026-11-20T15:00:00Z", expectedAt: null, updatedAt: "2026-11-20T15:00:00Z",
+    currencyCode: "COP", netAmount: 1000, taxAmount: 0, grandTotal: 1000,
+    concurrencyToken: "AQIDBAUGBwg=", costCenterId: businessId,
+    lines: [{ lineId: "88888888-8888-8888-8888-888888888888", lineNumber: 1, productId, description: "Producto",
+      orderedQuantity: 1, receivedQuantity: 0, remainingQuantity: 1, unitCost: 1000, discountAmount: 0,
+      taxRate: 0, taxCode: "ZZ", taxTreatment: "NotApplicable", presentationName: "Unidad",
+      presentationQuantity: 1, unitsPerPresentation: 1, rotation30Days: 0, rotation90Days: 0,
+      currentStock: 0, incomingQuantity: 0 }],
+  };
+  const pageOf = (items: unknown[]) => ({ items, page: 1, pageSize: 25, totalCount: items.length, totalPages: 1 });
+  const user = { userId, tenantId, username: "e2e", roles: ["Administrator"], permissions: editPermissions };
+  await page.route("**/api/**", async route => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith("/auth/me")) return json(route, user);
+    if (pathname.endsWith("/execution-context/tenants")) return json(route, [{ tenantId, name: "Prueba" }]);
+    if (pathname.endsWith("/execution-context/businesses")) return json(route, [{ tenantId, businessId, name: "Prueba", timeZone: "America/Bogota" }]);
+    if (pathname.endsWith("/execution-context/access")) return json(route, { ...user, businessId });
+    if (pathname.endsWith("/purchase-orders")) return json(route, pageOf([order]));
+    if (pathname.endsWith(`/purchase-orders/${order.purchaseOrderId}`)) {
+      return json(route, { ...order, editBlockReason, notes: observations });
+    }
+    if (pathname.endsWith("/goods-receipts/options")) return json(route, { warehouses: [{ warehouseId, name: "Bodega principal" }] });
+    if (pathname.endsWith("/purchase-orders/confirm")) {
+      const body = request.postDataJSON();
+      expect(body).toMatchObject({ purchaseOrderId: order.purchaseOrderId, draftConcurrencyToken: order.concurrencyToken,
+        amendmentReason: "Ajuste acordado", notes: "Observación corregida",
+        lines: [{ orderedQuantity: 2.5, presentationQuantity: 2.5, unitCost: 900, discountAmount: 50 }] });
+      saves++;
+      observations = body.notes;
+      editBlockReason = "Desvincula la orden del borrador de compra antes de editarla.";
+      return json(route, order);
+    }
+    return json(route, []);
+  });
+  await page.goto("/dashboard/purchasing/purchase-orders");
+  await page.getByText(order.documentNumber, { exact: true }).click();
+  await page.getByRole("button", { name: "Editar orden", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: `Editar orden ${order.documentNumber}` });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(editor.getByRole("button", { name: "Guardar cambios" })).toBeDisabled();
+  expect(await editor.evaluate(element => element.getBoundingClientRect().width)).toBeLessThanOrEqual(390);
+  await editor.getByRole("textbox", { name: "Cantidad de Producto", exact: true }).fill("2.5");
+  await editor.getByRole("textbox", { name: "Costo unitario de Producto", exact: true }).fill("900");
+  await editor.getByRole("textbox", { name: "Descuento de Producto", exact: true }).fill("50");
+  await editor.getByPlaceholder("Observaciones").fill("Observación corregida");
+  await editor.getByLabel("Motivo de la edición").fill("Ajuste acordado");
+  await editor.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(saves).toBe(1);
+  await page.getByText(order.documentNumber, { exact: true }).click();
+  await expect(page.getByText(editBlockReason!)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Editar orden", exact: true })).toHaveCount(0);
+});
 
 async function readLocalOrder(page: Page) {
   return page.evaluate(async (key) => {

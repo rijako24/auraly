@@ -1,7 +1,8 @@
 const VERSION = "auraly-pwa-v14";
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
-const APP_SHELL = ["/app.webmanifest", "/brand/auraly-app-icon-192-v4.png", "/brand/auraly-app-icon-512-v4.png", "/brand/auraly-ios-icon-512-v4.png", "/brand/auraly-maskable-512-v4.png"];
+const APP_ICON = "/brand/auraly-app-icon.png";
+const APP_SHELL = ["/app.webmanifest", APP_ICON];
 
 function linkedStaticAssets(html) {
   const paths = new Set();
@@ -80,8 +81,8 @@ self.addEventListener("push", (event) => {
       body: proposed.body || "Hay una solicitud de autorización pendiente.",
       tag,
       renotify: false,
-      icon: "/brand/auraly-app-icon-192-v4.png",
-      badge: "/brand/auraly-app-icon-192-v4.png",
+      icon: APP_ICON,
+      badge: APP_ICON,
       requireInteraction: true,
       data: { url: proposed.navigate || data.url || "/dashboard?posApproval=pending" },
       actions: [{ action: "open", title: "Revisar solicitud" }],

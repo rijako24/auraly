@@ -32,5 +32,10 @@ AS RETURN
     JOIN dbo.ReceivableTransactions original ON original.ReceivableTransactionId=reversal.ReversesTransactionId
       AND original.ReceivableId=reversal.ReceivableId AND original.TransactionType=N'Payment'
     WHERE @Kind=N'Receivable' AND reversal.TransactionType=N'Unapplication'
+    UNION ALL
+    SELECT applied.ReceivableId,applied.Amount,applied.OccurredAt,applied.CreatedAt,
+      applied.PaymentId,CAST(NULL AS uniqueidentifier)
+    FROM accounting.ReceiptReappliedAmounts applied
+    WHERE @Kind=N'Receivable' AND applied.BusinessId=@BusinessId
 );
 GO

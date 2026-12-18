@@ -15,9 +15,9 @@ export const metadata: Metadata = {
   description: "Panel de administración de Auraly",
   manifest: "/app.webmanifest",
   icons: {
-    icon: "/brand/auraly-mark.png?v=7",
-    shortcut: "/brand/auraly-mark.png?v=7",
-    apple: "/brand/auraly-ios-icon-512-v4.png?v=5",
+    icon: "/brand/auraly-app-icon.png",
+    shortcut: "/brand/auraly-app-icon.png",
+    apple: "/brand/auraly-app-icon.png",
   },
   appleWebApp: {
     capable: true,
