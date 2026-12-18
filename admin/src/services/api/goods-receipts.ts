@@ -345,11 +345,10 @@ export const goodsReceiptsApi = {
     apiClient.get<GoodsReceiptProductPage>("/commerce/v1/goods-receipts/products", {
       supplierId, search, includeUnassociated, page, pageSize,
     }),
-  associateProduct: (request: {
-    supplierId: string; productId: string; supplierProductCode: string | null; isPrimary: boolean;
-    purchasePresentationName: string; unitsPerPresentation: number;
+  associateProduct: ({ supplierId, productId }: {
+    supplierId: string; productId: string; businessId: string;
   }) => apiClient.post<GoodsReceiptProduct>(
-    "/commerce/v1/goods-receipts/supplier-products", request,
+    "/commerce/v1/goods-receipts/supplier-products", { supplierId, productId },
   ),
   list: (params: { search?: string; status?: GoodsReceiptStatus; page: number; pageSize: number }) =>
     apiClient.get<GoodsReceiptPage>("/commerce/v1/goods-receipts", withPagedDefaults(params)),

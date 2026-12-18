@@ -68,6 +68,7 @@ export function ProductOverview({ product, channelTiers }: { product: Product; c
         <Summary label="Talla" value={merch?.productSizeName ?? "Sin especificar"} />
         <Summary label="Marca" value={brand?.name ?? "Sin marca"} />
         <Summary label="Unidad en la que se vende" value={unit ? `${unit.name} - ${unit.symbol}` : merch?.baseUnitCode ?? "Sin unidad"} />
+        {merch?.purchasePackage?.code && <Summary label="Empaque de compra" value={`${merch.purchasePackage.code} · ${merch.purchasePackage.unitsPerPackage?.toLocaleString("es-CO", { maximumFractionDigits: 6 })} ${unit?.symbol ?? merch.baseUnitCode}`} />}
         <Summary label="Peso del producto" value={merch?.unitGrossWeightKg ? `${new Intl.NumberFormat("es-CO", { maximumFractionDigits: 6 }).format(merch.unitGrossWeightKg)} kg` : "Sin registrar"} />
       </div>
     </ProductFormSection>
@@ -91,8 +92,8 @@ export function ProductOverview({ product, channelTiers }: { product: Product; c
       {(merch?.linkedProducts?.some((item) => item.allowsConversion) || merch?.link?.allowsConversion) && <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4"><p className="text-xs text-emerald-900/70">Merma máxima permitida en conversiones</p><p className="mt-1 font-semibold">{merch?.conversionMaximumLossPercent ?? 0} %</p></div>}
     </ProductFormSection>}
 
-    {capabilities.supplier && <ProductFormSection id="product-supplier" icon={Truck} title="Proveedor principal y empaque habitual" description="Cómo se compra y se convierte a la unidad del producto.">
-      {(info?.suppliers ?? []).length ? <div className="grid gap-3 md:grid-cols-2">{info!.suppliers!.map((supplier) => <div key={supplier.supplierId} className="rounded-xl border p-4"><div className="flex items-center justify-between gap-3"><strong>{supplier.name}</strong>{supplier.isPrimary && <Badge>Principal</Badge>}</div><p className="mt-2 text-xs text-muted-foreground">1 {supplier.purchasePresentationName} = {supplier.unitsPerPresentation} {unit?.name ?? merch?.baseUnitCode ?? "unidades"}</p><p className="mt-1 text-xs text-muted-foreground">Costo: {formatCurrency(supplier.baseUnitCost)}</p></div>)}</div> : <p className="text-sm text-muted-foreground">No tiene proveedores asociados.</p>}
+    {capabilities.supplier && <ProductFormSection id="product-supplier" icon={Truck} title="Proveedor principal" description="Proveedor y código con el que identifica el producto.">
+      {(info?.suppliers ?? []).length ? <div className="grid gap-3 md:grid-cols-2">{info!.suppliers!.map((supplier) => <div key={supplier.supplierId} className="rounded-xl border p-4"><div className="flex items-center justify-between gap-3"><strong>{supplier.name}</strong>{supplier.isPrimary && <Badge>Principal</Badge>}</div>{supplier.supplierProductCode && <p className="mt-2 text-xs text-muted-foreground">{supplier.supplierProductCode}</p>}<p className="mt-1 text-xs text-muted-foreground">Costo {formatCurrency(supplier.baseUnitCost)}</p></div>)}</div> : <p className="text-sm text-muted-foreground">No tiene proveedores asociados.</p>}
     </ProductFormSection>}
 
     <ProductFormSection id="product-taxes" icon={CircleDollarSign} title="IVA, costo y precio" description="El IVA se incluye en el precio de venta; publicar sigue siendo una decisión explícita.">

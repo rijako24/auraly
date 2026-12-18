@@ -1,6 +1,11 @@
 import { apiClient, withPagedDefaults } from "./client";
 import type { PagedRequest, PagedResponse } from "@/types/api";
 
+export interface ProductPurchasePackage {
+  code: string | null;
+  unitsPerPackage: number | null;
+}
+
 export enum ProductSource { Local = 0, External = 1 }
 export enum ProductAliasScope { Business = 0, Customer = 1 }
 export enum ProductAliasKind { Alias = 0, Keyword = 1, Misspelling = 2 }
@@ -135,8 +140,6 @@ export interface CreateCatalogProductRequest {
     supplierProductCode: string | null;
     baseUnitCost: number;
     isPrimary: boolean;
-    purchasePresentationName: string;
-    unitsPerPresentation: number;
   }>;
   scale: null | {
     scaleCode: string;
@@ -167,6 +170,7 @@ export interface CreateCatalogProductRequest {
   recipeIngredients?: Array<{ ingredientProductId: string; quantityPerUnit: number }>;
   recipeExpectedVersion?: number;
   compositionKind?: string;
+  purchasePackage?: ProductPurchasePackage | null;
 
 
 }
@@ -176,7 +180,8 @@ export interface CatalogProductDetail {
   productId: string; businessId: string; productCode: string; reference: string | null; name: string;
   isActive: boolean; barcodes: string[]; prices: Array<{ amount: number; currencyCode: string; costBasisAmount: number | null; targetMarginPercent: number | null }>;
   suppliers: Array<{ supplierId: string; identification: string; name: string; supplierProductCode: string | null;
-    baseUnitCost: number; isPrimary: boolean; purchasePresentationName: string; unitsPerPresentation: number }> | null;
+    baseUnitCost: number; isPrimary: boolean }> | null;
+  purchasePackage?: ProductPurchasePackage | null;
   salesTaxProfileId: string; purchaseTaxProfileId: string | null; purchaseTaxTreatment: string; description: string | null;
   baseUnitCode: string; manageInventory: boolean; isWeighable: boolean; unitGrossWeightKg: number | null; isGenericProduct: boolean; isIngredient: boolean;
 }

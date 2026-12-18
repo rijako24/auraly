@@ -1,4 +1,5 @@
 import { apiClient } from "./client";
+import type { ProductPurchasePackage } from "./products";
 
 export interface ProductVariantOption { id: string; code: string; name: string; isActive: boolean; sortOrder: number }
 export interface ProductVariantInput { productColorId: string | null; productSizeId: string | null }
@@ -19,6 +20,7 @@ export interface ProductMerchandising {
   productSizeId?: string | null;
   productSizeName?: string | null;
   baseUnitCode: string;
+  purchasePackage?: ProductPurchasePackage | null;
   isGenericProduct: boolean;
   manageInventory: boolean;
   allowsFractionalSale: boolean;

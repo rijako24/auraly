@@ -19,6 +19,7 @@ for (const [storedLink, currentLink, sharedInventory, unavailable] of [
       sharesPrice: true, priceFactor: 2, allowsConversion: false, conversionFactor: null };
     const config: ProductMerchandising = { productId: id, productCategoryId: null, productBrandId: null, baseUnitCode: "EA",
       isGenericProduct: false, manageInventory: !currentLink || !sharedInventory, allowsFractionalSale: false, isWeighable: false,
+      purchasePackage: { code: "Caja", unitsPerPackage: 10 },
       unitGrossWeightKg: null, scale: null, barcodes: [], link: currentLink ? link : null, linkedProducts: [], conversionMaximumLossPercent: null };
     const pricing: ProductPricingContext = { productId: id, productName: product.name, preparedSalePrice: 10000,
       publicSalePrice: 10000, costBasisAmount: 8000, costBasisOrigin: currentLink || storedLink ? "LinkedProduct" : "Manual",
@@ -45,6 +46,9 @@ for (const [storedLink, currentLink, sharedInventory, unavailable] of [
         suppliers: [], prices: [{ amount: 10000, currencyCode: "COP", costBasisAmount: 8000, targetMarginPercent: 20 }], barcodes: [] };
       else if (path.endsWith(`/products/${id}/configuration`)) json = { aliases: [], searchTerms: [] };
       else if (path.endsWith("/product-units")) json = [{ productUnitId: "unit", code: "EA", name: "Unidad", symbol: "un", allowsFractionalQuantity: false, decimalPlaces: 0, isActive: true }];
+      else if (path.endsWith("/reference-options/purchase-presentation")) json = [
+        { id: "box", code: "Caja", label: "Caja" }, { id: "bag", code: "Bulto", label: "Bulto" },
+      ];
       else { await route.fallback(); return; }
       await route.fulfill({ json });
     });
@@ -79,6 +83,12 @@ for (const [storedLink, currentLink, sharedInventory, unavailable] of [
       expect(writes).toBe(0); expect(merchandisingReads).toBe(2); expect(errors).toEqual([]); return;
     }
     await expect(dialog.getByText("Todavía no hay componentes configurados.", { exact: true })).toBeVisible();
+    const purchasePackage = dialog.locator("#product-classification").getByRole("combobox", { name: "Empaque de compra" });
+    await expect(purchasePackage).toHaveText("Caja");
+    await expect(dialog.locator("#product-supplier").getByText("Contenido por empaque")).toHaveCount(0);
+    await purchasePackage.click();
+    await page.getByRole("option", { name: "Bulto", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "Contenido por empaque" }).fill("5");
     const inventory = dialog.getByText("Control de inventario", { exact: true }).locator("..").locator("..").getByRole("switch");
     const cost = dialog.getByText("Costo base *", { exact: true }).locator("../..").getByRole("textbox");
     if (currentLink && sharedInventory) { await expect(inventory).toBeDisabled(); await expect(inventory).not.toBeChecked(); }
@@ -103,7 +113,11 @@ for (const [storedLink, currentLink, sharedInventory, unavailable] of [
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const db = open.result, request = db.transaction("catalog-drafts").objectStore("catalog-drafts").get(key);
-        request.onsuccess = () => { db.close(); resolve((request.result?.value?.merchandising?.link !== null) === expected); };
+        request.onsuccess = () => {
+          const saved = request.result?.value?.merchandising;
+          db.close();
+          resolve((saved?.link !== null) === expected && saved?.purchasePackage?.unitsPerPackage === 5);
+        };
         request.onerror = () => { db.close(); reject(request.error); };
       };
     }), { key: `product-edit:${scenario.user.userId}:${scenario.businessId}:${id}`, expected: currentLink })).toBe(true);
@@ -111,6 +125,8 @@ for (const [storedLink, currentLink, sharedInventory, unavailable] of [
     await page.getByRole("row").filter({ hasText: product.name }).getByRole("button", { name: "Editar", exact: true }).click();
     await expect(dialog.locator("#product-name")).toHaveValue("Captura sin guardar");
     await expect(dialog.getByLabel("Descripción", { exact: true })).toHaveValue("Descripción recuperada");
+    await expect(purchasePackage).toHaveText("Bulto");
+    await expect(dialog.getByRole("textbox", { name: "Contenido por empaque" })).toHaveValue("5");
     if (currentLink && sharedInventory) await expect(inventory).toBeDisabled();
     else await expect(inventory).toBeEnabled();
     if (currentLink) { await expect(dialog.getByText("Costo vinculado y bloqueado.", { exact: true })).toBeVisible(); await expect(cost).toBeDisabled(); }

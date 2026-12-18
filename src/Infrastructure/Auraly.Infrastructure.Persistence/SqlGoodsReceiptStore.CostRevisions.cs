@@ -72,6 +72,7 @@ public sealed partial class SqlGoodsReceiptStore
             GoodsReceiptDocumentPayload receipt;
             string? currentNotes;
             GoodsReceiptInvoiceReference currentInvoice;
+            Guid? currentCostCenterId;
             GoodsReceiptCostEditSnapshot? priorEdit = null;
             int priorRevision = 0;
             var now = timeProvider.GetUtcNow();
@@ -93,7 +94,11 @@ public sealed partial class SqlGoodsReceiptStore
                     WHERE period.TenantId=@TenantId AND period.Status=N'Open'
                       AND CONVERT(date,@Now) BETWEEN period.StartsOn AND period.EndsOn
                   ) THEN 1 ELSE 0 END), receipt.Notes,receipt.PurchaseEvidenceType,
-                  receipt.SupplierInvoiceNumber,receipt.SupplierInvoiceDate,receipt.DueDate
+                  receipt.SupplierInvoiceNumber,receipt.SupplierInvoiceDate,receipt.DueDate,receipt.CostCenterId,
+                  CONVERT(bit,CASE WHEN receipt.CostCenterId IS NULL AND EXISTS (
+                    SELECT 1 FROM dbo.AccountingCostCenters center WITH(HOLDLOCK)
+                    WHERE center.TenantId=@TenantId AND center.CostCenterId=@CostCenterId AND center.IsActive=1
+                  ) THEN 1 ELSE 0 END)
                 FROM dbo.GoodsReceipts receipt WITH(UPDLOCK,HOLDLOCK)
                 JOIN dbo.Businesses business ON business.BusinessId=receipt.BusinessId
                   AND business.TenantId=@TenantId
@@ -130,6 +135,8 @@ public sealed partial class SqlGoodsReceiptStore
                 command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
                 command.Parameters.AddWithValue("@ReceiptId", request.CostEditOfReceiptId!.Value);
                 command.Parameters.AddWithValue("@Now", now);
+                command.Parameters.Add("@CostCenterId", SqlDbType.UniqueIdentifier).Value =
+                    (object?)request.CostCenterId ?? DBNull.Value;
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 if (!await reader.ReadAsync(cancellationToken))
                     throw new PurchasingValidationException(
@@ -151,6 +158,11 @@ public sealed partial class SqlGoodsReceiptStore
                 currentInvoice = new(reader.GetString(6),reader.IsDBNull(7) ? null : reader.GetString(7),
                     reader.IsDBNull(8) ? null : reader.GetDateTimeOffset(8),
                     reader.IsDBNull(9) ? null : reader.GetDateTimeOffset(9));
+                currentCostCenterId = reader.IsDBNull(10) ? null : reader.GetGuid(10);
+                if (currentCostCenterId is not null && currentCostCenterId != request.CostCenterId)
+                    throw new PurchasingValidationException("La edición debe conservar el centro de costo de la compra.");
+                if (currentCostCenterId is null && !reader.GetBoolean(11))
+                    throw new PurchasingValidationException("Selecciona un centro de costo activo de la empresa.");
                 await reader.NextResultAsync(cancellationToken);
                 if (await reader.ReadAsync(cancellationToken))
                 {
@@ -306,7 +318,8 @@ public sealed partial class SqlGoodsReceiptStore
                     current.FunctionalTaxAmount != previous.FunctionalTaxAmount;
             }).ToArray();
             var notesChange = request.Notes == currentNotes ? null : new GoodsReceiptNotesChange(currentNotes, request.Notes);
-            if (notesChange is null && invoiceChange is null && modifiedLines.Length == 0 && removedLines.Length == 0 &&
+            var initialCostCenterId = currentCostCenterId is null ? request.CostCenterId : null;
+            if (initialCostCenterId is null && notesChange is null && invoiceChange is null && modifiedLines.Length == 0 && removedLines.Length == 0 &&
                 previousTotal == calculation.FunctionalGrandTotal &&
                 previousPayable == currentPayable && removed.Length == 0 &&
                 removedAdditional.Length == 0 && newAdditional.Length == 0 &&
@@ -389,7 +402,7 @@ public sealed partial class SqlGoodsReceiptStore
                     previousTotal, calculation.FunctionalGrandTotal, previousWithholding,
                     withholding, previousPayable, currentPayable, previousDiscount,
                     calculation.FinancialDiscount, previousAdditional, currentAdditional,
-                    previousReferences, currentReferences, notesChange, invoiceChange), newAdditionalSnapshots);
+                    previousReferences, currentReferences, notesChange, invoiceChange), newAdditionalSnapshots, initialCostCenterId);
             var jobId = ids.NewId();
             var sequence = await AllocateProcessingSequenceAsync(connection, transaction,
                 user.BusinessId, now, cancellationToken);
@@ -448,8 +461,7 @@ public sealed partial class SqlGoodsReceiptStore
     private static void ValidateImmutableCostEdit(GoodsReceiptDocumentPayload receipt,
         ConfirmGoodsReceiptRequest request)
     {
-        if (receipt.CostCenterId is null || receipt.CostCenterId != request.CostCenterId ||
-            receipt.WarehouseId != request.WarehouseId || receipt.SupplierId != request.SupplierId ||
+        if (receipt.WarehouseId != request.WarehouseId || receipt.SupplierId != request.SupplierId ||
             receipt.PartySiteId != request.PartySiteId || receipt.PurchaseOrderId != request.PurchaseOrderId ||
             receipt.ReceivedAt != request.ReceivedAt || receipt.CreatesPayable != request.CreatesPayable ||
             receipt.CurrencyCode != request.CurrencyCode ||
@@ -596,6 +608,7 @@ public sealed partial class SqlGoodsReceiptStore
                 line.CommercialDiscountPercent != submittedLines[index].CommercialDiscountPercent ||
                 line.TotalGrossWeightKg != submittedLines[index].TotalGrossWeightKg ||
                 line.TotalVolumeM3 != submittedLines[index].TotalVolumeM3).Any() ||
+            draft.CostCenterId != request.CostCenterId ||
             draft.Notes != request.Notes || draft.FinancialDiscount != request.FinancialDiscount ||
             draft.PurchaseEvidenceType != request.PurchaseEvidenceType ||
             draft.SupplierInvoiceNumber != request.SupplierInvoiceNumber ||

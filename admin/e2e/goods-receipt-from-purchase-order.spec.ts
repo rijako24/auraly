@@ -25,7 +25,9 @@ for (const multipleSites of [false, true]) {
       localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
     }, { businessId, user });
     const order = { purchaseOrderId: orderId, documentNumber: "OCP01-00000001", supplierId, supplierName,
-      warehouseId, status: "Open", fulfillmentPercent: 0, currencyCode: "COP", notes: null };
+      warehouseId, costCenterId: businessId, status: "Open", fulfillmentPercent: 0, currencyCode: "COP", notes: null };
+    const presentationName = multipleSites ? "Caja" : "Kilogramo";
+    const unitsPerPresentation = multipleSites ? 5 : 1;
     const site = { partySiteId: siteId, partyId: supplierId, roleId: supplierId, displayName: supplierName,
       identification: "900100000", siteName: "Principal", isPrimary: multipleSites,
       supplierPurchaseEvidencePolicy: multipleSites ? "SupplierElectronicInvoice" : "InternalReceiptVoucher", supplierDefaultPaymentDueDays: 15 };
@@ -39,11 +41,14 @@ for (const multipleSites of [false, true]) {
       else if (path.endsWith("/execution-context/tenants")) json = [{ tenantId, name: "Prueba" }];
       else if (path.endsWith("/execution-context/businesses")) json = [{ tenantId, businessId, name: "Prueba", timeZone: "America/Bogota" }];
       else if (path.endsWith("/execution-context/access")) json = { tenantId, businessId, roles: user.roles, permissions };
+      else if (path.endsWith("/accounting/cost-centers")) json = {
+        ...pageOf([{ costCenterId: businessId, code: "01", name: "Principal", isActive: true }]), pageSize: 1,
+      };
       else if (path.endsWith("/purchase-orders")) json = pageOf(url.searchParams.get("status") === "Open" ? [order] : []);
       else if (path.endsWith("/receipt-source")) {
         receivedOrder++;
         json = { ...order, lines: [{ lineId, productId, productCode: "P01", description: "Aceite de coco",
-          remainingQuantity: 2.75, orderedQuantity: 2.75, unitsPerPresentation: 1, presentationName: "Kilogramo",
+          remainingQuantity: 2.75, orderedQuantity: 2.75, baseUnitCode: "KG", unitsPerPresentation, presentationName,
           unitCost: 4000, taxCode: "IVA19", taxRate: 19, taxTreatment: multipleSites ? "DeductibleInputVat" : "CapitalizedCost" }] };
       } else if (path.endsWith("/portfolio/parties/site-options")) {
         const sites = multipleSites ? [site, { ...site, siteName: "Norte", isPrimary: false, partySiteId: businessId }] : [site];
@@ -57,6 +62,8 @@ for (const multipleSites of [false, true]) {
         throw new Error("Una recepción incompleta no debe enviarse a confirmar.");
       } else if (path.endsWith("/goods-receipts/supplier-products")) {
         throw new Error("La recepción vinculada no debe asociar productos.");
+      } else if (path.endsWith("/goods-receipts/products")) {
+        throw new Error("La orden recuperada debe incluir la unidad sin buscar el producto de nuevo.");
       } else if (path.endsWith("/goods-receipts/withholding-preview")) {
         json = { lines: [], adjustments: [], withholdingTotal: 0, netAmount: 11000 };
       } else if (path.includes("/goods-receipts/drafts/") && route.request().method() === "PUT") {
@@ -108,7 +115,17 @@ for (const multipleSites of [false, true]) {
     await expect(dialog.getByRole("button", { name: "Buscar en todo el catálogo" })).toHaveCount(0);
     const line = dialog.getByRole("row", { name: /Aceite de coco/ });
     await expect(dialog.getByRole("button", { name: /Asociar/ })).toHaveCount(0);
-    await expect(line.getByRole("textbox", { name: "Cantidad en Kilogramo" })).toHaveValue("2.75");
+    await expect(line.getByRole("textbox", { name: `Cantidad en ${presentationName}` })).toHaveValue(multipleSites ? "0.55" : "2.75");
+    if (multipleSites) {
+      const presentation = line.getByRole("combobox").filter({ hasText: "Caja" });
+      await expect(presentation).toHaveText("Caja · 5 KG");
+      await presentation.click();
+      await expect(page.getByRole("option", { name: "KG", exact: true })).toBeVisible();
+      await expect(page.getByRole("option", { name: "Caja · 5 KG", exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+    } else {
+      await expect(line.getByText("KG", { exact: true })).toBeVisible();
+    }
     await expect(dialog.getByRole("combobox", { name: "Tipo de soporte" })).toContainText(multipleSites ? "Factura electrónica" : "Comprobante interno");
     await expect(line.getByText(multipleSites ? "IVA descontable" : "Mayor valor del costo", { exact: true })).toBeVisible();
     const tax = line.getByRole("combobox", { name: "IVA de compra de Aceite de coco" });

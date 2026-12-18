@@ -93,6 +93,7 @@ public sealed class ProductMerchandisingService(
                 IsWeighable = request.IsGenericProduct ? false : request.IsWeighable,
                 Scale = request.IsGenericProduct ? null : request.Scale,
                 Link = request.IsGenericProduct ? null : request.Link,
+                PurchasePackage = CatalogService.NormalizePurchasePackage(request.PurchasePackage, request.IsGenericProduct),
                 LinkedProducts = request.IsGenericProduct ? [] : request.LinkedProducts,
                 ConversionMaximumLossPercent = request.IsGenericProduct
                     ? null

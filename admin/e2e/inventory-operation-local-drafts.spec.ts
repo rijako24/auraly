@@ -6,6 +6,7 @@ const userId = "33333333-3333-3333-3333-333333333333";
 const primaryWarehouseId = "44444444-4444-4444-4444-444444444444";
 const auxiliaryWarehouseId = "55555555-5555-5555-5555-555555555555";
 const productId = "66666666-6666-6666-6666-666666666666";
+const supplierId = "88888888-8888-8888-8888-888888888888";
 const permissions = [
   "dashboard.read", "inventory.read", "inventory.physical-counts.manage",
   "inventory.physical-counts.capture", "inventory.counts.confirm",
@@ -40,14 +41,23 @@ async function authenticate(page: Page) {
   }, { tenant: tenantId, business: businessId, user: userId, granted: permissions });
 }
 
-async function mockApi(page: Page, settings: { conflictOnFirstReceiptSave?: boolean; transferWorkflow?: boolean } = {}) {
+async function mockApi(page: Page, settings: { conflictOnFirstReceiptSave?: boolean; transferWorkflow?: boolean; unassociatedReceiptProduct?: boolean } = {}) {
   let receiptSaveAttempts = 0;
+  let receiptAssociations = 0;
+  const purchaseProduct = { productId, productCode: "PRD-001", reference: "ARROZ", name: "Arroz premium",
+    supplierProductCode: "AR-1", latestUnitCost: 2_000, averageUnitCost: 1_900, taxCode: "01", taxRate: 0,
+    taxTreatment: "CapitalizedCost", barcodes: [], baseUnitCode: "KG", isAssociated: !settings.unassociatedReceiptProduct,
+    purchasePresentationName: "Caja", unitsPerPresentation: 6, isPrimary: false };
   const receiptSaveTokens: Array<string | null> = [];
   let transferId: string | null = null;
   let transferStatus = "Dispatched";
   await page.route("**/api/**", route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path.endsWith("/accounting/cost-centers")) return json(route, {
+      items: [{ costCenterId: businessId, code: "01", name: "Operación principal", isActive: true }],
+      page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+    });
     if (path.endsWith("/auth/me")) return json(route, { userId, tenantId, tenantKey: "AURALY", username: "e2e", email: "e2e@auraly.test", firstName: "Prueba", lastName: "E2E", avatarUrl: null, roles: ["Administrator"], permissions });
     if (path.endsWith("/execution-context/tenants")) return json(route, [{ tenantId, name: "Auraly" }]);
     if (path.endsWith("/execution-context/businesses")) return json(route, [{ tenantId, businessId, name: "Auraly", timeZone: "America/Bogota" }]);
@@ -142,9 +152,15 @@ async function mockApi(page: Page, settings: { conflictOnFirstReceiptSave?: bool
       ],
     });
     if (path.endsWith("/goods-receipts/products")) return json(route, {
-      items: [{ productId, productCode: "PRD-001", reference: "ARROZ", name: "Arroz premium", supplierProductCode: "AR-1", latestUnitCost: 2_000, averageUnitCost: 1_900, taxCode: "01", taxRate: 0, taxTreatment: "CapitalizedCost", barcodes: [], baseUnitCode: "94", isAssociated: true, purchasePresentationName: "Caja", unitsPerPresentation: 6, isPrimary: true }],
+      items: [purchaseProduct],
       page: 1, pageSize: 50, totalCount: 1, totalPages: 1,
     });
+    if (path.endsWith("/goods-receipts/supplier-products")) {
+      expect(route.request().postDataJSON()).toEqual({ supplierId, productId });
+      receiptAssociations++;
+      purchaseProduct.isAssociated = true;
+      return json(route, purchaseProduct);
+    }
     if (path.endsWith("/goods-receipts/withholding-preview") || path.endsWith("/goods-receipts/cost-withholding-preview")) return json(route, {
       grossAmount: 14_000, withholdingTotal: 0, netAmount: 14_000, lines: [],
     });
@@ -175,11 +191,11 @@ async function mockApi(page: Page, settings: { conflictOnFirstReceiptSave?: bool
       return json(route, { draftId: request.draftId, concurrencyToken: "saved-current-token" });
     }
     if (path.endsWith("/parties/role-options")) return json(route, {
-      items: [{ partyId: "88888888-8888-8888-8888-888888888888", roleId: "88888888-8888-8888-8888-888888888888", role: "Supplier", displayName: "Proveedor Andino", identification: "900100200", supplierPurchaseEvidencePolicy: null, supplierDefaultPaymentDueDays: 30 }],
+      items: [{ partyId: supplierId, roleId: supplierId, role: "Supplier", displayName: "Proveedor Andino", identification: "900100200", supplierPurchaseEvidencePolicy: null, supplierDefaultPaymentDueDays: 30 }],
       page: 1, pageSize: 10, totalCount: 1, totalPages: 1,
     });
     if (path.endsWith("/parties/site-options")) return json(route, {
-      items: [{ partyId: "88888888-8888-8888-8888-888888888888", roleId: "88888888-8888-8888-8888-888888888888", partySiteId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", siteName: "Principal", displayName: "Proveedor Andino", identification: "900100200", isPrimary: true, supplierPurchaseEvidencePolicy: null, supplierDefaultPaymentDueDays: 30 }],
+      items: [{ partyId: supplierId, roleId: supplierId, partySiteId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", siteName: "Principal", displayName: "Proveedor Andino", identification: "900100200", isPrimary: true, supplierPurchaseEvidencePolicy: null, supplierDefaultPaymentDueDays: 30 }],
       page: 1, pageSize: 10, totalCount: 1, totalPages: 1,
     });
     if (path.endsWith("/goods-receipts") || path.endsWith("/purchase-orders")) return json(route, {
@@ -189,6 +205,7 @@ async function mockApi(page: Page, settings: { conflictOnFirstReceiptSave?: bool
   });
   return {
     receiptSaveAttempts: () => receiptSaveAttempts,
+    receiptAssociations: () => receiptAssociations,
     receiptSaveTokens: () => [...receiptSaveTokens],
   };
 }
@@ -405,7 +422,8 @@ test("recepción conserva proveedor, bodega, soporte, producto y cantidades", as
   const search = dialog.getByPlaceholder(/Escanea o busca/);
   await search.fill("Arroz");
   await page.getByRole("option", { name: /Arroz premium/ }).click();
-  await dialog.getByRole("spinbutton", { name: "Cantidad en Caja" }).fill("7");
+  await select(page, dialog.getByRole("combobox", { name: "Presentación de Arroz premium" }), "Caja · 6 KG");
+  await dialog.getByRole("textbox", { name: "Cantidad en Caja" }).fill("7");
   await dialog.getByPlaceholder("Observaciones de recepción").fill("recepción persistente");
   await dialog.getByRole("button", { name: "Cerrar ventana", exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -430,7 +448,7 @@ test("recepción conserva proveedor, bodega, soporte, producto y cantidades", as
   await expect(field(dialog, "Bodega").getByRole("combobox")).toContainText("Principal");
   await expect(dialog.getByRole("combobox", { name: "Tipo de soporte" })).toContainText("Comprobante interno");
   await expect(dialog.getByText("Arroz premium", { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("spinbutton", { name: "Cantidad en Caja" })).toHaveValue("7");
+  await expect(dialog.getByRole("textbox", { name: "Cantidad en Caja" })).toHaveValue("7");
   await expect(dialog.getByPlaceholder("Observaciones de recepción")).toHaveValue("recepción persistente");
   await dialog.getByRole("button", { name: "Descartar borrador" }).click();
 });
@@ -490,6 +508,7 @@ test("guardar recepción conserva la captura ante un conflicto y no sobrescribe 
   const dialog = page.getByRole("dialog", { name: "Recepción de compra" });
 
   await dialog.getByPlaceholder("Observaciones de recepción").fill("Conservar ante conflicto");
+  await expect(dialog.getByRole("combobox", { name: "Centro de costo de compra" })).toHaveText(/Operación principal/);
   await dialog.getByRole("button", { name: "Guardar borrador" }).click();
 
   await expect(dialog).toBeVisible();
@@ -501,7 +520,7 @@ test("guardar recepción conserva la captura ante un conflicto y no sobrescribe 
 });
 
 test("recepción simple sigue directa y la factura adicional carga catálogos y conceptos contables", async ({ page }) => {
-  await mockApi(page);
+  const mock = await mockApi(page, { unassociatedReceiptProduct: true });
   await authenticate(page);
   await page.goto("/dashboard/purchasing/goods-receipts");
   await page.getByRole("button", { name: "Nueva compra" }).click();
@@ -516,7 +535,10 @@ test("recepción simple sigue directa y la factura adicional carga catálogos y 
   await dialog.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
   await expect(search).toBeFocused();
   await search.fill("Arroz");
-  await page.getByRole("option", { name: /Arroz premium/ }).click();
+  const product = page.getByRole("option", { name: /Arroz premium/ });
+  await expect(product).toBeVisible();
+  expect(mock.receiptAssociations()).toBe(0);
+  await product.click();
 
   await expect(dialog.getByRole("button", { name: /Facturas y otros costos/ })).toHaveAttribute("aria-expanded", "false");
   await expect(dialog.getByRole("columnheader", { name: "Cantidad recibida" })).toBeVisible();
@@ -524,7 +546,13 @@ test("recepción simple sigue directa y la factura adicional carga catálogos y 
   await expect(dialog.getByRole("columnheader", { name: "Descuento" })).toBeVisible();
   await expect(dialog.getByRole("columnheader", { name: "Total factura · COP" })).toBeVisible();
   const productRow = dialog.getByText("Arroz premium", { exact: true }).locator("xpath=ancestor::tr");
+  const presentation = productRow.getByRole("combobox", { name: "Presentación de Arroz premium" });
+  await expect(presentation).toHaveText("KG");
+  await expect(productRow).toContainText("$ 2.000 COP");
+  await select(page, presentation, "Caja · 6 KG");
   await expect(productRow).toContainText("$ 12.000 COP");
+  await expect(dialog.getByRole("heading", { name: "Asociar producto al proveedor" })).toHaveCount(0);
+  expect(mock.receiptAssociations()).toBe(1);
   await expect(productRow.getByText(/Costo total/)).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Confirmar entrada" })).toBeEnabled();
   await expect(dialog.getByText("Resumen de la compra", { exact: false })).toBeVisible();

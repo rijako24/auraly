@@ -4,6 +4,8 @@ CREATE TABLE [dbo].[Products] (
     [ProductCode] NVARCHAR(64) NULL,
     [Reference] NVARCHAR(120) NULL,
     [BaseUnitCode] NVARCHAR(24) NULL,
+    [PurchasePackageCode] NVARCHAR(64) NULL,
+    [UnitsPerPurchasePackage] DECIMAL(19,6) NULL,
     [TaxProfileId] UNIQUEIDENTIFIER NULL,
     [PurchaseTaxProfileId] UNIQUEIDENTIFIER NULL,
     [PurchaseTaxTreatment] NVARCHAR(32) NOT NULL CONSTRAINT [DF_Products_PurchaseTaxTreatment] DEFAULT N'DeductibleInputVat',
@@ -61,6 +63,8 @@ CREATE TABLE [dbo].[Products] (
     CONSTRAINT [CK_Products_GenericNoStock] CHECK ([IsGenericProduct] = 0 OR [ManageStock] = 0),
     CONSTRAINT [CK_Products_IngredientNotGeneric] CHECK ([IsIngredient] = 0 OR [IsGenericProduct] = 0),
     CONSTRAINT [CK_Products_UnitGrossWeightKg] CHECK ([UnitGrossWeightKg] IS NULL OR [UnitGrossWeightKg] > 0),
+    CONSTRAINT [CK_Products_PurchasePackage] CHECK (([PurchasePackageCode] IS NULL AND ([UnitsPerPurchasePackage] IS NULL OR [UnitsPerPurchasePackage]=1)) OR
+        ([PurchasePackageCode] IS NOT NULL AND [UnitsPerPurchasePackage] IS NOT NULL AND [UnitsPerPurchasePackage]>0 AND [UnitsPerPurchasePackage]<>1 AND [IsGenericProduct]=0)),
     CONSTRAINT [CK_Products_ConversionMaximumLossPercent] CHECK ([ConversionMaximumLossPercent] IS NULL OR [ConversionMaximumLossPercent] BETWEEN 0 AND 100),
     CONSTRAINT [CK_Products_CanonicalFields] CHECK (
         [ProductCode] IS NULL OR

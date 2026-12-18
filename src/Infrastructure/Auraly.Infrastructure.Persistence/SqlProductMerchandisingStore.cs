@@ -124,7 +124,7 @@ public sealed partial class SqlProductMerchandisingStore(
         try
         {
             await EnsureBarcodesAvailableAsync(connection, transaction, user.TenantId, productId, request.Barcodes.Select(value => value.Value), ct);
-            await using (var command = new SqlCommand("""
+            await using (var command = new SqlCommand(SqlCatalogStore.ValidatePurchasePackageSql + """
                 IF NOT EXISTS(SELECT 1 FROM dbo.Products p WHERE p.ProductId=@ProductId AND p.TenantId=@TenantId
                   AND EXISTS(SELECT 1 FROM dbo.Businesses b WHERE b.BusinessId=@BusinessId AND b.TenantId=@TenantId))
                   THROW 51010,'Product was not found.',1;
@@ -134,12 +134,17 @@ public sealed partial class SqlProductMerchandisingStore(
                   THROW 51020,'The selected product category is invalid.',1;
                 IF @BrandId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.ProductBrands WHERE ProductBrandId=@BrandId AND TenantId=@TenantId AND IsActive=1)
                   THROW 51020,'The selected product brand is invalid.',1;
-                UPDATE dbo.Products SET ProductCategoryId=@CategoryId,CategoryName=(SELECT Name FROM dbo.ProductCategories WHERE ProductCategoryId=@CategoryId),ProductBrandId=@BrandId,BaseUnitCode=@UnitCode,ManageStock=@ManageInventory,IsGenericProduct=@IsGenericProduct,UnitGrossWeightKg=@UnitGrossWeightKg,ConversionMaximumLossPercent=@MaximumLoss,AllowsFractionalSale=@Fractional,IsWeighable=@Weighable,UpdatedAt=@Now,UpdatedByUserId=@UserId WHERE ProductId=@ProductId;
+                UPDATE dbo.Products SET ProductCategoryId=@CategoryId,CategoryName=(SELECT Name FROM dbo.ProductCategories WHERE ProductCategoryId=@CategoryId),ProductBrandId=@BrandId,BaseUnitCode=@UnitCode,ManageStock=@ManageInventory,IsGenericProduct=@IsGenericProduct,UnitGrossWeightKg=@UnitGrossWeightKg,ConversionMaximumLossPercent=@MaximumLoss,AllowsFractionalSale=@Fractional,IsWeighable=@Weighable,UpdatedAt=@Now,UpdatedByUserId=@UserId,
+                    PurchasePackageCode=CASE WHEN @SetPackage=1 THEN @PackageCode ELSE PurchasePackageCode END,
+                    UnitsPerPurchasePackage=CASE WHEN @SetPackage=1 THEN COALESCE(@PackageUnits,1) ELSE UnitsPerPurchasePackage END
+                WHERE ProductId=@ProductId AND TenantId=@TenantId;
                 DELETE dbo.ProductBarcodes WHERE ProductId=@ProductId AND TenantId=@TenantId;
                 DELETE dbo.ProductScaleConfigurations WHERE ProductId=@ProductId;
                 """, connection, transaction))
             {
                 command.Parameters.AddRange([P("@TenantId", user.TenantId), P("@BusinessId", user.BusinessId), P("@UserId", user.UserId), P("@ProductId", productId), P("@CategoryId", request.ProductCategoryId), P("@BrandId", request.ProductBrandId), P("@UnitCode", request.BaseUnitCode), P("@ManageInventory", request.ManageInventory), P("@IsGenericProduct", request.IsGenericProduct), P("@UnitGrossWeightKg", request.UnitGrossWeightKg), P("@MaximumLoss", request.ConversionMaximumLossPercent), P("@Fractional", request.AllowsFractionalSale), P("@Weighable", request.IsWeighable), P("@Now", now)]);
+                command.Parameters.AddRange([P("@SetPackage", request.PurchasePackage is not null),
+                    P("@PackageCode", request.PurchasePackage?.Code), P("@PackageUnits", request.PurchasePackage?.UnitsPerPackage)]);
                 await command.ExecuteNonQueryAsync(ct);
             }
 
@@ -270,7 +275,8 @@ public sealed partial class SqlProductMerchandisingStore(
           (SELECT child.ProductId AS ChildProductId,COALESCE(child.ProductCode,child.Sku) AS ChildProductCode,child.Name AS ChildProductName,
                   links.SharesInventory,links.InventoryFactor,links.SharesPrice,links.PriceFactor,links.AllowsConversion,links.ConversionFactor
              FROM dbo.ProductLinks links JOIN dbo.Products child ON child.ProductId=links.ChildProductId AND child.TenantId=p.TenantId WHERE links.TenantId=@TenantId AND links.ParentProductId=p.ProductId AND links.IsActive=1 ORDER BY child.Name FOR JSON PATH)
-          ,l.AllowsConversion,l.ConversionFactor,p.ConversionMaximumLossPercent,p.UnitGrossWeightKg,p.IsGenericProduct,p.ProductColorId,color.Name,p.ProductSizeId,size.Name
+          ,l.AllowsConversion,l.ConversionFactor,p.ConversionMaximumLossPercent,p.UnitGrossWeightKg,p.IsGenericProduct,p.ProductColorId,color.Name,p.ProductSizeId,size.Name,
+          p.PurchasePackageCode,p.UnitsPerPurchasePackage
         FROM dbo.Products p
         LEFT JOIN catalog.ProductColors color ON color.TenantId=p.TenantId AND color.ProductColorId=p.ProductColorId
         LEFT JOIN catalog.ProductSizes size ON size.TenantId=p.TenantId AND size.ProductSizeId=p.ProductSizeId
@@ -287,7 +293,8 @@ public sealed partial class SqlProductMerchandisingStore(
         var barcodes = r.IsDBNull(13) ? [] : JsonSerializer.Deserialize<ProductBarcodeInput[]>(r.GetString(13)) ?? [];
         var link = r.IsDBNull(14) ? null : new ProductLinkDetail(r.GetGuid(14), r.IsDBNull(15) ? string.Empty : r.GetString(15), r.GetString(16), r.GetBoolean(17), r.IsDBNull(18) ? null : r.GetDecimal(18), r.GetBoolean(19), r.IsDBNull(20) ? null : r.GetDecimal(20), r.GetBoolean(22), r.IsDBNull(23) ? null : r.GetDecimal(23));
         var linkedProducts = r.IsDBNull(21) ? [] : JsonSerializer.Deserialize<LinkedProductDetail[]>(r.GetString(21)) ?? [];
-        return new(r.GetGuid(0), r.IsDBNull(1) ? null : r.GetGuid(1), r.IsDBNull(2) ? null : r.GetGuid(2), r.GetString(3), r.GetBoolean(4), r.GetBoolean(5), r.GetBoolean(6), scale, barcodes, link, linkedProducts, r.IsDBNull(24) ? null : r.GetDecimal(24), r.IsDBNull(25) ? null : r.GetDecimal(25), r.GetBoolean(26), r.IsDBNull(27) ? null : r.GetGuid(27), r.IsDBNull(28) ? null : r.GetString(28), r.IsDBNull(29) ? null : r.GetGuid(29), r.IsDBNull(30) ? null : r.GetString(30));
+        return new(r.GetGuid(0), r.IsDBNull(1) ? null : r.GetGuid(1), r.IsDBNull(2) ? null : r.GetGuid(2), r.GetString(3), r.GetBoolean(4), r.GetBoolean(5), r.GetBoolean(6), scale, barcodes, link, linkedProducts, r.IsDBNull(24) ? null : r.GetDecimal(24), r.IsDBNull(25) ? null : r.GetDecimal(25), r.GetBoolean(26), r.IsDBNull(27) ? null : r.GetGuid(27), r.IsDBNull(28) ? null : r.GetString(28), r.IsDBNull(29) ? null : r.GetGuid(29), r.IsDBNull(30) ? null : r.GetString(30),
+            PurchasePackage: r.IsDBNull(31) ? null : new(r.GetString(31), r.GetDecimal(32)));
     }
 
     private static async Task ExecuteAsync(SqlConnection connection, SqlTransaction transaction, string sql, SqlParameter[] parameters, CancellationToken ct)

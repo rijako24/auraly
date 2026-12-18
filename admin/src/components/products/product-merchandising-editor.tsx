@@ -21,6 +21,7 @@ import {
 } from "@/services/api/product-merchandising";
 
 import { ProductVariantFields } from "./product-variant-fields";
+import { noPurchasePackage, ProductPurchasePackageFields } from "./product-purchase-package-fields";
 
 const none = "__none__";
 const emptyScale = {
@@ -68,6 +69,7 @@ export const ProductMerchandisingEditor = forwardRef<ProductMerchandisingEditorH
     // Family membership is edited from the principal. A recovered child draft
     // must not restore an obsolete link or remove a newly assigned parent.
     setForm({ ...captured, isGenericProduct, link: isGenericProduct ? null : config.data.link,
+      purchasePackage: captured.purchasePackage === undefined ? config.data.purchasePackage : captured.purchasePackage,
       linkedProducts: isGenericProduct ? [] : captured.linkedProducts ?? [],
       conversionMaximumLossPercent: isGenericProduct ? null : captured.conversionMaximumLossPercent });
   }, [config.data, initialDraft]);
@@ -85,6 +87,7 @@ export const ProductMerchandisingEditor = forwardRef<ProductMerchandisingEditorH
       productBrandId: form!.productBrandId,
       variant: { productColorId: form!.productColorId ?? null, productSizeId: form!.productSizeId ?? null },
       baseUnitCode: form!.baseUnitCode,
+      purchasePackage: form!.purchasePackage ?? noPurchasePackage,
       isGenericProduct: form!.isGenericProduct,
       manageInventory: form!.isGenericProduct || form!.link?.sharesInventory ? false : form!.manageInventory,
       allowsFractionalSale: form!.allowsFractionalSale,
@@ -133,6 +136,7 @@ export const ProductMerchandisingEditor = forwardRef<ProductMerchandisingEditorH
         productBrandId: form.productBrandId,
         variant: { productColorId: form.productColorId ?? null, productSizeId: form.productSizeId ?? null },
         baseUnitCode: form.baseUnitCode,
+        purchasePackage: form.purchasePackage ?? noPurchasePackage,
         isGenericProduct: form.isGenericProduct,
         manageInventory: form.isGenericProduct || form.link?.sharesInventory ? false : form.manageInventory,
         allowsFractionalSale: form.allowsFractionalSale,
@@ -302,6 +306,8 @@ export const ProductMerchandisingEditor = forwardRef<ProductMerchandisingEditorH
           </div>
           </div>
         </div>
+        {!form.isGenericProduct && <ProductPurchasePackageFields value={form.purchasePackage} baseUnitCode={form.baseUnitCode}
+          onChange={purchasePackage => setForm({ ...form, purchasePackage })} />}
         <div className="mt-3 flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" onClick={() => setShowBrandCreate(!showBrandCreate)}><Plus className="mr-1 h-4 w-4" />Nueva marca</Button>
           <Button type="button" size="sm" variant="outline" onClick={() => setShowUnitCreate(!showUnitCreate)}><Plus className="mr-1 h-4 w-4" />Nueva unidad de venta</Button>

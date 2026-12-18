@@ -353,7 +353,8 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
             AllowsFractionalSale = true,
             IsWeighable = true,
             Scale = null,
-            UnitGrossWeightKg = 1.275m
+            UnitGrossWeightKg = 1.275m,
+            PurchasePackage = new("Caja", 10m)
         };
         using var client = fixture.CreateAdminClient(
             CatalogPermissionCodes.Create, CatalogPermissionCodes.Read,
@@ -364,6 +365,7 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var product = (await response.Content.ReadFromJsonAsync<ProductDetail>())!;
         Assert.Equal(1.275m, product.UnitGrossWeightKg);
+        Assert.Equal(request.PurchasePackage, product.PurchasePackage);
 
         var merchandising = await client.GetFromJsonAsync<ProductMerchandisingConfiguration>(
             $"/api/commerce/v1/products/{product.ProductId:D}/merchandising");
@@ -371,9 +373,24 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
         Assert.True(merchandising.IsWeighable);
         Assert.Null(merchandising.Scale);
         Assert.Equal(1.275m, merchandising.UnitGrossWeightKg);
+        Assert.Equal(request.PurchasePackage, merchandising.PurchasePackage);
         Assert.Equal(1.275m, await ScalarAsync<decimal>(
             "SELECT UnitGrossWeightKg FROM dbo.Products WHERE ProductId=@Product;",
             new SqlParameter("@Product", product.ProductId)));
+
+        var path = $"/api/commerce/v1/products/{product.ProductId:D}/merchandising";
+        var edit = new SaveProductMerchandisingRequest(merchandising.ProductCategoryId, merchandising.ProductBrandId,
+            merchandising.BaseUnitCode, merchandising.ManageInventory, merchandising.AllowsFractionalSale,
+            merchandising.IsWeighable, null, merchandising.Barcodes, null, [],
+            UnitGrossWeightKg: merchandising.UnitGrossWeightKg, PurchasePackage: new("Bulto", 5.5m));
+        using var invalid = await client.PutAsJsonAsync(path, edit with { PurchasePackage = new("NoExiste", 5m) });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var edited = await client.PutAsJsonAsync(path, edit);
+        edited.EnsureSuccessStatusCode();
+        Assert.Equal(edit.PurchasePackage, (await edited.Content.ReadFromJsonAsync<ProductMerchandisingConfiguration>())!.PurchasePackage);
+        using var cleared = await client.PutAsJsonAsync(path, edit with { PurchasePackage = new(null, null) });
+        cleared.EnsureSuccessStatusCode();
+        Assert.Null((await cleared.Content.ReadFromJsonAsync<ProductMerchandisingConfiguration>())!.PurchasePackage);
     }
 
     [Fact]
@@ -1334,17 +1351,56 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
             new SqlParameter("@Identification", $"ALT-{secondSupplierId:N}"));
         try
         {
+            await using (var connection = new SqlConnection(fixture.ConnectionString))
+            {
+                await connection.OpenAsync();
+                await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+                await using var legacy = new SqlCommand("""
+                    UPDATE dbo.Products SET UnitsPerPurchasePackage=NULL WHERE ProductId=@Product;
+                    UPDATE dbo.SupplierProducts SET PurchasePresentationName=N'Caja',UnitsPerPresentation=12 WHERE ProductId=@Product;
+                    """, connection, transaction);
+                legacy.Parameters.AddWithValue("@Product", created.ProductId);
+                await legacy.ExecuteNonQueryAsync();
+                const string release = "0.1.1-rc102";
+                await fixture.ApplyReleaseScriptAsync(release, "post.sql", connection, transaction);
+                await using var factor = new SqlCommand("""
+                    SELECT UnitsPerPurchasePackage FROM dbo.Products WHERE ProductId=@Product;
+                    """, connection, transaction);
+                factor.Parameters.AddWithValue("@Product", created.ProductId);
+                Assert.Equal(12m, (decimal)(await factor.ExecuteScalarAsync())!);
+
+                legacy.CommandText = """
+                    INSERT dbo.SupplierProducts(SupplierProductId,TenantId,ProductId,SupplierId,PurchasePresentationName,UnitsPerPresentation,IsPrimary,IsActive,CreatedAt)
+                    SELECT NEWID(),TenantId,ProductId,@OtherSupplier,N'Bulto',24,0,1,SYSDATETIMEOFFSET()
+                    FROM dbo.Products WHERE ProductId=@Product;
+                    """;
+                legacy.Parameters.AddWithValue("@OtherSupplier", secondSupplierId);
+                await legacy.ExecuteNonQueryAsync();
+                await fixture.ApplyReleaseScriptAsync(release, "post.sql", connection, transaction);
+                Assert.Equal(12m, (decimal)(await factor.ExecuteScalarAsync())!);
+
+                legacy.CommandText = """
+                    UPDATE dbo.Products SET PurchasePackageCode=NULL,UnitsPerPurchasePackage=NULL WHERE ProductId=@Product;
+                    """;
+                await legacy.ExecuteNonQueryAsync();
+                await fixture.ApplyReleaseScriptAsync(release, "post.sql", connection, transaction);
+                Assert.Equal(1m, (decimal)(await factor.ExecuteScalarAsync())!);
+                await transaction.RollbackAsync();
+            }
+
             var changed = request with
             {
                 Prices = [request.Prices.Single() with { PreparedAmount = 14_900m, InputMode = "SalePrice" }],
+                PurchasePackage = new("Caja", 12m),
                 Suppliers = [request.Suppliers.Single() with { IsPrimary = false },
                     new SupplierCostInput(secondSupplierId, $"ALT-{secondSupplierId:N}",
-                        "Proveedor alterno", "ALT-CODE", 8_400m, true, "Caja", 12m)]
+                        "Proveedor alterno", "ALT-CODE", 8_400m, true)]
             };
             using var response = await admin.PutAsJsonAsync(
                 $"/api/commerce/v1/products/{created.ProductId:D}", changed);
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             var detail = (await response.Content.ReadFromJsonAsync<ProductDetail>())!;
+            Assert.Equal(changed.PurchasePackage, detail.PurchasePackage);
             Assert.Equal(12_500m, Assert.Single(detail.Prices).Amount);
             Assert.Equal(14_900m, Assert.Single(detail.Prices).PreparedAmount);
             Assert.Equal(1, await ScalarAsync<int>(

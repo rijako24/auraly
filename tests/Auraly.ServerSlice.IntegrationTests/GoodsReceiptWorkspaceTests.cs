@@ -961,10 +961,10 @@ public sealed partial class GoodsReceiptWorkspaceTests(
                 INSERT dbo.Products
                   (ProductId,TenantId,ProductCode,Reference,Sku,Name,Description,BaseUnitCode,
                    TaxProfileId,PurchaseTaxProfileId,PurchaseTaxTreatment,ManageStock,IsWeighable,
-                   IsActive,Source,Currency,CreatedAt)
+                   IsActive,Source,Currency,CreatedAt,PurchasePackageCode,UnitsPerPurchasePackage)
                 SELECT @ProductId,TenantId,@Code,@Code,@Code,N'Producto catálogo general',
                        N'Producto aún no asociado al proveedor',N'EA',@TaxProfileId,
-                       @TaxProfileId,N'CapitalizedCost',ManageStock,0,1,Source,Currency,SYSUTCDATETIME()
+                       @TaxProfileId,N'CapitalizedCost',ManageStock,0,1,Source,Currency,SYSUTCDATETIME(),N'Caja',24
                 FROM dbo.Products WHERE ProductId=@SourceProductId;
                 """;
             command.Parameters.AddWithValue("@ProductId", productId);
@@ -976,7 +976,8 @@ public sealed partial class GoodsReceiptWorkspaceTests(
             Assert.True(await command.ExecuteNonQueryAsync() >= 1);
         }
 
-        using var readClient = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts);
+        using var readClient = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts,
+            PurchasingPermissionCodes.CreatePurchaseOrders);
         var supplierCatalog = await readClient.GetFromJsonAsync<GoodsReceiptProductPage>(
             $"/api/commerce/v1/goods-receipts/products?supplierId={fixture.SupplierId:D}&page=1&pageSize=50");
         Assert.NotNull(supplierCatalog);
@@ -989,9 +990,10 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         var candidate = Assert.Single(generalCatalog.Items);
         Assert.False(candidate.IsAssociated);
         Assert.Equal(PurchasingTaxTreatments.CapitalizedCost, candidate.TaxTreatment);
+        Assert.Equal("Caja", candidate.PurchasePresentationName);
+        Assert.Equal(24m, candidate.UnitsPerPresentation);
 
-        var association = new AssociateGoodsReceiptProductRequest(
-            fixture.SupplierId, productId, $"PROV-{productId:N}", false, "Caja", 24m);
+        var association = new AssociateGoodsReceiptProductRequest(fixture.SupplierId, productId);
         using var denied = await readClient.PostAsJsonAsync(
             "/api/commerce/v1/goods-receipts/supplier-products", association);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
@@ -1004,7 +1006,8 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         var associated = await associatedResponse.Content.ReadFromJsonAsync<GoodsReceiptProductOption>();
         Assert.NotNull(associated);
         Assert.True(associated.IsAssociated);
-        Assert.Equal(association.SupplierProductCode, associated.SupplierProductCode);
+        Assert.Null(associated.SupplierProductCode);
+        Assert.False(associated.IsPrimary);
         Assert.Equal(PurchasingTaxTreatments.CapitalizedCost, associated.TaxTreatment);
         Assert.Equal("Caja", associated.PurchasePresentationName);
         Assert.Equal(24m, associated.UnitsPerPresentation);
@@ -1019,6 +1022,24 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         using var replay = await manageClient.PostAsJsonAsync(
             "/api/commerce/v1/goods-receipts/supplier-products", association);
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+
+        using var configure = await manageClient.PostAsJsonAsync("/api/commerce/v1/goods-receipts/supplier-products",
+            association with { SupplierProductCode = "PROV-24", IsPrimary = true });
+        configure.EnsureSuccessStatusCode();
+        using var laterSelection = await manageClient.PostAsJsonAsync("/api/commerce/v1/goods-receipts/supplier-products", association);
+        laterSelection.EnsureSuccessStatusCode();
+        var preserved = await laterSelection.Content.ReadFromJsonAsync<GoodsReceiptProductOption>();
+        Assert.NotNull(preserved);
+        Assert.True(preserved.IsPrimary);
+        Assert.Equal("PROV-24", preserved.SupplierProductCode);
+        Assert.Equal(24m, preserved.UnitsPerPresentation);
+
+        using var suggestions = await readClient.PostAsJsonAsync("/api/commerce/v1/purchase-orders/suggestions",
+            new PurchaseOrderSuggestionRequest(fixture.BusinessId, fixture.WarehouseId, fixture.SupplierId, [productId]));
+        suggestions.EnsureSuccessStatusCode();
+        var suggestion = Assert.Single(await suggestions.Content.ReadFromJsonAsync<PurchaseOrderSuggestion[]>() ?? []);
+        Assert.Equal("Caja", suggestion.PresentationName);
+        Assert.Equal(24m, suggestion.UnitsPerPresentation);
     }
     private SaveGoodsReceiptDraftRequest CreateDraft()
     {

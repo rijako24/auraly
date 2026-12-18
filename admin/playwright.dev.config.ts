@@ -15,6 +15,7 @@ export default defineConfig(base, {
     "payroll-real-dev.spec.ts",
     "portfolio-payment-entry-real.spec.ts",
     "pos-browser-regression.spec.ts",
+    "purchase-product-selection-real.spec.ts",
     "pricing-publication-real-dev.spec.ts",
     "reporting-projection-real-dev.spec.ts",
     "sales-modes-real.spec.ts",

@@ -131,7 +131,8 @@ public sealed record GoodsReceiptCostRevisionPayload(
     IReadOnlyList<GoodsReceiptLineSnapshot> ReceiptLines,
     IReadOnlyList<GoodsReceiptVoucherCostSnapshot> ReferencedCostDocuments,
     GoodsReceiptCostEditSnapshot? CostEdit = null,
-    IReadOnlyList<GoodsReceiptCostDocumentSnapshot>? NewAdditionalCostDocuments = null);
+    IReadOnlyList<GoodsReceiptCostDocumentSnapshot>? NewAdditionalCostDocuments = null,
+    Guid? InitialCostCenterId = null);
 
 public sealed record GoodsReceiptCostEditSnapshot(
     IReadOnlyList<GoodsReceiptLineSnapshot> PreviousLines,
@@ -297,7 +298,13 @@ public sealed record GoodsReceiptLineSnapshot(
     decimal RecognizedInventoryCostAmount = 0,
     decimal? UnitGrossWeightKg = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    decimal? CommercialDiscountPercent = null);
+    decimal? CommercialDiscountPercent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? BaseUnitCode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? PreferredPresentationName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    decimal? PreferredUnitsPerPresentation = null);
 
 public sealed record GoodsReceiptCostAllocationSnapshot(
     int CostLineNumber, int ReceiptLineNumber, decimal Factor,
@@ -539,8 +546,7 @@ public sealed record GoodsReceiptProductOption(
     decimal? UnitGrossWeightKg = null);
 
 public sealed record AssociateGoodsReceiptProductRequest(
-    Guid SupplierId, Guid ProductId, string? SupplierProductCode, bool IsPrimary,
-    string PurchasePresentationName = "Unidad", decimal UnitsPerPresentation = 1);
+    Guid SupplierId, Guid ProductId, string? SupplierProductCode = null, bool? IsPrimary = null);
 
 public sealed record GoodsReceiptProductPage(
     IReadOnlyList<GoodsReceiptProductOption> Items, int Page, int PageSize,

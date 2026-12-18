@@ -411,12 +411,14 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
               GrandTotal=@Grand,FunctionalNetAmount=@FunctionalNet,
               FunctionalTaxAmount=@FunctionalTax,FunctionalGrandTotal=@FunctionalGrand,
               Notes=CASE WHEN @NotesChanged=1 THEN @Notes ELSE Notes END,
+              CostCenterId=COALESCE(CostCenterId,@InitialCostCenterId),
               PurchaseEvidenceType=COALESCE(@EvidenceType,PurchaseEvidenceType),
               SupplierInvoiceNumber=CASE WHEN @EvidenceType IS NOT NULL THEN @InvoiceNumber ELSE SupplierInvoiceNumber END,
               SupplierInvoiceDate=COALESCE(@IssuedAt,SupplierInvoiceDate),
               DueDate=COALESCE(@DueAt,DueDate),ReservedSupplierInvoiceNumber=NULL
             WHERE GoodsReceiptId=@ReceiptId AND BusinessId=@BusinessId
               AND Status=N'Processed'
+              AND (@InitialCostCenterId IS NULL OR CostCenterId IS NULL OR CostCenterId=@InitialCostCenterId)
               AND (@InvoiceNumber IS NULL OR ReservedSupplierInvoiceNumber=@InvoiceNumber);
             IF @@ROWCOUNT<>1
               THROW 51680,N'La recepción no está disponible para ajustar costos.',1;
@@ -467,6 +469,8 @@ public sealed partial class SqlGoodsReceiptDocumentHandler
         command.Parameters.AddWithValue("@FunctionalTax", lines.Sum(line => line.FunctionalTaxAmount));
         command.Parameters.AddWithValue("@FunctionalGrand", edit.CurrentFunctionalGrandTotal);
         command.Parameters.AddWithValue("@NotesChanged", edit.NotesChange is not null);
+        command.Parameters.Add("@InitialCostCenterId", SqlDbType.UniqueIdentifier).Value =
+            (object?)revision.InitialCostCenterId ?? DBNull.Value;
         command.Parameters.Add("@Notes", SqlDbType.NVarChar, 1000).Value = (object?)edit.NotesChange?.Current ?? DBNull.Value;
         var invoice = edit.InvoiceChange?.Current;
         command.Parameters.Add("@EvidenceType", SqlDbType.NVarChar, 64).Value=(object?)invoice?.EvidenceType ?? DBNull.Value;

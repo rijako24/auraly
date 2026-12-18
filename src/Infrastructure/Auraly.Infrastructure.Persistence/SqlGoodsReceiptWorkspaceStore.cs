@@ -206,13 +206,15 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                    COALESCE(b.Barcodes,N''),
                    COALESCE(p.BaseUnitCode,N'EA'),
                    CONVERT(BIT,CASE WHEN sp.SupplierProductId IS NULL THEN 0 ELSE 1 END),
-                   COALESCE(sp.PurchasePresentationName,N'Unidad'),COALESCE(sp.UnitsPerPresentation,1),
+                   COALESCE(package.Label,p.BaseUnitCode,N'Unidad'),CASE WHEN package.OptionId IS NULL THEN 1 ELSE p.UnitsPerPurchasePackage END,
                    COALESCE(sp.IsPrimary,CONVERT(BIT,0)),p.UnitGrossWeightKg
             FROM #RequestedProducts requested
             INNER JOIN dbo.Products p ON p.ProductId=requested.ProductId
             LEFT JOIN dbo.SupplierProducts sp
               ON sp.ProductId=p.ProductId AND sp.TenantId=@TenantId
              AND sp.SupplierId=@SupplierId AND sp.IsActive=1
+            LEFT JOIN reference.Options package ON package.CatalogCode=N'purchase-presentation'
+              AND package.Code=p.PurchasePackageCode AND package.IsActive=1
             LEFT JOIN dbo.TaxProfiles tp
               ON tp.TaxProfileId=COALESCE(p.PurchaseTaxProfileId,p.TaxProfileId)
              AND tp.TenantId=@TenantId
@@ -287,32 +289,36 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
 
                 IF @IsPrimary=1
                   UPDATE dbo.SupplierProducts SET IsPrimary=0
-                  WHERE TenantId=@TenantId AND ProductId=@ProductId AND IsActive=1;
+                  WHERE TenantId=@TenantId AND ProductId=@ProductId AND SupplierId<>@SupplierId AND IsPrimary=1 AND IsActive=1;
 
                 IF EXISTS (SELECT 1 FROM dbo.SupplierProducts WITH (UPDLOCK,HOLDLOCK)
                            WHERE TenantId=@TenantId AND SupplierId=@SupplierId AND ProductId=@ProductId)
                   UPDATE dbo.SupplierProducts
                   SET SupplierProductCode=COALESCE(@SupplierProductCode,SupplierProductCode),
-                      PurchasePresentationName=@PresentationName,UnitsPerPresentation=@UnitsPerPresentation,
-                      IsPrimary=@IsPrimary,IsActive=1
-                  WHERE TenantId=@TenantId AND SupplierId=@SupplierId AND ProductId=@ProductId;
+                      IsPrimary=COALESCE(@IsPrimary,CASE WHEN IsActive=1 THEN IsPrimary ELSE 0 END),IsActive=1
+                  WHERE TenantId=@TenantId AND SupplierId=@SupplierId AND ProductId=@ProductId
+                    AND (IsActive=0 OR @SupplierProductCode IS NOT NULL AND (SupplierProductCode IS NULL OR SupplierProductCode<>@SupplierProductCode)
+                      OR @IsPrimary IS NOT NULL AND IsPrimary<>@IsPrimary);
                 ELSE
                   INSERT dbo.SupplierProducts
-                    (SupplierProductId,TenantId,ProductId,SupplierId,SupplierProductCode,PurchasePresentationName,UnitsPerPresentation,IsPrimary,IsActive,CreatedAt)
+                    (SupplierProductId,TenantId,ProductId,SupplierId,SupplierProductCode,IsPrimary,IsActive,CreatedAt)
                   VALUES
-                    (@SupplierProductId,@TenantId,@ProductId,@SupplierId,@SupplierProductCode,@PresentationName,@UnitsPerPresentation,@IsPrimary,1,@Now);
+                    (@SupplierProductId,@TenantId,@ProductId,@SupplierId,@SupplierProductCode,COALESCE(@IsPrimary,0),1,@Now);
 
                 SELECT p.ProductId,COALESCE(p.ProductCode,N''),p.Reference,p.Name,
                        sp.SupplierProductCode,latest.LatestUnitCost,averageCost.AverageUnitCost,
                        COALESCE(tp.Code,N'00'),COALESCE(tp.Rate,0),
                        p.PurchaseTaxTreatment,
                        COALESCE(b.Barcodes,N''),COALESCE(p.BaseUnitCode,N'EA'),CONVERT(BIT,1),
-                       sp.PurchasePresentationName,sp.UnitsPerPresentation,sp.IsPrimary,p.UnitGrossWeightKg
+                       COALESCE(package.Label,p.BaseUnitCode,N'Unidad'),CASE WHEN package.OptionId IS NULL THEN 1 ELSE p.UnitsPerPurchasePackage END,
+                       sp.IsPrimary,p.UnitGrossWeightKg
                 FROM dbo.Products p
                 INNER JOIN dbo.SupplierProducts sp
                   ON sp.ProductId=p.ProductId
                  AND sp.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId)
                  AND sp.SupplierId=@SupplierId AND sp.IsActive=1
+                LEFT JOIN reference.Options package ON package.CatalogCode=N'purchase-presentation'
+                 AND package.Code=p.PurchasePackageCode AND package.IsActive=1
                 LEFT JOIN dbo.TaxProfiles tp
                   ON tp.TaxProfileId=COALESCE(p.PurchaseTaxProfileId,p.TaxProfileId)
                  AND tp.TenantId=(SELECT TenantId FROM dbo.Businesses WHERE BusinessId=@BusinessId)
@@ -346,9 +352,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             command.Parameters.AddWithValue("@SupplierId", request.SupplierId);
             command.Parameters.AddWithValue("@ProductId", request.ProductId);
             command.Parameters.AddWithValue("@SupplierProductCode", (object?)request.SupplierProductCode ?? DBNull.Value);
-            command.Parameters.AddWithValue("@IsPrimary", request.IsPrimary);
-            command.Parameters.AddWithValue("@PresentationName", request.PurchasePresentationName.Trim());
-            command.Parameters.AddWithValue("@UnitsPerPresentation", request.UnitsPerPresentation);
+            command.Parameters.Add("@IsPrimary", SqlDbType.Bit).Value = (object?)request.IsPrimary ?? DBNull.Value;
             command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
@@ -883,8 +887,9 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             throw new PurchasingConflictException("La recepción ya no está confirmada o no pertenece a esta sede.");
         if (reader.GetString(4) == PurchaseEvidenceTypes.BuyerElectronicSupportDocument)
             throw new PurchasingConflictException("El documento soporte electrónico se corrige mediante su nota de ajuste.");
+        if (!reader.IsDBNull(15) && reader.GetGuid(15) != request.CostCenterId)
+            throw new PurchasingValidationException("La edición debe conservar el centro de costo de la compra.");
         var physicalHeaderMatches =
-            !reader.IsDBNull(15) && reader.GetGuid(15) == request.CostCenterId &&
             reader.GetGuid(0) == request.WarehouseId && reader.GetGuid(1) == request.SupplierId &&
             (reader.IsDBNull(2) ? null : reader.GetGuid(2)) == request.PartySiteId &&
             (reader.IsDBNull(3) ? null : reader.GetGuid(3)) == request.PurchaseOrderId &&
@@ -1194,9 +1199,12 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             SELECT receiptLine.LineNumber,receiptLine.ProductId,receiptLine.DescriptionSnapshot,receiptLine.Quantity,receiptLine.UnitCost,receiptLine.DiscountAmount,
                    receiptLine.TaxCode,receiptLine.TaxRate,receiptLine.TaxTreatment,receiptLine.NetAmount,receiptLine.TaxAmount,receiptLine.LineTotal,
                    receiptLine.PresentationNameSnapshot,receiptLine.PresentationQuantity,receiptLine.UnitsPerPresentation,receiptLine.PurchaseOrderLineId,receiptLine.OverReceiptReason,
-                   receiptLine.TotalGrossWeightKg,receiptLine.TotalVolumeM3,product.UnitGrossWeightKg,receiptLine.CommercialDiscountPercent
+                   receiptLine.TotalGrossWeightKg,receiptLine.TotalVolumeM3,product.UnitGrossWeightKg,receiptLine.CommercialDiscountPercent,
+                   product.BaseUnitCode,package.Label,CASE WHEN package.OptionId IS NOT NULL THEN product.UnitsPerPurchasePackage END
             FROM dbo.GoodsReceiptDraftLines receiptLine
             JOIN dbo.Products product ON product.ProductId=receiptLine.ProductId
+            LEFT JOIN reference.Options package ON package.CatalogCode=N'purchase-presentation'
+              AND package.Code=product.PurchasePackageCode AND package.IsActive=1
             WHERE receiptLine.GoodsReceiptDraftId=@Id ORDER BY receiptLine.LineNumber;
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
@@ -1252,7 +1260,10 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                 reader.IsDBNull(17) ? null : reader.GetDecimal(17),
                 reader.IsDBNull(18) ? null : reader.GetDecimal(18),
                 UnitGrossWeightKg: reader.IsDBNull(19) ? null : reader.GetDecimal(19),
-                CommercialDiscountPercent: reader.IsDBNull(20) ? null : reader.GetDecimal(20)));
+                CommercialDiscountPercent: reader.IsDBNull(20) ? null : reader.GetDecimal(20),
+                BaseUnitCode: reader.IsDBNull(21) ? null : reader.GetString(21),
+                PreferredPresentationName: reader.IsDBNull(22) ? null : reader.GetString(22),
+                PreferredUnitsPerPresentation: reader.IsDBNull(23) ? null : reader.GetDecimal(23)));
         return new(header.Id, header.Business, header.Warehouse, header.Supplier, header.Invoice,
             header.InvoiceDate, header.Received, header.Payable, header.Due, header.Currency,
             header.Notes, header.Net, header.Tax, header.Total, lines, header.Updated, header.Token,

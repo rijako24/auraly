@@ -57,7 +57,8 @@ BEGIN
         l.UnitCost,l.DiscountAmount,l.TaxCode,l.TaxRate,l.TaxTreatment,l.NetAmount,l.TaxAmount,l.LineTotal,
         l.PresentationNameSnapshot,l.PresentationQuantity,l.UnitsPerPresentation,
         COALESCE(r.NetUnitsSold30Days,0),COALESCE(r.NetUnitsSold90Days,0),COALESCE(r.DailyDemand90Days,0),
-        COALESCE(b.QuantityOnHand,0),COALESCE(incoming.Quantity,0),r.CalculatedAt,p.UnitGrossWeightKg
+        COALESCE(b.QuantityOnHand,0),COALESCE(incoming.Quantity,0),r.CalculatedAt,p.UnitGrossWeightKg,p.BaseUnitCode,
+        package.Label,CASE WHEN package.OptionId IS NOT NULL THEN p.UnitsPerPurchasePackage END
     FROM
     (
         SELECT LineId,LineNumber,ProductId,DescriptionSnapshot,OrderedQuantity,
@@ -72,6 +73,8 @@ BEGIN
         FROM purchasing.PurchaseOrderLines WHERE PurchaseOrderId=@PurchaseOrderId AND @Draft=0
     ) l
     JOIN dbo.Products p ON p.ProductId=l.ProductId
+    LEFT JOIN reference.Options package ON package.CatalogCode=N'purchase-presentation'
+      AND package.Code=p.PurchasePackageCode AND package.IsActive=1
     LEFT JOIN reporting.ProductRotationSnapshots r ON r.BusinessId=@BusinessId AND r.WarehouseId=@WarehouseId AND r.ProductId=l.ProductId
     LEFT JOIN dbo.InventoryBalances b ON b.BusinessId=@BusinessId AND b.WarehouseId=@WarehouseId AND b.ProductId=l.ProductId
     CROSS APPLY purchasing.OrderLineReceiptTotals(@BusinessId,l.LineId) receiptTotals

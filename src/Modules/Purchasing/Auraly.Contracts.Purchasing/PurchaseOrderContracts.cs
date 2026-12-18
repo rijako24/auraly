@@ -38,7 +38,8 @@ public sealed record PurchaseOrderLine(
     decimal PresentationQuantity, decimal UnitsPerPresentation,
     decimal Rotation30Days, decimal Rotation90Days, decimal DailyDemand90Days,
     decimal CurrentStock, decimal IncomingQuantity, DateTimeOffset? RotationCalculatedAt,
-    decimal? UnitGrossWeightKg = null);
+    decimal? UnitGrossWeightKg = null, string? BaseUnitCode = null,
+    string? PreferredPresentationName = null, decimal? PreferredUnitsPerPresentation = null);
 
 public sealed record PurchaseOrderDetail(
     Guid PurchaseOrderId, string? DocumentNumber, string Status,

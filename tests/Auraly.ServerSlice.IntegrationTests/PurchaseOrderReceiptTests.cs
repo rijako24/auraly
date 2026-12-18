@@ -33,13 +33,14 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
     }
 
     [Fact]
-    public async Task Purchase_order_suggestion_exposes_the_base_unit_from_the_product_catalog()
+    public async Task Purchase_order_suggestion_and_receipt_recovery_expose_the_base_unit_from_the_product_catalog()
     {
         using var client = CreateClient();
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         var unitId = Guid.NewGuid();
         var unitCode = $"KG{unitId:N}"[..12];
+        var receiptDraftId = Guid.NewGuid();
         await using var setup = new SqlCommand("""
             INSERT dbo.ProductUnits(ProductUnitId,TenantId,Code,Name,Symbol,AllowsFractionalQuantity,DecimalPlaces,CreatedAt)
             VALUES(@UnitId,@TenantId,@UnitCode,N'Kilogramo',N'kg',1,6,SYSUTCDATETIME());
@@ -60,13 +61,38 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
             var suggestion = Assert.Single(await response.Content.ReadFromJsonAsync<PurchaseOrderSuggestion[]>() ?? []);
             Assert.Equal("Kilogramo", suggestion.BaseUnitName);
             Assert.Equal(suggestion.SuggestedPresentationQuantity * suggestion.UnitsPerPresentation, suggestion.SuggestedQuantity);
+
+            var order = await ConfirmOrderAsync(client, 10m);
+            var source = await client.GetFromJsonAsync<PurchaseOrderReceiptSource>(
+                $"/api/commerce/v1/purchase-orders/{order.PurchaseOrderId:D}/receipt-source");
+            Assert.NotNull(source);
+            var orderLine = Assert.Single(source.Lines);
+            Assert.Equal(unitCode, orderLine.BaseUnitCode);
+
+            var receiptDraftPath = $"/api/commerce/v1/goods-receipts/drafts/{receiptDraftId:D}";
+            var receiptLine = new GoodsReceiptLineRequest(1, orderLine.ProductId, orderLine.Description,
+                5m, orderLine.UnitCost, 0m, orderLine.TaxCode, orderLine.TaxRate, orderLine.TaxTreatment,
+                "Caja", 1m, 5m, PurchaseOrderLineId: orderLine.LineId);
+            using var draftResponse = await client.PutAsJsonAsync(receiptDraftPath,
+                new SaveGoodsReceiptDraftRequest(receiptDraftId, fixture.BusinessId, source.WarehouseId,
+                    source.SupplierId, null, source.OrderedAt, source.OrderedAt, false, null, "COP", null, [receiptLine], null,
+                    PurchaseOrderId: source.PurchaseOrderId, CostCenterId: fixture.BusinessId));
+            Assert.True(draftResponse.IsSuccessStatusCode, await draftResponse.Content.ReadAsStringAsync());
+            var recoveredDraft = await client.GetFromJsonAsync<GoodsReceiptDraft>(receiptDraftPath);
+            Assert.NotNull(recoveredDraft);
+            var recoveredLine = Assert.Single(recoveredDraft.Lines);
+            Assert.Equal(unitCode, recoveredLine.BaseUnitCode);
+            Assert.Equal("Caja", recoveredLine.PresentationName);
+            Assert.Equal(5m, recoveredLine.UnitsPerPresentation);
         }
         finally
         {
             await using var restore = new SqlCommand("""
+                DELETE dbo.GoodsReceiptDrafts WHERE GoodsReceiptDraftId=@DraftId;
                 UPDATE dbo.Products SET BaseUnitCode=@PreviousUnit WHERE ProductId=@ProductId;
                 DELETE dbo.ProductUnits WHERE ProductUnitId=@UnitId;
                 """, connection);
+            restore.Parameters.AddWithValue("@DraftId", receiptDraftId);
             restore.Parameters.AddWithValue("@PreviousUnit", previousUnit ?? DBNull.Value);
             restore.Parameters.AddWithValue("@ProductId", fixture.ProductId);
             restore.Parameters.AddWithValue("@UnitId", unitId);

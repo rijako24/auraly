@@ -207,6 +207,7 @@ public sealed class CatalogService(
         PurchaseTaxProfileId = request.IsGenericProduct ? null : request.PurchaseTaxProfileId,
         PurchaseTaxTreatment = request.IsGenericProduct ? "NotApplicable" : request.PurchaseTaxTreatment,
         Suppliers = request.IsGenericProduct ? [] : request.Suppliers,
+        PurchasePackage = NormalizePurchasePackage(request.PurchasePackage, request.IsGenericProduct),
         Prices = request.IsGenericProduct
             ? [new ProductPriceInput(0m, request.Prices.FirstOrDefault()?.CurrencyCode ?? "COP", 0m, 0m, 0m)]
             : request.Prices,
@@ -219,6 +220,18 @@ public sealed class CatalogService(
             .DistinctBy(value => value.NormalizedAlias, StringComparer.Ordinal)
             .ToArray()
     };
+    internal static ProductPurchasePackage? NormalizePurchasePackage(ProductPurchasePackage? package, bool isGenericProduct)
+    {
+        if (isGenericProduct) return new(null, null);
+        if (package is null) return null;
+        if (package.Code is null && package.UnitsPerPackage is null) return package;
+        var code = package.Code?.Trim();
+        if (string.IsNullOrEmpty(code) || code.Length > 64 || package.UnitsPerPackage is not { } units ||
+            units <= 0 || units >= 10_000_000_000_000m || decimal.Round(units, 6) != units)
+            throw new CatalogValidationException("Selecciona un empaque y un contenido positivo con hasta seis decimales.");
+        return units == 1 ? new(null, null) : new(code, units);
+    }
+
     private static void Require(CatalogUserIdentity user, string permission)
     {
         if (!user.Permissions.Contains(permission)) throw new CatalogForbiddenException($"No tienes permiso para realizar esta acción.");
@@ -269,9 +282,6 @@ public sealed class CatalogService(
             throw new CatalogValidationException("Cada producto requiere un único proveedor principal.");
         if (request.Suppliers.Any(supplier => supplier.SupplierId == Guid.Empty || supplier.BaseUnitCost <= 0))
             throw new CatalogValidationException("Cada proveedor del producto requiere una identificación y un costo mayor que cero.");
-        if (request.Suppliers.Any(supplier => string.IsNullOrWhiteSpace(supplier.PurchasePresentationName)
-            || supplier.PurchasePresentationName.Trim().Length > 80 || supplier.UnitsPerPresentation <= 0))
-            throw new CatalogValidationException("Cada presentación del proveedor requiere un nombre y un factor de conversión mayor que cero.");
         if (request.Suppliers.GroupBy(supplier => supplier.Identification.Trim(), StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1))
             throw new CatalogValidationException("Un proveedor no puede repetirse en el mismo producto.");
         if (request.Suppliers.GroupBy(supplier => supplier.SupplierId).Any(group => group.Count() > 1))
