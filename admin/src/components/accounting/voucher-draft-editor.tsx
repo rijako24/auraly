@@ -17,7 +17,7 @@ import { AccountingDocumentDialog } from "./accounting-document-dialog";
 import { CloneVoucherButton } from "./clone-voucher-button";
 import { VoucherPositionDialog } from "./voucher-position-dialog";
 import { VoucherPendingDocuments } from "./voucher-pending-documents";
-import { ReceiptAllocationCorrectionDialog } from "@/components/payments/receipt-allocation-correction-dialog";
+import { ReceiptAllocationEditor } from "@/components/payments/receipt-allocation-editor";
 import { createVoucherPositionLine } from "@/lib/voucher-payment-preparation";
 import { VoucherFiscalDialog } from "./voucher-fiscal-dialog";
 import { accountingDateAtNoon, proposedAccountingDate } from "@/lib/accounting-document-date";
@@ -81,8 +81,10 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const [cancelOpen, setCancelOpen] = useState(false);
   const [journalCorrection, setJournalCorrection] = useState<{ id: string; reason: string } | null>(null);
   const [receiptCorrectionOpen, setReceiptCorrectionOpen] = useState(false);
-  const [receiptCorrectionId, setReceiptCorrectionId] = useState<string>();
+  const [receiptEditBusy, setReceiptEditBusy] = useState(false);
+  const [acceptedReceiptCorrectionId, setReceiptCorrectionId] = useState<string>();
   const [receiptCorrectionEntryOpen, setReceiptCorrectionEntryOpen] = useState(false);
+  const receiptAction = useRef<HTMLButtonElement>(null);
   const [reversalOpen, setReversalOpen] = useState(false);
   const cancellationId = useRef(crypto.randomUUID());
   const confirmUnsavedChanges = !modal || Boolean(preparation);
@@ -98,6 +100,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const [mainParty, setMainParty] = useState({ name: initial?.mainPartyName ?? preparation?.mainPartyName ?? null, identification: initial?.mainPartyIdentification ?? preparation?.mainPartyIdentification ?? null });
   const voucherTypes = useReferenceOptions("accounting-voucher-type", form.payloadVersion === 4 && !voucherTypeScope && !form.adjustment);
   const cashReceipt = form.payloadVersion === 4 && form.voucherTypeCode === "CashReceipt";
+  const receiptCorrectionId = acceptedReceiptCorrectionId ?? (cashReceipt ? saved?.reversalDocumentId : undefined);
   const inlinePaymentVoucher = form.payloadVersion === 4 && cashReceipt;
   // The editor pre-fills the main party and group even on untouched lines.
   const reusable = ({ value }: VoucherDraftLineView) =>
@@ -130,11 +133,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const postingQueued = !!saved?.row.accountingRetryQueued;
   const canRefreshStatus = saved?.sentAt && !dirty && (saved.status !== "Posted" ||
     (saved.reversalDocumentId && saved.reversalStatus !== "Posted") || !!saved.row.fiscalDocumentType);
-  const statusLabel = journalCorrection ? "Corrección en edición"
+  const statusLabel = journalCorrection || (receiptCorrectionOpen && !receiptCorrectionId) ? "En edición"
     : accountingReversalStatusLabel(saved?.reversalDocumentId, saved?.reversalStatus, saved?.row.reversalIsCorrection)
       ?? (postingQueued ? "Reintento en cola" : saved ? statuses.data?.find(item => item.code === saved.status)?.label ?? accountingStatusLabel(saved.status) : "Nueva captura");
   const postedEntryButton = saved?.row.entryId && <Button variant="secondary" onClick={() => setEntryOpen(true)}><FileText className="mr-2 h-4 w-4" />Ver comprobante contabilizado</Button>;
-  const busy = phase !== null || fiscalBusy;
+  const busy = phase !== null || fiscalBusy || receiptEditBusy;
   const detailIndex = lines.findIndex(line => line.value.lineId === detailLineId);
   const detailLine = detailIndex < 0 ? null : lines[detailIndex];
   const paymentDetails = !inlinePaymentVoucher && !!detailLine && !detailLine.value.existingPosition &&
@@ -426,8 +429,16 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   }
   function close() {
     if (busy) return;
+    if (receiptCorrectionOpen) {
+      closeReceiptEditor();
+      return;
+    }
     if (dirty && confirmUnsavedChanges) setDiscardOpen(true);
     else onClose();
+  }
+  function closeReceiptEditor() {
+    setReceiptCorrectionOpen(false);
+    requestAnimationFrame(() => receiptAction.current?.focus());
   }
   function updateEvidence(patch: Partial<NonNullable<VoucherDraftLineView["value"]["paymentEvidence"]>>) {
     if (!detailLine) return;
@@ -571,7 +582,10 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     {form.adjustment && directions.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar las direcciones del ajuste. <Button variant="link" onClick={() => void directions.refetch()}>Reintentar direcciones</Button></p>}
     {centers.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar los centros de costo. <Button variant="link" onClick={() => void centers.refetch()}>Reintentar centros de costo</Button></p>}
     {saved?.row.errorMessage && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4">{saved.row.errorMessage}</div>}
-    {saved?.reversalDocumentId && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">{saved.reversalCorrectionReason ?? (saved.reversalStatus === "Posted" ? "Comprobante anulado mediante asiento inverso." : `${statusLabel}. El asiento original sigue visible.`)} <Button variant="link" onClick={() => setReversalOpen(true)}>{saved.reversalCorrectionReason ? "Ver asiento de corrección" : "Ver asiento de anulación"}</Button></div>}
+    {receiptCorrectionOpen && receiptPayment && <ReceiptAllocationEditor inline businessId={businessId}
+      paymentId={receiptPayment.paymentId} documentNumber={saved?.row.sourceDocumentNumber ?? saved?.row.entryNumber ?? "Recibo de caja"}
+      onClose={closeReceiptEditor} onCorrected={setReceiptCorrectionId} onBusyChange={setReceiptEditBusy} />}
+    {saved?.reversalDocumentId && !cashReceipt && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">{saved.reversalCorrectionReason ?? (saved.reversalStatus === "Posted" ? "Comprobante anulado mediante asiento inverso." : `${statusLabel}. El asiento original sigue visible.`)} <Button variant="link" onClick={() => setReversalOpen(true)}>{saved.reversalCorrectionReason ? "Ver asiento de corrección" : "Ver asiento de anulación"}</Button></div>}
     {form.clonedFromDocumentId && <p className="rounded-xl border bg-muted/30 p-4 text-sm">Copia nueva. Revisa la fecha, los valores y la referencia de la nueva operación antes de contabilizar.</p>}
     {lines.some(line => line.validationError) && <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">Revisa las partidas marcadas: algunas cuentas o dimensiones dejaron de estar disponibles.</p>}
     {form.adjustment && <section className="space-y-4 rounded-2xl border bg-card p-5" aria-label="Obligación a ajustar">
@@ -764,7 +778,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     </fieldset>
     <footer aria-label="Totales y acciones del comprobante" className="relative z-20 space-y-3 rounded-2xl border bg-background p-4 shadow-lg sm:sticky sm:bottom-0">
       <div className="min-w-0 text-sm">{!form.adjustment && <div className="flex flex-wrap gap-x-4 gap-y-1"><b>Débito {money.format(debit)}</b><span>Crédito {money.format(credit)}</span><span className={differencePending ? "text-destructive" : "text-muted-foreground"}>Diferencia {money.format(difference)} · {lines.length} partidas</span></div>}
-        {!journalCorrection && <p className="text-muted-foreground">{saved?.status === "Posted" ? "Comprobante contabilizado: contenido inmutable." : saved?.sentAt ? "Comprobante aceptado; consulta su estado contable. El contenido está congelado." : "Guarda un borrador para seguir editando, o guarda el comprobante definitivo para contabilizarlo."}</p>}</div>
+        {!journalCorrection && !receiptCorrectionOpen && <p className="text-muted-foreground">{saved?.status === "Posted" ? "Comprobante contabilizado." : saved?.sentAt ? "Comprobante aceptado; consulta su estado contable. El contenido está congelado." : "Guarda un borrador para seguir editando, o guarda el comprobante definitivo para contabilizarlo."}</p>}</div>
       <div className="flex flex-wrap items-center justify-end gap-2">
       <Button variant="outline" disabled={busy} onClick={close}>{modal ? closeLabel : "Volver"}</Button>
       {canRefreshStatus && <Button variant="outline" disabled={busy} onClick={() => void refresh()}>{phase === "refresh" ? "Consultando estado…" : "Actualizar estado"}</Button>}
@@ -773,14 +787,14 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       {saved?.status === "Posted" && saved.row.fiscalStatus === "AwaitingManualSubmission" && permissions.includes("fiscal.manual-support.send") &&
         <Button disabled={busy} onClick={() => void sendFiscal()}><Send className="mr-2 h-4 w-4" />{phase === "fiscal" ? "Solicitando envío…" : "Enviar documento soporte a la DIAN"}</Button>}
       {canCancelPlainJournal && <Button variant="destructive" disabled={busy} onClick={() => setCancelOpen(true)}><RotateCcw className="mr-2 h-4 w-4" />Anular comprobante</Button>}
-      {canCorrectJournal && <Button variant="outline" disabled={busy} onClick={startJournalCorrection}>Corregir comprobante</Button>}
-      {receiptPayment && !receiptCorrectionId && <Button variant="outline" disabled={busy}
-        onClick={() => setReceiptCorrectionOpen(true)}>Corregir aplicaciones</Button>}
-      {receiptCorrectionId && <Button variant="outline" onClick={() => setReceiptCorrectionEntryOpen(true)}>Ver corrección</Button>}
+      {canCorrectJournal && <Button variant="outline" disabled={busy} onClick={startJournalCorrection}>Editar comprobante</Button>}
+      {receiptPayment && !receiptCorrectionId && !receiptCorrectionOpen && <Button ref={receiptAction} variant="outline" disabled={busy}
+        onClick={() => setReceiptCorrectionOpen(true)}>Editar recibo</Button>}
+      {receiptCorrectionId && <Button ref={receiptAction} variant="outline" onClick={() => setReceiptCorrectionEntryOpen(true)}>Ver corrección</Button>}
       {journalCorrection && <>
         <Button variant="outline" disabled={busy} onClick={discardJournalCorrection}>Descartar cambios</Button>
         <Button disabled={busy || !journalCorrection.reason.trim()} onClick={() => void correctJournal()}>
-          {busy ? "Registrando corrección…" : "Guardar corrección"}
+          {busy ? "Guardando…" : "Guardar cambios"}
         </Button>
       </>}
       {saved && !saved.sentAt && !readOnly && <Button variant="destructive" disabled={busy} onClick={() => setDeleteOpen(true)}>{phase === "discard" ? "Descartando…" : "Descartar borrador"}</Button>}
@@ -790,9 +804,6 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     </footer>
     {entryOpen && <AccountingDocumentDialog documentId={saved?.documentId} hasFiscalDocument={!!saved?.row.fiscalDocumentType} onClose={() => setEntryOpen(false)} />}
     {reversalOpen && saved?.reversalDocumentId && <AccountingDocumentDialog documentId={saved.reversalDocumentId} onClose={() => setReversalOpen(false)} />}
-    {receiptCorrectionOpen && receiptPayment && <ReceiptAllocationCorrectionDialog businessId={businessId}
-      paymentId={receiptPayment.paymentId} documentNumber={saved?.row.sourceDocumentNumber ?? saved?.row.entryNumber ?? "Recibo de caja"}
-      onClose={() => setReceiptCorrectionOpen(false)} onCorrected={setReceiptCorrectionId} />}
     {receiptCorrectionEntryOpen && receiptCorrectionId && <AccountingDocumentDialog documentId={receiptCorrectionId}
       onClose={() => setReceiptCorrectionEntryOpen(false)} />}
     {fiscalOpen && <VoucherFiscalDialog businessId={businessId} draft={form} lines={lines} onBusyChange={setFiscalBusy}

@@ -235,8 +235,8 @@ public sealed partial class SqlAccountingStore
               CASE WHEN d.SentAt IS NOT NULL THEN COALESCE(JSON_VALUE(source.PayloadJson,'$.VoucherTypeCode'),d.VoucherTypeCode) ELSE d.VoucherTypeCode END,
               d.WorkSessionId,JSON_QUERY(source.PayloadJson,'$.FinancialEffects'),d.FiscalCaptureJson,
               fiscal.FiscalDocumentType,fiscal.FiscalNumber,fiscal.UniqueCodeType,fiscal.UniqueCode,fiscal.FiscalStatus,
-              reversal.SourceDocumentId,reversalJob.Status,j.AppliedPaymentMethodsJson,JSON_QUERY(source.PayloadJson,'$.Lines'),
-              ISNULL(j.IsExplicitRetryQueued,CONVERT(bit,0)),JSON_VALUE(reversal.PayloadJson,'$.CorrectionReason')
+              COALESCE(reversal.SourceDocumentId,receiptCorrection.SourceDocumentId),reversalJob.Status,j.AppliedPaymentMethodsJson,JSON_QUERY(source.PayloadJson,'$.Lines'),
+              ISNULL(j.IsExplicitRetryQueued,CONVERT(bit,0)),JSON_VALUE(COALESCE(reversal.PayloadJson,receiptCorrection.PayloadJson),'$.CorrectionReason')
             FROM accounting.VoucherDrafts d
             LEFT JOIN dbo.Parties mainParty ON mainParty.PartyId=d.MainPartyId AND mainParty.TenantId=d.TenantId
             LEFT JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=d.DocumentId
@@ -253,8 +253,13 @@ public sealed partial class SqlAccountingStore
               AND fiscal.BusinessId=d.BusinessId AND fiscal.SourceDocumentType=d.DocumentType
             LEFT JOIN dbo.AccountingSourceDocuments reversal ON reversal.ReversesDocumentId=d.DocumentId
               AND reversal.TenantId=d.TenantId AND reversal.BusinessId=d.BusinessId
-            LEFT JOIN dbo.AccountingPostingJobs reversalJob ON reversalJob.SourceDocumentId=reversal.SourceDocumentId
-              AND reversalJob.SourceDocumentType=reversal.SourceDocumentType
+            -- The collected payment has its own ID even when the receipt has one group.
+            LEFT JOIN dbo.AccountingSourceDocuments receiptCorrection ON receiptCorrection.TenantId=d.TenantId
+              AND receiptCorrection.BusinessId=d.BusinessId AND receiptCorrection.ReversesDocumentId=TRY_CONVERT(uniqueidentifier,
+                CASE WHEN d.VoucherTypeCode=N'CashReceipt' AND JSON_QUERY(source.PayloadJson,'$.FinancialEffects.Payments[1]') IS NULL
+                  THEN JSON_VALUE(source.PayloadJson,'$.FinancialEffects.Payments[0].PaymentId') END)
+            LEFT JOIN dbo.AccountingPostingJobs reversalJob ON reversalJob.SourceDocumentId=COALESCE(reversal.SourceDocumentId,receiptCorrection.SourceDocumentId)
+              AND reversalJob.SourceDocumentType=COALESCE(reversal.SourceDocumentType,receiptCorrection.SourceDocumentType)
               AND reversalJob.TenantId=d.TenantId AND reversalJob.BusinessId=d.BusinessId
             WHERE d.DocumentId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId;
             SELECT l.AccountId,l.PartyId,l.CostCenterId,l.Description,l.Debit,l.Credit,l.Reference,

@@ -6234,3 +6234,9 @@ pertenece a una sesión de caja, que esa sesión esté abierta. Las partidas a
 reaplicar conservan el centro de costo de las aplicaciones originales. Los recaudos ya
 conciliados, las aplicaciones previamente corregidas y los recibos que contienen
 anticipos requieren su flujo de corrección correspondiente.
+
+Editar comprobante habilita el formulario de captura original. En Recibos de
+caja, Editar recibo abre la edición de aplicaciones dentro del mismo documento.
+El historial de recaudos usa el mismo editor para los abonos generados desde
+cartera. Al volver a abrir un recibo de caja con un recaudo, la consulta del
+documento recupera el asiento vinculado por la identidad de ese pago.

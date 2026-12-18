@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, FileText, RefreshCw } from "lucide-react";
 import { AccountingDocumentDialog } from "@/components/accounting/accounting-document-dialog";
 import { PortfolioPaymentCorrectionDialog, type PaymentCorrectionTarget } from "@/components/payments/portfolio-payment-correction-dialog";
-import { ReceiptAllocationCorrectionDialog } from "@/components/payments/receipt-allocation-correction-dialog";
+import { ReceiptAllocationEditor } from "@/components/payments/receipt-allocation-editor";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -174,7 +174,7 @@ export function PortfolioLedgerTabs({
             item.status==="Processed"&&paymentGrossApplied(item)>0&&item.netAppliedAmount===paymentGrossApplied(item)&&
             <div className="flex flex-col items-start gap-1">
               {canReallocate&&<Button type="button" variant="outline" size="sm"
-                onClick={()=>setReallocation(item)}>Corregir aplicaciones</Button>}
+                onClick={()=>setReallocation(item)}>Editar recibo</Button>}
               {canCorrect&&<Button type="button" variant="outline" size="sm"
                 onClick={()=>setCorrection({paymentId:item.paymentId,documentNumber:item.documentNumber,direction})}>
                 {direction==="receivable"?"Anular recaudo":"Anular pago"}
@@ -189,7 +189,7 @@ export function PortfolioLedgerTabs({
       onClose={()=>setSelectedPaymentId(undefined)}/>}
     {correction&&businessId&&<PortfolioPaymentCorrectionDialog businessId={businessId} target={correction}
       onClose={()=>setCorrection(undefined)} onCorrected={()=>void payments.refetch()}/>}
-    {reallocation&&businessId&&<ReceiptAllocationCorrectionDialog businessId={businessId}
+    {reallocation&&businessId&&<ReceiptAllocationEditor businessId={businessId}
       paymentId={reallocation.paymentId} documentNumber={reallocation.documentNumber}
       onClose={()=>setReallocation(undefined)} onCorrected={documentId=>{
         queryClient.setQueryData<Page<PaymentRow>>(paymentsKey, current => current && {

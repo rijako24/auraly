@@ -116,10 +116,10 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     await expect(row.getByRole("button", { name: action })).toBeVisible();
     await expect(row.getByRole("button", { name: "Registrar devolución" })).toHaveCount(0);
     if (exerciseReallocation) {
-      await row.getByRole("button", { name: "Corregir aplicaciones" }).click();
-      const dialog = page.getByRole("dialog", { name: "Corregir aplicaciones del recibo" });
+      await row.getByRole("button", { name: "Editar recibo" }).click();
+      const dialog = page.getByRole("dialog", { name: "Editar recibo de caja" });
       await expect(dialog.getByText("FAC-1", { exact: true })).toBeVisible();
-      const save = dialog.getByRole("button", { name: "Guardar corrección" });
+      const save = dialog.getByRole("button", { name: "Guardar cambios" });
       await expect(save).toBeDisabled();
       await dialog.getByLabel("Motivo de la corrección").fill("Documento equivocado");
       await dialog.getByRole("combobox", { name: "Agregar factura" }).click();
@@ -136,7 +136,7 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
         await save.click();
         await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
         await expect(row.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
-        await expect(row.getByRole("button", { name: "Corregir aplicaciones" })).toHaveCount(0);
+        await expect(row.getByRole("button", { name: "Editar recibo" })).toHaveCount(0);
         expect(reallocationWrites).toBe(2);
         expect(sessionCalls).toBe(0);
       } finally {
@@ -144,7 +144,7 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
       }
       return;
     }
-    await expect(row.getByRole("button", { name: "Corregir aplicaciones" })).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Editar recibo" })).toHaveCount(0);
     await row.getByRole("button", { name: action }).click();
     await expect(page.getByRole("dialog").getByRole("heading", {
       name: action,
