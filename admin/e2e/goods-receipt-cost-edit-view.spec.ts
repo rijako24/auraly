@@ -30,7 +30,7 @@ test(`actualiza y edita la recepción con ${missingCostCenter ? "centro pendient
     functionalNetAmount: 50000, functionalTaxAmount: 0, functionalGrandTotal: 50000,
     lines: [{ lineNumber: 1, productId: "77777777-7777-7777-7777-777777777777",
       description: "Producto de prueba", quantity: 5, unitCost: 10000,
-      presentationName: "Unidad", presentationQuantity: 5, unitsPerPresentation: 1,
+      presentationName: "KG", presentationQuantity: 5, unitsPerPresentation: 1,
       discountAmount: 0, taxCode: "IVA-0", taxRate: 0, taxTreatment: "NotApplicable",
       netAmount: 50000, taxAmount: 0, lineTotal: 50000,
       functionalNetAmount: 50000, functionalTaxAmount: 0, functionalLineTotal: 50000,
@@ -167,8 +167,9 @@ test(`actualiza y edita la recepción con ${missingCostCenter ? "centro pendient
   await expect(editor.getByText("Peso colombiano", { exact: true })).toBeVisible();
   await expect(editor.getByRole("columnheader", { name: "Cantidad recibida" })).toBeVisible();
   await expect(editor.getByRole("combobox", { name: "IVA de compra de Producto de prueba" })).toHaveCount(0);
-  const quantity = editor.getByRole("row").filter({ hasText: "Producto de prueba" })
-    .getByRole("textbox", { name: /^Cantidad en / }).first();
+  const originalLine = editor.getByRole("row").filter({ hasText: "Producto de prueba" });
+  await expect(originalLine.getByText("KG", { exact: true })).toBeVisible();
+  const quantity = originalLine.getByRole("textbox", { name: "Cantidad en KG" });
   await expect(quantity).toBeEditable();
   await editor.getByPlaceholder(/^Escanea o busca/).fill("PR-NUEVO");
   await editor.getByRole("button", { name: "Agregar", exact: true }).click();

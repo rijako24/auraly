@@ -1630,7 +1630,9 @@ function ReceiptEditor({
                       updateReceiptLine(line.lineNumber, { presentationQuantity, quantity: calculateBaseQuantity(presentationQuantity, line.unitsPerPresentation) });
                     }}
                     onKeyDown={(event) => moveEditorFocus(event, line.productId, "quantity")} />
-                    <PurchaseLineUnit baseUnitCode={line.baseUnitCode} label={`Presentación de ${line.description}`}
+                    <PurchaseLineUnit
+                      baseUnitCode={line.baseUnitCode ?? (line.unitsPerPresentation === 1 ? line.presentationName : undefined)}
+                      label={`Presentación de ${line.description}`}
                       packageName={line.preferredPresentationName ?? line.presentationName}
                       packageUnits={line.preferredUnitsPerPresentation ?? line.unitsPerPresentation}
                       selectedUnits={line.unitsPerPresentation} disabled={costEdit}
