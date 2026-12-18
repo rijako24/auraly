@@ -1361,8 +1361,8 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
                     """, connection, transaction);
                 legacy.Parameters.AddWithValue("@Product", created.ProductId);
                 await legacy.ExecuteNonQueryAsync();
-                const string migration = "20261218_MovePurchasePackagesToProducts.sql";
-                await fixture.ApplyMigrationAsync(migration, connection, transaction);
+                const string release = "0.1.1-rc102";
+                await fixture.ApplyReleaseScriptAsync(release, "post.sql", connection, transaction);
                 await using var factor = new SqlCommand("""
                     SELECT UnitsPerPurchasePackage FROM dbo.Products WHERE ProductId=@Product;
                     """, connection, transaction);
@@ -1376,14 +1376,14 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
                     """;
                 legacy.Parameters.AddWithValue("@OtherSupplier", secondSupplierId);
                 await legacy.ExecuteNonQueryAsync();
-                await fixture.ApplyMigrationAsync(migration, connection, transaction);
+                await fixture.ApplyReleaseScriptAsync(release, "post.sql", connection, transaction);
                 Assert.Equal(12m, (decimal)(await factor.ExecuteScalarAsync())!);
 
                 legacy.CommandText = """
                     UPDATE dbo.Products SET PurchasePackageCode=NULL,UnitsPerPurchasePackage=NULL WHERE ProductId=@Product;
                     """;
                 await legacy.ExecuteNonQueryAsync();
-                await fixture.ApplyMigrationAsync(migration, connection, transaction);
+                await fixture.ApplyReleaseScriptAsync(release, "post.sql", connection, transaction);
                 Assert.Equal(1m, (decimal)(await factor.ExecuteScalarAsync())!);
                 await transaction.RollbackAsync();
             }
