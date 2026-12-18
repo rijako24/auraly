@@ -88,7 +88,18 @@ test("agrega desde la UI productos vinculados y nuevos en una orden y en una rec
   async function add(dialog: Locator, search: Locator, item: CatalogProductDetail, unassociated: boolean) {
     if (unassociated) await dialog.getByRole("button", { name: "Buscar en todo el catálogo" }).click();
     const before = links.length;
+    await search.click();
+    const matches = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method() === "GET" &&
+        url.pathname.endsWith("/goods-receipts/products") && url.searchParams.get("search") === item.reference;
+    }, { timeout: 25_000 });
     await search.fill(item.reference!);
+    const pageResponse = await matches;
+    expect(pageResponse.ok(), await pageResponse.text()).toBe(true);
+    const results = await pageResponse.json() as GoodsReceiptProductPage;
+    expect(results.items.find(product => product.productId === item.productId)?.isAssociated).toBe(!unassociated);
+    await search.click();
     const option = page.getByRole("option").filter({ hasText: item.name });
     await expect(option).toBeVisible();
     expect(links).toHaveLength(before);
