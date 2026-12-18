@@ -324,6 +324,15 @@ public sealed partial class SqlReceivablesStore(
             JOIN #ReceiptApplications application ON application.PaymentId=page.PaymentId
             WHERE @PartySiteId IS NULL OR EXISTS(SELECT 1 FROM dbo.Receivables invoice
               WHERE invoice.ReceivableId=application.ReceivableId AND invoice.BusinessId=@BusinessId AND invoice.PartySiteId=@PartySiteId);
+            -- Resolve the correction by the indexed payment link first. Putting
+            -- its JSON predicate in the join can make SQL scan every source per row.
+            SELECT page.PaymentId,CASE WHEN TRY_CONVERT(uniqueidentifier,JSON_VALUE(correction.PayloadJson,N'$.ReallocatedReceiptId'))
+              =page.PaymentId THEN correction.SourceDocumentId END SourceDocumentId
+            INTO #PageCorrections
+            FROM @Page page
+            JOIN dbo.AccountingSourceDocuments correction WITH(FORCESEEK(UX_AccountingSourceDocuments_ManualReversal(TenantId,BusinessId,ReversesDocumentId)))
+              ON correction.TenantId=@TenantId AND correction.BusinessId=@BusinessId
+              AND correction.ReversesDocumentId=page.PaymentId AND correction.ReversesDocumentId IS NOT NULL;
             SELECT payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               filtered.TotalAmount,payment.Status,
               COUNT(application.ReceivableId) AppliedDocumentCount,payment.CustomerId,
@@ -336,9 +345,7 @@ public sealed partial class SqlReceivablesStore(
             INNER JOIN dbo.Businesses business ON business.BusinessId=payment.BusinessId
             LEFT JOIN dbo.Customers customer ON customer.CustomerId=payment.CustomerId AND customer.TenantId=@TenantId
             INNER JOIN dbo.Parties party ON party.PartyId=COALESCE(payment.PartyId,customer.PartyId) AND party.TenantId=@TenantId
-            LEFT JOIN dbo.AccountingSourceDocuments correction ON correction.TenantId=@TenantId AND correction.BusinessId=@BusinessId
-              AND correction.ReversesDocumentId=payment.PaymentId
-              AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(correction.PayloadJson,N'$.ReallocatedReceiptId'))=payment.PaymentId
+            LEFT JOIN #PageCorrections correction ON correction.PaymentId=page.PaymentId
             LEFT JOIN #PageApplications application ON application.PaymentId=page.PaymentId
             WHERE payment.BusinessId=@BusinessId AND business.TenantId=@TenantId
             GROUP BY payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,

@@ -6246,3 +6246,5 @@ o el total de la sede requieren leer aplicaciones, se consultan sobre los
 recaudos que ya coinciden con los filtros de cliente y fecha. Para el resto,
 se pagina primero y se leen únicamente las aplicaciones de la página. La misma
 proyección alimenta el conteo, el total y el detalle sin llamadas adicionales.
+La referencia al asiento de corrección se busca por la clave indexada del
+recaudo de la página antes de leer el JSON de la fuente encontrada.
