@@ -361,7 +361,7 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   for (const [position, amount] of [[first, "60"], [second, "40"]] as const) {
     await correction.getByRole("combobox", { name: "Agregar factura", exact: true }).click();
     await page.getByPlaceholder("Buscar por número de factura…", { exact: true }).fill(position.documentNumber);
-    await correction.getByRole("option").filter({ hasText: position.documentNumber }).click();
+    await page.getByRole("option").filter({ hasText: position.documentNumber }).click();
     await correction.getByLabel(`Valor para ${position.documentNumber}`, { exact: true }).fill(amount);
   }
   await expect(save).toBeEnabled();
