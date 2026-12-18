@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import type { AccountingCostCenterPage, AccountingEntry, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 import type { CustomerPaymentAcceptance, CustomerPaymentHistoryPage, ReceivableDetail } from "../src/services/api/receivables";
@@ -203,12 +203,20 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   const customer = await scopedJson<CustomerAcceptance>("POST", `${api}/customers`, await realPartyRequest(context, name));
   const account = await realAccountingAuxiliary(context, "3198", "Equity", "General", "Credit");
   const centers = await scopedJson<AccountingCostCenterPage>("GET", `${api}/accounting/cost-centers?isActive=true&pageSize=1`);
+  const center = centers.items[0];
+  expect(center).toBeTruthy();
+  async function chooseCenter(dialog: Locator, label: string) {
+    if (centers.totalCount === 1) return;
+    await dialog.getByRole("combobox", { name: label, exact: true }).click();
+    await dialog.getByPlaceholder("Buscar centro por código o nombre…").fill(center.code);
+    await dialog.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
+  }
   const date = proposedAccountingDate(context.timeZone);
   const [original, first, second] = ["ORIGINAL", "DESTINO-A", "DESTINO-B"].map(prefix => ({
     receivableId: randomUUID(), documentNumber: `${prefix}-${randomUUID().slice(0, 8)}`,
   }));
   await scopedJson("POST", `${api}/receivables/preexisting/import`, {
-    businessId, costCenterId: centers.items[0].costCenterId, items: [original, first, second].map(item => ({
+    businessId, costCenterId: center.costCenterId, items: [original, first, second].map(item => ({
       ...item, customerId: customer.customerId, issuedAt: date, dueDate: date, amount: 100,
       counterpartAccountId: account.accountId,
     })),
@@ -221,6 +229,7 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   await wizard.getByRole("combobox", { name: "Seleccionar cliente", exact: true }).click();
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
   await page.getByRole("option").filter({ hasText: name }).click();
+  await chooseCenter(wizard, "Centro de costo del pago");
   await wizard.getByLabel(`Abono para ${original.documentNumber}`, { exact: true }).fill("100");
   await wizard.getByRole("button", { name: "Ir a pagar", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
@@ -238,6 +247,7 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   await paymentRow.getByRole("button", { name: "Corregir aplicaciones", exact: true }).click();
   const correction = page.getByRole("dialog", { name: "Corregir aplicaciones del recibo", exact: true });
   await expect(correction).toContainText(original.documentNumber);
+  await chooseCenter(correction, "Centro de costo");
   const save = correction.getByRole("button", { name: "Guardar corrección", exact: true });
   await expect(save).toBeDisabled();
   await correction.getByLabel("Motivo de la corrección").fill("Reasignación verificada E2E");
