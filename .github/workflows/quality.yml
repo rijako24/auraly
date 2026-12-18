@@ -179,7 +179,7 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Rehearse signed RC101 in a fresh Windows installation
+      - name: Rehearse RC92 to RC101 with production packages on isolated Windows
         shell: pwsh
         run: ./tests/PosInstalledRehearsal/Invoke-Rehearsal.ps1
 
