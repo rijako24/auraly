@@ -8,7 +8,7 @@ INSERT @AccountingPermissions VALUES
     (N'Activate',N'accounting.activate',N'Activar la contabilidad despues de validar su configuracion'),
     (N'Create',N'accounting.manual.create',N'Crear notas de cartera y comprobantes contables manuales'),
     (N'Send',N'accounting.manual.send',N'Contabilizar comprobantes manuales guardados'),
-    (N'Correct',N'accounting.manual.correct-journal',N'Corregir comprobantes de diario contabilizados'),
+    (N'Correct',N'accounting.manual.correct-journal',N'Corregir comprobantes y aplicaciones de recibos contabilizados'),
     (N'Read',N'accounting.bank-reconciliation.read',N'Consultar conciliaciones bancarias'),
     (N'Manage',N'accounting.bank-reconciliation.manage',N'Importar extractos y administrar cruces bancarios'),
     (N'Close',N'accounting.bank-reconciliation.close',N'Cerrar y reabrir conciliaciones bancarias');

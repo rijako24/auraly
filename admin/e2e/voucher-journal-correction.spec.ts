@@ -5,7 +5,7 @@ import type { CustomerPaymentAcceptance, CustomerPaymentHistoryPage, ReceivableD
 import type { CustomerAcceptance, SupplierAcceptance } from "../src/services/api/parties";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
 import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
-import { realAccountingAuxiliary, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
+import { realAccountingAuxiliary, realAccountingContext, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
 
 for (const width of [1440, 768, 390]) {
   test(`corrige un comprobante conservando el original (${width})`, async ({ page, baseURL }, info) => {
@@ -282,7 +282,7 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
 
 test("contabiliza y corrige recibos y obligaciones con API y SQL reales", async ({ page }) => {
   test.setTimeout(480_000);
-  const context = await realAccountingWorkspace(page);
+  const context = await realAccountingContext(page);
   try {
     await test.step("Reasignar un recibo y verificar caja, saldos e idempotencia", () => verifyReceiptReallocation(page, context));
     await test.step("Corregir una cuenta por cobrar", () => verifyOpeningCorrection(page, context, false));
