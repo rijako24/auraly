@@ -259,18 +259,28 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   }
   await expect(save).toBeEnabled();
   await correction.screenshot({ path: test.info().outputPath("recibo-distribucion-real.png") });
-  const captureWrite = page.waitForResponse(response => response.request().method() === "POST" &&
-    response.url().endsWith("/allocation-correction"));
-  await save.click();
-  const response = await captureWrite;
-  expect(response.ok(), await response.text()).toBe(true);
-  const { documentId } = await response.json() as { documentId: string };
-  await waitForRealPosting(context, documentId);
-  const repeated = await scopedJson<{ documentId: string; isDuplicate: boolean }>("POST",
-    `${api}/accounting/manual/receipts/${payment.paymentId}/allocation-correction`, response.request().postDataJSON());
-  expect(repeated).toMatchObject({ documentId, isDuplicate: true });
-  await correction.getByRole("button", { name: "Cerrar", exact: true }).click();
-  await expect(paymentRow.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
+  const historyPath = /\/receivable-payments(?:\?|$)/;
+  let resumeHistory!: () => void;
+  const historyPaused = new Promise<void>(resolve => { resumeHistory = resolve; });
+  await page.route(historyPath, async route => { await historyPaused; await route.continue(); });
+  let documentId: string;
+  try {
+    const captureWrite = page.waitForResponse(response => response.request().method() === "POST" &&
+      response.url().endsWith("/allocation-correction"));
+    await save.click();
+    const response = await captureWrite;
+    expect(response.ok(), await response.text()).toBe(true);
+    ({ documentId } = await response.json() as { documentId: string });
+    await waitForRealPosting(context, documentId);
+    const repeated = await scopedJson<{ documentId: string; isDuplicate: boolean }>("POST",
+      `${api}/accounting/manual/receipts/${payment.paymentId}/allocation-correction`, response.request().postDataJSON());
+    expect(repeated).toMatchObject({ documentId, isDuplicate: true });
+    await correction.getByRole("button", { name: "Cerrar", exact: true }).click();
+    await expect(paymentRow.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
+  } finally {
+    resumeHistory();
+    await page.unroute(historyPath);
+  }
 
   const entry = await scopedJson<AccountingEntry>("GET", `${api}/accounting/entries/by-document/${documentId}`);
   expect(entry.lines.map(line => [line.debit, line.credit])).toEqual([[100, 0], [0, 60], [0, 40]]);

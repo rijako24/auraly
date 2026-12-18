@@ -107,8 +107,10 @@ export function PortfolioLedgerTabs({
     enabled: !!businessId && value === "parties",
     staleTime: 5 * 60 * 1000,
   });
+  const paymentsKey = [direction === "receivable" ? "receivable-payments" : "payable-payments",businessId,
+    page, search, partyId, partySiteId, status, overdue, from, to, paymentSort, timeZone] as const;
   const payments = useQuery<Page<PaymentRow>>({
-    queryKey: [direction === "receivable" ? "receivable-payments" : "payable-payments",businessId, page, search, partyId, partySiteId, status, overdue, from, to, paymentSort, timeZone],
+    queryKey: paymentsKey,
     queryFn: async () => {
       const filters = { page, pageSize: 20, search, status, overdue: overdue || undefined, from, to, sortBy:paymentSort.by, sortDirection:paymentSort.direction };
       if(direction === "receivable") {
@@ -189,7 +191,12 @@ export function PortfolioLedgerTabs({
       onClose={()=>setCorrection(undefined)} onCorrected={()=>void payments.refetch()}/>}
     {reallocation&&businessId&&<ReceiptAllocationCorrectionDialog businessId={businessId}
       paymentId={reallocation.paymentId} documentNumber={reallocation.documentNumber}
-      onClose={()=>setReallocation(undefined)} onCorrected={()=>{
+      onClose={()=>setReallocation(undefined)} onCorrected={documentId=>{
+        queryClient.setQueryData<Page<PaymentRow>>(paymentsKey, current => current && {
+          ...current,
+          items: current.items.map(item => item.paymentId === reallocation.paymentId
+            ? { ...item, allocationCorrectionId: documentId } : item),
+        });
         void payments.refetch();
         for (const key of ["receivables", "receivable-customers", "receivable"]) {
           void queryClient.invalidateQueries({queryKey:[key,businessId],refetchType:"none"});
