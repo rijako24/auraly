@@ -13,12 +13,16 @@ public sealed class AdministrativeEditingPermissionUpgradeTests(ServerSliceFixtu
         Assert.StartsWith("AuralyServerSlice_", connection.Database);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
         await using var command = new SqlCommand("""
+            CREATE TABLE #Roles(RoleId uniqueidentifier PRIMARY KEY, TenantId uniqueidentifier,
+                Code nvarchar(100), Active bit, SystemRole bit, ReceivesGrants bit);
+            """, connection, transaction);
+        await command.ExecuteNonQueryAsync();
+
+        command.CommandText = """
             INSERT dbo.Tenants(TenantId,Name,Email)
             SELECT TenantId,N'Prueba de permisos de edición',CONCAT(TenantId,N'@example.invalid')
             FROM (VALUES(@FirstTenant),(@SecondTenant),(@ThirdTenant)) tenants(TenantId);
 
-            CREATE TABLE #Roles(RoleId uniqueidentifier PRIMARY KEY, TenantId uniqueidentifier,
-                Code nvarchar(100), Active bit, SystemRole bit, ReceivesGrants bit);
             INSERT #Roles VALUES
                 (NEWID(),@FirstTenant,N'ADMINISTRATOR',1,1,1),
                 (NEWID(),@FirstTenant,N'ADMINISTRATIVE',1,0,1),
@@ -35,7 +39,7 @@ public sealed class AdministrativeEditingPermissionUpgradeTests(ServerSliceFixtu
             FROM #Roles role CROSS JOIN dbo.Permissions permission
             WHERE role.TenantId=@FirstTenant AND role.Code=N'ADMINISTRATOR'
               AND permission.Resource IN(N'accounting.manual.send',N'accounting.manual.correct-journal');
-            """, connection, transaction);
+            """;
         command.Parameters.AddWithValue("@FirstTenant", Guid.NewGuid());
         command.Parameters.AddWithValue("@SecondTenant", Guid.NewGuid());
         command.Parameters.AddWithValue("@ThirdTenant", Guid.NewGuid());
