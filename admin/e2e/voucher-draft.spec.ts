@@ -16,6 +16,8 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
     { partyId: "66666666-6666-6666-6666-666666666666", roleId: "66666666-6666-6666-6666-666666666666", role: "Supplier", displayName: "Otro tercero", identification: "900333444" },
   ];
   let saved: VoucherDraft | undefined;
+  let releaseCenters!: () => void;
+  const centersReady = new Promise<void>(resolve => { releaseCenters = resolve; });
   let writes = 0, sends = 0, cancellations = 0, discards = 0, draftReads = 0, listReads = 0, positionReads = 0, kindReads = 0, fail = true;
   const positionQueries: string[] = [];
   const cloneIds: string[] = [];
@@ -52,6 +54,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
         tenantId, costCenterId: "cccccccc-cccc-4ccc-8ccc-00000000000" + (i+1), code: "0" + (i+1), name, isActive:true,
       }));
       const size = Number(new URL(request.url()).searchParams.get("pageSize") || 10);
+      if (size === 1) await centersReady;
       body = { items: centers.slice(0, size), page:1, pageSize:size, totalCount:2, totalPages:Math.ceil(2/size) };
     }
     else if (path.endsWith("/accounting/account-options")) {
@@ -239,6 +242,12 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await second.getByRole("button", { name: /en crédito$/ }).click();
   await expect(second.getByText("C", { exact: true })).toBeVisible();
   await second.getByLabel("Descripción de la partida", { exact: true }).fill("");
+  try {
+    await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toBeDisabled();
+  } finally {
+    releaseCenters();
+  }
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   await expect(page.getByRole("alert").filter({hasText:"Selecciona el centro de costo"})).toBeVisible();
   expect(writes).toBe(0);

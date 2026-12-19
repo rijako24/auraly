@@ -203,6 +203,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const needsCenter = !readOnly && (form.adjustment ? !adjustmentCenter : lines.some(line => !line.value.costCenterId));
   const centerOptions = useSingleActiveCostCenter(tenantId, needsCenter);
   const soleCenter = centerOptions.sole?.costCenterId ?? null;
+  const resolvingCenter = needsCenter && centerOptions.isFetching;
   const centers = useCostCenterLabels([adjustmentCenter, ...lines.map(line => line.value.costCenterId)]);
   const isEditableJournal = !!saved && saved.status === "Posted" && !saved.reversalDocumentId &&
     saved.voucherTypeCode === "Accounting" && saved.payloadVersion === 4 && !saved.fiscalCapture &&
@@ -827,13 +828,13 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       {receiptCorrectionId && <Button ref={receiptAction} variant="outline" onClick={() => setReceiptCorrectionEntryOpen(true)}>Ver corrección</Button>}
       {journalCorrection && <>
         <Button variant="outline" disabled={busy} onClick={discardJournalCorrection}>Descartar cambios</Button>
-        <Button disabled={busy || !journalCorrection.reason.trim()} onClick={() => void correctJournal()}>
+        <Button disabled={busy || resolvingCenter || !journalCorrection.reason.trim()} onClick={() => void correctJournal()}>
           {busy ? "Guardando…" : "Guardar cambios"}
         </Button>
       </>}
       {saved && !saved.sentAt && !readOnly && <Button variant="destructive" disabled={busy} onClick={() => setDeleteOpen(true)}>{phase === "discard" ? "Descartando…" : "Descartar borrador"}</Button>}
-      {!readOnly && !journalCorrection && <Button variant="outline" disabled={busy || !dirty} onClick={() => void save()}><Save className="mr-2 h-4 w-4" />{phase === "save" ? "Guardando…" : "Guardar borrador"}</Button>}
-      {!readOnly && !journalCorrection && permissions.includes("accounting.manual.send") && <Button disabled={busy || receiptAttributionConflict || fiscalDocument && !form.fiscalCapture?.calculationHash} onClick={() => void saveAndPost()}><Send className="mr-2 h-4 w-4" />{phase === "send" ? "Contabilizando…" : "Guardar comprobante"}</Button>}
+      {!readOnly && !journalCorrection && <Button variant="outline" disabled={busy || resolvingCenter || !dirty} onClick={() => void save()}><Save className="mr-2 h-4 w-4" />{phase === "save" ? "Guardando…" : "Guardar borrador"}</Button>}
+      {!readOnly && !journalCorrection && permissions.includes("accounting.manual.send") && <Button disabled={busy || resolvingCenter || receiptAttributionConflict || fiscalDocument && !form.fiscalCapture?.calculationHash} onClick={() => void saveAndPost()}><Send className="mr-2 h-4 w-4" />{phase === "send" ? "Contabilizando…" : "Guardar comprobante"}</Button>}
       </div>
     </footer>
     {entryOpen && <AccountingDocumentDialog documentId={saved?.documentId} hasFiscalDocument={!!saved?.row.fiscalDocumentType} onClose={() => setEntryOpen(false)} />}
