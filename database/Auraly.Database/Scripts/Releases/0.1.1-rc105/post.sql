@@ -1,4 +1,7 @@
--- A database upgrading directly from rc102 also needs the permission definitions.
+-- Supports direct upgrades from rc99 and environments that already ran rc102.
+EXEC dbo.ProductPurchasePackagesBackfill;
+GO
+-- The definitions may be absent when rc104 was skipped.
 INSERT dbo.Permissions(PermissionId,Module,Action,Resource,Description,CreatedAt)
 SELECT NEWID(),permission.Module,permission.Action,permission.Resource,permission.Description,SYSUTCDATETIME()
 FROM (VALUES

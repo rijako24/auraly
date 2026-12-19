@@ -1361,7 +1361,7 @@ public sealed partial class CatalogVerticalSliceTests(ServerSliceFixture fixture
                     """, connection, transaction);
                 legacy.Parameters.AddWithValue("@Product", created.ProductId);
                 await legacy.ExecuteNonQueryAsync();
-                const string release = "0.1.1-rc102";
+                const string release = "0.1.1-rc105";
                 await fixture.ApplyReleaseScriptAsync(release, "post.sql", connection, transaction);
                 await using var factor = new SqlCommand("""
                     SELECT UnitsPerPurchasePackage FROM dbo.Products WHERE ProductId=@Product;
