@@ -6248,3 +6248,7 @@ se pagina primero y se leen únicamente las aplicaciones de la página. La misma
 proyección alimenta el conteo, el total y el detalle sin llamadas adicionales.
 La referencia al asiento de corrección se busca por la clave indexada del
 recaudo de la página antes de leer el JSON de la fuente encontrada.
+Las reaplicaciones tienen un índice filtrado para que las sumas de cartera
+consulten sus movimientos sin recorrer los ajustes y cruces. Los informes
+resuelven el número del asiento por su clave de origen cuando el pago no
+tiene un número propio.

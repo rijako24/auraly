@@ -43,3 +43,7 @@ GO
 CREATE UNIQUE INDEX [UX_SourcePositionIndex_Cancellation] ON [accounting].[SourcePositionIndex]
   ([BusinessId],[SubledgerKind],[SubledgerId]) WHERE [EffectKind]=N'Cancellation';
 GO
+CREATE INDEX [IX_SourcePositionIndex_ReceiptReapplication] ON [accounting].[SourcePositionIndex] ([BusinessId],[SubledgerId])
+  INCLUDE ([TenantId],[SourceDocumentId],[SourceDocumentType],[EffectId])
+  WHERE [SubledgerKind]=N'Receivable' AND [EffectKind]=N'Reapplication';
+GO
