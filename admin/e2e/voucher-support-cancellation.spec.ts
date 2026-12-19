@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { SaveVoucherDraft, VoucherDraft, VoucherDraftPreparation } from "../src/services/api/accounting";
-import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
+import { financialVoucherScenario, installFinancialVoucherContext, mockVoucherList } from "./support/financial-voucher";
 
 for (const width of [1440, 390]) {
   test(`anulación prepara el asiento original, revisa y guarda antes del envío (${width})`, async ({ page, baseURL }) => {
@@ -94,7 +94,9 @@ for (const width of [1440, 390]) {
     expect(draft.fiscalCapture?.acquisitions).toEqual([]);
     await page.getByRole("button", { name: "Revisar anulación", exact: true }).click();
     await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
+    await mockVoucherList(page, () => draft);
     await page.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
+    await page.getByRole("button", { name: "Ver documento", exact: true }).click();
     await expect(page.getByText("Nota de ajuste del documento soporte", { exact: false })).toBeVisible();
     expect(prepares).toBe(2); expect(reviews).toBe(3); expect(writes).toBe(3); expect(sends).toBe(1);
     expect(reads).toBe(1); expect(options).toBe(1); expect(taxReads).toBe(0);

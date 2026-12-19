@@ -461,8 +461,6 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await checkout.getByRole("combobox", { name: "Centro de costo del pago" }).click();
   await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await page.getByLabel(`Abono para ${documentNumber}`, { exact: true }).fill("1000");
-  await page.getByRole("button", { name: "Ir a pagar", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   await selectRealCashForm(page, checkout);
   const paying = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/payable-payments/confirm"));
   await checkout.getByRole("button", { name: "Sin imprimir", exact: true }).click();

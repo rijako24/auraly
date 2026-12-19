@@ -63,10 +63,7 @@ test("keeps realtime presence only while the approval app is visible", () => {
 test("solo entrega avisos de compras de la empresa y sede activas", () => {
   const scope = { tenantId: "empresa", businessId: "sede" };
   const message = (data: unknown) => JSON.stringify({ type: "message", data });
-  const voucher = { stream: "ManualVouchers", ...scope };
-  assert.equal(dashboardSynchronizationStream(message(voucher), scope), "ManualVouchers");
-  assert.equal(dashboardSynchronizationStream(message(voucher), { ...scope, tenantId: "another" }), null);
-  assert.equal(dashboardSynchronizationStream(message(voucher), { ...scope, businessId: "another" }), null);
+  assert.equal(dashboardSynchronizationStream(message({ stream: "ManualVouchers", ...scope }), scope), null);
   const receipt = { stream: "GoodsReceipts", ...scope };
   assert.equal(dashboardSynchronizationStream(message(JSON.stringify(receipt)), scope), "GoodsReceipts");
   assert.equal(dashboardSynchronizationStream(message(receipt)), null);

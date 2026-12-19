@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 import type { PaymentMethod } from "../src/services/api/payment-methods";
-import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
+import { financialVoucherScenario, installFinancialVoucherContext, mockVoucherList } from "./support/financial-voucher";
 import { paymentCatalogFixture } from "./support/payment-catalog";
 
 for (const supplier of [false, true]) for (const posted of [false, true]) test(`formas largas en móvil: ${supplier ? "egreso" : "recibo"} ${posted ? "contabilizado" : "borrador"} conserva el ancho de la página`, async ({page,baseURL},info)=>{
@@ -213,7 +213,9 @@ test(`recibo conserva dos formas del catálogo y muestra la cuenta utilizada sin
   expect(writes[0].lines.reduce((sum, line) => sum + line.debit - line.credit, 0)).toBe(0);
   await page.getByRole("button", { name: "Ver documentos", exact: true }).click();
   await expect(page.getByRole("region", { name: "Documentos pendientes del tercero", exact: true })).toContainText("No hay documentos pendientes");
+  await mockVoucherList(page, () => draft);
   await page.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
+  await page.getByRole("button", { name: "Ver documento", exact: true }).click();
   await expect(page.getByRole("region", { name: "Formas de pago utilizadas", exact: true })).toContainText("Caja utilizada · 11059901 · Auxiliar vigente al contabilizar");
   await expect(page.getByRole("row", { name: "Partida 2", exact: true })).toContainText("11059901");
   await expect(page.getByRole("region", { name: "Documentos pendientes del tercero", exact: true })).toHaveCount(0);
@@ -395,7 +397,7 @@ for (const multipleForms of [false, true]) test(`recibo evita la combinación am
 });
 
 for (const order of ["pago primero", "factura primero", "manual"] as const) {
-  test('reutiliza las partidas con tercero heredado, ' + order, async ({ page, baseURL }) => {
+  test('reutiliza las partidas con tercero heredado, ' + order, async ({ page, baseURL }, testInfo) => {
     const scenario = financialVoucherScenario();
     const { draft } = scenario;
     draft.voucherTypeCode = order === "manual" ? "Accounting" : "CashReceipt";
@@ -405,20 +407,31 @@ for (const order of ["pago primero", "factura primero", "manual"] as const) {
         accountId: null, costCenterId: null, debit: 0, credit: 0, reference: null,
         description: order === "manual" && index === 0 ? "Conservar captura" : "" },
     }));
+    const originalCenter = "cccccccc-cccc-4ccc-8ccc-000000000002";
+    if (order === "manual") draft.lines[0].value.partyId = null;
     const method = paymentCatalogFixture().forms[0];
     await installFinancialVoucherContext(page, baseURL!, scenario);
     await page.route("**/api/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith("/manual/drafts/" + draft.documentId)) return route.fulfill({ json: draft });
+      if (path.endsWith("/accounting/cost-centers")) return route.fulfill({json: {page:1,pageSize:2,totalCount:2,totalPages:1,items:[
+        {tenantId:scenario.tenantId,costCenterId:scenario.businessId,code:"01",name:"Otra sede",isActive:true},
+        {tenantId:scenario.tenantId,costCenterId:originalCenter,code:"02",name:"Transporte",isActive:true},
+      ]}});
       if (path.endsWith("/payment-methods/")) return route.fulfill({ json: { items: [method], page: 1, pageSize: 10, totalCount: 1 } });
-      if (path.endsWith("/accounting/open-positions")) return route.fulfill({ json: { items: [{
+      if (path.endsWith("/accounting/open-positions")) {
+        const position = {
         subledgerKind:"Receivable", subledgerId:scenario.positionId, partyId:draft.mainPartyId,
         partyName:draft.mainPartyName, sourceDocumentId:scenario.positionId, sourceDocumentType:"MigratedReceivable",
-        documentNumber:"VTA00-42832", fiscalNumber:"FE-102", occurredAt:"2026-10-01T12:00:00Z",
+        costCenterId:originalCenter, observation:"Entrega en la mañana", documentNumber:"VTA00-42832", fiscalNumber:"FE-102", occurredAt:"2026-10-01T12:00:00Z",
         originalAmount:100, outstandingAmount:100, availableAmount:80, currencyCode:"COP",
         accountId:"44444444-4444-4444-4444-444444444444", accountCode:"130505", accountName:"Clientes", openingDebit:100, openingCredit:0,
         openingLinkIssue:null, accountIsActive:true, pendingPaymentAmount:20, pendingAdjustmentAmount:0
-      }], page:1,pageSize:10,totalCount:1,totalOutstandingAmount:100 } });
+        };
+        return route.fulfill({ json: { items: [position, {
+          ...position, subledgerId: scenario.businessId, documentNumber: "VTA00-42833", fiscalNumber: "FE-103", observation: "  ",
+        }], page: 1, pageSize: 10, totalCount: 2, totalOutstandingAmount: 200 } });
+      }
       await route.fallback();
     });
     await page.goto("/dashboard/" + (order === "manual" ? "financial-traceability" : "cash-receipts") + "?document=" + draft.documentId);
@@ -436,6 +449,12 @@ for (const order of ["pago primero", "factura primero", "manual"] as const) {
     await page.getByRole("button", {name:"Ver documentos",exact:true}).click();
     const row = page.getByRole("row",{name:"Documento FE-102",exact:true});
     await expect(row).toContainText("VTA00-42832");
+    await expect(row.getByTitle("Entrega en la mañana")).toBeVisible();
+    const noNote = page.getByRole("row", {name:"Documento FE-103", exact:true});
+    await expect(noNote).toContainText("VTA00-42833");
+    await expect(noNote.locator("p[title]")).toHaveCount(0);
+    await row.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("ver-documentos.png") });
     await expect(row).not.toContainText("MigratedReceivable");
     const amount = row.getByLabel("Abono a FE-102");
     await expect(amount).toHaveValue("");
@@ -448,9 +467,24 @@ for (const order of ["pago primero", "factura primero", "manual"] as const) {
     await expect(page.getByRole("row",{name:/^Partida \d+$/})).toHaveCount(2);
     const linked = page.getByRole("row",{name: order === "factura primero" ? "Partida 1" : "Partida 2",exact:true});
     await expect(linked).toContainText("130505");
+    await expect(linked.getByRole("combobox",{name:/Centro de costo de la partida/})).toContainText("02 · Transporte");
+    await expect(linked.getByRole("button",{name:/Copiar centro/})).toHaveCount(0);
+    const other = page.getByRole("row",{name:order === "factura primero" ? "Partida 2" : "Partida 1",exact:true});
+    await other.getByRole("button",{name:/Copiar centro de costo de los documentos/}).click();
+    await expect(other.getByRole("combobox",{name:/Centro de costo de la partida/})).toContainText("02 · Transporte");
+    if (order === "manual") {
+      await other.getByRole("button",{name:/Copiar tercero principal a la partida/}).click();
+      await expect(other.getByRole("combobox",{name:"Seleccionar tercero",exact:true})).toContainText("Proveedor de prueba");
+      await expect(other.getByLabel("Descripción de la partida",{exact:true})).toHaveValue("Conservar captura");
+      await expect(other.getByRole("button",{name:/Copiar descripción/})).toHaveCount(0);
+      await other.getByLabel("Descripción de la partida",{exact:true}).fill("");
+      await other.getByRole("button",{name:/Copiar descripción a la partida/}).click();
+      await expect(other.getByLabel("Descripción de la partida",{exact:true})).toHaveValue(draft.description);
+      await other.getByRole("button",{name:/Cuadrar .* en débito/}).click();
+      await expect(other.getByLabel("Débito de la partida",{exact:true})).toHaveValue("50");
+    }
     await expect(linked.getByRole("button",{name:/Detalles de la partida/})).toHaveCount(0);
     if (order === "manual") {
-      await expect(page.getByLabel("Descripción de la partida", {exact:true}).first()).toHaveValue("Conservar captura");
       await expect(page.getByRole("button", {name:"Agregar forma de pago", exact:true})).toHaveCount(0);
     } else {
       await expect(page.getByRole("button", {name:/Detalles de la partida/})).toHaveCount(0);

@@ -19,17 +19,20 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
     dueDate:"2026-10-05T12:00:00-05:00",issuedAt:"2026-09-01T12:00:00-05:00",createdAt:"2026-09-01T12:00:00-05:00",
     dueOn:"2026-10-05",issuedOn:"2026-09-01",
     partySiteId:siteId,partySiteName:"Principal",transactions:[{transactionId:id(600+index),type:"Opening",balanceChange:1000,occurredAt:"2026-11-12T01:30:00Z"}]}));
+  const centers = [id(777),id(778)].map((costCenterId,i)=>({costCenterId,tenantId:scenario.tenantId,code:"0"+(i+1),name:i?"Norte":"Sur",isActive:true}));
   const target=rows[40],requests:URL[]=[];let detailReads=0,failedOnce=false;
   let selectedReads=0;
   const saved:SaveVoucherDraft[]=[];
   await installFinancialVoucherContext(page,baseURL!,scenario);
   await page.route("**/api/**",async route=>{
     const url=new URL(route.request().url()),path=url.pathname;
+    if(path.endsWith("/accounting/cost-centers")) return route.fulfill({json:{items:centers,page:1,pageSize:2,totalCount:2,totalPages:1}});
+    if(path.endsWith("/reference-options/payment-method")) return route.fulfill({json:[{id:id(600),code:"Cash",label:"Efectivo",sortOrder:1}]});
     if(path==="/api/commerce/v1/accounting/open-positions/selection"){
       selectedReads++;
       expect(route.request().postDataJSON()).toEqual({subledgerKind:supplier?"Payable":"Receivable",counterpartyRoleId:roleId,
         subledgerIds:[targetId,rows[0][key],rows[20][key]],effectiveOn:"2026-11-11"});
-      const items:AccountingOpenPosition[]=[target,rows[0],rows[20]].map(row=>({subledgerKind:supplier?"Payable":"Receivable",subledgerId:row[key] as string,
+      const items:AccountingOpenPosition[]=[target,rows[0],rows[20]].map((row,i)=>({costCenterId:centers[i%2].costCenterId,subledgerKind:supplier?"Payable":"Receivable",subledgerId:row[key] as string,
         partyId:id(3),partyName:"Tercero selección",partyIdentification:"1001",sourceDocumentId:id(999),sourceDocumentType:"ManualAccountingVoucher",
         documentNumber:row.documentNumber,occurredAt:row.issuedAt,dueDate:row.dueDate,currencyCode:"COP",originalAmount:row.originalAmount,
         outstandingAmount:row.outstandingAmount,availableAmount:stale&&row[key]===targetId?1:row.outstandingAmount,pendingPaymentAmount:0,pendingAdjustmentAmount:0,
@@ -44,7 +47,10 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
         lines:request.lines.map(value=>({value,accountCode:supplier?"22050501":"13050501",accountName:supplier?"Proveedores":"Clientes",partyName:"Tercero selección",partyIdentification:"1001",costCenterName:null}))}});return;
     }
     if(path==="/api/commerce/v1/accounting/settlement-configuration"){
-      await route.fulfill({json:{isAccountingEnabled:false,bankAccounts:[],paymentMethods:{contractVersion:2,forms:[]}}});return;
+      await route.fulfill({json:{isAccountingEnabled:false,bankAccounts:[],paymentMethods:{contractVersion:2,forms:[{
+        paymentMethodId:id(501),methodCode:"Cash",name:"Caja operativa",code:"CAJ",paymentTypeId:id(600),typeLabel:"Efectivo",
+        accountId:id(505),accountCode:"110505",accountName:"Caja",useForReceipts:true,useForSupplierPayments:true,isActive:true,version:1,
+      }]}}});return;
     }
     if(path==="/api/commerce/v1/portfolio/parties/site-options"){
       await route.fulfill({json:{items:[{partySiteId:siteId,roleId,partyId:id(3),displayName:"Tercero selección",identification:"1001",siteName:"Principal",isPrimary:true}],page:1,pageSize:20,totalCount:1,totalPages:1}});return;
@@ -72,13 +78,14 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
   await page.goto(`/dashboard/${resource}`);
   await page.getByRole("tab",{name:"Facturas",exact:true}).click();
   await page.getByRole("row",{name:/TARGET-41/}).click();
-  const detail=page.getByRole("dialog",{name:"TARGET-41",exact:true});await expect(detail).toBeVisible();
+  const detail=page.getByRole("dialog",{name:/TARGET-41/});await expect(detail).toBeVisible();
   const dueLabel = new Intl.DateTimeFormat("es-CO", {timeZone:"America/Bogota",year:"numeric",month:"short",day:"numeric"}).format(new Date(target.dueDate));
   const movementLabel = new Intl.DateTimeFormat("es-CO", {timeZone:"America/Bogota",year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}).format(new Date("2026-11-12T01:30:00Z"));
   await expect(detail.getByText(dueLabel,{exact:true})).toBeVisible();
   await expect(detail.getByText(movementLabel,{exact:true})).toBeVisible();
-  await detail.getByRole("button",{name:supplier?"Registrar pago":"Registrar abono",exact:true}).click();
-  const modal=page.getByRole("dialog",{name:supplier?"Pago a proveedores":"Abono a cartera",exact:true});
+  const voucher = supplier?"Comprobante de egreso":"Recibo de caja";
+  await detail.getByRole("button",{name:manual?voucher:supplier?"Registrar pago":"Registrar abono",exact:true}).click();
+  const modal=page.getByRole("dialog",{name:manual?voucher:supplier?"Pago a proveedores":"Abono a cartera",exact:true});
   await expect(modal.getByLabel("Abono para TARGET-41")).toBeVisible();
   expect(detailReads).toBe(1);expect(requests).toHaveLength(1);expect(requests[0].searchParams.get(key)).toBe(targetId);
   await expect(modal.getByText("31–60 días",{exact:true})).toBeVisible();
@@ -102,6 +109,7 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
   await targetRow.scrollIntoViewIfNeeded();
   await page.screenshot({path:testInfo.outputPath("administrative-selection-target.png"),fullPage:true});
   await modal.getByLabel("Abono para TARGET-41").fill("125");
+  await modal.getByText("Filtros y totales",{exact:true}).click();
   await modal.getByRole("button",{name:"Mostrar todas las facturas",exact:true}).click();
   await expect(modal.getByLabel("Abono para FV-1",{exact:true})).toBeVisible();
   expect(requests).toHaveLength(2);expect(requests[1].searchParams.has(key)).toBe(false);
@@ -119,17 +127,16 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
   const amount=modal.getByRole("checkbox",{name:"Seleccionar TARGET-41",exact:true}).locator("..").locator("span").filter({hasText:/216[.,]748[.,]321/}).first();
   await expect(amount).toBeVisible();
   expect(await amount.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
-  await expect(modal.getByText("3 facturas · 2 fuera de esta página",{exact:true})).toBeVisible();
+  await expect(modal.getByText("3 documentos · 2 fuera de esta página",{exact:true})).toBeVisible();
   expect(requests).toHaveLength(4);
   expect(selectedReads).toBe(0);
   if(manual){
-    await modal.getByRole("button",{name:"Ir a pagar",exact:true}).click();
-    expect(selectedReads).toBe(0);expect(saved).toHaveLength(0);
-    await page.getByRole("menuitem",{name:supplier?"Comprobante de egreso":"Recibo de caja",exact:true}).click();
+    await expect(modal.getByRole("combobox",{name:"Medio de pago",exact:true})).toHaveCount(0);
+    await modal.getByRole("button",{name:"Continuar",exact:true}).click();
     const capture=page.getByRole("dialog",{name:supplier?"Comprobante de egreso":"Recibo de caja",exact:true});
     if(stale){
       await expect(page.getByText("El abono supera el saldo disponible de una factura. Revisa los pagos pendientes.",{exact:true})).toBeVisible();
-      await expect(capture).toHaveCount(0);expect(saved).toHaveLength(0);expect(selectedReads).toBe(1);
+      await expect(capture.getByRole("row",{name:"Partida 1",exact:true})).toHaveCount(0);expect(saved).toHaveLength(0);expect(selectedReads).toBe(1);
       await expect(modal.getByLabel("Abono para TARGET-41")).toHaveValue("125");
       return;
     }
@@ -137,6 +144,7 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
     const amountLabel=supplier?"Débito de la partida":"Crédito de la partida";
     for(const [index,amount] of [125,50,75].entries())await expect(capture.getByRole("row",{name:`Partida ${index+1}`,exact:true}).getByLabel(amountLabel,{exact:true})).toHaveValue(String(amount));
     await expect(capture).toContainText("Tercero selección");
+    for(const index of [0,1,2]) await expect(capture.getByRole("combobox",{name:`Centro de costo de la partida ${index+1}`,exact:true})).toContainText(centers[index%2].name);
     await page.setViewportSize({width:390,height:844});
     await page.screenshot({path:testInfo.outputPath("selected-voucher-mobile.png"),fullPage:true});
     await page.setViewportSize({width:1366,height:900});
@@ -144,51 +152,54 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
     await expect(capture.getByRole("button",{name:"Guardar borrador",exact:true})).toBeDisabled();
     expect(saved).toHaveLength(1);expect(saved[0].mainPartyId).toBe(id(3));expect(saved[0].voucherTypeCode).toBe(supplier?"Disbursement":"CashReceipt");
     expect(saved[0].lines.map(line=>[line.existingPosition?.subledgerId,supplier?line.debit:line.credit])).toEqual([[targetId,125],[rows[0][key],50],[rows[20][key],75]]);
+    expect(saved[0].lines.map(line=>line.costCenterId)).toEqual([id(777),id(778),id(777)]);
     expect(saved[0].lines.every(line=>line.partyId===id(3)&&line.partySiteId===siteId)).toBe(true);
     expect(selectedReads).toBe(1);expect(requests).toHaveLength(4);expect(detailReads).toBe(1);
     await capture.getByRole("button",{name:"Volver a la selección",exact:true}).click();
     await expect(modal.getByLabel("Abono para TARGET-41")).toHaveValue("125");
-    await expect(modal.getByText("3 facturas · 2 fuera de esta página",{exact:true})).toBeVisible();
+    await expect(modal.getByText("3 documentos · 2 fuera de esta página",{exact:true})).toBeVisible();
     expect(selectedReads).toBe(1);
     return;
   }
+  await expect(modal.getByRole("button",{name:voucher,exact:true})).toHaveCount(0);
+  await modal.getByRole("combobox",{name:"Centro de costo del pago"}).click();
+  await page.getByRole("option").filter({hasText:"Norte"}).click();
+  await modal.getByRole("combobox",{name:"Medio de pago",exact:true}).click();
+  await page.getByRole("option").filter({hasText:"Caja operativa"}).click();
+  const confirm = modal.getByRole("button", {name:/Confirmar pago/});
+  await expect(confirm).toBeEnabled();
   const filter=modal.getByRole("group",{name:"Filtros de facturas para pago"});
   await filter.getByLabel("Documento o referencia",{exact:true}).fill("FV-");
   await filter.getByLabel("Documento o referencia",{exact:true}).fill("FV-1");expect(requests).toHaveLength(4);
-  await expect(modal.getByRole("button",{name:"Ir a pagar",exact:true})).toBeDisabled();
+  await expect(confirm).toBeDisabled();
   await page.clock.runFor(300);
   await expect(modal.getByLabel("Abono para FV-1",{exact:true})).toHaveValue("50");
   expect(requests).toHaveLength(5);expect(requests[4].searchParams.get("page")).toBe("1");expect(requests[4].searchParams.get("search")).toBe("FV-1");
-  await modal.getByRole("button",{name:"Ir a pagar",exact:true}).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
+  await expect(confirm).toBeEnabled();
   const paymentDate=modal.getByRole("button",{name:"Fecha del pago",exact:true});
   await expect(paymentDate).toContainText("9 de noviembre de 2026");
   await expect(modal.getByText("Cambio a entregar",{exact:true})).toHaveCount(0);
   await paymentDate.click();
   await modal.getByRole("button",{name:"10 de noviembre de 2026",exact:true}).click();
-  await modal.getByRole("button",{name:"Atrás",exact:true}).click();
-  await expect(paymentDate).toHaveCount(0);
+  await expect(paymentDate).toBeVisible();
   await expect(modal.getByLabel("Abono para FV-1",{exact:true})).toHaveValue("50");
-  await modal.getByRole("button",{name:"Ir a pagar",exact:true}).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
+  await expect(confirm).toBeEnabled();
   await expect(paymentDate).toContainText("10 de noviembre de 2026");
-  await modal.getByRole("button",{name:"Atrás",exact:true}).click();
   expect(requests).toHaveLength(5);
   await filter.getByLabel("Documento o referencia",{exact:true}).fill("sin coincidencias");
   await page.clock.runFor(300);
   await expect(modal.getByText("No hay facturas pendientes que coincidan con los filtros.",{exact:true})).toBeVisible();
-  await expect(modal.getByText("3 facturas · 3 fuera de esta página",{exact:true})).toBeVisible();
+  await expect(modal.getByText("3 documentos · 3 fuera de esta página",{exact:true})).toBeVisible();
   expect(requests).toHaveLength(6);
   await filter.getByLabel("Documento o referencia",{exact:true}).fill("fallo");
   await page.clock.runFor(300);
-  await expect(modal.getByRole("button",{name:"Ir a pagar",exact:true})).toBeDisabled();
+  await expect(confirm).toBeDisabled();
   await modal.getByRole("button",{name:"Reintentar cartera",exact:true}).click();
   await expect(modal.getByLabel("Abono para FV-1",{exact:true})).toHaveValue("50");
   expect(requests).toHaveLength(8);expect(detailReads).toBe(1);
-  await modal.getByRole("button",{name:"Ir a pagar",exact:true}).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
+  await confirm.click();
   await expect(page.getByText("Ningún abono puede superar el saldo de la factura.",{exact:true})).toBeVisible();
-  await expect(modal.getByRole("button", {name:"Fecha del pago",exact:true})).toHaveCount(0);
+  await expect(paymentDate).toBeVisible();
   for (const label of ["Registro desde", "Registro hasta"]) {
     const date = modal.getByRole("button", {name:label,exact:true});
     await date.click();
@@ -205,7 +216,7 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
   await page.clock.runFor(300);
   expect(requests).toHaveLength(11);
   await expect(modal.getByRole("alert")).toContainText("La fecha inicial no puede ser posterior");
-  await expect(modal.getByRole("button",{name:"Ir a pagar",exact:true})).toBeDisabled();
+  await expect(confirm).toBeDisabled();
   await modal.getByRole("button",{name:"Registro desde",exact:true}).click();
   await modal.getByRole("button",{name:"10 de noviembre de 2026",exact:true}).click();
   await expect.poll(()=>requests.length).toBe(12);

@@ -13,7 +13,7 @@ public sealed partial class SqlAccountingStore
     {
         await using var command = new SqlCommand("""
             SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
-              FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
+              FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt,OpensSupplierPayable
             FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND AccountId=@AccountId;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", tenantId);

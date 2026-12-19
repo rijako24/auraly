@@ -24,7 +24,17 @@ AS RETURN
                 OR (@SubledgerKind=N'SupplierCredit' AND (line.Debit<=0 OR line.Credit<>0 OR account.AccountType<>N'Asset'))
                 OR (@SubledgerKind=N'CustomerCredit' AND (line.Credit<=0 OR line.Debit<>0 OR account.AccountType<>N'Liability'))
                 OR (account.FinancialFunction IS NOT NULL AND account.FinancialFunction<>
-                  CASE @SubledgerKind WHEN N'SupplierCredit' THEN N'SupplierAdvance' WHEN N'CustomerCredit' THEN N'CustomerAdvance' ELSE @SubledgerKind END)
+                  CASE @SubledgerKind WHEN N'SupplierCredit' THEN N'SupplierAdvance' WHEN N'CustomerCredit' THEN N'CustomerAdvance' ELSE @SubledgerKind END
+                  -- An opted-in general auxiliary retains its nature. Only a payable
+                  -- already bound to this exact manual credit proves the opening,
+                  -- even after the option is disabled for future vouchers.
+                  AND NOT (@SubledgerKind=N'Payable' AND account.FinancialFunction=N'General'
+                    AND entry.SourceDocumentType=N'ManualAccountingVoucher'
+                    AND EXISTS (SELECT 1 FROM dbo.Payables original
+                      WHERE original.SourceDocumentId=entry.SourceDocumentId AND original.SourceDocumentType=entry.SourceDocumentType
+                        AND original.BusinessId=@BusinessId AND original.SourceLineId IS NOT NULL
+                        AND original.OpeningEntryId=entry.EntryId AND original.OpeningEntryLineNumber=line.LineNumber
+                        AND original.OriginalAmount=line.Credit)))
                 THEN N'El vínculo de apertura requiere revisión antes de aplicar esta obligación.'
             WHEN account.IsActive=0 OR account.AllowsPosting=0
                 THEN N'La cuenta de apertura no está activa y disponible para movimientos en esta sede.'

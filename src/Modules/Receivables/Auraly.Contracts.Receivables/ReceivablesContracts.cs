@@ -44,6 +44,7 @@ public sealed record ReceivableListItem(Guid ReceivableId, Guid? CustomerId, str
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceDocumentType { get; init; }
     public string? FiscalNumber { get; init; }
+    public string? Observation { get; init; }
     public DateOnly? DueOn { get; init; }
     public DateOnly? IssuedOn { get; init; }
 }

@@ -5,6 +5,7 @@ export type PayableStatus = "Open" | "PartiallyPaid" | "Paid" | "Cancelled";
 
 export interface PayableListItem {
   internalDocumentNumber?:string|null;fiscalNumber?:string|null;
+  observation?:string|null;
   dueOn?: string | null; issuedOn?: string | null;
   sourceDocumentType?: string | null;
   payableId: string;

@@ -4,11 +4,13 @@ namespace Auraly.ServerSlice.IntegrationTests;
 
 public sealed partial class AccountingConfigurationReadinessTests
 {
-    [Fact]
-    public async Task Withholding_upgrade_matches_provisioning_and_keeps_existing_options_on_retry()
+    [Theory]
+    [InlineData("0.1.1-rc106")]
+    [InlineData("0.1.1-rc107")]
+    public async Task Withholding_upgrade_matches_provisioning_and_keeps_existing_options_on_retry(string version)
     {
         var script = await File.ReadAllTextAsync(Path.Combine(ServerSliceFixture.FindRepositoryRoot(),
-            "database", "Auraly.Database", "Scripts", "Releases", "0.1.1-rc106", "post.sql"));
+            "database", "Auraly.Database", "Scripts", "Releases", version, "post.sql"));
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         await using var command = new SqlCommand("""

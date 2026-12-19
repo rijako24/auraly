@@ -67,6 +67,7 @@ public sealed record PayableListItem(
     public string? SourceDocumentType { get; init; }
     public string? InternalDocumentNumber { get; init; }
     public string? FiscalNumber { get; init; }
+    public string? Observation { get; init; }
     public DateOnly? DueOn { get; init; }
     public DateOnly? IssuedOn { get; init; }
 }

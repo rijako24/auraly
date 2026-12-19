@@ -3,32 +3,40 @@ import type { AccountingOpenPosition, SaveVoucherDraft, VoucherDraft } from "../
 import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
 
 for (const receipt of [false, true]) for (const status of ["Pending", "Posted"] as const) {
-  test(`captura nueva ${receipt ? "de recibo" : "contable"} conserva el resultado ${status} al guardar y contabilizar`, async ({ page, baseURL }) => {
+  test(`captura nueva ${receipt ? "de recibo" : "contable"} conserva el resultado ${status} al guardar y contabilizar`, async ({ page, baseURL }, testInfo) => {
     const scenario = financialVoucherScenario();
+    let negotiations = 0;
     const accounts = [
       { accountId: scenario.draft.lines[1].value.accountId, code: "110505", name: "Caja de prueba", accountType: "Asset", allowsPosting: true, requiresParty: false, isActive: true },
       { accountId: scenario.draft.lines[0].value.accountId, code: "280505", name: "Anticipo de prueba", accountType: "Liability", allowsPosting: true, requiresParty: true, isActive: true },
     ];
     await installFinancialVoucherContext(page, baseURL!, scenario);
     let stored: VoucherDraft | undefined;
-    let saves = 0, sends = 0, draftReads = 0;
+    let saves = 0, sends = 0, draftReads = 0, listReads = 0;
     await page.route("**/api/**", async route => {
       const request = route.request(), path = new URL(request.url()).pathname;
-      if (path.endsWith("/accounting/account-options")) {
+      if (path.endsWith("/pos/approvals/synchronization/negotiate")) {
+        negotiations++;
+        await route.fulfill({ status: 403 });
+      } else if (path.endsWith("/accounting/documents")) {
+        listReads++;
+        expect(stored?.sentAt).toBeTruthy();
+        await route.fulfill({ json: { items: [stored!.row], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 } });
+      } else if (path.endsWith("/accounting/account-options")) {
         await route.fulfill({ json: { items: accounts, page: 1, pageSize: 10, totalCount: 2, totalPages: 1 } });
       } else if (path.endsWith("/parties/role-options")) {
         await route.fulfill({ json: { items: [{ partyId: scenario.draft.mainPartyId, roleId: scenario.draft.mainPartyId,
           role: "Any", displayName: "Tercero de prueba", identification: "900123456" }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 } });
+      } else if (path.endsWith("/reference-options/accounting-document-type")) {
+        await route.fulfill({ json: [{ id: "manual", code: "ManualAccountingVoucher", label: "Comprobante manual" }] });
       } else if (path.endsWith("/reference-options/accounting-document-status")) {
         await route.fulfill({ json: [{ id: "created", code: "Created", label: "Borrador" },
           { id: "pending", code: "Pending", label: "Enviado / pendiente" }, { id: "posted", code: "Posted", label: "Contabilizado" }] });
       } else if (/\/accounting\/manual\/drafts\/[^/]+\/send$/.test(path)) {
         sends++;
-        // Let the save-triggered URL transition finish before the posting
-        // response. It must not replace the editor with the intermediate draft.
-        await new Promise(resolve => setTimeout(resolve, 500));
         stored = { ...stored!, status, sentAt: "2026-11-14T12:00:00Z", canEdit: false, canSend: false,
           rowVersion: "AAAAAAAAAAM=", row: { ...stored!.row, status,
+            fiscalStatus: !receipt && status === "Posted" ? "DianAccepted" : null,
             entryId: status === "Posted" ? "entry-1" : null, entryNumber: status === "Posted" ? "ASI-1" : null } };
         await route.fulfill({ json: stored });
       } else if (/\/accounting\/manual\/drafts\/[^/]+$/.test(path)) {
@@ -40,7 +48,7 @@ for (const receipt of [false, true]) for (const status of ["Pending", "Posted"] 
               const account = accounts.find(item => item.accountId === value.accountId)!;
               return { value, accountCode: account.code, accountName: account.name, partyName: "Tercero de prueba",
                 partyIdentification: "900123456", costCenterName: null };
-            }), row: { ...scenario.draft.row, sourceDocumentId: capture.documentId, status: "Created", voucherTypeCode: capture.voucherTypeCode } };
+            }), row: { ...scenario.draft.row, mainPartyName: "Tercero de prueba", sourceDocumentId: capture.documentId, status: "Created", voucherTypeCode: capture.voucherTypeCode } };
         } else draftReads++;
         await route.fulfill({ json: stored });
       } else await route.fallback();
@@ -59,12 +67,41 @@ for (const receipt of [false, true]) for (const status of ["Pending", "Posted"] 
       await row.getByRole("textbox", { name: index === 0 ? "Débito de la partida" : "Crédito de la partida", exact: true }).fill("20");
     }
     await page.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
-    await expect(page.getByText(status === "Posted" ? "Contabilizado · Documento interno, sin envío a DIAN"
-      : "Enviado / pendiente · Documento interno, sin envío a DIAN", { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(`${baseURL}${basePath}`);
+    await expect(page.getByRole("cell", { name: status === "Posted" ? "Contabilizado" : "Procesando", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Actualizar estado", exact: true })).toHaveCount(status === "Pending" ? 1 : 0);
-    await expect(page).toHaveURL(`${baseURL}${basePath}?document=${stored!.documentId}`);
-    await expect(page.getByRole("button", { name: "Guardar comprobante", exact: true })).toHaveCount(0);
+    expect(listReads).toBe(1);
+    if (status === "Pending") {
+      await page.screenshot({path:testInfo.outputPath("pendiente.png")});
+      await expect(page.getByRole("button", { name: "Contabilidad: Pendiente de contabilización" })).toBeVisible();
+      stored = { ...stored!, status: "Posted", row: { ...stored!.row, status: "Posted", entryId: "entry-1", entryNumber: "ASI-1" } };
+      await expect(page.getByRole("cell", { name: "Procesando", exact: true })).toBeVisible();
+      const refresh = page.getByRole("button", { name: "Actualizar", exact: true });
+      await refresh.click();
+      await expect(page.getByRole("cell", { name: "Contabilizado", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Contabilidad: Contabilizado", exact: true })).toBeVisible();
+      await page.screenshot({path:testInfo.outputPath("contabilizado.png")});
+    }
+    const view = page.getByRole("button", { name: "Ver documento", exact: true });
+    for (const width of [1440, 820, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(page.getByRole("button", { name: "Actualizar", exact: true })).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await view.scrollIntoViewIfNeeded();
+      const cells = await view.locator("xpath=ancestor::td").getByRole("button").evaluateAll(buttons =>
+        buttons.map(button => {
+          const { left, right, top, height } = button.getBoundingClientRect();
+          return { left, right, center: top + height / 2 };
+        }));
+      expect(cells).toHaveLength(!receipt && status === "Posted" ? 3 : 2);
+      for (let i = 1; i < cells.length; i++) {
+        expect(cells[i].left).toBeGreaterThan(cells[i-1].right);
+        expect(Math.abs(cells[i].center - cells[i-1].center)).toBeLessThan(1);
+      }
+      await page.screenshot({ path: testInfo.outputPath(`lista-${width}.png`) });
+    }
+    expect(listReads).toBe(status === "Pending" ? 2 : 1);
+    expect(negotiations).toBe(0);
     expect(saves).toBe(1); expect(sends).toBe(1); expect(draftReads).toBe(0);
   });
 }

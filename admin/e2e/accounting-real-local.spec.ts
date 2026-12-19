@@ -13,19 +13,39 @@ import type { PosWorkSessionClosurePreview as WorkSessionClosurePreview } from "
 
 async function postedEditorResponse(page: Page, context: Awaited<ReturnType<typeof realAccountingWorkspace>>, response: Response): Promise<VoucherDraft> {
   const accepted = await response.json() as VoucherDraft;
+  if (new URL(page.url()).pathname === "/dashboard/financial-traceability") {
+    await expect(page).toHaveURL(/\/dashboard\/financial-traceability$/);
+    if (accepted.status === "Pending") await waitForRealPosting(context, accepted.documentId);
+    const posted = await context.scopedJson<VoucherDraft>("GET", `/api/commerce/v1/accounting/manual/drafts/${accepted.documentId}`);
+    expect(posted.status, posted.row.errorMessage ?? undefined).toBe("Posted");
+    const row = page.getByRole("row").filter({ hasText: posted.row.entryNumber! });
+    if (!await row.isVisible()) {
+      const refresh = page.getByRole("button", { name: "Actualizar", exact: true });
+      await refresh.click();
+      await expect(refresh).toBeEnabled();
+    }
+    await expect(row.getByRole("button", { name: "Contabilidad: Contabilizado", exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("row").filter({ has: page.getByRole("button", { name: "Ver documento", exact: true }) }).first())
+      .toContainText(posted.row.entryNumber!);
+    await row.getByRole("button", { name: "Ver documento", exact: true }).click();
+    return posted;
+  }
   if (accepted.status !== "Pending") return accepted;
   await waitForRealPosting(context, accepted.documentId);
-  // The isolated local API has no cloud push service. In DEV, verify the posted state without a manual refresh.
-  if (process.env.AURALY_E2E_TARGET === "dev") {
-    await expect(page.getByRole("button", { name: "Ver comprobante contabilizado", exact: true }))
-      .toBeVisible({ timeout: 30_000 });
-    return context.scopedJson<VoucherDraft>("GET", `/api/commerce/v1/accounting/manual/drafts/${accepted.documentId}`);
-  }
   const refreshing = page.waitForResponse(value => value.request().method() === "GET" && value.url().endsWith(`/manual/drafts/${accepted.documentId}`));
   await page.getByRole("button", { name: "Actualizar estado", exact: true }).click();
   const refreshed = await refreshing;
   expect(refreshed.ok(), await refreshed.text()).toBe(true);
   return refreshed.json() as Promise<VoucherDraft>;
+}
+
+async function selectMissingCenters(page: Page) {
+  const empty = page.getByRole("combobox", { name: /^Centro de costo (de la partida |del gasto$)/ }).filter({ hasText: "Selecciona un centro de costo" });
+  for (let count = await empty.count(); count > 0; count--) {
+    await empty.first().click();
+    await page.getByRole("option").first().click();
+    await expect(empty).toHaveCount(count - 1);
+  }
 }
 
 async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof realAccountingWorkspace>>,
@@ -46,6 +66,7 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
   await editor.getByRole("row", { name: "Partida 1", exact: true })
     .getByLabel(payable ? "Crédito de la partida" : "Débito de la partida", { exact: true }).fill("50.0001");
   await advanceRow.getByLabel(payable ? "Débito de la partida" : "Crédito de la partida", { exact: true }).fill("50.0001");
+  await selectMissingCenters(page);
   const saving = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/accounting/manual/drafts/"));
   await editor.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   const saveResponse = await saving;
@@ -124,6 +145,7 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
     .getByLabel(payable ? "Crédito de la partida" : "Débito de la partida", { exact: true }).fill(String(restoreAmount));
   await restore.getByRole("row", { name: "Partida 2", exact: true })
     .getByLabel(payable ? "Débito de la partida" : "Crédito de la partida", { exact: true }).fill(String(restoreAmount));
+  await selectMissingCenters(page);
   const savingRestore = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/accounting/manual/drafts/"));
   await restore.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   const restoredDraftResponse = await savingRestore;
@@ -164,6 +186,7 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
     .getByLabel(payable ? "Crédito de la partida" : "Débito de la partida", { exact: true }).fill("20.0001");
   await editor.getByRole("row", { name: "Partida 2", exact: true })
     .getByLabel(payable ? "Débito de la partida" : "Crédito de la partida", { exact: true }).fill("20.0001");
+  await selectMissingCenters(page);
   const savingReturn = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/accounting/manual/drafts/"));
   await editor.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   const returnSavedResponse = await savingReturn;
@@ -198,7 +221,12 @@ test(`tesorería directa ${method} se contabiliza desde la vista sin factura fic
   const context = await realAccountingWorkspace(page);
   const { scopedJson, businessId } = context;
   const path = "/api/commerce/v1/accounting";
-  const session = await scopedJson<{ workSessionId: string }>("POST", "/api/commerce/v1/work-sessions/current", { businessId });
+  const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET",
+    `${path}/cost-centers?isActive=true&pageSize=1`);
+  expect(center).toBeTruthy();
+  const session = await scopedJson<{ workSessionId: string }>("POST", "/api/commerce/v1/work-sessions/current", {
+    businessId, costCenterId: center.costCenterId,
+  });
   const before = await scopedJson<WorkSessionClosurePreview>("GET", `/api/commerce/v1/work-sessions/${session.workSessionId}/closure-preview`);
   const expense = await realAccountingAuxiliary(context, "5194", "Expense", "General", "Debit");
   let bankId: string | null = null;
@@ -239,6 +267,7 @@ test(`tesorería directa ${method} se contabiliza desde la vista sin factura fic
     await details.getByRole("button", { name: "Cerrar detalles", exact: true }).click();
   }
   await expect(page.getByRole("button", { name: /Vincular sesión|Retomar sesión|Quitar sesión/ })).toHaveCount(0);
+  await selectMissingCenters(page);
   const saving = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/accounting/manual/drafts/"));
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   const saveResponse = await saving;
@@ -306,6 +335,7 @@ test("asiento libre real conserva terceros y bases al guardar, contabilizar y cl
   await second.getByLabel("Descripción de la partida", { exact: true }).fill("Contrapartida real");
   await second.getByLabel("Base de la partida", { exact: true }).fill("0");
   await second.getByLabel("Crédito de la partida", { exact: true }).fill("1200.1234");
+  await selectMissingCenters(page);
   const saving = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/accounting/manual/drafts/"));
   await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
   const saveResponse = await saving;
@@ -350,6 +380,7 @@ test("asiento libre real conserva terceros y bases al guardar, contabilizar y cl
   await expect(posted.getByRole("row").filter({ hasText: "Contrapartida real" })).toContainText(parties[1].displayName);
   await posted.screenshot({ path: "../work/comprobante-real-contabilizado.png" });
   await posted.getByRole("button", { name: "Abrir reporte", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Descargar PDF", exact: true })).toBeEnabled({ timeout: 20_000 });
   const pdfDownload = page.waitForEvent("download");
   await page.getByRole("button", { name: "Descargar PDF", exact: true }).click();
   const pdf = await pdfDownload;
@@ -469,18 +500,17 @@ test("abono real de cartera conserva la obligación, el recaudo y un solo asient
   await expect(page.getByRole("row").filter({ hasText: name })).toContainText("1.000,5001", { timeout: 60_000 });
   const before = await scopedJson<ReceivableDetail>("GET", `${api}/receivables/${receivableId}`);
   expect(before).toMatchObject({ receivableId, originalAmount: 1000.5001, outstandingAmount: 1000.5001, status: "Open" });
-  await page.getByRole("button", { name: "Abono a cartera", exact: true }).click();
+  await page.getByRole("button", { name: "Registrar abono", exact: true }).first().click();
   const wizard = page.getByRole("dialog", { name: "Abono a cartera", exact: true });
   await wizard.getByRole("combobox", { name: "Seleccionar cliente", exact: true }).click();
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
   await page.getByRole("option").filter({ hasText: name }).click();
-  await expect(wizard.getByText("Pendiente", { exact: true }).locator("..")).toContainText("1.000,5001");
+  await wizard.getByText("Filtros y totales",{exact:true}).click();
+  await expect(wizard.getByText("Pendiente", { exact: true }).locator("..")).toContainText("1.000,5001", { timeout: 30_000 });
   await wizard.getByRole("combobox", { name: "Centro de costo del pago" }).click();
   await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await wizard.getByLabel(`Abono para ${documentNumber}`, { exact: true }).fill("100.25");
   await expect(wizard.getByText("Total seleccionado", { exact: true }).locator("../..")).toContainText("100,25");
-  await wizard.getByRole("button", { name: "Ir a pagar", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   const checkout = page.getByRole("dialog", { name: "Abono a cartera", exact: true });
   await expect(checkout).toContainText("100,25");
   await selectRealCashForm(page, checkout);
@@ -521,11 +551,12 @@ test("abono real de cartera conserva la obligación, el recaudo y un solo asient
   await expect(detail).toContainText("900,2501");
   await expect(detail).toContainText("100,25");
   await detail.getByRole("button", { name: "Cerrar", exact: true }).click();
-  await page.getByRole("button", { name: "Abono a cartera", exact: true }).click();
+  await page.getByRole("button", { name: "Registrar abono", exact: true }).first().click();
   await wizard.getByRole("combobox", { name: "Seleccionar cliente", exact: true }).click();
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
   await page.getByRole("option").filter({ hasText: name }).click();
   await expect(wizard.getByText(documentNumber, { exact: true })).toBeVisible();
+  await wizard.getByText("Filtros y totales",{exact:true}).click();
   await expect(wizard.getByText("Pendiente", { exact: true }).locator("..")).toContainText("900,2501");
   await wizard.screenshot({ path: "../work/cartera-real-abono.png" });
   await wizard.getByRole("button", { name: "Cancelar", exact: true }).click();
@@ -561,12 +592,15 @@ test("un gasto pendiente aparece debajo del tercero en el comprobante manual", a
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
   await page.getByRole("option").filter({ hasText: name }).click();
   await form.getByLabel("Referencia (opcional)").fill(`PRUEBA-COMP-${randomUUID().slice(0, 8)}`);
+  await form.getByRole("combobox", { name: "Centro de costo general del gasto", exact: true }).click();
+  await page.getByRole("option").first().click();
   await form.getByRole("button", { name: "Agregar gasto", exact: true }).click();
   const line = page.getByRole("dialog", { name: "Agregar gasto", exact: true });
   await line.getByLabel("Concepto de gasto").click();
   await page.getByRole("option", { name: concept.name, exact: true }).click();
   await line.getByLabel("Base antes de IVA").fill("1000.50");
   await line.getByLabel("Base antes de IVA").blur();
+  await selectMissingCenters(page);
   await line.getByRole("button", { name: "Agregar a la grilla", exact: true }).click();
   const confirming = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/expenses/confirm"));
   await form.getByRole("button", { name: "Confirmar gasto", exact: true }).click();
@@ -622,6 +656,8 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
   await page.getByRole("option").filter({ hasText: name }).click();
   await form.getByLabel("Referencia (opcional)").fill(`E2E-${randomUUID()}`);
+  await form.getByRole("combobox", { name: "Centro de costo general del gasto", exact: true }).click();
+  await page.getByRole("option").first().click();
   await form.getByRole("button", { name: "Agregar gasto", exact: true }).click();
   const line = page.getByRole("dialog", { name: "Agregar gasto", exact: true });
   await expect(line.getByRole("combobox", { name: "Seleccionar cuenta contable" })).toHaveCount(0);
@@ -629,6 +665,7 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
   await page.getByRole("option", { name: concept.name, exact: true }).click();
   await line.getByLabel("Base antes de IVA").fill("1000.50");
   await line.getByLabel("Base antes de IVA").blur();
+  await selectMissingCenters(page);
   await line.getByRole("button", { name: "Agregar a la grilla", exact: true }).click();
   const confirming = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/expenses/confirm"));
   await form.getByRole("button", { name: "Confirmar gasto", exact: true }).click();
@@ -645,9 +682,9 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
   await page.getByRole("button", { name: "Pagar", exact: true }).click();
   await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   await page.getByLabel(`Abono para ${expense.documentNumber}`, { exact: true }).fill("100.25");
-  await page.getByRole("button", { name: "Ir a pagar", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   const checkout = page.getByRole("dialog", { name: "Pago a proveedores", exact: true });
+  await checkout.getByRole("combobox", { name: "Centro de costo del pago" }).click();
+  await page.getByRole("option").first().click();
   await selectRealCashForm(page, checkout);
   const paying = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/payable-payments/confirm"));
   await checkout.getByRole("button", { name: "Sin imprimir", exact: true }).click();

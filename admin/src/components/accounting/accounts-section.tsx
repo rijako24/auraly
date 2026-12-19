@@ -43,7 +43,8 @@ export function AccountsSection({ tenantId }: { tenantId: string }) {
   };
   const columns: ColumnDef<AccountingAccount>[] = [
     { accessorKey: "code", header: "Código", cell: ({ row }) => <span className="font-mono font-semibold">{row.original.code}</span> },
-    { accessorKey: "name", header: "Nombre" },
+    { accessorKey: "name", header: "Nombre", cell: ({ row }) => <div>{row.original.name}
+      {row.original.opensSupplierPayable && <span className="block text-xs text-muted-foreground">Genera cuenta por pagar</span>}</div> },
     { accessorKey: "accountType", header: "Tipo de cuenta", cell: ({ row }) => types.data?.find(type => type.code === row.original.accountType)?.label ?? row.original.accountType },
     { accessorKey: "allowsPosting", header: "Movimientos", cell: ({ row }) => row.original.allowsPosting ? "Sí" : "No" },
     { accessorKey: "requiresParty", header: "Tercero en cada partida", cell: ({ row }) => row.original.requiresParty ? "Obligatorio" : "Opcional" },

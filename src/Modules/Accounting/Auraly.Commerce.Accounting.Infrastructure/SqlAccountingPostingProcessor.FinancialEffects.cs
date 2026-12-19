@@ -343,14 +343,12 @@ public sealed partial class SqlAccountingPostingProcessor
                 break;
         }
 
-        // Manual vouchers commit their notice with the journal. A rollback to BeforeFinancialEffects
-        // discards both streams, including when posting is held for missing configuration.
-        var notifyVoucher = source.AccountingEntryRequired && source.DocumentType == AccountingManualDocumentTypes.ManualVoucher;
-        if (notifyVoucher || affectedCustomerId.HasValue || affectedCustomerIds.Count > 0)
+        // Customer balances and their POS notices must commit or roll back together.
+        if (affectedCustomerId.HasValue || affectedCustomerIds.Count > 0)
             await SqlAccountingPosSynchronizationOutbox.InsertPortfolioNoticesAsync(
                 connection, transaction, source.BusinessId,
                 affectedCustomerId is Guid customerId ? [customerId] : affectedCustomerIds,
-                ids, timeProvider.GetUtcNow(), cancellationToken, includeVoucher: notifyVoucher);
+                ids, timeProvider.GetUtcNow(), cancellationToken);
     }
 
     private static async Task<Guid?> ReadAdjustedCustomerIdAsync(

@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CircleAlert, Clock3, FileCheck2, Loader2 } from "lucide-react";
 import { accountingApi, type AccountingPosting } from "@/services/api/accounting";
 import { fiscalDocumentsApi, type FiscalDocumentView } from "@/services/api/fiscal-documents";
-import { accountingStatusLabel, canRetryAccountingPosting, fiscalStatusLabel } from "@/lib/accounting-labels";
+import { accountingStatusLabel, canRetryAccountingPosting, fiscalStatusLabel, isAccountingPostingPending } from "@/lib/accounting-labels";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
@@ -48,7 +48,7 @@ export function DocumentProcessingActions({ documentId, accountingStatus, accoun
   const posted = accountingStatus === "Posted";
   const noPosting = accountingStatus === "CommercialEffectsApplied" || accountingStatus === "AccountingDisabled" || accountingStatus === "NotRequired";
   const retryQueued = !!accountingRetryQueued && !posted && !noPosting;
-  const postingBusy = retryQueued || accountingStatus === "Pending" || accountingStatus === "Processing" || accountingStatus === "RetryScheduled";
+  const postingBusy = retryQueued || isAccountingPostingPending(accountingStatus);
   const canRetryPosting = canRetryAccountingPosting(accountingStatus, accountingErrorMessage) &&
     permissions.includes("accounting.postings.retry");
   const accepted = fiscalStatus === "DianAccepted";
@@ -62,7 +62,7 @@ export function DocumentProcessingActions({ documentId, accountingStatus, accoun
   const processingClass = "text-amber-700 hover:text-amber-800";
   const completeClass = "text-emerald-700 hover:text-emerald-800";
   const errorClass = "text-red-700 hover:text-red-800";
-  return <TooltipProvider><div className="flex items-center gap-1" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+  return <TooltipProvider><div className="inline-flex shrink-0 items-center gap-1 align-middle" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
     {accountingStatus && <StatusAction label={`Contabilidad: ${retryQueued ? "Reintento en cola" : accountingStatusLabel(accountingStatus)}`}
       description={retryQueued ? "Consultar resultado del reintento" : [postingError, onSendDraft ? "Contabilizar comprobante" : canRetryPosting ? "Reintentar contabilización" : null].filter(Boolean).join(" · ")}
       className={posted ? completeClass : noPosting ? "text-muted-foreground" : postingBusy ? processingClass : errorClass}
@@ -75,7 +75,7 @@ export function DocumentProcessingActions({ documentId, accountingStatus, accoun
       busy={fiscal.isPending} onClick={canSend ? () => fiscal.mutate() : undefined}
       icon={accepted ? FileCheck2 : fiscalFailure || fiscalBlocked || awaiting ? CircleAlert : Clock3} />}
     {!accountingStatus && !fiscalStatus && <span className="text-muted-foreground">—</span>}
-    {(retryPosting.isError || fiscal.isError) && <span role="alert" className="max-w-48 text-xs text-destructive">{retryPosting.error?.message ?? fiscal.error?.message}</span>}
+    {(retryPosting.isError || fiscal.isError) && <span role="alert" className="max-w-48 whitespace-normal break-words text-left text-xs text-destructive">{retryPosting.error?.message ?? fiscal.error?.message}</span>}
   </div></TooltipProvider>;
 }
 

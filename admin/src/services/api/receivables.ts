@@ -6,6 +6,7 @@ export type CustomerPaymentMethod = "Cash" | "Transfer" | "DebitCard" | "CreditC
 
 export interface ReceivableListItem {
   fiscalNumber?:string|null;
+  observation?:string|null;
   dueOn?: string | null; issuedOn?: string | null;
   sourceDocumentType?: string | null;
   receivableId: string;

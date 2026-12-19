@@ -2684,7 +2684,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
-        var number = await NextVoucherNumberAsync(connection, transaction, source.TenantId, now, cancellationToken);
+        var number = source.ManualEntryNumber ?? await NextVoucherNumberAsync(connection, transaction, source.TenantId, now, cancellationToken);
         var entryId = ids.NewId();
         var debit = decimal.Round(lines.Sum(line => line.Debit), 4);
         await using (var command = new SqlCommand("""
@@ -2990,6 +2990,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         IReadOnlyList<CategoryLineSpec>? DispatchCollectionLines = null, Guid? DispatchCashDifferenceAccountId = null)
     {
         public bool IsHeldForDispatch { get; init; }
+        public string? ManualEntryNumber { get; set; }
         // Attempt-local evidence shared by record copies; persisted only with a successful journal.
         public Dictionary<string, Guid> AppliedAccountMappings { get; } = new(StringComparer.Ordinal);
     }

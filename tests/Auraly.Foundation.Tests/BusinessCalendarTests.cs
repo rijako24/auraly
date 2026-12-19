@@ -4,6 +4,20 @@ namespace Auraly.Foundation.Tests;
 
 public sealed class BusinessCalendarTests
 {
+    [Fact]
+    public void Calendar_offsets_cover_the_exact_local_range_across_a_transition()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var segments = BusinessCalendar.Offsets(new(2026, 3, 7), new(2026, 3, 9), zone).ToArray();
+        Assert.Equal(2, segments.Length);
+        Assert.Equal(DateTimeOffset.Parse("2026-03-07T05:00:00Z"), segments[0].Start);
+        Assert.Equal(DateTimeOffset.Parse("2026-03-08T07:00:00Z"), segments[0].End);
+        Assert.Equal(segments[0].End, segments[1].Start);
+        Assert.Equal(DateTimeOffset.Parse("2026-03-10T04:00:00Z"), segments[1].End);
+        Assert.Equal(-18000, segments[0].Seconds);
+        Assert.Equal(-14400, segments[1].Seconds);
+    }
+
     [Theory]
     [InlineData("America/Bogota", "2026-11-12", "2026-11-12T05:00:00Z")]
     [InlineData("Asia/Tokyo", "2026-11-12", "2026-11-11T15:00:00Z")]

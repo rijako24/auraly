@@ -276,8 +276,11 @@ public sealed partial class SqlPayablesStore(
                 AND decided.PayableId IS NULL THEN discount.Anticipated END FinancialDiscountAnticipated,
               CASE WHEN pending.PurchaseReturnId IS NULL THEN CONVERT(bit,0) ELSE CONVERT(bit,1) END FinancialDiscountPendingReturn,
               COALESCE(page.InvoiceIssuedAt,issue.IssuedAt),page.SourceDocumentType,
-              COALESCE(fiscal.AuralyDocumentNumber,expense.DocumentNumber,receipt.DocumentNumber),fiscal.FiscalNumber
+              COALESCE(fiscal.AuralyDocumentNumber,expense.DocumentNumber,receipt.DocumentNumber),fiscal.FiscalNumber,
+              COALESCE(voucher.Description,expense.Description,receipt.Notes) Observation
             FROM #Page page
+            LEFT JOIN accounting.VoucherDrafts voucher ON page.SourceDocumentType=N'ManualAccountingVoucher'
+              AND voucher.DocumentId=page.SourceDocumentId AND voucher.BusinessId=@BusinessId AND voucher.TenantId=@TenantId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=page.SourceDocumentId AND fiscal.BusinessId=@BusinessId
             LEFT JOIN dbo.GoodsReceipts receipt ON page.SourceDocumentType=N'GoodsReceipt'
               AND receipt.GoodsReceiptId=page.SourceDocumentId AND receipt.BusinessId=@BusinessId
@@ -324,6 +327,7 @@ public sealed partial class SqlPayablesStore(
                     IssuedAt=issuedAt,SourceDocumentType=reader.GetString(19),
                     InternalDocumentNumber=reader.IsDBNull(20)?null:reader.GetString(20),
                     FiscalNumber=reader.IsDBNull(21)?null:reader.GetString(21),DueOn=age.DueOn,
+                    Observation=reader.IsDBNull(22)?null:reader.GetString(22),
                     IssuedOn=issuedAt is {} issued ? BusinessCalendar.DateAt(issued,zone) : null});
             }
         }

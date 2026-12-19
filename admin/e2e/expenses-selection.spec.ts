@@ -141,9 +141,7 @@ test("gastos: filtros, origen, saldo y pago abren una sola ventana", async ({ pa
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await expect(payment.getByText("GTO00-00000020", { exact: true })).toBeVisible();
   await expect(payment.getByLabel("Abono para GTO00-00000020")).toHaveValue("5 000");
-  await payment.getByRole("button", { name: "Ir a pagar" }).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Pago a proveedores" })).toBeVisible();
+  await expect(payment.getByRole("combobox", { name: "Medio de pago" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.goto("/dashboard/expenses");
   await page.getByRole("button", { name: "Ver gasto GTO00-00000020" }).click();

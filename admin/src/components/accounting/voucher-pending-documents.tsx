@@ -83,6 +83,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
   return <><tr className={`border-t align-top text-sm ${details ? "" : "grid grid-cols-2 items-end sm:table-row"}`} aria-label={`Documento ${documentLabel}`}>
     <td className="p-2"><button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => onOpenOrigin(position.sourceDocumentId)}>{documentLabel}</button>
       <p className="text-xs text-muted-foreground">{documentLabel !== position.documentNumber && [position.documentNumber, " · "]}{position.occurredAt.slice(0, 10)}</p>
+      {position.observation?.trim() && <p className="line-clamp-2 break-words text-xs text-muted-foreground" title={position.observation}>{position.observation}</p>}
       {details && <p className="text-xs text-muted-foreground">{position.partyName}{position.partyIdentification ? ` · ${position.partyIdentification}` : ""}</p>}
       {position.creditNature === "Advance" && <p className="text-xs font-medium text-primary">Anticipo</p>}
       {position.currencyCode !== "COP" && <p className="text-xs text-muted-foreground">Moneda: {position.currencyCode ?? "Por conciliar"}</p>}

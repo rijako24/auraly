@@ -26,7 +26,7 @@ public sealed partial class SqlAccountingStore
         var reversals = originalOpenings.Select(opening => opening with
         {
             EffectId = ids.NewId(), GroupId = opening.SourceLineId, EffectKind = "Cancellation", DueDate = null,
-            DocumentReference = null
+            DocumentReference = null, SupplierTermDays = null
         });
         return request with { FinancialEffects = effects with { Positions = [.. reversals, .. effects.Positions] } };
     }

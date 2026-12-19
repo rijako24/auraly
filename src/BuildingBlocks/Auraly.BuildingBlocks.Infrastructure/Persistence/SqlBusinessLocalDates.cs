@@ -25,7 +25,7 @@ public static class SqlBusinessLocalDates
     };
 
     public static async Task<bool> BindSourceDateRangeAsync(DbCommand command, Guid tenantId, Guid businessId,
-        DateOnly? from, DateOnly? to, int version, CancellationToken cancellationToken)
+        DateOnly? from, DateOnly? to, int version, CancellationToken cancellationToken, bool bindDayOffsets = false)
     {
         if (version is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(version));
         if (from.HasValue != to.HasValue) throw new ArgumentException("El rango requiere ambas fechas.");
@@ -40,6 +40,9 @@ public static class SqlBusinessLocalDates
         var zone = await ReadTimeZoneAsync(connection, tenantId, businessId, cancellationToken, command.Transaction);
         if (zone is null) return false;
         BindDateRange(command, from, to, zone, version);
+        if (bindDayOffsets)
+            Add(command, "@DayOffsets", DbType.String, System.Text.Json.JsonSerializer.Serialize(
+                BusinessCalendar.Offsets(from.Value, to!.Value, zone)));
         return true;
     }
 

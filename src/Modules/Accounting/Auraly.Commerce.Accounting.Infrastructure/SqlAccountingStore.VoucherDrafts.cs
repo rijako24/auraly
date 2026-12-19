@@ -277,7 +277,7 @@ public sealed partial class SqlAccountingStore
                 WHEN l.CostCenterId IS NOT NULL AND (c.CostCenterId IS NULL OR c.IsActive=0) THEN N'El centro de costo no está activo.' END,l.LineId,l.BaseAmount,l.TargetSubledgerKind,l.TargetSubledgerId,l.FinancialGroupId,l.DueDate,l.PartySiteId,
               l.CardFranchiseCode,l.ApprovalNumber,l.TenderedAmount,l.PaymentNotes,l.ReversesTransactionId,l.FinancialDiscountEarned,
               l.PaymentMethodId,l.PaymentMethodTypeCode,l.PaymentMethodVersion,l.PaymentMethodCode,l.PaymentMethodName,
-              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId,l.WithholdingJson
+              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId,l.WithholdingJson,a.OpensSupplierPayable,a.FinancialFunction
             FROM accounting.VoucherDraftLines l
             JOIN accounting.VoucherDrafts d ON d.DocumentId=l.DocumentId
             LEFT JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=d.TenantId
@@ -365,7 +365,8 @@ public sealed partial class SqlAccountingStore
                 reader.IsDBNull(25)?null:reader.GetBoolean(25),conceptId,NullableId(reader,35),
                 reader.IsDBNull(36) ? null : JsonSerializer.Deserialize<Auraly.Commerce.Taxation.Contracts.WithholdingAdjustmentRequest>(reader.GetString(36))), NullableText(reader, 7),
                 NullableText(reader, 8), NullableText(reader, 9), NullableText(reader, 10), NullableText(reader, 11), NullableText(reader, 12),
-                conceptCode,conceptName,conceptId is null?null:sent is null?NullableText(reader,34):reader.GetDecimal(4)>0?"Debit":"Credit"));
+                conceptCode,conceptName,conceptId is null?null:sent is null?NullableText(reader,34):reader.GetDecimal(4)>0?"Debit":"Credit",
+                !reader.IsDBNull(37) && reader.GetBoolean(37),NullableText(reader,38)));
         }
         if (sent is null) row = row with { DebitTotal = adjustment?.Amount ?? lines.Sum(line => line.Value.Debit), CreditTotal = adjustment?.Amount ?? lines.Sum(line => line.Value.Credit) };
         return new(documentId, type, date, concept, description, reference, currency, lines, adjustment, version, sent, status,
@@ -550,7 +551,7 @@ public sealed partial class SqlAccountingStore
                       AND NOT EXISTS(SELECT 1 FROM @LegacyCashReturns legacy
                         WHERE legacy.AccountId=requested.AccountId AND legacy.GroupId=requested.GroupId))
                     THEN N'Cash' END,N'General') END,method.Code,a.BankAccountId,
-                CASE WHEN a.PaymentMethodOptionId IS NOT NULL AND method.OptionId IS NULL THEN 1 ELSE 0 END,a.AccountType,a.Code
+                CASE WHEN a.PaymentMethodOptionId IS NOT NULL AND method.OptionId IS NULL THEN 1 ELSE 0 END,a.AccountType,a.Code,a.OpensSupplierPayable
               FROM (SELECT DISTINCT AccountId FROM @RequestedLines) input
               JOIN dbo.AccountingAccounts a ON a.AccountId=input.AccountId AND a.TenantId=@TenantId
               LEFT JOIN reference.Options method ON method.OptionId=a.PaymentMethodOptionId
@@ -612,7 +613,7 @@ public sealed partial class SqlAccountingStore
 
               -- Supplier/customer roles are unique by tenant/party in the
               -- schema. Resolve only parties in this capture.
-              SELECT party.PartyId,supplier.SupplierId,site.PartySiteId,customer.CustomerId,customer.IsActive
+              SELECT party.PartyId,supplier.SupplierId,site.PartySiteId,customer.CustomerId,customer.IsActive,supplier.DefaultPaymentDueDays
               FROM (SELECT PartyId FROM @RequestedLines WHERE PartyId IS NOT NULL
                 UNION SELECT @MainPartyId WHERE @MainPartyId IS NOT NULL) input
               JOIN dbo.Parties party ON party.PartyId=input.PartyId AND party.TenantId=@TenantId AND party.IsActive=1
@@ -660,7 +661,7 @@ public sealed partial class SqlAccountingStore
             if (reader.GetInt32(4) != 0 || reader.GetString(1) == "Ambiguous")
                 throw new AccountingValidationException("El auxiliar tiene vínculos incompatibles. Revisa las asignaciones contables y las formas de pago.");
             accounts.Add(new(reader.GetGuid(0), reader.GetString(1), NullableText(reader, 2), NullableId(reader, 3),
-                reader.GetString(5), reader.GetString(6)));
+                reader.GetString(5), reader.GetString(6),reader.GetBoolean(7)));
         }
         var positions = new List<VoucherFinancialPosition>();
         await reader.NextResultAsync(token);
@@ -673,7 +674,7 @@ public sealed partial class SqlAccountingStore
         await reader.NextResultAsync(token);
         while (await reader.ReadAsync(token))
             parties.Add(new(reader.GetGuid(0), NullableId(reader, 1), NullableId(reader, 2), NullableId(reader, 3),
-                reader.IsDBNull(4) ? null : reader.GetBoolean(4)));
+                reader.IsDBNull(4) ? null : reader.GetBoolean(4),reader.IsDBNull(5) ? null : reader.GetInt32(5)));
         Guid? earnedAccountId = null;
         Guid? lostAccountId = null;
         await reader.NextResultAsync(token);

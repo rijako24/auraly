@@ -28,6 +28,9 @@ export function AccountEditor({ tenantId, account, types, typesLoading, typesErr
   const canDistribute = allowsPosting && type === "Asset" && properties?.balanceSide === "Debit" &&
     (!account?.semantics || ["General", "UnallocatedPurchaseCost"].includes(account.semantics.financialFunction));
   const original = account?.semantics;
+  const [opensPayable, setOpensPayable] = useState(account?.opensSupplierPayable ?? false);
+  const canOpenPayable = allowsPosting && type === "Liability" && properties?.balanceSide !== "Debit" &&
+    (!original || original.financialFunction === "General" || original.financialFunction === "Payable");
   const propertiesChanged = !locked && (properties?.balanceSide !== original?.balanceSide || purchaseCost !== (original?.financialFunction === "UnallocatedPurchaseCost"));
   const details: NonNullable<CreateAccount["semantics"]> = {
     balanceSide: properties?.balanceSide ?? "",
@@ -44,9 +47,10 @@ export function AccountEditor({ tenantId, account, types, typesLoading, typesErr
     mutationFn: () => account
       ? accountingApi.updateAccount(account.accountId, { name: name.trim(), requiresParty: party, rowVersion: account.rowVersion ?? "",
           ...(code !== account.code ? { code } : {}),
+          ...(canOpenPayable || account.opensSupplierPayable ? { opensSupplierPayable: canOpenPayable && opensPayable } : {}),
           ...(propertiesChanged ? { semantics: details } : {}) })
       : accountingApi.createAccount({ accountId, tenantId, code, name: name.trim(), accountType: type,
-          allowsPosting, requiresParty: allowsPosting && party, semantics: details }),
+          allowsPosting, requiresParty: allowsPosting && party, opensSupplierPayable: canOpenPayable && opensPayable, semantics: details }),
     onSuccess: value => onSaved(value, !account), onError: error => toast.error(error.message),
   });
   const failed = balances.isError ? balances : null;
@@ -68,10 +72,19 @@ export function AccountEditor({ tenantId, account, types, typesLoading, typesErr
           {codeLocked && !locked && <p className="text-xs text-muted-foreground">{!allowsPosting ? "Código de resumen." :
             !account.isActive ? "Cuenta inactiva." : "Código reservado para un uso contable."}</p>}</div>
         <div className="space-y-2"><Label htmlFor="puc-name">Nombre</Label><Input id="puc-name" value={name} maxLength={200} disabled={save.isPending} onChange={event => setName(event.target.value)} required autoFocus={!!account}/></div>
-        <div className="space-y-2"><Label htmlFor="puc-type">Tipo de cuenta</Label><Select value={type} disabled={!!account || save.isPending || typesLoading} onValueChange={nextType => { setType(nextType); setPurchaseCost(false); }}><SelectTrigger id="puc-type"><SelectValue placeholder="Seleccionar tipo"/></SelectTrigger><SelectContent>{types.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select>
+        <div className="space-y-2"><Label htmlFor="puc-type">Tipo de cuenta</Label><Select value={type} disabled={!!account || save.isPending || typesLoading} onValueChange={nextType => { setType(nextType); setPurchaseCost(false); setOpensPayable(false); }}><SelectTrigger id="puc-type"><SelectValue placeholder="Seleccionar tipo"/></SelectTrigger><SelectContent>{types.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select>
           {typesError && <div role="alert"><p>{typesError.message}</p><Button type="button" variant="outline" onClick={onRetryTypes}>Reintentar tipos de cuenta</Button></div>}
           {!typesLoading && !typesError && types.length === 0 && <p>No hay tipos de cuenta activos.</p>}
         </div>
+        {canOpenPayable && <div className="rounded-xl border p-3">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <Checkbox checked={opensPayable} disabled={save.isPending || account?.isActive === false}
+              onCheckedChange={checked => setOpensPayable(checked === true)} />
+            Genera cuenta por pagar al proveedor
+          </label>
+          <p className="mt-1 pl-6 text-xs text-muted-foreground">Al acreditar este auxiliar en un comprobante manual, se usará el proveedor de la partida y su plazo de pago. El comprobante será el soporte.</p>
+          {original?.financialFunction === "Payable" && <p className="mt-1 pl-6 text-xs text-muted-foreground">Este auxiliar ya maneja cartera. Al marcarlo, el comprobante completa el vencimiento y la referencia.</p>}
+        </div>}
         <div><label className="flex items-center gap-2 text-sm"><Checkbox checked={allowsPosting && party} disabled={!allowsPosting || save.isPending} onCheckedChange={checked => setParty(checked === true)}/>Exigir tercero en cada partida</label>
           <p className="mt-1 text-xs text-muted-foreground">La opción se aplica a los movimientos de la cuenta. Es obligatoria para cuentas por cobrar, por pagar y de anticipos.</p></div>
         {locked && <p className="text-sm text-muted-foreground">Esta cuenta ya fue utilizada. Se conservan el código, la naturaleza y los vínculos registrados.</p>}

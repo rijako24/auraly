@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
+import { financialVoucherScenario, installFinancialVoucherContext, mockVoucherList } from "./support/financial-voucher";
 
 test("reintenta el mismo comprobante sin duplicarlo cuando se pierde la primera respuesta", async ({ page, baseURL }) => {
   const scenario = financialVoucherScenario();
@@ -39,15 +39,17 @@ test("reintenta el mismo comprobante sin duplicarlo cuando se pierde la primera 
   const send = page.getByRole("button", { name: "Guardar comprobante", exact: true });
   await send.click();
   await expect(page.getByRole("alert").filter({ hasText: "Se perdió la respuesta" })).toBeVisible();
-  await expect(page.getByText("Comprobante contabilizado: contenido inmutable.")).toHaveCount(0);
+  await expect(page.getByText("Comprobante contabilizado.")).toHaveCount(0);
   expect(attempts).toHaveLength(1);
+  await mockVoucherList(page, () => draft);
   await send.click();
-  await expect(page.getByText("Comprobante aceptado; consulta su estado contable. El contenido está congelado.")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Procesando", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Ver documento", exact: true }).click();
   const refresh = page.getByRole("button", { name: "Actualizar estado", exact: true });
   const retry = page.getByRole("button", { name: "Reintentar contabilización", exact: true });
   await expect(refresh).toBeVisible();
   await expect(retry).toHaveCount(0);
-  await expect(page.getByText("Comprobante contabilizado: contenido inmutable.")).toHaveCount(0);
+  await expect(page.getByText("Comprobante contabilizado.")).toHaveCount(0);
   await expect(page.getByLabel("Descripción", { exact: true })).toBeDisabled();
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toEqual(attempts[0]);
@@ -61,7 +63,7 @@ test("reintenta el mismo comprobante sin duplicarlo cuando se pierde la primera 
   draft = { ...draft, status: "Posted", row: { ...draft.row, status: "Posted",
     errorCode: null, errorMessage: null, entryNumber: "ASI-0000000001" } };
   await refresh.click();
-  await expect(page.getByText("Comprobante contabilizado: contenido inmutable.")).toBeVisible();
+  await expect(page.getByText("Comprobante contabilizado.")).toBeVisible();
   await expect(retry).toHaveCount(0);
   expect(reads).toBe(3);
 });

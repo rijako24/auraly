@@ -94,7 +94,7 @@ public sealed record CreateAccountingAccountRequest(
     string AccountType,
     bool AllowsPosting,
     bool RequiresParty,
-    AccountingAccountSemantics? Semantics = null);
+    AccountingAccountSemantics? Semantics = null, bool OpensSupplierPayable = false);
 
 public sealed record AccountingAccountView(
     Guid AccountId,
@@ -107,10 +107,10 @@ public sealed record AccountingAccountView(
     string Level,
     string? RowVersion = null,
     AccountingAccountSemantics? Semantics = null,
-    bool ConfigurationLocked = false);
+    bool ConfigurationLocked = false, bool OpensSupplierPayable = false);
 
 public sealed record UpdateAccountingAccountRequest(string Name, bool RequiresParty, string RowVersion,
-    AccountingAccountSemantics? Semantics = null, string? Code = null);
+    AccountingAccountSemantics? Semantics = null, string? Code = null, bool? OpensSupplierPayable = null);
 
 public sealed record SaveBankAccountRequest(
     Guid BankAccountId,

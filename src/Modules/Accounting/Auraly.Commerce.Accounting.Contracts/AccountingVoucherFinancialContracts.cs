@@ -76,7 +76,8 @@ public sealed record VoucherFinancialPositionEffect(
     Guid SourceLineId, Guid PositionId, Guid AccountId, Guid PartyId,
     Guid? CounterpartyRoleId, Guid? PartySiteId, decimal Amount, DateTimeOffset? DueDate,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DocumentReference = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? TargetSourceLineId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? TargetSourceLineId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SupplierTermDays = null);
 
 public sealed record VoucherFinancialCreditApplication(
     Guid EffectId, Guid GroupId, string SubledgerKind,

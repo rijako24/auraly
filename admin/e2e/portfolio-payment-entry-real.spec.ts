@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { AccountingAccount, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
+import type { AccountingAccount, AccountingCostCenterPage, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 import { writeFile } from "node:fs/promises";
 import { closeOpeningNotificationHint, openingPortfolioContext } from "./support/opening-portfolio-fixture";
 import type { PartySiteRoleOptionPage } from "../src/services/api/parties";
@@ -36,6 +36,9 @@ for (const supplier of [false, true]) {
     const sites = await scopedJson<PartySiteRoleOptionPage>("GET",
       `${api}/portfolio/parties/site-options?role=${supplier ? "Supplier" : "Customer"}&roleId=${roleId}&page=1&pageSize=1`);
     expect(sites.items).toHaveLength(1);
+    const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET",
+      `${api}/accounting/cost-centers?isActive=true&pageSize=1`);
+    expect(center).toBeTruthy();
     if (!initial) {
     const debt = await realAccountingAuxiliary(context, supplier ? "2296" : "1395", supplier ? "Liability" : "Asset",
       kind, supplier ? "Credit" : "Debit", null, true);
@@ -46,31 +49,32 @@ for (const supplier of [false, true]) {
       documentId: openingId, documentType: "ManualAccountingVoucher", payloadVersion: 4, voucherTypeCode: "Accounting",
       occurredAt: at, conceptCode: "MANUAL_VOUCHER", description: "Dos obligaciones QA para el menú de pago",
       reference: null, rowVersion: null, adjustment: null, mainPartyId: party.partyId,
-      lines: [1, 2].map(index => ({ accountId: debt.accountId, partyId: party.partyId, costCenterId: null,
+      lines: [1, 2].map(index => ({ accountId: debt.accountId, partyId: party.partyId, costCenterId: center.costCenterId,
         partySiteId: sites.items[0].partySiteId, description: `Factura QA ${index}`, reference: `MENU-${index}`,
         dueDate: at, lineId: randomUUID(), debit: supplier ? 0 : 1000, credit: supplier ? 1000 : 0 })),
     };
-    opening.lines.push({ accountId: contra.accountId, partyId: party.partyId, costCenterId: null,
+    opening.lines.push({ accountId: contra.accountId, partyId: party.partyId, costCenterId: center.costCenterId,
       description: "Contrapartida de prueba", lineId: randomUUID(), debit: supplier ? 2000 : 0, credit: supplier ? 0 : 2000 });
     const savedOpening = await scopedJson<VoucherDraft>("PUT", `${api}/accounting/manual/drafts/${openingId}`, opening);
     await scopedJson("POST", `${api}/accounting/manual/drafts/${openingId}/send`, { rowVersion: savedOpening.rowVersion });
     await waitForRealPosting(context, openingId);
     }
-    await scopedJson("POST", `${api}/work-sessions/current`, { businessId: context.businessId, warehouseId: null, deviceId: null });
+    await scopedJson("POST", `${api}/work-sessions/current`, { businessId: context.businessId, warehouseId: null, deviceId: null, costCenterId: center.costCenterId });
     const positions = await scopedJson<AccountingOpenPositionPage>("GET",
       `${api}/accounting/open-positions?subledgerKind=${kind}&counterpartyRoleId=${roleId}&page=1&pageSize=10`);
     expect(positions.items).toHaveLength(2);
     await page.goto(`/dashboard/${supplier ? "payables" : "receivables"}`);
-    await page.getByRole("button", { name: supplier ? "Pagar proveedores" : "Abono a cartera", exact: true }).click();
-    const selection = page.getByRole("dialog", { name: supplier ? "Pago a proveedores" : "Abono a cartera", exact: true });
+    const title = supplier ? "Comprobante de egreso" : "Recibo de caja";
+    await page.getByRole("button", { name: title, exact: true }).first().click();
+    const selection = page.getByRole("dialog", { name: title, exact: true });
     await selection.getByRole("combobox").first().click();
     await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
     await page.getByRole("option").filter({ hasText: name }).click();
     for (const [index, position] of positions.items.entries())
       await selection.getByLabel(`Abono para ${position.documentNumber}`, { exact: true }).fill(index === 0 ? "125" : "75");
-    await selection.getByRole("button", { name: "Ir a pagar", exact: true }).click();
+    if (!initial) await expect(selection.getByText("Dos obligaciones QA para el menú de pago", { exact: true })).toHaveCount(2);
     const loading = page.waitForResponse(response => response.url().endsWith("/accounting/open-positions/selection"));
-    await page.getByRole("menuitem", { name: supplier ? "Comprobante de egreso" : "Recibo de caja", exact: true }).click();
+    await selection.getByRole("button", { name: "Continuar", exact: true }).click();
     expect((await loading).ok()).toBe(true);
     const capture = page.getByRole("dialog", { name: supplier ? "Comprobante de egreso" : "Recibo de caja", exact: true });
     await expect(capture.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(name);
@@ -89,6 +93,8 @@ for (const supplier of [false, true]) {
       await page.getByRole("option").first().click();
       await capture.getByLabel("Valor recibido por la forma 1", { exact: true }).fill("200");
     }
+    const copyCenter = capture.getByRole("button", {name: "Copiar centro de costo de los documentos a la partida 3"});
+    if (await copyCenter.isVisible()) await copyCenter.click();
     const saving = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/manual/drafts/"));
     await capture.getByRole("button", { name: "Guardar borrador", exact: true }).click();
     const saveResponse = await saving;
@@ -96,6 +102,7 @@ for (const supplier of [false, true]) {
     const draft = await saveResponse.json() as VoucherDraft;
     const selected = draft.lines.filter(line => line.value.existingPosition);
     expect(selected.map(line => line.value.existingPosition!.subledgerId)).toEqual(positions.items.map(item => item.subledgerId));
+    expect(selected.map(line => line.value.costCenterId)).toEqual(positions.items.map(item => item.costCenterId));
     expect(selected.map(line => supplier ? line.value.debit : line.value.credit)).toEqual([125, 75]);
     expect(selected.every(line => line.value.partyId === party.partyId && line.value.partySiteId === sites.items[0].partySiteId)).toBe(true);
     await capture.screenshot({ path: testInfo.outputPath("selected-payment-desktop.png") });
@@ -107,6 +114,7 @@ for (const supplier of [false, true]) {
     await capture.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
     const sentResponse = await sending;
     expect(sentResponse.ok(), await sentResponse.text()).toBe(true);
+    await expect(capture).toHaveCount(0);
     await waitForRealPosting(context, draft.documentId);
     const sent = await scopedJson<VoucherDraft>("GET", `${api}/accounting/manual/drafts/${draft.documentId}`);
     expect(sent.status, sent.row.errorMessage ?? undefined).toBe("Posted");

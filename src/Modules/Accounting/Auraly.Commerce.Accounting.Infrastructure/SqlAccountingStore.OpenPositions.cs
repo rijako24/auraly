@@ -111,6 +111,9 @@ public sealed partial class SqlAccountingStore
         var fiscalJoin = receivables ? """
             LEFT JOIN dbo.SalesDocuments sale ON p.SubledgerKind=N'Receivable'
                 AND sale.DocumentId=p.SourceDocumentId AND sale.BusinessId=@BusinessId
+            LEFT JOIN dbo.OnlineSalesCheckoutReceipts checkout ON checkout.DocumentId=sale.DocumentId AND checkout.BusinessId=@BusinessId
+            LEFT JOIN dbo.SalesDrafts draft ON draft.SalesDraftId=checkout.SalesDraftId AND draft.BusinessId=@BusinessId
+            LEFT JOIN dbo.Orders saleOrder ON saleOrder.OrderId=checkout.SourceOrderId AND saleOrder.BusinessId=@BusinessId
             LEFT JOIN dbo.FiscalDocuments fiscal ON p.SubledgerKind=N'Receivable'
                 AND fiscal.DocumentId=p.SourceDocumentId AND fiscal.SourceDocumentType=p.SourceDocumentType AND fiscal.BusinessId=@BusinessId
             """ : "";
@@ -272,8 +275,13 @@ public sealed partial class SqlAccountingStore
                 @EarnedAccountId,@EarnedCode,@EarnedName,@LostAccountId,@LostCode,@LostName,
                 CASE WHEN p.SubledgerKind IN(N'Payable',N'Receivable') THEN p.PaidAmount END,
                 p.OriginalAmount-p.OutstandingAmount-p.PaidAmount,receipt.SupplierInvoiceNumber,
-                {(receivables ? "COALESCE(NULLIF(sale.FiscalNumber,N''),fiscal.FiscalNumber)" : "CAST(NULL AS nvarchar(100))")}
+                {(receivables ? "COALESCE(NULLIF(sale.FiscalNumber,N''),fiscal.FiscalNumber)" : "CAST(NULL AS nvarchar(100))")},
+                COALESCE(voucher.Description,expense.Description,receipt.Notes{(receivables ? ",draft.Observation,LEFT(saleOrder.Notes,1000)" : "")}) Observation,opening.CostCenterId
             FROM #OpenPositionPage p
+            LEFT JOIN accounting.VoucherDrafts voucher ON p.SourceDocumentType=N'ManualAccountingVoucher'
+              AND voucher.DocumentId=p.SourceDocumentId AND voucher.BusinessId=@BusinessId AND voucher.TenantId=@TenantId
+            LEFT JOIN dbo.Expenses expense ON p.SubledgerKind=N'Payable' AND p.SourceDocumentType=N'Expense'
+                AND expense.ExpenseId=p.SourceDocumentId AND expense.BusinessId=@BusinessId
             {fiscalJoin}
             LEFT JOIN dbo.GoodsReceipts receipt ON p.SubledgerKind=N'Payable' AND p.SourceDocumentType=N'GoodsReceipt'
                 AND receipt.GoodsReceiptId=p.SourceDocumentId AND receipt.BusinessId=@BusinessId
@@ -333,7 +341,7 @@ public sealed partial class SqlAccountingStore
                 reader.IsDBNull(30)?null:reader.GetDecimal(30),reader.IsDBNull(31)?null:reader.GetBoolean(31),
                 reader.GetBoolean(32),reader.GetBoolean(33),NullableId(reader,34),NullableText(reader,35),NullableText(reader,36),
                 NullableId(reader,37),NullableText(reader,38),NullableText(reader,39),
-                reader.IsDBNull(40)?null:reader.GetDecimal(40),reader.GetDecimal(41),overdueDays,NullableText(reader,42),NullableText(reader,43)));
+                reader.IsDBNull(40)?null:reader.GetDecimal(40),reader.GetDecimal(41),overdueDays,NullableText(reader,42),NullableText(reader,43),NullableText(reader,44),NullableId(reader,45)));
         }
         return new(items, query.Page, query.PageSize, count, outstanding, referenceDate);
     }

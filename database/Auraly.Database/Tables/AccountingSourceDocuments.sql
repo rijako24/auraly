@@ -103,7 +103,7 @@ GO
 -- candidate of a frequently used third party or voucher-type filter.
 CREATE INDEX [IX_AccountingSourceDocuments_Manual_PartyProjection]
     ON [dbo].[AccountingSourceDocuments]([SourceDocumentId],[SourceDocumentType])
-    INCLUDE([TenantId],[BusinessId],[OccurredAt],[AccountingPostingJobId],[VoucherTypeCode])
+    INCLUDE([TenantId],[BusinessId],[OccurredAt],[AccountingPostingJobId],[VoucherTypeCode],[AcceptedAt])
     WHERE [SourceDocumentType]=N'ManualAccountingVoucher';
 GO
 
@@ -111,7 +111,7 @@ GO
 -- candidate join a narrow scoped range instead of thousands of identity seeks.
 CREATE INDEX [IX_AccountingSourceDocuments_Manual_Scope_Date]
     ON [dbo].[AccountingSourceDocuments]([TenantId],[BusinessId],[OccurredAt])
-    INCLUDE([AccountingPostingJobId],[VoucherTypeCode])
+    INCLUDE([AccountingPostingJobId],[VoucherTypeCode],[AcceptedAt])
     WHERE [SourceDocumentType]=N'ManualAccountingVoucher';
 GO
 

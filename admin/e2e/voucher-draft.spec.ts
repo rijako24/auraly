@@ -1,12 +1,10 @@
-import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import readExcelFile from "read-excel-file/node";
 import type { SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 
 test("guardar borrador conserva la captura y guardar comprobante contabiliza", async ({ page, baseURL }, info) => {
-  const sockets: WebSocketRoute[] = [];
-  await page.routeWebSocket("wss://qa.invalid/vouchers", socket => { sockets.push(socket); });
   const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-2222-2222-2222-222222222222";
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, tenantKey: "@voucher", username: "accountant",
     firstName: "Prueba", lastName: "Comprobante", roles: [], permissions: ["accounting.read", "accounting.manual.create", "accounting.manual.send", "accounting.manual.correct-journal"] };
@@ -15,6 +13,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
     { partyId: "55555555-5555-5555-5555-555555555555", roleId: "55555555-5555-5555-5555-555555555555", role: "Supplier", displayName: "Proveedor de energía", identification: "900111222" },
     { partyId: "66666666-6666-6666-6666-666666666666", roleId: "66666666-6666-6666-6666-666666666666", role: "Supplier", displayName: "Otro tercero", identification: "900333444" },
   ];
+  let posted = false;
   let saved: VoucherDraft | undefined;
   let releaseCenters!: () => void;
   const centersReady = new Promise<void>(resolve => { releaseCenters = resolve; });
@@ -32,8 +31,6 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
     const request = route.request(), path = new URL(request.url()).pathname;
     let body: unknown = [], status = 200;
     if (path === "/api/auth/me") body = user;
-    else if (path.endsWith("/pos/approvals/synchronization/negotiate"))
-      body = { clientAccessUri: "wss://qa.invalid/vouchers" };
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Empresa de prueba" }];
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede", timeZone: "America/Bogota" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, permissions: user.permissions, roles: [] };
@@ -65,7 +62,7 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
     }
     else if (path.endsWith("/parties/role-options")) body = { items: parties, page: 1, pageSize: 10, totalPages: 1, totalCount: 2 };
     else if (path.endsWith("/tenants/branding/print")) body = { tenantId, displayName: "Empresa de prueba", legalName: "Empresa de prueba", nit: "900000001", logoUrl: null };
-    else if (path.endsWith("/accounting/documents")) { listReads++; body = { items: saved ? [saved.row] : [], page: 1, pageSize: 25, totalCount: saved ? 1 : 0, totalPages: 1 }; }
+    else if (path.endsWith("/accounting/documents")) { listReads++; body = { items: saved ? [saved.sentAt && !posted ? { ...saved.row, status: "Pending", entryId: null, entryNumber: null } : saved.row] : [], page: 1, pageSize: 25, totalCount: saved ? 1 : 0, totalPages: 1 }; }
     else if (path.endsWith("/clone") && saved) {
       const command = request.postDataJSON() as { documentId: string; occurredAt: string };
       cloneIds.push(command.documentId);
@@ -305,18 +302,20 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   expect(writes).toBe(2);
   fail = false;
   await page.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
-  await expect(page.getByText("Comprobante aceptado. Esperando confirmación contable.")).toBeVisible();
+  await expect(page).toHaveURL(/dashboard\/financial-traceability$/);
+  await expect(page.getByRole("cell", { name: "Procesando", exact: true })).toBeVisible();
+  expect(listReads).toBe(3);
+  posted = true;
   await expect(page.getByRole("button", { name: "Editar comprobante" })).toHaveCount(0);
-  await expect.poll(() => sockets.length).toBeGreaterThan(0);
-  const notice = JSON.stringify({ type: "message", data: { Stream: "ManualVouchers", TenantId: tenantId, BusinessId: businessId } });
-  sockets.at(-1)!.send(notice);
+  await page.getByRole("button", { name: "Actualizar", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "ASI00-000001" })).toBeVisible();
+  await page.getByRole("button", { name: "Ver documento" }).click();
   await expect(page.getByText("Comprobante contabilizado.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Editar comprobante" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Actualizar estado" })).toHaveCount(0);
-  sockets.at(-1)!.send(notice);
   await expect(page.getByLabel("Descripción", { exact: true })).toBeDisabled();
   await expect(page.getByLabel("Base de la partida", { exact: true }).first()).toBeDisabled();
-  expect(sends).toBe(3); expect(writes).toBe(2); expect(listReads).toBe(2); expect(draftReads).toBe(1);
+  expect(sends).toBe(3); expect(writes).toBe(2); expect(listReads).toBe(4); expect(draftReads).toBe(1);
   const sourceId = saved!.documentId;
   const sourceLineIds = new Set(saved!.lines.map(line => line.value.lineId));
   await page.getByRole("button", { name: "Anular comprobante", exact: true }).first().click();
@@ -339,12 +338,12 @@ test("guardar borrador conserva la captura y guardar comprobante contabiliza", a
   await expect(page.getByLabel("Descripción", { exact: true })).toHaveValue("Descripción editada");
   await expect(page.getByLabel("Base de la partida", { exact: true }).first()).toHaveValue("-123.4567");
   await expect(page.getByLabel("Base de la partida", { exact: true }).nth(1)).toHaveValue("0");
-  expect(sends).toBe(3); expect(writes).toBe(2); expect(listReads).toBe(2); expect(draftReads).toBe(1);
+  expect(sends).toBe(3); expect(writes).toBe(2); expect(listReads).toBe(4); expect(draftReads).toBe(1);
   await page.getByRole("button", { name: "Descartar borrador", exact: true }).first().click();
   const confirmation = page.getByRole("dialog", { name: "¿Descartar este borrador?" });
   await confirmation.getByRole("button", { name: "Descartar borrador" }).click();
   await expect(page).toHaveURL(/\/dashboard\/financial-traceability$/);
   expect(discards).toBe(1);
   await expect(page.getByText("No hay documentos para estos filtros.", { exact: true })).toBeVisible();
-  expect(listReads).toBe(3);
+  expect(listReads).toBe(5);
 });

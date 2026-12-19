@@ -8,7 +8,11 @@ import type { AccountingAccount } from "../../src/services/api/accounting";
 export async function selectRealCashForm(page: Page, checkout: Locator) {
   await checkout.getByRole("combobox", { name: "Medio de pago", exact: true }).first().click();
   const preferred = process.env.AURALY_E2E_CASH_FORM_NAME;
-  await (preferred ? page.getByRole("option").filter({ hasText: preferred }) : page.getByRole("option").first()).click();
+  const options = page.getByRole("option");
+  const cash = options.filter({ hasText: / · Efectivo$/ });
+  if (preferred) await options.filter({ hasText: preferred }).first().click();
+  else if (await cash.count()) await cash.first().click();
+  else await options.first().click();
 }
 
 // Test synchronization for the real cloud worker, not application polling.

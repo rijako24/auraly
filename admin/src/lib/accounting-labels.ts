@@ -18,6 +18,9 @@ const businessStatuses:Record<string,string>={Draft:"Borrador",Accepted:"Aceptad
 
 export function accountingDocumentTypeLabel(value:string|null|undefined){return value?documentTypes[value]??humanize(value):"Documento"}
 export function accountingStatusLabel(value:string|null|undefined){return value?accountingStatuses[value]??humanize(value):"Sin estado"}
+export function isAccountingPostingPending(status?: string | null) {
+  return status === "Pending" || status === "Processing" || status === "RetryScheduled";
+}
 export function canRetryAccountingPosting(status: string | null | undefined, error?: string | null) {
   return status === "AccountingPendingConfiguration" || status === "MissingAccountingJob" ||
     status === "NeedsIntervention" || status === "DeadLettered" || status === "Failed" ||
