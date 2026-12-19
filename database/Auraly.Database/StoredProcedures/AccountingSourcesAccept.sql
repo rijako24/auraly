@@ -181,7 +181,9 @@ BEGIN
         ORDER BY position.BusinessId,position.Kind,position.PositionId;
       IF @ApplicationError IS NOT NULL THROW 51848,@ApplicationError,1;
 
-      IF EXISTS(SELECT 1 FROM @CreditTargets target
+      IF EXISTS(SELECT 1 FROM @CreditTargets WHERE EffectKind=N'Cancellation')
+      BEGIN
+        IF EXISTS(SELECT 1 FROM @CreditTargets target
           JOIN @Sources source ON source.DocumentId=target.DocumentId AND source.DocumentType=N'ManualAccountingVoucher'
           JOIN @CreditPositions position ON position.BusinessId=target.BusinessId AND position.Kind=target.Kind
             AND position.PositionId=target.PositionId
@@ -198,7 +200,8 @@ BEGIN
                     AND original.SourceDocumentId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(source.Payload,'$.ReversesDocumentId'))
                     AND original.SourceDocumentType=N'ManualAccountingVoucher' AND original.OriginalAmount=target.Amount)
                 OR EXISTS(SELECT 1 FROM dbo.ReceivableTransactions entry WHERE entry.ReceivableId=target.PositionId AND entry.TransactionType<>N'Opening')))))
-        THROW 51848,N'El comprobante tiene una obligación con movimientos o ajustes pendientes. La corrección conserva sus saldos.',1;
+          THROW 51848,N'El comprobante tiene una obligación con movimientos o ajustes pendientes. La corrección conserva sus saldos.',1;
+      END;
 
       -- A settled obligation can be reopened, but its original application
       -- cannot be unapplied twice. Position locks serialize captures; the same
