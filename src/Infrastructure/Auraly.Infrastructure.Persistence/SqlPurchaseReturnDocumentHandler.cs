@@ -25,13 +25,44 @@ public sealed class SqlPurchaseReturnDocumentHandler(
             throw new InvalidOperationException(
                 "The purchase return envelope does not match its payload.");
         var session=sessions.Current;
-        _ = await inventoryWriter.PostBatchAsync(session,
-            value.Lines.OrderBy(line => line.LineNumber).Select(line => new InventoryLedgerPosting(
-                value.BusinessId, value.WarehouseId, line.ProductId, value.ReturnId,
-                PurchasingDocumentTypes.PurchaseReturn, line.LineNumber, "PurchaseReturn",
-                -line.Quantity, line.RecognizedUnitCost, InventoryValuationMode.SpecifiedCostIssue,
-                value.ReturnedAt, OriginReference: new(value.OriginalGoodsReceiptId,
-                    PurchasingDocumentTypes.GoodsReceipt,line.OriginalLineNumber,"GoodsReceipt"))).ToArray(), cancellationToken);
+        if (value.Discount is null)
+        {
+            if (value.WarehouseId is not { } warehouseId || value.OriginalGoodsReceiptId is not { } receiptId || value.Lines.Count == 0)
+                throw new InvalidOperationException("La devolución física requiere recepción, bodega y productos.");
+            var movements = new List<InventoryLedgerPosting>();
+            if (value.ReplacesReturnId is { } previous)
+            {
+                await using var reverse = new SqlCommand("""
+                    SELECT l.ProductId,l.LineNumber,l.Quantity,l.RecognizedUnitCost
+                    FROM dbo.PurchaseReturns r JOIN dbo.PurchaseReturnLines l ON l.PurchaseReturnId=r.PurchaseReturnId
+                    WHERE r.BusinessId=@Business AND r.PurchaseReturnId=@Previous AND r.OriginalGoodsReceiptId=@Receipt
+                      AND r.WarehouseId=@Warehouse AND r.Status=N'Processed' ORDER BY l.LineNumber;
+                    """, session.Connection, session.Transaction);
+                reverse.Parameters.AddWithValue("@Business", value.BusinessId);
+                reverse.Parameters.AddWithValue("@Previous", previous);
+                reverse.Parameters.AddWithValue("@Receipt", receiptId);
+                reverse.Parameters.AddWithValue("@Warehouse", warehouseId);
+                await using var reader = await reverse.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                    movements.Add(new(value.BusinessId, warehouseId, reader.GetGuid(0), value.ReturnId,
+                        PurchasingDocumentTypes.PurchaseReturn, reader.GetInt32(1), "PurchaseReturnReversal",
+                        reader.GetDecimal(2), reader.GetDecimal(3), InventoryValuationMode.WeightedAverageReceipt,
+                        value.ReturnedAt, OriginReference: new(previous, PurchasingDocumentTypes.PurchaseReturn,
+                            reader.GetInt32(1), "PurchaseReturn")));
+                if (movements.Count == 0)
+                    throw new InvalidOperationException("No hay líneas originales para la corrección.");
+            }
+            movements.AddRange(value.Lines.OrderBy(line => line.LineNumber).Select(line => new InventoryLedgerPosting(
+                    value.BusinessId, warehouseId, line.ProductId, value.ReturnId,
+                    PurchasingDocumentTypes.PurchaseReturn, line.LineNumber, "PurchaseReturn",
+                    -line.Quantity, line.RecognizedUnitCost, InventoryValuationMode.SpecifiedCostIssue,
+                    value.ReturnedAt, OriginReference: new(receiptId,
+                        PurchasingDocumentTypes.GoodsReceipt,line.OriginalLineNumber,"GoodsReceipt"))));
+            _ = await inventoryWriter.PostBatchAsync(session, movements, cancellationToken);
+        }
+        else if (value.Lines.Count != 0 || value.WarehouseId.HasValue || value.OriginalGoodsReceiptId.HasValue ||
+            value.Discount.Amount != value.TotalAmount || value.Discount.SupplierId != value.SupplierId || value.TaxAmount != 0)
+            throw new InvalidOperationException("El descuento general no corresponde a la nota crédito.");
         await SqlAccountingPostingJobWriter.InsertAsync(
             session.Connection, session.Transaction,document,value.ReturnedAt,ids,timeProvider,cancellationToken,
             AccountingJobRequirement.PreserveCommercialEffects);

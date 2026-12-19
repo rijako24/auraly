@@ -85,8 +85,7 @@ for (const multipleSites of [false, true]) {
         json = { draftId: draft.draftId, concurrencyToken: "AQIDBA==" };
       } else if (path.endsWith("/goods-receipts/options")) json = {
         warehouses: [{ warehouseId, name: "Bodega principal", code: "PPL" }], suppliers: [],
-        purchaseEvidenceTypes: [{ code: "SupplierElectronicInvoice", label: "Factura electrónica del proveedor" }, { code: "InternalReceiptVoucher", label: "Comprobante interno" }], withholdingConcepts: [], withholdingJurisdictions: [],
-        purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [], purchaseCostAllocationMethods: [],
+        purchaseEvidenceTypes: [{ code: "SupplierElectronicInvoice", label: "Factura electrónica del proveedor" }, { code: "InternalReceiptVoucher", label: "Comprobante interno" }], purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [], purchaseCostAllocationMethods: [],
         purchaseTaxRates: [], purchaseTaxTreatments: [], purchaseCurrencies: [], exchangeRateSources: [], purchaseCostAssociationModes: [],
         purchaseTaxProfiles: [{ code: "IVA19", name: "IVA general", rate: 19 }, { code: "IVA5", name: "IVA reducido", rate: 5 }],
       };

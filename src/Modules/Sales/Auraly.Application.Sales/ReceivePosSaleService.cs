@@ -435,7 +435,10 @@ public sealed class ReceivePosSaleService(
             throw new PosSaleInvalidException(
                 "El descuento de promoción no puede ser negativo ni superar el descuento de la línea.");
         if (withholding is not null &&
-            (withholding.GrossAmount != request.CommercialSnapshot.PayableAmount -
+            (withholding.Lines is null || withholding.Lines.Any(line => line is null || line.Amount <= 0) ||
+             (withholding.Adjustments?.Count ?? 0) != withholding.Lines.Count ||
+             withholding.NetAmount <= 0 && withholding.Lines.Count > 0 ||
+             withholding.GrossAmount != request.CommercialSnapshot.PayableAmount -
                  request.CommercialSnapshot.PayableRoundingAmount ||
              withholding.WithholdingTotal != withholding.Lines.Sum(line => line.Amount) ||
              withholding.NetAmount + withholding.WithholdingTotal != withholding.GrossAmount))

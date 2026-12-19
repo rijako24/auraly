@@ -1,3 +1,5 @@
+import { taxationApi, type WithholdingAdjustment } from "@/services/api/taxation";
+import type { ManualRule } from "@/lib/manual-withholdings";
 import type { OrderInvoicePaymentDetails } from "@/services/orders/commerce-orders-client";
 import { paymentMethodsApi, type PaymentMethod, type PaymentMethodQuery } from "@/services/api/payment-methods";
 import { createPosStateInvalidationNotifier } from "./pos-state-invalidation";
@@ -1160,13 +1162,14 @@ export class OnlinePosClient implements PosClient {
     credit: PosCreditTerms | null = null,
     authorization?: PosSensitiveAuthorization,
     printChoice: PosPrintTemplateFormat | "none" | null = null,
+    withholdingAdjustments?: WithholdingAdjustment[],
   ) {
     const printRoute = resolvePosReceiptPrintRoute(this.edgeSessionToken);
     const browserPreview = printChoice !== "none" && printRoute === "browser" ? openHalfLetterPrintPreview() : null;
     try {
       const mutation = this.mutation({
         expectedVersion: this.version(draftId),
-        payments, credit, documentType, ...(this.context.costCenterId ? { costCenterId: this.context.costCenterId } : {}),
+        payments, credit, documentType, withholdingAdjustments, ...(this.context.costCenterId ? { costCenterId: this.context.costCenterId } : {}),
       }, "POST", `online-sale-${draftId}`, authorization?.approvalRequestId);
       mutation.headers = {
         ...mutation.headers,
@@ -1390,6 +1393,14 @@ export class OnlinePosClient implements PosClient {
       return { configuration: view.configuration, direct: true };
     }
     return { configuration: loadBrowserPrinterConfiguration(), direct: false };
+  }
+
+  async customerWithholdings(customerId: string) {
+    return (await taxationApi.getProfile(customerId))?.withholdings ?? [];
+  }
+
+  listSaleWithholdings() {
+    return request<ManualRule[]>("/api/commerce/v1/taxation/withholding-rules?includeInactive=false");
   }
 
   previewSettlement(draftId: string) {

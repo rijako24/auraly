@@ -226,6 +226,18 @@ public static class PurchasingApi
                     }))
             .RequireAuthorization("purchasing.user");
 
+        endpoints.MapGet("/api/commerce/v1/purchase-returns/notes",
+                (HttpContext context, string? search, int? page, int? pageSize,
+                    PurchaseReturnService service, CancellationToken token) =>
+                    ExecuteAsync(() => service.ListNotesAsync(context.User.ToPurchasingIdentity(),
+                        search, page ?? 1, pageSize ?? 25, token)))
+            .RequireAuthorization("purchasing.user");
+
+        endpoints.MapGet("/api/commerce/v1/purchase-returns/notes/{returnId:guid}",
+                (HttpContext context, Guid returnId, PurchaseReturnService service, CancellationToken token) =>
+                    ExecuteAsync(() => service.GetNoteAsync(context.User.ToPurchasingIdentity(), returnId, token)))
+            .RequireAuthorization("purchasing.user");
+
         endpoints.MapGet(
                 "/api/commerce/v1/purchase-returns/receipts",
                 (HttpContext context, string? search, DateOnly? from, DateOnly? to,

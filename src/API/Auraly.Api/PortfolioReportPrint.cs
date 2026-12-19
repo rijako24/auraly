@@ -89,7 +89,8 @@ internal static class PortfolioReportPrint
                 {
                     NotDue = item.NotDueAmount, Overdue1To30 = item.Overdue1To30Amount,
                     Overdue31To60 = item.Overdue31To60Amount, Overdue61To90 = item.Overdue61To90Amount,
-                    OverdueOver90 = item.OverdueOver90Amount
+                    OverdueOver90 = item.OverdueOver90Amount, DaysPastDue = item.DaysPastDue,
+                ReturnedAmount = item.ReturnedAmount, ReturnCreditAmount = item.ReturnCreditAmount
                 }).ToArray()), brand, token);
     }
 
@@ -175,7 +176,7 @@ internal static class PortfolioReportPrint
                 html.Append("<td>").Append(Encode(row.Currency)).Append("</td><td class=\"num\">")
                     .Append(Money(row.Original, row.Currency)).Append("</td><td class=\"num\">")
                     .Append(Money(row.Paid, row.Currency)).Append("</td><td class=\"num\">")
-                    .Append(Money(row.OtherImpact, row.Currency)).Append("</td><td class=\"num\"><strong>")
+                    .Append(NotesAndAdjustments(row)).Append("</td><td class=\"num\"><strong>")
                     .Append(Money(row.Outstanding, row.Currency)).Append("</strong>");
                 if (templateVersion >= 4)
                     AppendCredits(html, row.AvailableAdvances, row.AvailableCredits, row.NetAmount, row.Currency);
@@ -228,7 +229,8 @@ internal static class PortfolioReportPrint
                 if (expanded) html.Append("<div class=\"sub\">").Append(Encode(row.Contact ?? ""))
                     .Append(" · Cupo vigente: ").Append(row.CreditLimit is { } limit ? Money(limit, row.Currency) : "Sin cupo definido").Append("</div>");
                 html.Append("</div><table><thead><tr><th>Documento</th><th>Emisión</th><th>Vencimiento</th>");
-                if (expanded) html.Append("<th class=\"num\">Plazo (días)</th><th class=\"num\">Edad (días)</th><th class=\"num\">Mora (días)</th>");
+                if (expanded) html.Append("<th class=\"num\">Plazo (días)</th><th class=\"num\">Edad (días)</th>");
+                if (expanded || applicationLabel == "Pago") html.Append("<th class=\"num\">Mora (días)</th>");
                 html.Append("<th class=\"num\">Original</th><th class=\"num\">")
                     .Append(applicationLabel == "Abono" ? "Abonado" : "Pagado")
                     .Append("</th><th class=\"num\">Notas y ajustes</th><th class=\"num\">Saldo pendiente</th><th>")
@@ -240,7 +242,7 @@ internal static class PortfolioReportPrint
             if (withCredits && row.IsCreditBalance)
             {
                 if (row.GroupTotals?.InvoiceCount == 0)
-                    html.Append("<tr><td colspan=\"").Append(expanded ? 11 : 8)
+                    html.Append("<tr><td colspan=\"").Append(expanded ? 11 : applicationLabel == "Pago" ? 9 : 8)
                         .Append("\" class=\"empty\">Sin facturas para estos filtros.</td></tr>");
                 continue;
             }
@@ -253,18 +255,19 @@ internal static class PortfolioReportPrint
                 .Append("</td><td>").Append(Date(row.DueDate)).Append("</td>");
             if (expanded) html.Append("<td class=\"num\">").Append(row.TermDays?.ToString(Culture) ?? "—")
                 .Append("</td><td class=\"num\">").Append(row.AgeDays?.ToString(Culture) ?? "—")
-                .Append("</td><td class=\"num\">").Append(row.DaysPastDue?.ToString(Culture) ?? "—").Append("</td>");
+                .Append("</td>");
+            if (expanded || applicationLabel == "Pago") html.Append("<td class=\"num\">").Append(row.DaysPastDue?.ToString(Culture) ?? "—").Append("</td>");
             html.Append("<td class=\"num\">")
                 .Append(Money(row.Original, row.Currency)).Append("</td><td class=\"num\">")
                 .Append(Money(row.Paid, row.Currency)).Append("</td><td class=\"num\">")
-                .Append(Money(row.OtherImpact, row.Currency)).Append("</td><td class=\"num\"><strong>")
+                .Append(NotesAndAdjustments(row)).Append("</td><td class=\"num\"><strong>")
                 .Append(Money(row.Outstanding, row.Currency)).Append("</strong></td><td>");
             if (withCredits) html.Append("<span class=\"age-badge ").Append(AgeClass(AgeLabel(row))).Append("\">");
             html.Append(!withCredits && row.NotDue > 0 ? "Al día" : AgeLabel(row));
             if (withCredits) html.Append("</span>");
             html.Append("</td></tr>");
             if (!includeApplications || row.IsCreditBalance) continue;
-            html.Append("<tr><td colspan=\"").Append(expanded ? 11 : 8).Append("\"><div class=\"applications\"><strong>").Append(applicationLabel)
+            html.Append("<tr><td colspan=\"").Append(expanded ? 11 : applicationLabel == "Pago" ? 9 : 8).Append("\"><div class=\"applications\"><strong>").Append(applicationLabel)
                 .Append("s aplicados</strong>");
             foreach (var application in row.Applications)
                 html.Append("<div><span>").Append(Encode(application.DocumentNumber))
@@ -314,6 +317,11 @@ internal static class PortfolioReportPrint
         "Al día" or "Sin vencer" => "age-current", "1–30 días" => "age-30",
         "31–60 días" => "age-60", "61–90 días" => "age-90", "Más de 90 días" => "age-old", _ => ""
     };
+    private static string NotesAndAdjustments(PrintRow row) =>
+        Money(row.OtherImpact, row.Currency) +
+        (row.ReturnedAmount > 0 ? $"<div class=\"sub\">Devuelto {Money(row.ReturnedAmount, row.Currency)}</div>" : "") +
+        (row.ReturnCreditAmount > 0 ? $"<div class=\"sub\">A favor {Money(row.ReturnCreditAmount, row.Currency)}</div>" : "");
+
     private static string AgeInline(PrintRow row) => row.Outstanding <= 0 ? "Sin saldo" : string.Join(" · ", new[]
     {
         ("Al día", row.NotDue), ("1–30", row.Overdue1To30),
@@ -341,6 +349,8 @@ internal static class PortfolioReportPrint
         public string? InternalDocumentNumber { get; init; }
         public int? TermDays { get; init; }
         public int? AgeDays { get; init; }
+        public decimal ReturnedAmount { get; init; }
+        public decimal ReturnCreditAmount { get; init; }
         public int? DaysPastDue { get; init; }
         public string? Contact { get; init; }
         public decimal? CreditLimit { get; init; }

@@ -188,7 +188,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     ...await realPartyRequest(context, supplierName), purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 0,
   });
   await scopedJson("PUT", `/api/commerce/v1/taxation/counterparty-profiles/${supplier.supplierId}`, {
-    businessId, counterpartyId: supplier.supplierId, appliesWithholding: false, responsibilities: [], jurisdictionCode: "11001",
+    businessId, counterpartyId: supplier.supplierId, withholdings: [], responsibilities: [], jurisdictionCode: "11001",
   });
   const issuedAt = `${proposedAccountingDate(context.timeZone).slice(0, 4)}-01-01T10:00:00-05:00`;
   const dueDate = `${proposedAccountingDate(context.timeZone).slice(0, 4)}-01-31T10:00:00-05:00`;
@@ -298,12 +298,6 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await search.press("Enter");
 
   const quantity = dialog.getByLabel(/Cantidad en/).first();
-  const associate = dialog.getByRole("button", { name: "Asociar y agregar", exact: true });
-  await expect(quantity.or(associate)).toBeVisible({ timeout: 20_000 });
-  if (await associate.isVisible()) {
-    await associate.click();
-    await expect(associate).toBeHidden({ timeout: 20_000 });
-  }
   await expect(quantity).toBeFocused({ timeout: 20_000 });
   await dialog.getByLabel(`Costo unitario de ${productName}`).fill("10000");
   const commercialDiscount = dialog.getByLabel(`Descuento comercial (%) de ${productName}`);
@@ -314,7 +308,9 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await quantity.fill("10");
   await quantity.press("Enter");
   await expect(search).toBeFocused();
-  await expect(dialog.getByText(/10 .* = 10/).first()).toBeVisible();
+  await expect(quantity).toHaveValue("10");
+  await expect(quantity).toHaveAccessibleName("Cantidad en unidad");
+  await expect(dialog.getByRole("row").filter({ hasText: productName })).toContainText("90.000 COP");
   const notes = dialog.getByPlaceholder("Observaciones de recepción");
   await expect(notes).toHaveCSS("resize", "none");
   await dialog.getByText("Descuento financiero acordado con el proveedor", { exact: true }).click();
@@ -437,7 +433,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   expect(returned.returnId).toBe(acceptedReturn?.returnId);
   expect(returned.idempotentReplay).toBe(true);
   await expect(returning).toBeHidden();
-  await expect(page.getByText(`Devolución ${returned.documentNumber} confirmada y enviada al motor.`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`Nota crédito ${returned.documentNumber} aceptada.`, { exact: true })).toBeVisible();
   await waitForRealPosting(context, returned.returnId);
   const returnable = await scopedJson<ReturnableReceipt>("GET", `/api/commerce/v1/purchase-returns/receipts/${accepted.documentId}`);
   expect(returnable.lines).toEqual([expect.objectContaining({ receivedQuantity: 10, returnedQuantity: 4, availableQuantity: 6 })]);
@@ -527,5 +523,80 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   expect(afterManual.items[0]).toMatchObject({ originalAmount: 90000, outstandingAmount: 52000 });
   const manualReplay = await scopedJson<VoucherDraft>("POST", `/api/commerce/v1/accounting/manual/drafts/${manual.documentId}/send`, { rowVersion: manual.rowVersion });
   expect(manualReplay.row.entryId).toBe(manualEntry.entryId);
+
+  await page.goto("/dashboard/purchasing/purchase-returns");
+  await page.getByRole("button", { name: "Notas crédito", exact: true }).click();
+  await page.getByPlaceholder("Nota o proveedor").fill(returned.documentNumber);
+  const note = page.getByRole("row").filter({ hasText: returned.documentNumber });
+  await note.getByRole("button", { name: "Editar nota" }).click();
+  const correction = page.getByRole("dialog", { name: `Editar nota ${returned.documentNumber}` });
+  const correctedQuantity = correction.getByLabel(`Cantidad a devolver de ${productName}`, { exact: true });
+  await expect(correctedQuantity).toHaveValue("4");
+  await correctedQuantity.fill("2");
+  const correcting = page.waitForResponse(response => response.request().method() === "POST"
+    && response.url().endsWith("/purchase-returns/confirm"));
+  await correction.getByRole("button", { name: "Guardar corrección" }).click();
+  const replacement = await correcting;
+  expect(replacement.ok(), await replacement.text()).toBe(true);
+  expect(replacement.request().postDataJSON().replacesReturnId).toBe(returned.returnId);
+  const revision = await replacement.json() as PurchaseReturnAcceptance;
+  await waitForRealPosting(context, revision.returnId);
+  const revised = await scopedJson<ReturnableReceipt>("GET", `/api/commerce/v1/purchase-returns/receipts/${accepted.documentId}`);
+  expect(revised.lines).toEqual([expect.objectContaining({ receivedQuantity: 10, returnedQuantity: 2, availableQuantity: 8 })]);
+  const remainingAfterEdit = await scopedJson<PayablePage>("GET", `/api/commerce/v1/payables?page=1&pageSize=25&search=${encodeURIComponent(documentNumber)}`);
+  expect(remainingAfterEdit.items[0]).toMatchObject({ originalAmount: 90000, outstandingAmount: 70000 });
+  expect(await originalDebt()).toMatchObject({ originalAmount: 5000, outstandingAmount: 5000 });
 });
 }
+
+test("nota crédito de proveedor por valor y corrección real", async ({ page }, info) => {
+  test.setTimeout(150_000);
+  const context = await realAccountingWorkspace(page);
+  const { scopedJson } = context;
+  const supplierName = `Proveedor NC ${randomUUID().slice(0, 10)}`;
+  await scopedJson("POST", "/api/commerce/v1/suppliers", {
+    ...await realPartyRequest(context, supplierName),
+    purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 0,
+  });
+  const account = await realAccountingAuxiliary(context, "5195", "Expense", "General", "Debit");
+  await page.goto("/dashboard/purchasing/purchase-returns");
+  await page.getByRole("button", { name: "Nota crédito por valor", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "Seleccionar proveedor y sede" }).click();
+  await page.getByPlaceholder("Buscar por nombre o identificación…").fill(supplierName);
+  await page.getByRole("option").filter({ hasText: supplierName }).click();
+  await dialog.getByRole("combobox", { name: "Centro de costo del descuento" }).click();
+  await page.getByRole("option").first().click();
+  const auxiliary = dialog.getByRole("combobox", { name: "Cuenta del descuento" });
+  await auxiliary.click();
+  await page.getByPlaceholder("Buscar por código o nombre…").fill(account.code);
+  await page.getByRole("option").filter({ hasText: account.code }).click();
+  const amount = dialog.getByLabel("Valor del descuento", { exact: true });
+  await amount.fill("55000");
+  await dialog.getByRole("combobox").last().click();
+  await page.getByRole("option").first().click();
+  async function confirm(button: string) {
+    await dialog.screenshot({ path: info.outputPath(button + ".png") });
+    const posting = page.waitForResponse(r => r.url().endsWith("/purchase-returns/confirm") && r.request().method() === "POST");
+    await dialog.getByRole("button", { name: button, exact: true }).click();
+    const accepted = await posting;
+    expect(accepted.ok(), await accepted.text()).toBe(true);
+    const result = await accepted.json() as PurchaseReturnAcceptance;
+    await expect(dialog).toHaveCount(0);
+    await waitForRealPosting(context, result.returnId);
+    return result;
+  }
+  const original = await confirm("Confirmar nota crédito");
+  await page.getByRole("button", { name: "Notas crédito", exact: true }).click();
+  await page.getByPlaceholder("Nota o proveedor").fill(original.documentNumber);
+  const row = page.getByRole("row").filter({ hasText: original.documentNumber });
+  await row.getByRole("button", { name: "Editar nota" }).click();
+  await expect(amount).toHaveValue("55 000");
+  await expect(auxiliary).toContainText(account.code);
+  await amount.fill("27000");
+  const corrected = await confirm("Guardar corrección");
+  expect(corrected.returnId).not.toEqual(original.returnId);
+  await page.getByPlaceholder("Nota o proveedor").fill(supplierName);
+  await expect(page.getByRole("row").filter({ hasText: supplierName })).toHaveCount(1);
+  await expect(page.getByText(corrected.documentNumber, { exact: true })).toBeVisible();
+});

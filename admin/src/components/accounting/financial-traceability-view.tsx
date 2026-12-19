@@ -152,7 +152,7 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
     if (payableId && !paymentPreparation.data) return <p>Cargando obligación para el egreso…</p>;
     if (draft.isError) return <div role="alert">No se pudo abrir el comprobante. <Button onClick={() => void draft.refetch()}>Reintentar</Button><Button variant="outline" onClick={() => router.replace(basePath)}>Volver</Button></div>;
     if (draftId && !draft.data) return <p>Cargando comprobante…</p>;
-    return <VoucherDraftEditor key={[tenantId, businessId, draftId ?? payableId ?? "new"].join(":")} businessId={businessId} initial={draft.data} preparation={payableId ? paymentPreparation.data : undefined} voucherTypeScope={payableId ? "Disbursement" : scope} closeLabel={scope ? "Volver a recibos de caja" : "Volver a trazabilidad"} onSaved={savedDraft} onDiscarded={discardedDraft} onCloned={value => savedDraft(value, true)} onClose={() => router.replace(basePath)} />;
+    return <VoucherDraftEditor key={[tenantId, businessId, draftId ?? payableId ?? "new"].join(":")} businessId={businessId} initial={draft.data} editReceipt={scope === "CashReceipt" && params.get("editReceipt") === "1"} preparation={payableId ? paymentPreparation.data : undefined} voucherTypeScope={payableId ? "Disbursement" : scope} closeLabel={scope ? "Volver a recibos de caja" : "Volver a trazabilidad"} onSaved={savedDraft} onDiscarded={discardedDraft} onCloned={value => savedDraft(value, true)} onClose={() => router.replace(basePath)} />;
   }
 
   return <div className="space-y-6">

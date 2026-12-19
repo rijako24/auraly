@@ -1,5 +1,6 @@
 "use client";
 
+import { rateLabel } from "@/lib/manual-withholdings";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,11 +23,12 @@ export function AppliedWithholdingsReport() {
     setFrom(`${year}-${month}-01`);
     setTo(`${year}-${month}-${String(new Date(year, today.getMonth() + 1, 0).getDate()).padStart(2, "0")}`);
   }, []);
+  const [sales, setSales] = useState(false);
   const validRange = Boolean(from && to && from <= to &&
     (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) <= 365 * 86400000);
   const report = useQuery({
-    queryKey: ["applied-withholdings", businessId, from, to, page],
-    queryFn: () => taxationApi.listApplied(from, to, page),
+    queryKey: ["applied-withholdings", businessId, from, to, page, sales],
+    queryFn: () => taxationApi.listApplied(from, to, page, 25, sales),
     enabled: Boolean(businessId && validRange),
   });
   const data = report.data;
@@ -34,8 +36,14 @@ export function AppliedWithholdingsReport() {
 
   return <Card className="overflow-hidden rounded-3xl">
     <CardHeader className="border-b bg-muted/30">
-      <CardTitle>Retenciones practicadas</CardTitle>
-      <p className="text-sm text-muted-foreground">Consolidado de gastos, compras y documentos soporte registrados. Renta y ReteIVA son soporte para revisar la declaración mensual ante la DIAN; ReteICA corresponde al municipio. Este informe no presenta ni paga declaraciones.</p>
+      <CardTitle>Retenciones aplicadas</CardTitle>
+      <div className="flex flex-wrap gap-2">
+        {[false, true].map(value => <button type="button" key={String(value)} aria-pressed={sales === value}
+          className="rounded-lg border px-3 py-2 text-sm aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+          onClick={() => { setPage(1); setSales(value); }}>
+          {value ? "Ventas y recibos" : "Compras, gastos y comprobantes"}
+        </button>)}
+      </div>
       <div className="grid gap-3 pt-3 sm:grid-cols-2 lg:max-w-2xl">
         <label className="space-y-1 text-sm font-medium">Desde<DatePicker value={from} onChange={value => { setFrom(value); setPage(1); }} max={to || undefined}/></label>
         <label className="space-y-1 text-sm font-medium">Hasta<DatePicker value={to} onChange={value => { setTo(value); setPage(1); }} min={from || undefined}/></label>
@@ -55,17 +63,17 @@ export function AppliedWithholdingsReport() {
           <table className="w-full min-w-[900px] text-sm">
             <thead className="bg-muted/50 text-xs uppercase text-muted-foreground"><tr>
               <th className="p-3 text-left">Fecha</th><th className="p-3 text-left">Documento</th>
-              <th className="p-3 text-left">Proveedor</th><th className="p-3 text-left">Retención</th>
+              <th className="p-3 text-left">Tercero</th><th className="p-3 text-left">Retención</th>
               <th className="p-3 text-right">Base</th><th className="p-3 text-right">Tarifa</th>
               <th className="p-3 text-right">Valor</th>
             </tr></thead>
             <tbody>{data.items.map(item => <tr key={`${item.documentType}-${item.documentId}-${item.lineNumber}`} className="border-t align-top">
               <td className="p-3 whitespace-nowrap">{new Date(item.recognizedAt).toLocaleDateString("es-CO", { timeZone: "America/Bogota" })}</td>
               <td className="p-3 font-medium">{item.documentNumber}<small className="block font-normal text-muted-foreground">{item.documentTypeLabel ?? item.documentType}</small></td>
-              <td className="p-3">{item.supplierName}<small className="block text-muted-foreground">{item.supplierIdentification}</small></td>
+              <td className="p-3">{item.supplierName}<small className="block text-muted-foreground">{item.supplierIdentification || <span className="text-destructive">Falta identificación</span>}</small></td>
               <td className="p-3">{item.name}<small className="block text-muted-foreground">{item.kindLabel ?? item.kind}{item.jurisdictionCode ? ` · ${item.jurisdictionCode}` : ""} · {item.isManual ? "Puntual" : item.ruleCode}</small></td>
               <td className="p-3 text-right tabular-nums">{money.format(item.taxableBase)}</td>
-              <td className="p-3 text-right tabular-nums">{item.rate}%</td>
+              <td className="p-3 text-right tabular-nums">{rateLabel(item)}</td>
               <td className="p-3 text-right font-semibold tabular-nums">{money.format(item.amount)}</td>
             </tr>)}</tbody>
           </table>

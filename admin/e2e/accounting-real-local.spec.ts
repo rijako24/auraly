@@ -2,19 +2,25 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page, type Response } from "@playwright/test";
 import readExcelFile from "read-excel-file/node";
-import type { AccountingAccount, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
+import type { AccountingAccount, AccountingCostCenterPage, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 import type { CustomerAcceptance, PartyRoleOptionPage, SupplierAcceptance } from "../src/services/api/parties";
 import type { CustomerPaymentAcceptance, CustomerPaymentHistoryPage, ReceivableDetail } from "../src/services/api/receivables";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
 import type { SupplierPaymentHistoryPage } from "../src/services/api/payables";
 import type { ExpenseDetail, ExpenseOptions } from "../src/services/api/expenses";
-import { realAccountingAuxiliary, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
+import { realAccountingAuxiliary, realAccountingContext, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
 import type { PosWorkSessionClosurePreview as WorkSessionClosurePreview } from "../src/services/pos/pos-edge-client";
 
 async function postedEditorResponse(page: Page, context: Awaited<ReturnType<typeof realAccountingWorkspace>>, response: Response): Promise<VoucherDraft> {
   const accepted = await response.json() as VoucherDraft;
   if (accepted.status !== "Pending") return accepted;
   await waitForRealPosting(context, accepted.documentId);
+  // The isolated local API has no cloud push service. In DEV, verify the posted state without a manual refresh.
+  if (process.env.AURALY_E2E_TARGET === "dev") {
+    await expect(page.getByRole("button", { name: "Ver comprobante contabilizado", exact: true }))
+      .toBeVisible({ timeout: 30_000 });
+    return context.scopedJson<VoucherDraft>("GET", `/api/commerce/v1/accounting/manual/drafts/${accepted.documentId}`);
+  }
   const refreshing = page.waitForResponse(value => value.request().method() === "GET" && value.url().endsWith(`/manual/drafts/${accepted.documentId}`));
   await page.getByRole("button", { name: "Actualizar estado", exact: true }).click();
   const refreshed = await refreshing;
@@ -82,6 +88,8 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
   const originalCredit = credits.items.find(item => item.sourceDocumentId === draft.documentId)!;
   const debtAccount = draft.lines.find(line => line.value.existingPosition?.subledgerId === positionId)?.value.accountId;
   if (!debtAccount) throw new Error("La desaplicación guardada debe conservar la cuenta original de la obligación.");
+  const costCenterId = draft.lines[0].value.costCenterId;
+  expect(costCenterId).toBeTruthy();
   const groupId = randomUUID();
   const crossId = randomUUID();
   const crossCapture: SaveVoucherDraft = {
@@ -89,10 +97,10 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
     occurredAt: proposedAccountingDate(context.timeZone), conceptCode: "MANUAL_VOUCHER", voucherTypeCode: "Accounting",
     mainPartyId: partyId, description: "Aplicar el anticipo existente", reference: null, adjustment: null, rowVersion: null,
     lines: [
-      { accountId: debtAccount, partyId, costCenterId: null, description: "Cruzar obligación", debit: payable ? 25 : 0,
+      { accountId: debtAccount, partyId, costCenterId, description: "Cruzar obligación", debit: payable ? 25 : 0,
         credit: payable ? 0 : 25, lineId: randomUUID(), financialGroupId: groupId,
         existingPosition: { subledgerKind: kind, subledgerId: positionId } },
-      { accountId: advance.accountId, partyId, costCenterId: null, description: "Usar anticipo", debit: payable ? 0 : 25,
+      { accountId: advance.accountId, partyId, costCenterId, description: "Usar anticipo", debit: payable ? 0 : 25,
         credit: payable ? 25 : 0, lineId: randomUUID(), financialGroupId: groupId,
         existingPosition: { subledgerKind: payable ? "SupplierCredit" : "CustomerCredit", subledgerId: originalCredit.subledgerId } },
     ],
@@ -442,7 +450,10 @@ test("abono real de cartera conserva la obligación, el recaudo y un solo asient
   const receivableId = randomUUID();
   const documentNumber = `CXC-E2E-${randomUUID()}`;
   const date = proposedAccountingDate(context.timeZone);
-  await scopedJson("POST", `${api}/receivables/preexisting/import`, { businessId, items: [{
+  const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET",
+    `${api}/accounting/cost-centers?isActive=true&pageSize=1`);
+  expect(center).toBeTruthy();
+  await scopedJson("POST", `${api}/receivables/preexisting/import`, { businessId, costCenterId: center.costCenterId, items: [{
     receivableId, customerId: customer.customerId, customerIdentification: null, partySiteId: null,
     documentNumber, issuedAt: date, dueDate: date, amount: 1000.5001,
     counterpartAccountId: counterpart!.accountId, notes: "Apertura aislada para regresión de recaudo",
@@ -464,6 +475,8 @@ test("abono real de cartera conserva la obligación, el recaudo y un solo asient
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
   await page.getByRole("option").filter({ hasText: name }).click();
   await expect(wizard.getByText("Pendiente", { exact: true }).locator("..")).toContainText("1.000,5001");
+  await wizard.getByRole("combobox", { name: "Centro de costo del pago" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await wizard.getByLabel(`Abono para ${documentNumber}`, { exact: true }).fill("100.25");
   await expect(wizard.getByText("Total seleccionado", { exact: true }).locator("../..")).toContainText("100,25");
   await wizard.getByRole("button", { name: "Ir a pagar", exact: true }).click();
@@ -536,7 +549,7 @@ test("un gasto pendiente aparece debajo del tercero en el comprobante manual", a
     purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 0,
   });
   await scopedJson("PUT", `${api}/taxation/counterparty-profiles/${supplier.supplierId}`, {
-    businessId, counterpartyId: supplier.supplierId, appliesWithholding: false, responsibilities: [], jurisdictionCode: "11001",
+    businessId, counterpartyId: supplier.supplierId, responsibilities: [], jurisdictionCode: "11001",
   });
   const options = await scopedJson<ExpenseOptions>("GET", `${api}/expenses/options?includeDirectories=false`);
   const concept = options.concepts.find(item => item.isActive)!;
@@ -597,7 +610,7 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
     purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 0,
   });
   await scopedJson("PUT", `${api}/taxation/counterparty-profiles/${supplier.supplierId}`, {
-    businessId, counterpartyId: supplier.supplierId, appliesWithholding: false, responsibilities: [], jurisdictionCode: "11001",
+    businessId, counterpartyId: supplier.supplierId, responsibilities: [], jurisdictionCode: "11001",
   });
   const options = await scopedJson<ExpenseOptions>("GET", `${api}/expenses/options?includeDirectories=false`);
   const concept = options.concepts.find(item => item.isActive)!;
@@ -731,4 +744,49 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
   });
   expect((await scopedJson<SupplierPaymentHistoryPage>("GET", `${api}/suppliers/${supplier.supplierId}/payments?page=1&pageSize=25`)).items).toEqual(correctedHistory);
   await detailDialog.screenshot({ path: "../work/gasto-anulado-tras-desaplicacion-real.png" });
+});
+
+test("retenciones manuales reales conservan las cuentas de recibo y comprobante", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { scopedJson, businessId } = await realAccountingContext(page);
+  const api = "/api/commerce/v1";
+  const rules = api + "/taxation/withholding-rules";
+  const code = "QA-" + randomUUID().slice(0, 8);
+  const name = "Retención " + code;
+  const account = async (filter: string, prefix: string) => {
+    const { items } = await scopedJson<{ items: AccountingAccount[] }>("GET",
+      `${api}/accounting/account-options?page=1&pageSize=10&${filter}=true&search=${prefix}`);
+    const value = items.find(item => item.code.startsWith(prefix));
+    expect(value, `Falta el auxiliar de pruebas ${prefix}`).toBeDefined();
+    return value!;
+  };
+  const purchase = await account("liabilityOnly", "2365");
+  const sale = await account("assetOnly", "1355");
+  const input = { businessId, code, name, kind: "IncomeTax", jurisdictionCode: null, rate: 2.5,
+    minimumBase: 0, isActive: true, purchaseAccountId: purchase.accountId, saleAccountId: sale.accountId };
+  const saved = await scopedJson<{ruleId: string; version: number}>("POST", rules, input);
+  try {
+    await page.goto("/dashboard/accounting/withholdings");
+    await expect(page.getByText(name, {exact:true})).toBeVisible();
+    for (const receipt of [true, false]) {
+      await page.goto(receipt ? "/dashboard/cash-receipts?new=1" : "/dashboard/financial-traceability?new=1");
+      await page.getByRole("combobox", {name:"Seleccionar tercero principal", exact:true}).click();
+      await page.getByRole("option").first().click();
+      await page.getByRole("button", {name:"Agregar retención"}).click();
+      const dialog = page.getByRole("dialog", {name:"Agregar retención"});
+      await dialog.getByLabel("Retención", {exact:true}).click();
+      await page.getByRole("option").filter({ hasText:name }).click();
+      const base = dialog.getByLabel("Base de retención");
+      await base.fill("100000");
+      await base.blur();
+      await dialog.getByRole("button", {name:"Agregar retención"}).click();
+      const row = page.getByRole("row", {name:"Partida 1", exact:true});
+      await expect(row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true}))
+        .toContainText(receipt ? sale.code : purchase.code);
+      await expect(row.getByRole("textbox", {name:receipt ? "Débito de la partida" : "Crédito de la partida", exact:true}))
+        .toHaveValue("2 500");
+    }
+  } finally {
+    await scopedJson("PUT", rules + "/" + saved.ruleId, {...input, version:saved.version, isActive:false});
+  }
 });

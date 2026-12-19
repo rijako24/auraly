@@ -74,11 +74,14 @@ BEGIN
         FROM dbo.WithholdingRules ruleValue
         WHERE ruleValue.BusinessId=@BusinessId
     )
-    SELECT RuleId,Version,Code,Name,Kind,Direction,Moment,BaseKind,
-           ConceptCode,JurisdictionCode,Rate,MinimumBase,
-           RequiredResponsibilities,EffectiveFrom,EffectiveTo,IsActive
+    SELECT RuleId,Version,Code,Name,Kind,JurisdictionCode,Rate,MinimumBase,SaleAccountId
     FROM CurrentRules
-    WHERE rn=1 AND IsActive=1 AND Direction=N'Sale' AND Moment=N'Accrual'
+    WHERE rn=1 AND IsActive=1 AND SaleAccountId IS NOT NULL
+      AND EXISTS (SELECT 1 FROM dbo.AccountingSourceCategoryMappings mapping
+        JOIN dbo.AccountingConfigurationProfiles profile ON profile.ProfileCode=mapping.ProfileCode
+          AND profile.IsDefault=1 AND profile.IsActive=1
+        CROSS APPLY accounting.PostingAccountReadiness(@TenantId,mapping.Category,CurrentRules.SaleAccountId) eligible
+        WHERE mapping.SourceType=N'SaleWithholdingKind' AND mapping.SourceCode=CurrentRules.Kind)
     ORDER BY Kind,Code;
 
     SELECT warehouseValue.AllowNegativeStockSales,businessValue.PointOfSaleMode,businessValue.TimeZone

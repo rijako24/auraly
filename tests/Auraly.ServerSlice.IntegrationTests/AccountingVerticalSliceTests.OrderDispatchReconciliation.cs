@@ -503,7 +503,7 @@ public sealed partial class AccountingVerticalSliceTests
         Assert.True(delivered.IsSuccessStatusCode, await delivered.Content.ReadAsStringAsync());
 
         using var profile = await admin.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, false, [], "11001"));
+            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, [], "11001"));
         Assert.True(profile.IsSuccessStatusCode, await profile.Content.ReadAsStringAsync());
         var account = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, admin, "5292", "Expense", "General", "Debit");
         var concept = new SaveExpenseConceptRequest(Guid.NewGuid(), fixture.BusinessId, "Peaje de ruta", account.AccountId, null, true);

@@ -38,7 +38,8 @@ public sealed partial class SqlOnlineSalesDraftStore
             draft.TaxAmount,
             time.GetUtcNow(),
             draft.Lines.Any(line => SaleBelowCostPolicy.IsBelowCost(
-                line.Quantity, line.Net, line.DocumentUnitCost)));
+                line.Quantity, line.Net, line.DocumentUnitCost)),
+            EligibleVat: draft.Lines.Where(line => line.TaxCode == "01").Sum(line => line.Tax));
     }
 
     public async Task<OnlineSalesFiscalKeyContext> ResolveFiscalKeyContextAsync(

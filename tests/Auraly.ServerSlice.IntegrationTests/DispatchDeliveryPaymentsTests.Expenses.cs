@@ -22,7 +22,7 @@ public sealed partial class DispatchDeliveryPaymentsTests
             ExpensePermissionCodes.Create,ExpensePermissionCodes.Cancel,DispatchPermissionCodes.Settle,
             TaxationPermissionCodes.ManageWithholdingRules);
         using(var profile=await admin.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,false,[],"11001")))
+            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],"11001")))
             Assert.True(profile.IsSuccessStatusCode,await profile.Content.ReadAsStringAsync());
         using var driver=fixture.CreateUserClient(fixture.UserId,DispatchPermissionCodes.ExecuteDeliveries);
         var cash=await CreateFormAsync("Cash");

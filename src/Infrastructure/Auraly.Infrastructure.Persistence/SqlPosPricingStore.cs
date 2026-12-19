@@ -60,13 +60,8 @@ public sealed partial class SqlCatalogStore
         while (await reader.ReadAsync(ct))
             rules.Add(new(
                 reader.GetGuid(0), reader.GetInt32(1), reader.GetString(2), reader.GetString(3),
-                reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetString(8),
-                reader.IsDBNull(9) ? null : reader.GetString(9), reader.GetDecimal(10),
-                reader.GetDecimal(11), JsonSerializer.Deserialize<string[]>(reader.GetString(12)) ?? [],
-                DateOnly.FromDateTime(reader.GetDateTime(13)),
-                reader.IsDBNull(14) ? null : DateOnly.FromDateTime(reader.GetDateTime(14)),
-                reader.GetBoolean(15)));
+                reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+                reader.GetDecimal(6), reader.GetDecimal(7), reader.GetGuid(8)));
         bool? warehouseAllowsNegativeStock = null;
         string? pointOfSaleMode = null;
         string? timeZone = null;

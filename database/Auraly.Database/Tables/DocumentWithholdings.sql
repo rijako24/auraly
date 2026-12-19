@@ -17,7 +17,8 @@ CREATE TABLE [dbo].[DocumentWithholdingSnapshots]
 GO
 CREATE INDEX [IX_DocumentWithholdingSnapshots_Business_Recognized]
     ON [dbo].[DocumentWithholdingSnapshots] ([BusinessId],[RecognizedAt] DESC)
-    INCLUDE ([DocumentId],[DocumentType]);
+    INCLUDE ([DocumentId],[DocumentType])
+    WHERE [WithholdingTotal]>0;
 GO
 CREATE TABLE [dbo].[DocumentWithholdingLines]
 (
@@ -45,7 +46,8 @@ CREATE TABLE [dbo].[DocumentWithholdingLines]
       REFERENCES [dbo].[AccountingAccounts] ([AccountId]),
     CONSTRAINT [CK_DocumentWithholdingLines_Source] CHECK (
       ([RuleId] IS NOT NULL AND [RuleVersion] IS NOT NULL AND [AccountId] IS NULL AND [ManualLineId] IS NULL)
-      OR ([RuleId] IS NULL AND [RuleVersion] IS NULL AND [AccountId] IS NOT NULL AND [ManualLineId] IS NOT NULL)),
+      OR ((([RuleId] IS NULL AND [RuleVersion] IS NULL) OR ([RuleId] IS NOT NULL AND [RuleVersion] IS NOT NULL))
+        AND [AccountId] IS NOT NULL AND [ManualLineId] IS NOT NULL)),
     CONSTRAINT [CK_DocumentWithholdingLines_Amount] CHECK ([TaxableBase]>=0 AND [Amount]>0 AND [Rate]>0)
 );
 GO

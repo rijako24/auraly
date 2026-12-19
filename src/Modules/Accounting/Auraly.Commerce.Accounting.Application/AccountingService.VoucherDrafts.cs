@@ -29,7 +29,7 @@ public sealed partial class AccountingService
                 var applied = line.Value.LineId is { } lineId && appliedForms is not null && appliedForms.TryGetValue(lineId,out var used) ? used : null;
                 var selected = line.Value.PaymentEvidence;
                 return line.Value with { AccountId=applied?.AccountId ?? line.Value.AccountId,Reference=null,LineId=ids.NewId(),
-                    ExistingPosition=null,FinancialGroupId=null,DueDate=null,FinancialDiscountEarned=null,FinancialConceptTargetLineId=null,
+                    ExistingPosition=null,FinancialGroupId=null,DueDate=null,FinancialDiscountEarned=null,FinancialConceptTargetLineId=null,Withholding=null,
                     // Retain form identity, clearing transaction-specific evidence.
                     // Actual account evidence comes from the completed result only.
                     PaymentEvidence=selected?.PaymentMethodId is null ? null : new VoucherPaymentEvidence(
@@ -78,7 +78,7 @@ public sealed partial class AccountingService
         if (request.PayloadVersion != 4 && (request.VoucherTypeCode is not null || request.WorkSessionId is not null || request.FiscalCapture is not null ||
             request.Lines?.Any(line => line is not null && (line.ExistingPosition is not null || line.FinancialGroupId is not null ||
                 line.DueDate is not null || line.PartySiteId is not null || line.PaymentEvidence is not null ||
-                line.FinancialDiscountEarned is not null || line.FinancialConceptId is not null || line.FinancialConceptTargetLineId is not null)) == true))
+                line.FinancialDiscountEarned is not null || line.FinancialConceptId is not null || line.FinancialConceptTargetLineId is not null || line.Withholding is not null)) == true))
             throw new AccountingValidationException("Los vínculos y datos financieros requieren la versión financiera del comprobante.");
         if (request.ClonedFromDocumentId is not null) Demand(user, AccountingPermissionCodes.Read);
         if (request.DocumentId == Guid.Empty || request.OccurredAt == default || request.MainPartyId == Guid.Empty ||
@@ -92,11 +92,13 @@ public sealed partial class AccountingService
         ValidateDraftVersion(request.RowVersion, required: false);
         foreach (var line in request.Lines)
         {
-            if (line is null || string.IsNullOrWhiteSpace(line.Description) || line.Description.Length > 500 ||
+            if (line is null || line.Description?.Length > 500 ||
+                (string.IsNullOrWhiteSpace(line.Description) && (request.DocumentType != AccountingManualDocumentTypes.ManualVoucher ||
+                    request.VoucherTypeCode is not (null or "Accounting" or "Disbursement") || request.FiscalCapture is not null)) ||
                 !ValidDraftAmount(line.Debit) || !ValidDraftAmount(line.Credit) ||
                 line.BaseAmount is { } recordedBase && !ValidDraftAmount(decimal.Abs(recordedBase)) ||
                 line.AccountId == Guid.Empty || line.PartyId == Guid.Empty || line.CostCenterId == Guid.Empty || line.FinancialConceptId==Guid.Empty ||
-                line.FinancialConceptTargetLineId == Guid.Empty || line.FinancialConceptTargetLineId is not null && line.FinancialConceptId is null)
+                line.FinancialConceptTargetLineId == Guid.Empty || line.FinancialConceptTargetLineId is not null && line.FinancialConceptId is null && line.Withholding is null)
                 throw new AccountingValidationException("Revisa los valores y las dimensiones de las partidas.");
             ValidateDraftReference(line.Reference);
             if (request.PayloadVersion == 4)
@@ -146,7 +148,7 @@ public sealed partial class AccountingService
             Description = request.Description.Trim(), ConceptCode = request.ConceptCode.Trim(),
             Reference = Normalize(request.Reference), VoucherTypeCode = Normalize(request.VoucherTypeCode),
             Lines = request.Lines.Select(line => line with {
-                Description = line.Description.Trim(), Reference = Normalize(line.Reference),
+                Description = Normalize(line.Description) ?? request.Description.Trim(), Reference = Normalize(line.Reference),
                 PaymentEvidence = NormalizeVoucherPaymentEvidence(line.PaymentEvidence) }).ToArray()
         }), cancellationToken);
     }
@@ -198,7 +200,8 @@ public sealed partial class AccountingService
                         draft.PayloadVersion == 4 ? line.Value.Reference : null,
                         draft.PayloadVersion == 4 ? line.Value.FinancialDiscountEarned : null,
                         draft.PayloadVersion == 4 ? line.Value.FinancialConceptId : null,
-                        draft.PayloadVersion == 4 ? line.Value.FinancialConceptTargetLineId : null)).ToArray(),
+                        draft.PayloadVersion == 4 ? line.Value.FinancialConceptTargetLineId : null,
+                        draft.PayloadVersion == 4 ? line.Value.Withholding : null)).ToArray(),
                 draft.MainPartyId, draft.PayloadVersion,
                 reference, draft.PayloadVersion == 4 ? draft.VoucherTypeCode : null,
                 draft.PayloadVersion == 4 ? draft.WorkSessionId : null, draft.PayloadVersion == 4 ? draft.CurrencyCode : null,

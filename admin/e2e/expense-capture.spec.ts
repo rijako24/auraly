@@ -1,82 +1,57 @@
 import { expect, test } from "@playwright/test";
 import { openExpenses, businessId, accountId, supplierId, conceptId } from "./support/expense-workspace";
 
-for (const width of [1366, 390]) {
-  test(`revisión tributaria explícita sin perfil conserva el cálculo y cabe en ${width}`, async ({ page, baseURL }, info) => {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 768 });
-    const { dialog, state } = await openExpenses(page, baseURL!, true,
-      { manageWithholdings: true, rules: [], incompleteTaxProfile: true,
-        supplierName: "Proveedor comercial con nombre extenso para verificar el formulario móvil" });
-    const confirm = dialog.getByRole("button", { name: "Confirmar gasto", exact: true });
-    await expect(confirm).toBeDisabled();
-    await dialog.getByRole("button", { name: "Confirmar revisión", exact: true }).click();
-    const review = page.getByRole("dialog", { name: "Confirmar revisión tributaria", exact: true });
-    await expect(review.getByLabel("Motivo del ajuste")).toBeFocused();
-    await expect(review.getByRole("button", { name: "Aplicar", exact: true })).toBeDisabled();
-    await review.getByLabel("Motivo del ajuste").fill("Soporte revisado para esta operación sin retención");
-    await page.screenshot({ path: info.outputPath(`tax-review-dialog-${width}.png`), fullPage: true });
-    expect(await review.evaluate(element => element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
-    await review.getByRole("button", { name: "Aplicar", exact: true }).click();
-    await expect.poll(() => state.preview.length).toBe(2);
-    expect(state.preview.at(-1)!.withholdingAdjustments).toEqual([expect.objectContaining({
-      action: "Review", reviewBasisHash: "preview-basis-from-the-server", amount: null, taxableBase: null,
-    })]);
-    await expect(dialog.getByText("Revisión tributaria confirmada", { exact: true })).toBeVisible();
-    await expect(confirm).toBeEnabled();
-    expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await page.screenshot({ path: info.outputPath(`tax-review-form-${width}.png`), fullPage: true });
-    await confirm.click();
-    await expect.poll(() => state.confirm.length).toBe(1);
-    expect(state.confirm[0].withholdingAdjustments).toEqual(state.preview.at(-1)!.withholdingAdjustments);
-    expect(state.accountReads).toBe(0);
+const retention = { businessId, ruleId: "11111111-7777-4444-aaaa-222222222222",
+  version: 1, code: "RF", name: "Retefuente servicios", kind: "IncomeTax", rate: 2.5,
+  baseKind: "TaxExclusiveAmount", minimumBase: 0, isActive: true, purchaseAccountId: accountId };
+
+for (const width of [1366, 820, 390]) {
+  test(`retención manual en gasto sin perfil a ${width} px`, async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width, height: width === 1366 ? 768 : 844 });
+    const { state, dialog } = await openExpenses(page, baseURL!, true,
+      { manageWithholdings: true, rules: [retention, { ...retention, ruleId: "sale", purchaseAccountId: null, saleAccountId: accountId }] });
+    await expect.poll(() => state.preview.length).toBe(1);
+    expect(state.preview[0].withholdingAdjustments ?? []).toEqual([]);
+    await dialog.getByRole("button", { name: "Agregar retención" }).click();
+    const modal = page.getByRole("dialog", { name: "Agregar retención" });
+    await modal.getByLabel("Retención", { exact: true }).click();
+    await page.getByRole("option", { name: /Retefuente servicios/ }).click();
+    const held = modal.getByLabel("Valor retenido");
+    await expect(held).toHaveValue("3 000");
+    await held.fill("2500");
+    await held.blur();
+    const add = modal.getByRole("button", { name: "Agregar retención" });
+    await expect(add).toBeDisabled();
+    await modal.getByLabel("Motivo del ajuste").fill("Valor certificado");
+    expect(await modal.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath("retencion.png") });
+    await add.click();
+    await expect.poll(() => state.preview.at(-1)?.withholdingAdjustments).toMatchObject([
+      { ruleId: retention.ruleId, ruleVersion: 1, amount: 2500, reason: "Valor certificado" },
+    ]);
+    await dialog.getByRole("button", { name: "Editar retención" }).click();
+    const edit = page.getByRole("dialog", { name: "Editar retención" });
+    await expect(edit.getByLabel("Motivo del ajuste")).toHaveValue("Valor certificado");
+    await edit.getByLabel("Valor retenido").fill("3000");
+    await edit.getByRole("button", { name: "Guardar cambios" }).click();
+    await expect.poll(() => state.preview.at(-1)?.withholdingAdjustments).toMatchObject([{ amount: null }]);
+    await dialog.getByRole("button", { name: "Quitar retención" }).click();
+    await expect.poll(() => state.preview.at(-1)?.withholdingAdjustments).toEqual([]);
   });
 }
 
-test("la revisión tributaria se retira al editar una línea", async ({ page, baseURL }) => {
-  const { dialog, state } = await openExpenses(page, baseURL!, true,
-    { manageWithholdings: true, rules: [], incompleteTaxProfile: true });
-  await dialog.getByRole("button", { name: "Confirmar revisión", exact: true }).click();
-  const review = page.getByRole("dialog", { name: "Confirmar revisión tributaria", exact: true });
-  await review.getByLabel("Motivo del ajuste").fill("Revisión de la primera base");
-  await review.getByRole("button", { name: "Aplicar", exact: true }).click();
-  await expect.poll(() => state.preview.length).toBe(2);
-  await dialog.getByRole("button", { name: "Editar gasto 1" }).click();
-  const line = page.getByRole("dialog", { name: "Editar gasto", exact: true });
-  await line.getByLabel("Base antes de IVA").fill("20000");
-  await line.getByRole("button", { name: "Guardar cambios", exact: true }).click();
-  await expect.poll(() => state.preview.length).toBe(3);
-  expect(state.preview.at(-1)!.withholdingAdjustments).toEqual([]);
-  await expect(dialog.getByRole("button", { name: "Confirmar gasto", exact: true })).toBeDisabled();
-});
-
-test("un usuario sin permiso tributario no puede confirmar la revisión", async ({ page, baseURL }) => {
-  const { dialog } = await openExpenses(page, baseURL!, true, { incompleteTaxProfile: true });
-  await expect(dialog.getByRole("button", { name: "Confirmar revisión", exact: true })).toBeDisabled();
-});
-
-test("el gasto guardado conserva visible el motivo de su revisión tributaria", async ({ page, baseURL }) => {
-  await page.setViewportSize({width:390,height:844});
-  const {dialog}=await openExpenses(page,baseURL!);
-  await dialog.getByRole("button",{name:"Cerrar ventana",exact:true}).click();
-  const expenseId="88888888-8888-8888-8888-888888888888";
-  const item={expenseId,documentNumber:"G-REVISADO",supplierDocumentNumber:"FV-REVISADO",supplierId,
-    supplierName:"Proveedor sin perfil",conceptId,conceptName:"Servicio frecuente",issuedAt:"2026-11-24T12:00:00-05:00",
-    dueDate:"2026-12-24T12:00:00-05:00",grossAmount:100,withholdingAmount:0,netPayable:100,outstandingAmount:100,
-    payableStatus:"Open",status:"Processed",currencyCode:"COP",purchaseEvidenceType:"SupplierElectronicInvoice",chargeReturned:false};
-  await page.route(`**/expenses/${expenseId}`,route=>route.fulfill({json:{...item,description:"Soporte revisado",lines:[],
-    withholding:{grossAmount:100,withholdingTotal:0,netAmount:100,lines:[],adjustments:[{ruleId:"00000000-0000-0000-0000-000000000000",
-      action:"Review",reason:"Soporte y retenciones comprobados para este gasto",adjustedByUserId:"33333333-3333-3333-3333-333333333333"}]},payable:null}}));
-  await page.route("**/expenses?**",route=>route.fulfill({json:{items:[item],page:1,pageSize:25,totalCount:1,totalPages:1,grossTotal:100,withholdingTotal:0,netPayableTotal:100}}));
-  await page.getByPlaceholder("Documento, proveedor o concepto").fill("G-REVISADO");
-  await page.getByRole("button",{name:"Ver gasto G-REVISADO",exact:true}).click();
-  await expect(page.getByText("Revisión tributaria confirmada",{exact:true})).toBeVisible();
-  await expect(page.getByText("Soporte y retenciones comprobados para este gasto",{exact:false})).toBeVisible();
+test("gastos sin permiso de retención no agregan descuentos automáticos", async ({ page, baseURL }) => {
+  const { state, dialog } = await openExpenses(page, baseURL!, true, { rules: [retention] });
+  await expect(dialog.getByRole("button", { name: "Agregar retención" })).toBeDisabled();
+  await expect.poll(() => state.preview.length).toBe(1);
+  expect(state.preview[0].withholdingAdjustments ?? []).toEqual([]);
 });
 
 test("cerrar gasto durante el cálculo libera la página y permite abrirlo otra vez", async ({ page, baseURL }) => {
   const { dialog, releasePreview } = await openExpenses(page, baseURL!, false, {holdPreview:true});
   try {
-    await expect(dialog.getByText("Calculando retenciones…")).toBeVisible();
+    await expect(dialog.getByText("Calculando el gasto…")).toBeVisible();
     await dialog.getByRole("button", { name: "Cerrar ventana", exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await page.getByRole("button", { name: "Nuevo gasto", exact: true }).click();
@@ -120,99 +95,11 @@ test("historial de gastos presenta cada documento sin desplazamiento horizontal 
   expect(await row.evaluate(element => element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
 });
 
-test("agregar retención manual funciona sin reglas configuradas", async ({ page, baseURL }) => {
-  const { dialog, state } = await openExpenses(page, baseURL!, false, {manageWithholdings:true,rules:[]});
-  const add = dialog.getByRole("button", {name:"Agregar retención"});
-  await expect(add).toBeVisible();
-  await expect(add).toBeEnabled();
-  await add.click();
-  const manual = page.getByRole("dialog", {name:"Agregar retención manual"});
-  await expect(manual).toBeVisible();
-  await manual.getByRole("combobox", {name:"Tipo de retención"}).click();
-  await page.getByRole("option", {name:"ReteICA"}).click();
-  await manual.getByLabel("Concepto o nombre").fill("ReteICA puntual");
-  await manual.getByLabel("Base de retención").fill("10000");
-  await manual.getByLabel("Tarifa %").fill("2.5");
-  await manual.getByLabel("Jurisdicción").fill("11001");
-  await manual.getByRole("combobox", {name:"Seleccionar cuenta contable"}).click();
-  await page.getByRole("option", {name:/236570/}).click();
-  await manual.getByLabel("Motivo").fill("Revisión contable");
-  await manual.getByRole("button", {name:"Aplicar retención"}).click();
-  await expect.poll(() => state.preview.length).toBe(2);
-  expect((state.preview.at(-1)!.withholdingAdjustments as Array<{action:string;accountId:string}>)[0]).toMatchObject({action:"Manual",accountId:"88888888-8888-8888-8888-888888888888"});
-});
-
-test("la regla automática no se duplica y permite ajustar su retención", async ({ page, baseURL }) => {
-  const rule = {ruleId:"rule",businessId,version:1,code:"RF",name:"Retefuente servicios",kind:"IncomeTax",
-    direction:"Purchase",moment:"Accrual",baseKind:"TaxExclusiveAmount",conceptCode:null,jurisdictionCode:null,
-    rate:2.5,minimumBase:0,requiredResponsibilities:[],effectiveFrom:"2026-01-01",effectiveTo:null,isActive:true,appliesAutomatically:true,defaultAccountId:null};
-  const { dialog } = await openExpenses(page, baseURL!, false, {manageWithholdings:true,rules:[rule]});
-  await expect(dialog.getByRole("button", {name:"Agregar retención"})).toBeEnabled();
-  await dialog.getByRole("button", {name:"Editar Retefuente servicios"}).click();
-  await expect(page.getByRole("dialog", {name:"Ajustar retención"})).toBeVisible();
-});
-
-test("sin reglas de compra permite abrir retención puntual", async ({ page, baseURL }) => {
-  const { dialog } = await openExpenses(page, baseURL!, false, {manageWithholdings:true,rules:[]});
-  await expect(dialog.getByRole("button", {name:"Agregar retención"})).toBeVisible();
-  await expect(dialog.getByRole("button", {name:"Agregar retención"})).toBeEnabled();
-});
-
-test("guardar como regla es opcional y no activa el cálculo automático", async ({ page, baseURL }) => {
-  const { dialog, state } = await openExpenses(page, baseURL!, false, {manageWithholdings:true,rules:[]});
-  await dialog.getByRole("button", {name:"Agregar retención"}).click();
-  const manual = page.getByRole("dialog", {name:"Agregar retención manual"});
-  await manual.getByRole("combobox", {name:"Tipo de retención"}).click();
-  await page.getByRole("option", {name:"ReteICA"}).click();
-  await manual.getByLabel("Concepto o nombre").fill("ReteICA local");
-  await manual.getByLabel("Base de retención").fill("10000");
-  await manual.getByLabel("Tarifa %").fill("1");
-  await manual.getByLabel("Jurisdicción").fill("11001");
-  await manual.getByRole("combobox", {name:"Seleccionar cuenta contable"}).click();
-  await page.getByRole("option", {name:/236570/}).click();
-  await manual.getByLabel("Motivo").fill("Aplicación contable puntual");
-  const checkbox = manual.getByRole("checkbox", {name:"Guardar como regla para usarla después"});
-  await expect(checkbox).not.toBeChecked();
-  await checkbox.click();
-  await manual.getByLabel("Código de la regla").fill("ICA-LOCAL");
-  await manual.getByRole("button", {name:"Aplicar retención"}).click();
-  await expect.poll(() => state.savedRules.length).toBe(1);
-  expect(state.savedRules[0]).toMatchObject({code:"ICA-LOCAL",appliesAutomatically:false,
-    defaultAccountId:"88888888-8888-8888-8888-888888888888"});
-});
-
-test("la retención se recalcula al agregar, editar y quitar gastos antes de completar la factura", async ({ page, baseURL }) => {
-  const { state, dialog } = await openExpenses(page, baseURL!, false);
-  await expect.poll(() => state.preview.length).toBe(1);
-  await expect(dialog.getByRole("region", { name: "Cálculo del gasto" })).toContainText("Retefuente servicios");
-  await expect(dialog.getByRole("button", { name: "Confirmar gasto", exact: true })).toBeDisabled();
-
-  await dialog.getByRole("button", { name: "Editar gasto 1" }).click();
-  const editing = page.getByRole("dialog", { name: "Editar gasto" });
-  await editing.getByLabel("Base antes de IVA").fill("150000");
-  await editing.getByLabel("Base antes de IVA").blur();
-  await editing.getByRole("button", { name: "Guardar cambios" }).click();
-  await expect.poll(() => state.preview.length).toBe(2);
-  expect((state.preview.at(-1)!.lines as Array<{ taxExclusiveAmount: number }>)[0].taxExclusiveAmount).toBe(150000);
-  await expect(dialog.getByRole("region", { name: "Cálculo del gasto" })).toContainText("150.000");
-
-  await dialog.getByRole("button", { name: "Agregar gasto", exact: true }).click();
-  const adding = page.getByRole("dialog", { name: "Agregar gasto", exact: true });
-  await adding.getByLabel("Concepto de gasto").click();
-  await page.getByRole("option", { name: "Servicio frecuente" }).click();
-  await adding.getByLabel("Base antes de IVA").fill("50000");
-  await adding.getByLabel("Base antes de IVA").blur();
-  await adding.getByRole("button", { name: "Agregar a la grilla" }).click();
-  await expect.poll(() => state.preview.length).toBe(3);
-
-  await dialog.getByRole("button", { name: "Quitar gasto 1" }).click();
-  await expect.poll(() => state.preview.length).toBe(4);
-  expect((state.preview.at(-1)!.lines as Array<{ taxExclusiveAmount: number }>)[0].taxExclusiveAmount).toBe(50000);
-  await expect(dialog.getByRole("region", { name: "Cálculo del gasto" })).toContainText("50.000");
-  await dialog.getByRole("button", { name: "Quitar gasto 1" }).click();
-  await expect(dialog.getByRole("region", { name: "Cálculo del gasto" })).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: "Confirmar gasto", exact: true })).toBeDisabled();
-  expect(state.preview).toHaveLength(4);
+test("un catálogo vacío no permite inventar cuentas de retención", async ({page, baseURL}) => {
+  const { dialog } = await openExpenses(page, baseURL!, true, {manageWithholdings: true});
+  await dialog.getByRole("button", { name: "Agregar retención" }).click();
+  await expect(page.getByText(/No hay más retenciones/)).toBeVisible();
+  await expect(page.getByRole("dialog", {name:"Agregar retención"}).getByRole("button", {name:"Agregar retención"})).toBeDisabled();
 });
 
 test("conceptos con cuenta automática, fechas Auraly y cálculo obligatorio antes de confirmar", async ({ page, baseURL }, info) => {
@@ -271,14 +158,14 @@ test("conceptos con cuenta automática, fechas Auraly y cálculo obligatorio ant
   await expect.poll(() => state.list).toBe(reads + 1);
 });
 
-test("perfil incompleto y cálculo desactualizado requieren un cálculo vigente", async ({ page, baseURL }) => {
+test("base inválida y cálculo desactualizado requieren un cálculo vigente", async ({ page, baseURL }) => {
   const { state, dialog } = await openExpenses(page, baseURL!);
   await expect.poll(() => state.preview.length).toBe(1);
   state.canConfirm = false;
   await dialog.getByRole("button", { name: "Editar gasto 1" }).click();
   await page.getByRole("dialog", { name: "Editar gasto" }).getByLabel("Descripción de la línea").fill("Cambio tributario");
   await page.getByRole("dialog", { name: "Editar gasto" }).getByRole("button", { name: "Guardar cambios" }).click();
-  await expect(dialog.getByText("Falta el perfil tributario del proveedor.")).toBeVisible();
+  await expect(dialog.getByText("Verifica la base del gasto.")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Confirmar gasto", exact: true })).toBeDisabled();
   state.canConfirm = true; state.conflict = true;
   await dialog.getByRole("button", { name: "Editar gasto 1" }).click();
@@ -416,3 +303,23 @@ test.describe("calendario de sede en gastos", () => {
     expect(state.contextReads).toBe(1);
   });
 });
+
+for (const [mode, minimumBase, applied] of [
+  ["AboveBase",120000,true], ["AboveBase",130000,false], ["Always",130000,true], ["NotApplicable",0,false],
+] as const) {
+  test(`preferencia del proveedor ${mode} mínimo ${minimumBase} permite quitar la retención`, async ({page,baseURL}) => {
+    const { state, dialog } = await openExpenses(page,baseURL!,true,{
+      manageWithholdings:true, rules:[{ ...retention, minimumBase }],
+      preferences:[{kind:"IncomeTax",mode,ruleId:mode==="NotApplicable" ? null : retention.ruleId}],
+    });
+    await expect.poll(() => state.preview.length).toBeGreaterThan(0);
+    const remove = dialog.getByRole("button",{name:"Quitar retención"});
+    if (applied) {
+      await expect(remove).toBeVisible();
+      await expect.poll(() => state.preview.at(-1)?.withholdingAdjustments).toMatchObject([{ruleId:retention.ruleId}]);
+      await remove.click();
+    }
+    await expect(remove).toHaveCount(0);
+    await expect.poll(() => state.preview.at(-1)?.withholdingAdjustments ?? []).toEqual([]);
+  });
+}

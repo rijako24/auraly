@@ -36,7 +36,9 @@ public sealed record CompleteOnlineSalesDraftRequest(
     IReadOnlyList<OnlineSalesPayment> Payments,
     OnlineSalesCreditTerms? Credit = null,
     string DocumentType = PosSaleDocumentTypes.Invoice,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CostCenterId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CostCenterId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<WithholdingAdjustmentRequest>? WithholdingAdjustments = null);
 
 public sealed record OnlineSalesReceiptLine(
     string ProductCode,

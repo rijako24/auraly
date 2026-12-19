@@ -134,7 +134,21 @@ public sealed partial class SqlPayablesStore
             SELECT movement.PayableId,movement.Balance,COALESCE(paid.PaidAmount,0) PaidAmount
             INTO #FinancialAmounts
             FROM Movement movement LEFT JOIN Paid paid ON paid.PayableId=movement.PayableId;
+            ;WITH ReturnsAtCutoff AS (
+              SELECT effect.PayableId,SUM(effect.PayableCreditAmount+effect.SupplierCreditAmount) ReturnedAmount,
+                SUM(effect.SupplierCreditAmount) ReturnCreditAmount
+              FROM #ScopedKeys scoped
+              JOIN dbo.PurchaseReturnFinancialEffects effect ON effect.PayableId=scoped.PayableId
+              JOIN dbo.PurchaseReturns r ON r.PurchaseReturnId=effect.PurchaseReturnId AND r.BusinessId=@BusinessId
+              WHERE effect.CreatedAt<@Cutoff AND r.ReturnedAt<@Cutoff
+                AND NOT EXISTS(SELECT 1 FROM dbo.PurchaseReturns revision
+                  JOIN dbo.PurchaseReturnFinancialEffects posted ON posted.PurchaseReturnId=revision.PurchaseReturnId
+                  WHERE revision.ReplacesReturnId=r.PurchaseReturnId AND revision.BusinessId=r.BusinessId
+                    AND revision.ReturnedAt<@Cutoff AND posted.CreatedAt<@Cutoff)
+              GROUP BY effect.PayableId
+            )
             SELECT scoped.*,COALESCE(financial.Balance,0) OutstandingAmount,
+              COALESCE(ret.ReturnedAmount,0) ReturnedAmount,COALESCE(ret.ReturnCreditAmount,0) ReturnCreditAmount,
               financial.PaidAmount,
               CASE WHEN financial.Balance<=0 THEN
                 CASE WHEN cancellation.PayableId IS NOT NULL THEN N'Cancelled' ELSE N'Paid' END
@@ -143,6 +157,7 @@ public sealed partial class SqlPayablesStore
             INTO #Ledger
             FROM #Scoped scoped
             JOIN #FinancialAmounts financial ON financial.PayableId=scoped.PayableId
+            LEFT JOIN ReturnsAtCutoff ret ON ret.PayableId=scoped.PayableId
             LEFT JOIN #CancelledAtCutoff cancellation ON cancellation.PayableId=scoped.PayableId;
 
             SELECT *,CASE WHEN OutstandingAmount>0 AND DueDate<@AgeDay
@@ -165,14 +180,15 @@ public sealed partial class SqlPayablesStore
               SUM(Overdue31To60Amount) Overdue31To60Amount,SUM(Overdue61To90Amount) Overdue61To90Amount,
               SUM(OverdueOver90Amount) OverdueOver90Amount,
               CAST(NULL AS uniqueidentifier) PayableId,CAST(NULL AS nvarchar(80)) DocumentNumber,
-              CAST(NULL AS datetimeoffset(7)) IssuedAt,CAST(NULL AS datetimeoffset(7)) DueDate
+              CAST(NULL AS datetimeoffset(7)) IssuedAt,CAST(NULL AS datetimeoffset(7)) DueDate,
+              SUM(ReturnedAmount) ReturnedAmount,SUM(ReturnCreditAmount) ReturnCreditAmount
             INTO #Report FROM #Filtered WHERE @Consolidated=1
             GROUP BY SupplierId,SupplierName,Identification,PartySiteId,PartySiteName,CurrencyCode
             UNION ALL
             SELECT SupplierId,SupplierName,Identification,PartySiteId,PartySiteName,
               CurrencyCode,1,OriginalAmount,PaidAmount,OutstandingAmount,OverdueAmount,
               NotDueAmount,Overdue1To30Amount,Overdue31To60Amount,Overdue61To90Amount,OverdueOver90Amount,
-              PayableId,DocumentNumber,IssuedAt,DueDate
+              PayableId,DocumentNumber,IssuedAt,DueDate,ReturnedAmount,ReturnCreditAmount
             FROM #Filtered WHERE @Consolidated=0;
 
             SELECT CurrencyCode,COUNT(*) Rows,COALESCE(SUM(InvoiceCount),0),
@@ -189,7 +205,7 @@ public sealed partial class SqlPayablesStore
               CurrencyCode,InvoiceCount,OriginalAmount,PaidAmount,OutstandingAmount,
               OverdueAmount,PayableId,DocumentNumber,IssuedAt,DueDate,
               NotDueAmount,Overdue1To30Amount,Overdue31To60Amount,Overdue61To90Amount,OverdueOver90Amount,
-              documentIdentity.InternalDocumentNumber,documentIdentity.FiscalNumber
+              documentIdentity.InternalDocumentNumber,documentIdentity.FiscalNumber,page.ReturnedAmount,page.ReturnCreditAmount
             FROM #Page page
             OUTER APPLY(SELECT COALESCE(fiscal.AuralyDocumentNumber,expense.DocumentNumber,receipt.DocumentNumber) InternalDocumentNumber,fiscal.FiscalNumber
               FROM dbo.Payables original
@@ -275,7 +291,10 @@ public sealed partial class SqlPayablesStore
                 Overdue31To60Amount = reader.GetDecimal(17), Overdue61To90Amount = reader.GetDecimal(18),
                 OverdueOver90Amount = reader.GetDecimal(19),
                 InternalDocumentNumber=reader.IsDBNull(20)?null:reader.GetString(20),
-                FiscalNumber=reader.IsDBNull(21)?null:reader.GetString(21)
+                FiscalNumber=reader.IsDBNull(21)?null:reader.GetString(21),
+                DaysPastDue = reader.IsDBNull(14) ? null : PortfolioAging.Calculate(reader.GetDecimal(9),
+                    reader.GetDateTimeOffset(14), query.Cutoff, zone).OverdueDays,
+                ReturnedAmount = reader.GetDecimal(22), ReturnCreditAmount = reader.GetDecimal(23)
             });
         await reader.NextResultAsync(token);
         var applications = new Dictionary<Guid, List<PayablesReportApplication>>();

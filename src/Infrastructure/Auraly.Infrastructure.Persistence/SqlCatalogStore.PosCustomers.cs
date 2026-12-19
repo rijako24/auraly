@@ -173,7 +173,12 @@ public sealed partial class SqlCatalogStore
           WHERE site.PartyId=party.PartyId AND site.IsActive=1
           ORDER BY site.IsPrimary DESC,site.Name,site.PartySiteId
           FOR JSON PATH
-        ),N'[]'))
+        ),N'[]')),
+        COALESCE((SELECT preference.Kind kind,preference.Mode mode,preference.RuleId ruleId
+         FROM dbo.CounterpartyWithholdings preference
+         WHERE preference.TenantId=@TenantId AND preference.CounterpartyId=customer.CustomerId
+           AND preference.BusinessId=@BusinessId AND preference.RuleId IS NOT NULL
+         ORDER BY preference.Kind FOR JSON PATH),N'[]')
         """;
 
     private static PosCustomerPricing ReadPosCustomer(SqlDataReader reader, int offset) => new(
@@ -192,5 +197,6 @@ public sealed partial class SqlCatalogStore
         reader.GetInt32(offset + 12),
         reader.IsDBNull(offset + 13) ? null : reader.GetFieldValue<DateTimeOffset>(offset + 13),
         reader.IsDBNull(offset + 14) ? null : reader.GetFieldValue<DateTimeOffset>(offset + 14),
-        JsonSerializer.Deserialize<PosCustomerSite[]>(reader.GetString(offset + 15)) ?? []);
+        JsonSerializer.Deserialize<PosCustomerSite[]>(reader.GetString(offset + 15)) ?? [],
+        WithholdingPreferencesJson: reader.GetString(offset + 16));
 }

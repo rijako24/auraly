@@ -97,7 +97,10 @@ public sealed record OnlineSaleSettlementContext(
     decimal TaxExclusiveAmount,
     decimal VatAmount,
     DateTimeOffset OccurredAt,
-    bool HasBelowCostLine = false);
+    bool HasBelowCostLine = false,
+    decimal? EligibleVat = null,
+    Guid OperatorId = default,
+    IReadOnlyList<WithholdingAdjustmentRequest>? Selections = null);
 
 public sealed record PreparedOnlineSaleSettlement(
     OnlineSaleSettlementContext Context,
@@ -115,12 +118,6 @@ public sealed record OnlineOrderCreditValidationIssue(
 
 public interface IOnlineSaleWithholdingCalculator
 {
-    Task WarmAsync(
-        Guid tenantId,
-        Guid businessId,
-        IReadOnlyCollection<Guid> customerIds,
-        CancellationToken cancellationToken);
-
     Task<WithholdingCalculationSnapshot> CalculateAsync(
         Guid tenantId,
         OnlineSaleSettlementContext context,
@@ -248,17 +245,6 @@ public sealed class OnlineSalesCheckoutService(
         _fiscalKeyContextByBusiness = [];
 
 
-    public Task WarmSettlementBatchAsync(
-        OnlineSalesUserIdentity user,
-        Guid businessId,
-        IReadOnlyCollection<Guid> customerIds,
-        CancellationToken cancellationToken = default)
-    {
-        DemandPermission(user);
-        return withholdings.WarmAsync(
-            user.TenantId, businessId, customerIds, cancellationToken);
-    }
-
     public Task<IReadOnlyList<OnlineOrderCreditValidationIssue>> ValidateOrderCreditBatchAsync(
         OnlineSalesUserIdentity user,
         Guid businessId,
@@ -285,7 +271,7 @@ public sealed class OnlineSalesCheckoutService(
         DemandPermission(user);
         Validate(draftId, request, idempotencyKey);
         var settlement = await PrepareSettlementAsync(
-            user, draftId, cancellationToken);
+            user, draftId, cancellationToken, request.WithholdingAdjustments);
         return await CompletePreparedAsync(
             user, draftId, request, idempotencyKey, settlement, cancellationToken);
     }
@@ -312,9 +298,10 @@ public sealed class OnlineSalesCheckoutService(
             draft.TaxAmount,
             draft.UpdatedAt,
             draft.Lines.Any(line => SaleBelowCostPolicy.IsBelowCost(
-                line.Quantity, line.Net, line.DocumentUnitCost)));
+                line.Quantity, line.Net, line.DocumentUnitCost)),
+            EligibleVat: draft.Lines.Where(line => line.TaxCode == "01").Sum(line => line.Tax));
         var withholding = await withholdings.CalculateAsync(
-            user.TenantId, context, cancellationToken);
+            user.TenantId, ForPayment(user, context, request.WithholdingAdjustments), cancellationToken);
         return await CompletePreparedAsync(
             user,
             draft.DraftId,
@@ -342,9 +329,10 @@ public sealed class OnlineSalesCheckoutService(
             lines.Sum(line => line.Tax) + (source.Charges?.Sum(charge => charge.InvoicedTaxAmount) ?? 0m),
             time.GetUtcNow(),
             lines.Any(line => SaleBelowCostPolicy.IsBelowCost(
-                line.Quantity, line.Net, line.DocumentUnitCost)));
+                line.Quantity, line.Net, line.DocumentUnitCost)),
+            EligibleVat: lines.Where(line => line.TaxCode == "01").Sum(line => line.Tax));
         var withholding = await withholdings.CalculateAsync(
-            user.TenantId, context, cancellationToken);
+            user.TenantId, ForPayment(user, context, request.WithholdingAdjustments), cancellationToken);
         var settlement = new PreparedOnlineSaleSettlement(context, withholding);
         if (context.HasBelowCostLine &&
             !user.Permissions.Contains(CommercePermissionCodes.SalesBelowCost))
@@ -430,7 +418,7 @@ public sealed class OnlineSalesCheckoutService(
                 throw new OnlineSalesDraftConcurrencyException(
                     "La cuenta cambió o no tiene productos válidos para facturar.");
             var settlement = await PrepareRestaurantSettlementAsync(
-                user, source, cancellationToken);
+                user, source, cancellationToken, request.WithholdingAdjustments);
             var collections = await restaurantCollections.GetAsync(
                 new RestaurantAccountActor(user.UserId, user.TenantId,
                     source.BusinessId, user.Permissions), accountId,
@@ -526,7 +514,10 @@ public sealed class OnlineSalesCheckoutService(
             prepared.IsReplay || reception.IsDuplicate);
     }
 
-    public async Task<WithholdingCalculationSnapshot> PreviewRestaurantSettlementAsync(
+    public sealed record RestaurantSettlementPreview(decimal GrossAmount, decimal WithholdingTotal,
+        decimal NetAmount, decimal Subtotal, decimal Vat);
+
+    public async Task<RestaurantSettlementPreview> PreviewRestaurantSettlementAsync(
         OnlineSalesUserIdentity user, Guid accountId, Guid workSessionId,
         CancellationToken cancellationToken = default)
     {
@@ -539,14 +530,15 @@ public sealed class OnlineSalesCheckoutService(
         if (source.Lines.Count == 0)
             throw new OnlineSalesDraftValidationException(
                 "La cuenta no tiene productos para facturar.");
-        return (await PrepareRestaurantSettlementAsync(
-            user, source, cancellationToken)).Withholding;
+        var settlement = await PrepareRestaurantSettlementAsync(user, source, cancellationToken);
+        return new(settlement.Withholding.GrossAmount, settlement.Withholding.WithholdingTotal,
+            settlement.Withholding.NetAmount, settlement.Context.TaxExclusiveAmount, settlement.Context.EligibleVat ?? 0);
     }
 
     private async Task<PreparedOnlineSaleSettlement> PrepareRestaurantSettlementAsync(
         OnlineSalesUserIdentity user,
         OnlineSalesRestaurantCheckoutSource source,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IReadOnlyList<WithholdingAdjustmentRequest>? selections = null)
     {
         var lines = OnlineSalesOrderCheckoutLineMapper.Normalize(source.Lines);
         var context = new OnlineSaleSettlementContext(
@@ -555,9 +547,10 @@ public sealed class OnlineSalesCheckoutService(
             lines.Sum(line => line.Tax),
             time.GetUtcNow(),
             lines.Any(line => SaleBelowCostPolicy.IsBelowCost(
-                line.Quantity, line.Net, line.DocumentUnitCost)));
+                line.Quantity, line.Net, line.DocumentUnitCost)),
+            EligibleVat: lines.Where(line => line.TaxCode == "01").Sum(line => line.Tax));
         var withholding = await withholdings.CalculateAsync(
-            user.TenantId, context, cancellationToken);
+            user.TenantId, ForPayment(user, context, selections), cancellationToken);
         return new(context, withholding);
     }
 
@@ -641,13 +634,24 @@ public sealed class OnlineSalesCheckoutService(
     private async Task<PreparedOnlineSaleSettlement> PrepareSettlementAsync(
         OnlineSalesUserIdentity user,
         Guid draftId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IReadOnlyList<WithholdingAdjustmentRequest>? selections = null)
     {
         var context = await checkouts.ReadSettlementContextAsync(
             user, draftId, cancellationToken);
         var withholding = await withholdings.CalculateAsync(
-            user.TenantId, context, cancellationToken);
+            user.TenantId, ForPayment(user, context, selections), cancellationToken);
         return new PreparedOnlineSaleSettlement(context, withholding);
+    }
+
+    private static OnlineSaleSettlementContext ForPayment(OnlineSalesUserIdentity user,
+        OnlineSaleSettlementContext context, IReadOnlyList<WithholdingAdjustmentRequest>? selections)
+    {
+        if (selections is not { Count: > 0 }) return context;
+        if (!user.Permissions.Contains(TaxationPermissionCodes.ManageWithholdingRules))
+            throw new OnlineSalesDraftForbiddenException("No tienes permiso para aplicar retenciones.");
+        if (context.CustomerId is null)
+            throw new OnlineSalesDraftValidationException("Selecciona el cliente que practica la retención.");
+        return context with { OperatorId = user.UserId, Selections = selections };
     }
 
     private static void DemandPermission(OnlineSalesUserIdentity user)

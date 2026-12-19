@@ -16,20 +16,17 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
     private readonly IAuralyIdGenerator _idGenerator;
     private readonly SqlInventoryLedgerWriter _inventoryWriter;
     private readonly TimeProvider _timeProvider;
-    private readonly Auraly.Commerce.Taxation.Application.WithholdingService _taxation;
 
     public SqlPosSaleDocumentHandler(
         SqlDocumentProcessingSessionAccessor sessions,
         IAuralyIdGenerator idGenerator,
         SqlInventoryLedgerWriter inventoryWriter,
-        TimeProvider timeProvider,
-        Auraly.Commerce.Taxation.Application.WithholdingService taxation)
+        TimeProvider timeProvider)
     {
         _sessions = sessions;
         _idGenerator = idGenerator;
         _inventoryWriter = inventoryWriter;
         _timeProvider = timeProvider;
-        _taxation = taxation;
     }
 
     public string DocumentType => PosSaleDocumentTypes.Invoice;
@@ -70,7 +67,7 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
         await InsertSaleLinesAndCostsAsync(session,request,inventory.Postings,salesResults,inventory,cancellationToken);
 
         await SqlExpenseStore.AcceptInvoiceChargesAsync(session.Connection, session.Transaction,
-            request, _taxation, _idGenerator, _timeProvider.GetUtcNow(), cancellationToken);
+            request, _idGenerator, _timeProvider.GetUtcNow(), cancellationToken);
         await LinkSourceOrderAsync(session, request, cancellationToken);
 
         await PersistWithholdingSnapshotAsync(session, request, cancellationToken);
@@ -103,13 +100,9 @@ public sealed partial class SqlPosSaleDocumentHandler : IConfirmedDocumentHandle
     {
         var withholding = request.CommercialSnapshot.Withholding;
         if (withholding is null) return Task.CompletedTask;
-        // Preserve the sales capture's existing persisted fields; its original
-        // immutable upload remains the owner of any additional annotations.
-        var persisted = withholding with { Adjustments = null,
-            Lines = withholding.Lines.Select(line => line with { AccountId = null, ManualLineId = null }).ToArray() };
         return SqlWithholdingRuleStore.InsertDocumentSnapshotsAsync(session.Connection, session.Transaction,
             request.BusinessId, [new(request.DocumentId, request.CommercialSnapshot.DocumentType,
-                request.CommercialSnapshot.IssuedAt, persisted)], cancellationToken);
+                request.CommercialSnapshot.IssuedAt, withholding)], cancellationToken);
     }
 
     private static SqlCommand CreateInsertLinesCommand(

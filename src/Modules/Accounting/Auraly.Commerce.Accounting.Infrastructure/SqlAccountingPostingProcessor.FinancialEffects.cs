@@ -343,11 +343,14 @@ public sealed partial class SqlAccountingPostingProcessor
                 break;
         }
 
-        if (affectedCustomerId.HasValue || affectedCustomerIds.Count > 0)
-            await SqlAccountingPosSynchronizationOutbox.InsertCustomersAsync(
+        // Manual vouchers commit their notice with the journal. A rollback to BeforeFinancialEffects
+        // discards both streams, including when posting is held for missing configuration.
+        var notifyVoucher = source.AccountingEntryRequired && source.DocumentType == AccountingManualDocumentTypes.ManualVoucher;
+        if (notifyVoucher || affectedCustomerId.HasValue || affectedCustomerIds.Count > 0)
+            await SqlAccountingPosSynchronizationOutbox.InsertPortfolioNoticesAsync(
                 connection, transaction, source.BusinessId,
                 affectedCustomerId is Guid customerId ? [customerId] : affectedCustomerIds,
-                ids, timeProvider.GetUtcNow(), cancellationToken);
+                ids, timeProvider.GetUtcNow(), cancellationToken, includeVoucher: notifyVoucher);
     }
 
     private static async Task<Guid?> ReadAdjustedCustomerIdAsync(
@@ -1016,14 +1019,58 @@ public sealed partial class SqlAccountingPostingProcessor
         await command.ExecuteNonQueryAsync(token);
     }
 
+    private async Task ReversePurchaseReturnEffectsAsync(SqlConnection connection, SqlTransaction transaction,
+        PurchaseReturnDocumentPayload value, Guid previous, CancellationToken token)
+    {
+        await using var command = new SqlCommand(DeclarePortfolioBalanceChangesSql + """
+            DECLARE @Credit decimal(19,4),@Reduction decimal(19,4),@Position uniqueidentifier;
+            SELECT @Credit=e.SupplierCreditAmount,@Reduction=e.PayableCreditAmount,@Position=e.PayableId
+            FROM dbo.PurchaseReturnFinancialEffects e
+            JOIN dbo.PurchaseReturns r ON r.PurchaseReturnId=e.PurchaseReturnId AND r.BusinessId=@BusinessId
+            JOIN dbo.PurchaseReturns replacement ON replacement.ReplacesReturnId=r.PurchaseReturnId
+              AND replacement.BusinessId=@BusinessId AND replacement.SupplierId=r.SupplierId
+            WHERE e.PurchaseReturnId=@Previous AND replacement.PurchaseReturnId=@Id;
+            IF @Credit IS NULL THROW 51683,N'No se encontró la nota original para revertir.',1;
+            IF @Credit>0
+            BEGIN
+              UPDATE credit SET AvailableAmount=0,Status=N'Cancelled'
+              FROM dbo.SupplierCredits credit WITH(UPDLOCK,HOLDLOCK)
+              CROSS APPLY accounting.ObligationAvailability(@BusinessId,N'SupplierCredit',credit.SupplierCreditId,credit.AvailableAmount,@Id) available
+              WHERE credit.BusinessId=@BusinessId AND credit.SourcePurchaseReturnId=@Previous AND credit.Status=N'Open'
+                AND credit.AvailableAmount=@Credit AND credit.OriginalAmount=@Credit AND available.AvailableAmount=@Credit;
+              IF @@ROWCOUNT<>1 THROW 51683,N'El crédito original está usado o reservado.',1;
+            END;
+            IF @Reduction>0
+            BEGIN
+              INSERT @PortfolioChanges SELECT PayableId,@Reduction FROM dbo.Payables WITH(UPDLOCK,HOLDLOCK)
+                WHERE PayableId=@Position AND BusinessId=@BusinessId AND OutstandingAmount+@Reduction<=OriginalAmount;
+              IF @@ROWCOUNT<>1 THROW 51683,N'No se pudo restaurar la cuenta por pagar.',1;
+            """ + PortfolioBalanceChangesSql("Payables", "PayableId", PortfolioBalanceChangeKind.Adjustment) + """
+              INSERT dbo.PayableTransactions(PayableTransactionId,PayableId,TransactionType,Amount,
+                SourceDocumentId,SourceDocumentType,OccurredAt,CreatedAt)
+              VALUES(@TransactionId,@Position,N'Adjustment',@Reduction,@Id,N'PurchaseReturn',@At,@Now);
+            END;
+            """,connection,transaction);
+        command.Parameters.AddWithValue("@BusinessId",value.BusinessId);
+        command.Parameters.AddWithValue("@Previous",previous);
+        command.Parameters.AddWithValue("@Id",value.ReturnId);
+        command.Parameters.AddWithValue("@At",value.ReturnedAt);
+        command.Parameters.AddWithValue("@Now",timeProvider.GetUtcNow());
+        command.Parameters.AddWithValue("@TransactionId",ids.NewId());
+        await command.ExecuteNonQueryAsync(token);
+    }
+
     private async Task ApplyPurchaseReturnFinancialEffectsAsync(
         SqlConnection connection, SqlTransaction transaction,
         PurchaseReturnDocumentPayload value, CancellationToken token)
     {
+        if (value.ReplacesReturnId is { } previous)
+            await ReversePurchaseReturnEffectsAsync(connection, transaction, value, previous, token);
         var settlementAmount = PurchaseReturnSupplierSettlement(value);
         Guid? payableId = null;
-        Guid? partySiteId = null;
+        Guid? partySiteId = value.Discount?.PartySiteId;
         decimal availableAmount = 0;
+        if (value.Discount is null)
         await using (var load = new SqlCommand("""
             SELECT payable.PayableId,
               COALESCE(payable.PartySiteId,receipt.PartySiteId,primarySite.PartySiteId),available.AvailableAmount
@@ -1110,7 +1157,11 @@ public sealed partial class SqlAccountingPostingProcessor
 
     private static decimal PurchaseReturnSupplierSettlement(PurchaseReturnDocumentPayload value)
     {
-        if (value.Lines is null || value.Lines.Count == 0 ||
+        if (value.Discount is { } discount && value.TotalAmount > 0 && discount.Amount == value.TotalAmount &&
+            discount.SupplierId == value.SupplierId && value.OriginalGoodsReceiptId is null && value.WarehouseId is null &&
+            value.Lines is { Count: 0 } && value.TaxAmount == 0 && value.NetAmount == value.TotalAmount)
+            return value.TotalAmount;
+        if (value.Discount is not null || value.Lines is null || value.Lines.Count == 0 ||
             value.Lines.Any(line => line.FinancialDiscountAmount < 0 ||
                 line.FinancialDiscountAmount > line.NetAmount ||
                 line.FinancialDiscountAmount + line.FinancialDiscountAdjustment < 0 ||

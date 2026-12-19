@@ -118,6 +118,16 @@ AS RETURN
         AND NOT EXISTS(SELECT 1 FROM dbo.SalesReturnReceivableApplications applied
           WHERE applied.ReturnId=returned.ReturnId AND applied.ReceivableId=receivable.ReceivableId)
       UNION ALL
+      -- A replacement owns the old credit until the posting processor cancels it.
+      SELECT CASE WHEN credit.Status=N'Cancelled' THEN 0 ELSE @OutstandingAmount END,
+        CASE WHEN credit.Status=N'Cancelled' THEN N'Cancelled' ELSE N'Cancellation' END
+      FROM dbo.SupplierCredits credit
+      JOIN dbo.PurchaseReturns replacement ON replacement.ReplacesReturnId=credit.SourcePurchaseReturnId
+        AND replacement.BusinessId=credit.BusinessId
+      WHERE @SubledgerKind=N'SupplierCredit' AND credit.SupplierCreditId=@SubledgerId
+        AND credit.BusinessId=@BusinessId
+        AND (@ExcludedAdjustmentId IS NULL OR replacement.PurchaseReturnId<>@ExcludedAdjustmentId)
+      UNION ALL
       -- Native expense cancellation already owns its durable state. Reserve
       -- its entire outstanding obligation here, alongside manual cancellation,
       -- until the same accounting processor applies it. No second balance/index.

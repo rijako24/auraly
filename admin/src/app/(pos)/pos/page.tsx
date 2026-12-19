@@ -134,6 +134,7 @@ import { PosQuantityAvailabilityDialog, type PosQuantityShortage } from "./pos-q
 import { temporaryNameForCustomer } from "./pos-temporary-name";
 import { PosOnlineSetup } from "./pos-online-setup";
 import { PosInvoiceChargeDialog } from "./pos-invoice-charge-dialog";
+import { useSaleWithholdings } from "@/components/taxation/sale-withholdings";
 import { PosPaymentDialog } from "./pos-payment-dialog";
 import { PosPrinterDialog } from "./pos-printer-dialog";
 import {
@@ -433,7 +434,6 @@ export default function PosPage() {
   const [portfolioReceivableOpen,setPortfolioReceivableOpen]=useState(false);
   const [portfolioPayableOpen,setPortfolioPayableOpen]=useState(false);
   const [saleSettlement, setSaleSettlement] = useState<import("@/services/pos/pos-edge-client").PosSaleSettlement | null>(null);
-  const [saleSettlementError, setSaleSettlementError] = useState(false);
   const [inventoryResolution, setInventoryResolution] = useState<PosInventoryValidation | null>(null);
   const [productSearchOpen, setProductSearchOpen] = useState(false);
   const [priceVerifierMode, setPriceVerifierMode] = useState(false);
@@ -458,28 +458,6 @@ export default function PosPage() {
     note: string | null;
   } | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (!client || !draft?.lines.length) {
-      setSaleSettlement(null);
-      setSaleSettlementError(false);
-      return () => { cancelled = true; };
-    }
-    void client.previewSettlement(draft.draftId.value)
-      .then((value) => {
-        if (!cancelled) {
-          setSaleSettlement(value);
-          setSaleSettlementError(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSaleSettlement(null);
-          setSaleSettlementError(true);
-        }
-      });
-    return () => { cancelled = true; };
-  }, [client, draft]);
   const [printerOpen, setPrinterOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<PosCustomer | null>(null);
   const [pricingTransition, setPricingTransition] = useState(false);
@@ -1363,6 +1341,15 @@ export default function PosPage() {
   }, [draft, saveOrder]);
 
   const activePosPermissions = client?.mode === "edge" ? edgePermissions : permissions;
+  const retentionBases = useMemo(() => ({
+    subtotal: draft?.untaxedAmount ?? 0,
+    vat: draft?.lines.reduce((sum, line) => sum + (line.taxCode === "01" ? line.tax : 0), 0) ?? 0,
+  }), [draft?.lines, draft?.untaxedAmount]);
+  const retentions = useSaleWithholdings(
+    [workstation?.businessId, draft?.draftId.value, draft?.customerId].join(":"),
+    client, !!draft?.customerId && !!draft.lines.length && activePosPermissions.includes("commerce.taxation.withholdings.manage"),
+    retentionBases,
+    draft?.payableAmount ?? 0, draft?.customerId);
   const canReprintSales = activePosPermissions.includes("sales.reprint");
   const canSelectSeller = Boolean(draft) && activePosPermissions.includes("sales.create");
   const canSelectChannel = orderHeaderAvailable && activePosPermissions.includes("sales.price_channels.select");
@@ -2580,8 +2567,10 @@ export default function PosPage() {
     setBusy(true);
     try {
       if (!await validateCurrentInventory(draft.draftId.value)) return;
-      const settlement = await client.previewSettlement(draft.draftId.value);
-      setSaleSettlement(settlement);
+      if (retentions.error) throw new Error(retentions.error);
+      const grossAmount = draft.payableAmount;
+      setSaleSettlement({ grossAmount, withholdingTotal: retentions.total,
+        netAmount: Number((grossAmount - retentions.total).toFixed(4)), lines: [] });
       setPaymentOpen(true);
     } catch (caught) {
       showError(caught);
@@ -2681,6 +2670,7 @@ export default function PosPage() {
         checkout.credit,
         authorization ?? undefined,
         printChoice,
+        retentions.adjustments,
       );
       if (client.mode === "edge" && (result.printedDirectly || result.printCompletion ||
           result.issuedSale.wasAlreadyIssued))
@@ -4091,25 +4081,18 @@ export default function PosPage() {
             {(draft?.charges?.length ?? 0) > 0 && <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">{draft?.charges?.map(charge => <div key={charge.appliedChargeId} className="flex items-start justify-between gap-2"><div><b>{charge.name}</b><p className="text-auraly-secondary">{charge.invoicedAmount > 0 ? "Incluido en factura" : "Gasto"}</p></div><span className="whitespace-nowrap">{money.format(charge.amount)}</span></div>)}</div>}
             <dl className={`space-y-2 text-sm ${usesProductCatalog ? "mb-2" : ""}`}>
               <TotalRow label="Subtotal" value={draft?.untaxedAmount ?? 0} />
-              <TotalRow label="Total impuestos" value={draft?.taxAmount ?? 0} />
-              {(saleSettlement?.withholdingTotal ?? 0) > 0 && <>
-                <TotalRow label="Total bruto" value={saleSettlement?.grossAmount ?? draft?.payableAmount ?? 0} />
-                <TotalRow label="Retenciones" value={-(saleSettlement?.withholdingTotal ?? 0)} />
-              </>}
+              <TotalRow label={<>Total impuestos {retentions.button}</>} value={draft?.taxAmount ?? 0} />
+              {(retentions.adjustments?.length ?? 0) > 1 && <TotalRow label="Retenciones" value={-retentions.total} />}
             </dl>
+            {retentions.rows}
             <dl>
               <div className="border-t border-white/15 pt-1">
                 <dt className="sr-only">Neto por cobrar</dt>
                 <dd className="text-right text-3xl font-bold tracking-tight text-auraly-light">
-                  {money.format(roundToNearestHundred(saleSettlement?.netAmount ?? draft?.payableAmount ?? 0))}
+                  {money.format(roundToNearestHundred((draft?.payableAmount ?? 0) - retentions.total))}
                 </dd>
               </div>
             </dl>
-            {saleSettlementError && (
-              <p className="mt-2 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
-                No fue posible calcular las retenciones en este momento. Al cobrar se validarán nuevamente.
-              </p>
-            )}
             <button
               type="button"
               disabled={!draft?.lines.length || busy || customerPending || !salesReady}
@@ -4705,7 +4688,7 @@ function StatusChip({
   );
 }
 
-function TotalRow({ label, value }: { label: string; value: number }) {
+function TotalRow({ label, value }: { label: React.ReactNode; value: number }) {
   return (
     <div className="flex items-center justify-between gap-3">
       <dt className="text-auraly-secondary">{label}</dt>

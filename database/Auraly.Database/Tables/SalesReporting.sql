@@ -347,7 +347,7 @@ CREATE TABLE [reporting].[PurchaseReportDocuments] (
   [SourceDocumentId] UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,[TenantId] UNIQUEIDENTIFIER NOT NULL,[BusinessId] UNIQUEIDENTIFIER NOT NULL,
   [SourceDocumentType] NVARCHAR(32) NOT NULL,[OriginalGoodsReceiptId] UNIQUEIDENTIFIER NULL,[DocumentNumber] NVARCHAR(64) NOT NULL,
   [OccurredAt] DATETIMEOFFSET(7) NOT NULL,[BusinessLocalDate] DATE NOT NULL,[TimeZoneId] NVARCHAR(100) NOT NULL,
-  [SupplierId] UNIQUEIDENTIFIER NOT NULL,[SupplierName] NVARCHAR(240) NOT NULL,[WarehouseId] UNIQUEIDENTIFIER NOT NULL,[WarehouseName] NVARCHAR(200) NOT NULL,
+  [SupplierId] UNIQUEIDENTIFIER NOT NULL,[SupplierName] NVARCHAR(240) NOT NULL,[WarehouseId] UNIQUEIDENTIFIER NULL,[WarehouseName] NVARCHAR(200) NULL,
   [CurrencyCode] CHAR(3) NOT NULL,[NetAmount] DECIMAL(19,4) NOT NULL,[TaxAmount] DECIMAL(19,4) NOT NULL,[TotalAmount] DECIMAL(19,4) NOT NULL,
   [FunctionalNetAmount] DECIMAL(19,4) NULL,[FunctionalTaxAmount] DECIMAL(19,4) NULL,[FunctionalTotalAmount] DECIMAL(19,4) NULL,
   [FunctionalCurrencyCode] CHAR(3) NOT NULL CONSTRAINT [DF_PurchaseReportDocuments_FunctionalCurrency] DEFAULT N'COP',[ExchangeRate] DECIMAL(19,6) NULL,

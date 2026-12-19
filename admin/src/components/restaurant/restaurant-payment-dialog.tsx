@@ -1,5 +1,8 @@
 "use client";
 
+import { useSaleWithholdings } from "@/components/taxation/sale-withholdings";
+import type { WithholdingAdjustment } from "@/services/api/taxation";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Banknote, Check, CheckCircle2, ChevronDown, CreditCard,
   FileText, Pencil, ReceiptText, RotateCcw, Trash2, X } from "lucide-react";
@@ -37,11 +40,13 @@ const newRow = (amount: number, methodCode: Method = "Cash"): PaymentRow => ({ i
   methodCode, amount: formatMoneyValue(amount, 4), reference: "", franchise: "",
   approval: "" });
 
-export function RestaurantPaymentDialog({ draft, summary, client,
+export function RestaurantPaymentDialog({ draft, summary, client, bases, canWithhold,
   workSessionId, documentType, documentTypeBlockReason, busy,
   onChangeDocumentType, onClose, onCapture, onReverse, onFinalize }: {
   draft: RestaurantAccountDraft;
   summary: RestaurantCollectionSummary;
+  bases: { subtotal: number; vat: number };
+  canWithhold: boolean;
   client: OnlinePosClient;
   workSessionId: string;
   documentType: PosSaleDocumentType;
@@ -53,7 +58,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
     payments: PosPaymentInput[], tipPayment: PosPaymentInput | null) => Promise<RestaurantCollectionSummary>;
   onReverse: (collectionId: string) => Promise<void>;
   onFinalize: (payments: PosPaymentInput[], version: number,
-    printChoice: PosPrintTemplateFormat | "none") => Promise<void>;
+    printChoice: PosPrintTemplateFormat | "none", adjustments?: WithholdingAdjustment[]) => Promise<void>;
 }) {
   useBodyScrollLock(true);
   const [selectionMode, setSelectionMode] = useState<"all" | "choose">("all");
@@ -102,16 +107,20 @@ export function RestaurantPaymentDialog({ draft, summary, client,
       Math.min(line.remainingQuantity, quantities[line.additionId] ?? 0),
     unitPrice: line.publicUnitPrice - line.promotionDiscountPerUnit,
   })).filter((line) => line.quantity > 0), [available, quantities, selectionMode]);
-  const selectedTotal = round(selection.reduce((sum, line) =>
+  const grossSelected = round(selection.reduce((sum, line) =>
     sum + line.quantity * line.unitPrice, 0));
+  const retentions = useSaleWithholdings([draft.account.accountId, draft.account.customerId].join(":"), client,
+    canWithhold && !!draft.account.customerId && !summary.collections.length, bases, summary.remaining, draft.account.customerId);
+  const selectedTotal = round(grossSelected - retentions.total);
+  const remainingNet = round(summary.remaining - retentions.total);
   const currentAdjustment = selectedTotal > 0
     ? round(roundToNearestHundred(selectedTotal) - selectedTotal) : 0;
   const remainingAdjustment = summary.remaining > 0
-    ? round(roundToNearestHundred(summary.remaining) - summary.remaining) : 0;
+    ? round(roundToNearestHundred(remainingNet) - remainingNet) : 0;
   const capturedAdjustment = round(summary.collections.reduce((sum, entry) =>
     sum + entry.payments.reduce((paymentSum, payment) =>
       paymentSum + (payment.roundingAdjustment ?? 0), 0), 0));
-  const suggestedTip = Math.round(selectedTotal * summary.suggestedTipPercent / 100);
+  const suggestedTip = Math.round(grossSelected * summary.suggestedTipPercent / 100);
   const tipValue = tipAmount ?? formatMoneyValue(suggestedTip, 4);
   const actualTip = tipValue.trim() === "" ? 0 : parseMoneyDraft(tipValue);
   const multiplePayments = paymentRows.length > 1;
@@ -176,7 +185,9 @@ export function RestaurantPaymentDialog({ draft, summary, client,
       displayedChange > 0 ? "Cambio a entregar" : "Pago completo";
   const paymentStatusAmount = !hasPaymentSelection || displayedDue === 0 && displayedChange === 0
     ? null : money.format(displayedDue !== 0 ? Math.abs(displayedDue) : displayedChange);
-  const captureBlockReason = summary.remaining <= 0
+  const captureBlockReason = retentions.error || (retentions.total > 0 && (grossSelected !== summary.remaining || actualTip !== 0)
+    ? "Para aplicar retenciones cobra toda la mesa sin propina. También puedes quitar la retención."
+    : summary.remaining <= 0
     ? otherSession ? "Esta mesa tiene cobros de otra sesión de caja. Revísalos antes de continuar."
       : invalidTip ? "Ingresa un valor de propina válido o déjalo en cero."
         : invalidSeparateTipTendered ? "El efectivo entregado no cubre la propina indicada."
@@ -191,7 +202,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
       : selectedTotal <= 0 ? "Selecciona los productos que vas a cobrar."
         : selectedTotal + currentAdjustment <= 0 ? "El cobro redondeado debe ser mayor que cero. Selecciona más productos."
         : allocationBlockReason ?? (invalidPaymentAmounts ? "Ingresa un valor positivo en cada medio de pago." :
-          incompletePaymentDetails ? "Completa los medios de pago." : documentTypeBlockReason);
+          incompletePaymentDetails ? "Completa los medios de pago." : documentTypeBlockReason));
   const paymentLabels = useMemo(() => new Map(catalog.map((item) =>
     [item.code, item.label])), [catalog]);
   const paymentOptions = useMemo(() => forms.map((form) => ({ value: form.paymentMethodId,
@@ -207,7 +218,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
   const tipToCollect = invalidTip ? 0 : actualTip;
   const collectTotal = selectedTotal + currentAdjustment + tipToCollect;
   const tablePaid = summary.collected + capturedAdjustment + summary.tipsCollected;
-  const tableDue = summary.remaining + remainingAdjustment + tipToCollect;
+  const tableDue = remainingNet + remainingAdjustment + tipToCollect;
 
   useEffect(() => {
     let active = true;
@@ -432,6 +443,10 @@ export function RestaurantPaymentDialog({ draft, summary, client,
     setWorking(true);
     setError("");
     try {
+      if (retentions.adjustments) {
+        await onFinalize(payments, summary.accountVersion, printChoice, retentions.adjustments);
+        return;
+      }
       const updated = await onCapture(selection.map(({ additionId, quantity }) =>
         ({ additionId, quantity })), payments, tipPayment);
       setPaymentRows([]);
@@ -493,6 +508,12 @@ export function RestaurantPaymentDialog({ draft, summary, client,
             <Metric label="Pagado" value={tablePaid} accent="teal"/>
             <Metric label="Por cobrar" value={tableDue} accent="amber"/>
           </div>
+          {retentions.button && <div className="my-3 text-sm">
+            <div className="flex items-center justify-between">
+              <span>Total impuestos {retentions.button}</span><strong>{money.format(summary.remaining - bases.subtotal)}</strong>
+            </div>
+            {retentions.rows}
+          </div>}
           {capturedAdjustment !== 0 && <p className="mt-3 text-sm font-semibold text-slate-600 dark:text-slate-300">Ajustes de cobros recibidos: {money.format(capturedAdjustment)}</p>}
           {summary.tipsCollected > 0 && <p className="mt-3 text-sm font-semibold text-teal-800">Propinas recibidas aparte: {money.format(summary.tipsCollected)}</p>}
           {summary.remaining > 0 && <><div className="mt-7 flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-xl font-bold">¿Qué productos paga ahora?</h3><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Puedes cobrar todo o seleccionar cantidades por persona.</p></div></div>
@@ -624,7 +645,7 @@ export function RestaurantPaymentDialog({ draft, summary, client,
                 {paymentStatusAmount !== null && <p className={`break-words text-lg font-extrabold tabular-nums ${displayedDue < 0 ? "text-red-700 dark:text-red-300" : displayedDue === 0 ? "text-teal-800 dark:text-teal-200" : "text-slate-950 dark:text-white"}`}>{paymentStatusAmount}</p>}
               </div>
             </div>{error && <p role="alert" className="mb-2 rounded-lg bg-red-50 p-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">{error}</p>}{captureBlockReason && captureBlockReason !== error && captureBlockReason !== allocationBlockReason && captureBlockReason !== tipDetailsBlockReason && !invalidTip && !invalidSeparateTipTendered && <p role="status" className="mb-2 px-1 text-xs text-slate-700 dark:text-slate-200">{captureBlockReason}</p>}
-            {summary.remaining > 0 || actualTip > 0 ? <Button className="min-h-16 w-full gap-2 whitespace-normal rounded-2xl bg-teal-700 px-3 text-base font-bold text-white hover:bg-teal-800 sm:px-4 sm:text-lg" disabled={disabled || !!captureBlockReason} onClick={() => void receivePayment()}><Banknote className="h-6 w-6 shrink-0"/><span className="min-w-0 text-center leading-snug">{summary.remaining === 0 ? "Guardar propina y emitir documento" : selectedTotal === summary.remaining ? `Cobrar y emitir ${documentType === "SalesInvoice" ? "factura" : "documento"}` : "Guardar este pago"}</span></Button> : <Button className="min-h-16 w-full gap-2 whitespace-normal rounded-2xl bg-teal-700 px-3 text-base font-bold text-white hover:bg-teal-800 sm:px-4 sm:text-lg" disabled={disabled || !!documentTypeBlockReason || otherSession} onClick={() => void retryDocument()}><CreditCard className="h-6 w-6 shrink-0"/><span className="min-w-0 text-center leading-snug">Reintentar {documentType === "SalesInvoice" ? "factura" : "documento"} único</span></Button>}
+            {summary.remaining > 0 || actualTip > 0 ? <Button className="min-h-16 w-full gap-2 whitespace-normal rounded-2xl bg-teal-700 px-3 text-base font-bold text-white hover:bg-teal-800 sm:px-4 sm:text-lg" disabled={disabled || !!captureBlockReason} onClick={() => void receivePayment()}><Banknote className="h-6 w-6 shrink-0"/><span className="min-w-0 text-center leading-snug">{summary.remaining === 0 ? "Guardar propina y emitir documento" : grossSelected === summary.remaining ? `Cobrar y emitir ${documentType === "SalesInvoice" ? "factura" : "documento"}` : "Guardar este pago"}</span></Button> : <Button className="min-h-16 w-full gap-2 whitespace-normal rounded-2xl bg-teal-700 px-3 text-base font-bold text-white hover:bg-teal-800 sm:px-4 sm:text-lg" disabled={disabled || !!documentTypeBlockReason || otherSession} onClick={() => void retryDocument()}><CreditCard className="h-6 w-6 shrink-0"/><span className="min-w-0 text-center leading-snug">Reintentar {documentType === "SalesInvoice" ? "factura" : "documento"} único</span></Button>}
             <div className="mt-3" role="group" aria-label="Imprimir al finalizar"><div className="flex flex-wrap gap-1.5">{PAYMENT_PRINT_SHORTCUTS.map(({ key, label, choice }) => <button key={key} type="button" aria-label={label} aria-pressed={printChoice === choice} disabled={disabled} onClick={() => setPrintChoice(choice)} className={`min-h-10 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-50 ${printChoice === choice ? "border-teal-600 bg-teal-50 text-teal-900 dark:bg-teal-950 dark:text-teal-200" : "border-slate-200 bg-slate-50 text-slate-600 hover:border-teal-300 hover:bg-teal-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}><span className="font-bold text-teal-700 underline decoration-teal-500/60 decoration-2 underline-offset-4 dark:text-teal-300">{key}</span>{label.slice(1)}</button>)}</div></div>
           </footer>
         </aside>

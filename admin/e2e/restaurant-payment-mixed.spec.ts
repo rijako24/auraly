@@ -20,7 +20,7 @@ const respond = (route: Route, value: unknown) => route.fulfill({
 test.use({ serviceWorkers: "block" });
 
 async function prepareRestaurant(page: Page, options: {
-  firstPrice?: number; firstQuantity?: number; secondPrice?: number;
+  withholding?: boolean; firstPrice?: number; firstQuantity?: number; secondPrice?: number;
   status?: "Sent" | "Direct" | "Pending"; secondDebit?: boolean; suggestedTipPercent?: number;
 } = {}) {
   await page.addInitScript(() => {
@@ -28,13 +28,13 @@ async function prepareRestaurant(page: Page, options: {
   });
   const user = { userId, tenantId, tenantKey: "E2E", username: "cajero",
     firstName: "Caja", lastName: "Prueba", roles: ["Cajero"],
-    permissions: ["sales.create", "restaurant.tables.open_without_waiter"] };
+    permissions: [...(options.withholding ? ["commerce.taxation.withholdings.manage", "commerce.taxation.withholdings.view"] : []), "sales.create", "restaurant.tables.open_without_waiter"] };
   const option = { businessId, businessName: "Restaurante", warehouseId,
     warehouseCode: "P01", warehouseName: "Principal",
     warehouseAllowsNegativeStockSales: false, hasActiveEdgeEnrollment: false,
     restaurantRequireWaiterCredential: false, pointOfSaleMode: "RestaurantBar", fiscalReadyForOnlineSales: false,
     hasDianDocumentQuota: false };
-  const account = { accountId, businessId, tableId, warehouseId,
+  const account = { customerId: options.withholding ? userId : null, accountId, businessId, tableId, warehouseId,
     responsibleUserId: userId, status: "Open", version: 1,
     openedAt: "2026-10-29T12:00:00Z", updatedAt: "2026-10-29T12:00:00Z" };
   const additions = [
@@ -126,9 +126,12 @@ async function prepareRestaurant(page: Page, options: {
     if (path.endsWith("/categories")) return respond(route, []);
     if (path.endsWith("/products"))
       return respond(route, { items: [], hasMore: false, nextOffset: null });
+    if (path.endsWith("/withholding-rules"))
+      return respond(route, [{ ruleId: "rf", version: 1, name: "Retefuente", kind: "IncomeTax",
+        rate: 10, minimumBase: 0, saleAccountId: "asset" }]);
     if (path.endsWith("/settlement-preview"))
       return respond(route, { grossAmount: 40_000, withholdingTotal: 0,
-        netAmount: 40_000 });
+        netAmount: 40_000, subtotal: 40_000, vat: 0 });
     if (path.endsWith("/prebill"))
       return respond(route, { accountId, tableCode: "M-01", accountVersion: account.version,
         printedAt: "2026-10-29T12:00:00Z", total: 40_000,
@@ -158,7 +161,8 @@ async function prepareRestaurant(page: Page, options: {
     if (path.endsWith("/complete") && method === "POST") {
       const request = route.request().postDataJSON();
       expect(request.checkout.payments.reduce((sum: number,
-        item: { amount: number }) => sum + item.amount, 0)).toBe(summary().total);
+        item: { amount: number }) => sum + item.amount, 0)).toBe(options.withholding ? 36_000 : summary().total);
+      if (options.withholding) expect(request.checkout.withholdingAdjustments).toMatchObject([{ ruleId: "rf", ruleVersion: 1 }]);
       return respond(route, { receipt: { documentNumber: "R-1" }, isReplay: false });
     }
     if (path.endsWith("/commerce/v1/reference-options/payment-method"))
@@ -193,6 +197,26 @@ async function saveCardDetails(page: Page, approval: string) {
   await details.getByRole("button", { name: "Guardar datos · Enter" }).click();
   await expect(details).toBeHidden();
 }
+
+test("retención manual en la mesa cobra el neto sin duplicar el recaudo", async ({ page }, info) => {
+  const scenario = await prepareRestaurant(page, { withholding: true, suggestedTipPercent: 0 });
+  await page.goto("/pos/restaurant");
+  await page.getByRole("button", { name: /M-01/ }).click();
+  await page.getByRole("button", { name: "Facturar mesa" }).click();
+  const payment = page.getByRole("dialog", { name: "Cobrar mesa" });
+  await payment.getByRole("button", { name: "Agregar retención" }).click();
+  const editor = page.getByRole("dialog", { name: "Agregar retención" });
+  await editor.getByLabel("Retención", { exact: true }).click();
+  await page.getByRole("option", { name: /Retefuente/ }).click();
+  await editor.getByRole("button", { name: "Agregar retención" }).click();
+  await expect(payment.getByText("Retenciones", { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("mesa.png") });
+  const complete = page.waitForResponse(response => response.url().endsWith("/complete"));
+  await payment.getByRole("button", { name: /Cobrar y emitir/ }).click();
+  expect((await complete).ok()).toBeTruthy();
+  await expect(payment).toBeHidden();
+  expect(scenario.collections).toHaveLength(0);
+});
 
 test("muestra lo pagado, cobra solo el saldo y combina tarjeta, efectivo y propina", async ({ page }) => {
   const scenario = await prepareRestaurant(page, { suggestedTipPercent: 10 });

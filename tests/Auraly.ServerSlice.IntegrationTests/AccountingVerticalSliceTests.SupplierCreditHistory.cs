@@ -33,7 +33,7 @@ public sealed partial class AccountingVerticalSliceTests
         if(createdProfile)
         {
             using var profile=await client.PutAsJsonAsync(profilePath,
-                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,false,[],null));
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],null));
             profile.EnsureSuccessStatusCode();
         }
         else priorProfile.EnsureSuccessStatusCode();

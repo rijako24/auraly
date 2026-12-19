@@ -181,22 +181,7 @@ export interface GoodsReceiptDetail {
   lines: GoodsReceiptLineSnapshot[];
   purchaseEvidenceType: PurchaseEvidenceType;
   purchaseOrderId: string | null;
-  withholding: {
-    grossAmount: number;
-    withholdingTotal: number;
-    netAmount: number;
-    lines: Array<{
-      ruleId: string; ruleVersion: number; ruleCode: string; name: string;
-      kind: string; baseKind: string; taxableBase: number; rate: number;
-      amount: number; jurisdictionCode: string | null;
-      accountId?: string | null; manualLineId?: string | null;
-    }>;
-    adjustments?: Array<{
-      ruleId: string; action: WithholdingAdjustment["action"];
-      taxableBase: number | null; amount: number | null; reason: string;
-      manualLineId?: string | null; accountId?: string | null;
-    }> | null;
-  } | null;
+  withholding: WithholdingCalculation | null;
   exchangeRate: number; exchangeRateDate: string | null; exchangeRateSource: string;
   functionalNetAmount: number; functionalTaxAmount: number; functionalGrandTotal: number;
   additionalCostDocuments: GoodsReceiptCostDocument[] | null;
@@ -276,8 +261,6 @@ export interface GoodsReceiptOptions {
     allowedPurchaseEvidenceTypes: PurchaseEvidenceType[];
   }>;
   purchaseEvidenceTypes: Array<{ code: PurchaseEvidenceType; label: string; description: string | null }>;
-  withholdingConcepts: Array<{ code: string; label: string }>;
-  withholdingJurisdictions: Array<{ code: string; label: string }>;
   purchaseCostEvidenceTypes: Array<{ code: PurchaseEvidenceType; label: string; description: string | null }>;
   purchaseCostKinds: Array<{ code: PurchaseCostKind; label: string; description: string | null }>;
   purchaseCostTreatments: Array<{ code: PurchaseCostTreatment; label: string; description: string | null }>;

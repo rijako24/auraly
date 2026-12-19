@@ -29,11 +29,14 @@ public sealed partial class ExpenseCaptureTests
         var previous=profileResponse.StatusCode==HttpStatusCode.NotFound?null:
             await profileResponse.Content.ReadFromJsonAsync<CounterpartyTaxProfileView>();
         var date=new DateTimeOffset(2026,9,30,12,0,0,TimeSpan.FromHours(-5));
+        var catalog=scope.ServiceProvider.GetRequiredService<WithholdingService>();
+        var saved=await catalog.SaveAsync(new(fixture.TenantId,fixture.BusinessId,fixture.UserId,actor.Permissions), null,
+            new(fixture.BusinessId,"RF-"+Guid.NewGuid().ToString("N")[..12],"Retención puntual",
+                "IncomeTax",null,1m,0m,true,manualAccount.AccountId,null));
         var request=new ConfirmExpenseRequest(Guid.NewGuid(),fixture.BusinessId,fixture.SupplierId,null,fixture.BusinessId,
             Guid.NewGuid().ToString("N"),date,date.AddDays(30),"COP","Retención puntual",0m,0m,null,null,
             Lines:[new ExpenseLineInput(expenseAccount.AccountId,null,fixture.BusinessId,"Servicio",100m,null,"CapitalizedCost",null)],
-            WithholdingAdjustments:[new(Guid.Empty,"Manual",100m,1m,"Retención revisada",Guid.NewGuid(),
-                WithholdingKinds.IncomeTax,"Retención puntual",1m,null,manualAccount.AccountId)]);
+            WithholdingAdjustments:[new(saved.RuleId,saved.Version,Guid.NewGuid(),100m,1m,"Retención revisada")]);
         await using var connection=new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         Assert.StartsWith("AuralyServerSlice_",connection.Database);
@@ -41,8 +44,16 @@ public sealed partial class ExpenseCaptureTests
         try
         {
             using(var profile=await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,false,[],null)))
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],null,
+                    [new("IncomeTax","Always",saved.RuleId), new("Vat","NotApplicable") ])))
                 profile.EnsureSuccessStatusCode();
+            var configured = await client.GetFromJsonAsync<CounterpartyTaxProfileView>(
+                $"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}");
+            Assert.Equal(saved.RuleId, Assert.Single(configured!.Withholdings!, item => item.Kind=="IncomeTax").RuleId);
+            using (var invalid = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],null,
+                    [new("Vat","AboveBase",saved.RuleId)])))
+                Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
             var preview=await service.PreviewAsync(actor,request);
             Assert.Equal(1m,preview.Withholding.WithholdingTotal);
             request=request with {CalculationHash=preview.CalculationHash};
@@ -87,7 +98,7 @@ public sealed partial class ExpenseCaptureTests
             await SetActiveAsync(true);
             using var restore=await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
                 new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,
-                    previous?.AppliesWithholding??false,previous?.Responsibilities??[],previous?.JurisdictionCode));
+                    previous?.Responsibilities??[],previous?.JurisdictionCode, previous?.Withholdings ?? []));
             restore.EnsureSuccessStatusCode();
         }
         async Task<object?> ScalarAsync(string sql)
@@ -132,21 +143,17 @@ public sealed partial class ExpenseCaptureTests
             new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog,
             commandFilter:command=>command.CommandText.Contains("OPENJSON(@AccountIds)",StringComparison.Ordinal)))
         {
-            var plan=await service.PrepareCalculationPlanAsync(fixture.TenantId,fixture.BusinessId,[],default,
-                [valid.AccountId,control.AccountId,inactive.AccountId]);
-            Assert.Equal(1,commands.Count);
-            Assert.Contains(valid.AccountId,plan.ValidManualAccountIds);
-            Assert.DoesNotContain(control.AccountId,plan.ValidManualAccountIds);
-            Assert.DoesNotContain(inactive.AccountId,plan.ValidManualAccountIds);
+            var plan=await service.PrepareCalculationPlanAsync(fixture.TenantId,fixture.BusinessId,false,default);
+            Assert.Empty(plan.Rules);
+            Assert.Equal(0,commands.Count);
         }
         var actor=new TaxationUserIdentity(fixture.TenantId,fixture.BusinessId,fixture.UserId,
             new HashSet<string>{TaxationPermissionCodes.ManageWithholdingRules});
         var request=new SaveWithholdingRuleRequest(fixture.BusinessId,"TAX-"+Guid.NewGuid().ToString("N")[..12],
-            "Retención puntual con auxiliar validado","IncomeTax","Purchase","Accrual","TaxExclusiveAmount",
-            null,null,1m,0m,[],new(2026,1,1),null,true,false,valid.AccountId);
-        Assert.Equal(valid.AccountId,(await service.SaveAsync(actor,null,request)).DefaultAccountId);
+            "Retención puntual con auxiliar validado","IncomeTax",null,1m,0m,true,valid.AccountId,null);
+        Assert.Equal(valid.AccountId,(await service.SaveAsync(actor,null,request)).PurchaseAccountId);
         foreach(var accountId in new[]{control.AccountId,inactive.AccountId})
             await Assert.ThrowsAsync<TaxationValidationException>(()=>service.SaveAsync(actor,null,
-                request with {Code="BAD-"+Guid.NewGuid().ToString("N")[..12],DefaultAccountId=accountId}));
+                request with {Code="BAD-"+Guid.NewGuid().ToString("N")[..12],PurchaseAccountId=accountId}));
     }
 }

@@ -140,8 +140,7 @@ test("la orden precarga y explica el sugerido semanal y permite recalcularlo", a
   }));
   await page.route("**/api/commerce/v1/goods-receipts/options", route => json(route, {
     warehouses: [{ warehouseId, code: "PPL", name: "Principal" }, { warehouseId: "77777777-7777-7777-7777-777777777777", code: "AUX", name: "Auxiliar" }],
-    suppliers: [], purchaseEvidenceTypes: [], withholdingConcepts: [], withholdingJurisdictions: [],
-  }));
+    suppliers: [], purchaseEvidenceTypes: [], }));
   await page.route("**/api/commerce/v1/parties/role-options?**", route => {
     partyRequests.push(new URL(route.request().url()));
     return json(route, {

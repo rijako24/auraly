@@ -169,29 +169,15 @@ public sealed partial class SqlFiscalDocumentStore
         // a SQL plan's ordering. Resolution and validation remain by set.
         var resolved = acquisitions.ToDictionary(item => item.Value.SourceLineId);
         acquisitions = capture.Acquisitions.Select(item => resolved[item.SourceLineId]).ToList();
-        var manualAccounts = capture.WithholdingAdjustments?
-            .Where(item => item.Action == "Manual" && item.AccountId.HasValue)
-            .Select(item => item.AccountId!.Value).Distinct().ToArray();
         var plan = await withholding.PrepareCalculationPlanAsync(user.TenantId, user.BusinessId,
-            [supplierId], token, manualAccounts);
-        var concepts = plan.Rules.Where(rule => rule.Direction == WithholdingDirection.Purchase &&
-                rule.Moment == WithholdingRecognitionMoment.Accrual && rule.ConceptCode is not null)
-            .Select(rule => rule.ConceptCode!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (acquisitions.Any(item => !string.IsNullOrWhiteSpace(item.Value.WithholdingConceptCode) &&
-            !concepts.Contains(item.Value.WithholdingConceptCode.Trim())))
-            throw new AccountingValidationException("Un concepto tributario del soporte no tiene una regla de compra activa.");
-        Auraly.Commerce.Taxation.Application.PurchaseWithholdingReview review;
+            capture.WithholdingAdjustments is { Count: > 0 }, token);
+        WithholdingCalculationSnapshot snapshot;
         try
         {
-            review = withholding.ReviewPurchaseDocument(plan, supplierId, acquisitions.Select(item =>
-                new WithholdingPreviewRequest(user.BusinessId, WithholdingDirections.Purchase,
-                    WithholdingRecognitionMoments.Accrual, supplierId,
-                    string.IsNullOrWhiteSpace(item.Value.WithholdingConceptCode) ? null : item.Value.WithholdingConceptCode.Trim().ToUpperInvariant(),
-                    null, item.Value.TaxExclusiveAmount, item.VatAmount, request.OccurredAt)).ToArray(),
-                capture.WithholdingAdjustments, user.UserId, request.OccurredAt);
+            snapshot = withholding.Calculate(plan, WithholdingDirection.Purchase,
+                acquisitions.Sum(item => item.Value.TaxExclusiveAmount), acquisitions.Sum(item => item.VatAmount),
+                capture.WithholdingAdjustments, user.UserId);
         }
-        catch (WithholdingRuleException error)
-        { throw new AccountingValidationException($"Revisa la configuración de retenciones: {error.Message}"); }
         catch (TaxationValidationException error) { throw new AccountingValidationException(error.Message); }
         var canonicalLines = request.Lines.Select(line => line with {
             Description = line.Description.Trim(),
@@ -202,8 +188,8 @@ public sealed partial class SqlFiscalDocumentStore
             Reference = string.IsNullOrWhiteSpace(request.Reference) ? null : request.Reference.Trim(),
             request.ConceptCode, request.CurrencyCode, request.VoucherTypeCode, request.WorkSessionId, Lines = canonicalLines,
             acquisitions, capture.WithholdingBindings, capture.WithholdingAdjustments,
-            supplierId, review.Calculation, review.Diagnostics, review.CanConfirm }, ManualReviewHashJson))));
-        return new(supplierId, acquisitions, review.Calculation, hash, review.Diagnostics, review.CanConfirm);
+            supplierId, snapshot }, ManualReviewHashJson))));
+        return new(supplierId, acquisitions, snapshot, hash, [], true);
     }
 
     public async Task<PreparedManualVoucherFiscal> PrepareAsync(SqlConnection connection, SqlTransaction transaction,
@@ -257,6 +243,78 @@ public sealed partial class SqlFiscalDocumentStore
             SellerPostalZone: support.SellerPostalZone, ManualAcquisition: payload);
         return new(support.FiscalNumber, support.IssuerConfigurationId, support.Environment,
             PurchaseSupportFiscalSnapshotSerializer.Serialize(snapshot), preview.Withholding, FiscalDocumentTypeCodes.SupportDocument);
+    }
+
+    public async Task PersistWithholdingsAsync(SqlConnection connection, SqlTransaction transaction,
+        AccountingUserIdentity user, ConfirmManualAccountingVoucherRequest request, CancellationToken token)
+    {
+        var rules = await SqlWithholdingRuleStore.ListAsync(connection, transaction,
+            user.TenantId, user.BusinessId, false, token);
+        var plan = new WithholdingCalculationPlan(user.BusinessId, rules.ToDictionary(rule => rule.RuleId));
+        var targets = request.Lines.Where(line => line.ExistingPosition is not null)
+            .ToDictionary(line => line.LineId!.Value);
+        var lines = new List<WithholdingLineSnapshot>();
+        var adjustments = new List<WithholdingAdjustmentSnapshot>();
+        var applied = new HashSet<(Guid? Position, Guid Rule)>();
+        foreach (var line in request.Lines.Where(line => line.Withholding is not null))
+        {
+            var selection = line.Withholding!;
+            var target = targets.GetValueOrDefault(line.FinancialConceptTargetLineId ?? Guid.Empty);
+            var position = target?.ExistingPosition;
+            var sale = line.Debit > 0;
+            if (line.FinancialConceptTargetLineId is not null && position is null ||
+                position is not null && position.SubledgerKind != (sale ? AccountingSubledgerKinds.Receivable : AccountingSubledgerKinds.Payable) ||
+                selection.TaxableBase != line.BaseAmount || selection.Amount != line.Debit + line.Credit ||
+                !plan.Rules.TryGetValue(selection.RuleId, out var rule))
+                throw new AccountingValidationException("Revisa la base, el documento y el valor de la retención.");
+            if (!applied.Add((position?.SubledgerId, selection.RuleId)))
+                throw new AccountingValidationException("Ya agregaste esa retención para el documento.");
+            // The operator supplies the basis. A voucher does not supply an invoice tax breakdown.
+            var basis = line.BaseAmount!.Value;
+            var isVat = rule.Kind == WithholdingKind.Vat;
+            WithholdingCalculationSnapshot result;
+            try
+            {
+                result = withholding.Calculate(plan, sale ? WithholdingDirection.Sale : WithholdingDirection.Purchase,
+                    isVat ? (target?.Debit + target?.Credit ?? 0) : basis, isVat ? basis : 0, [selection], user.UserId);
+            }
+            catch (TaxationValidationException error) { throw new AccountingValidationException(error.Message); }
+            if (result.Lines.Single().AccountId != line.AccountId)
+                throw new AccountingValidationException("La cuenta de la partida debe coincidir con la retención configurada.");
+            lines.AddRange(result.Lines);
+            adjustments.AddRange(result.Adjustments ?? []);
+        }
+
+        if (applied.Any(item => item.Position.HasValue))
+        {
+            await using var check = new SqlCommand("""
+                WITH requested AS (
+                  SELECT * FROM OPENJSON(@Items) WITH (PositionId uniqueidentifier, RuleId uniqueidentifier)
+                ), origins AS (
+                  SELECT r.SourceDocumentId, i.RuleId FROM requested i
+                  JOIN dbo.Receivables r ON r.ReceivableId=i.PositionId AND r.BusinessId=@BusinessId
+                  UNION ALL
+                  SELECT p.SourceDocumentId, i.RuleId FROM requested i
+                  JOIN dbo.Payables p ON p.PayableId=i.PositionId AND p.BusinessId=@BusinessId
+                )
+                SELECT TOP(1) 1 FROM origins o
+                JOIN dbo.DocumentWithholdingLines l ON l.DocumentId=o.SourceDocumentId AND l.RuleId=o.RuleId
+                JOIN dbo.DocumentWithholdingSnapshots s ON s.DocumentId=l.DocumentId
+                  AND s.DocumentType=l.DocumentType AND s.BusinessId=@BusinessId;
+                """, connection, transaction);
+            check.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+            check.Parameters.Add("@Items", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(
+                applied.Where(item => item.Position.HasValue).Select(item => new { PositionId=item.Position, RuleId=item.Rule }));
+            if (await check.ExecuteScalarAsync(token) is not null)
+                throw new AccountingValidationException("El documento de origen ya incluye esa retención.");
+        }
+
+        var gross = request.Lines.Sum(line => line.Debit);
+        var total = lines.Sum(line => line.Amount);
+        if (total >= gross) throw new AccountingValidationException("La retención debe dejar un valor neto positivo.");
+        await SqlWithholdingRuleStore.InsertDocumentSnapshotsAsync(connection, transaction, user.BusinessId,
+            [new(request.VoucherId, AccountingManualDocumentTypes.ManualVoucher, request.OccurredAt,
+                new(gross, total, gross - total, lines, adjustments))], token);
     }
 
     public async Task PersistAsync(SqlConnection connection, SqlTransaction transaction, AccountingUserIdentity user,

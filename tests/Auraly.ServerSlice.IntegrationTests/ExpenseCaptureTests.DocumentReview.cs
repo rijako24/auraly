@@ -20,8 +20,11 @@ public sealed partial class ExpenseCaptureTests
         var account = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             "5198", "Expense", "General", "Debit");
         using var priorResponse = await client.GetAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}");
+        Assert.True(priorResponse.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotFound,
+            await priorResponse.Content.ReadAsStringAsync());
         var prior = priorResponse.StatusCode == HttpStatusCode.NotFound ? null :
             await priorResponse.Content.ReadFromJsonAsync<CounterpartyTaxProfileView>();
+        Assert.True(prior is null || prior.Responsibilities is not null, await priorResponse.Content.ReadAsStringAsync());
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         Assert.StartsWith("AuralyServerSlice_", connection.Database);
@@ -40,17 +43,6 @@ public sealed partial class ExpenseCaptureTests
             var request = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null, fixture.BusinessId,
                 Guid.NewGuid().ToString("N"), date, date.AddDays(30), "COP", "Revisión del soporte", 0, 0, null, null,
                 Lines: [new(account.AccountId, null, fixture.BusinessId, "Servicio revisado", 100m, null, "CapitalizedCost", null)]);
-            var incomplete = await service.PreviewAsync(actor, request);
-            Assert.False(incomplete.CanConfirm);
-            Assert.NotNull(incomplete.Withholding.ReviewBasisHash);
-            await Assert.ThrowsAsync<ExpenseValidationException>(() => service.ConfirmAsync(actor,
-                request.ExpenseId.ToString("N"), request with { CalculationHash = incomplete.CalculationHash }));
-            request = request with { WithholdingAdjustments = [new(Guid.Empty, "Review", null, null,
-                "Soporte y retenciones revisados para este documento", ReviewBasisHash: incomplete.Withholding.ReviewBasisHash)] };
-            var unauthorized = actor with { Permissions = new HashSet<string> { ExpensePermissionCodes.Create } };
-            await Assert.ThrowsAsync<ExpenseForbiddenException>(() => service.PreviewAsync(unauthorized, request));
-            await Assert.ThrowsAsync<ExpenseValidationException>(() => service.PreviewAsync(actor,
-                request with { Lines = [request.Lines![0] with { TaxExclusiveAmount = 200m }] }));
             var reviewed = await service.PreviewAsync(actor, request);
             Assert.True(reviewed.CanConfirm);
             Assert.Equal(0m, reviewed.Withholding.WithholdingTotal);
@@ -70,10 +62,7 @@ public sealed partial class ExpenseCaptureTests
             Assert.True(await data.ReadAsync());
             Assert.Equal(0, data.GetInt32(0)); Assert.Equal(1, data.GetInt32(1));
             Assert.Equal(1, data.GetInt32(2)); Assert.Equal(0, data.GetInt32(3));
-            using var audit = JsonDocument.Parse(data.GetString(4));
-            var item = Assert.Single(audit.RootElement.EnumerateArray());
-            Assert.Equal("Review", item.GetProperty("Action").GetString());
-            Assert.Equal(fixture.UserId, item.GetProperty("AdjustedByUserId").GetGuid());
+            Assert.True(data.IsDBNull(4) || data.GetString(4) == "null");
         }
         finally
         {
@@ -81,8 +70,8 @@ public sealed partial class ExpenseCaptureTests
             {
                 using var restored = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
                     new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId,
-                        prior.AppliesWithholding, prior.Responsibilities, prior.JurisdictionCode));
-                restored.EnsureSuccessStatusCode();
+                        prior.Responsibilities, prior.JurisdictionCode, prior.Withholdings));
+                Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
             }
         }
     }

@@ -65,13 +65,12 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
             await previousResponse.Content.ReadFromJsonAsync<CounterpartyTaxProfileView>();
         var classification = "EXP-" + Guid.NewGuid().ToString("N")[..12];
         var rule = new SaveWithholdingRuleRequest(fixture.BusinessId, classification, "Retención gastos de prueba",
-            "IncomeTax", "Purchase", "Accrual", "TaxExclusiveAmount", classification, null, 2.5m,
-            100_000m, [], new DateOnly(2026, 1, 1), null, true);
+            "IncomeTax", null, 2.5m, 100_000m, true, await fixture.WithholdingAccountAsync(), null);
         using var ruleResponse = await client.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules", rule);
         ruleResponse.EnsureSuccessStatusCode();
         var savedRule = (await ruleResponse.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
         var manualRule = rule with { Code = "MAN-" + Guid.NewGuid().ToString("N")[..12],
-            ConceptCode = "MAN-" + Guid.NewGuid().ToString("N")[..12], Name = "Retención agregada manualmente" };
+            MinimumBase = 0, Name = "Retención agregada manualmente" };
         using var manualRuleResponse = await client.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules", manualRule);
         manualRuleResponse.EnsureSuccessStatusCode();
         var savedManualRule = (await manualRuleResponse.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
@@ -80,19 +79,19 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
         try
         {
             using (var profile = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, true, [], "11001")))
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, [], "11001")))
                 profile.EnsureSuccessStatusCode();
             var date = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.FromHours(-5));
             var lines = new[] {
                 new ExpenseLineInput(account.AccountId, null, fixture.BusinessId,
-                    "Servicio distribuido A", 60_000m, tax.TaxProfileId, "DeductibleInputVat", classification),
+                    "Servicio distribuido A", 60_000m, tax.TaxProfileId, "DeductibleInputVat", null),
                 new ExpenseLineInput(account.AccountId, null, fixture.BusinessId,
-                    "Servicio distribuido B", 60_000m, tax.TaxProfileId, "CapitalizedCost", classification) };
+                    "Servicio distribuido B", 60_000m, tax.TaxProfileId, "CapitalizedCost", null) };
             var request = new ConfirmExpenseRequest(Guid.NewGuid(), fixture.BusinessId, fixture.SupplierId, null,
                 fixture.BusinessId, "EXP-" + Guid.NewGuid().ToString("N"), date, date.AddDays(30), "COP", "Gasto directo",
-                0, 0, null, null, Lines: lines);
+                0, 0, null, null, Lines: lines, WithholdingAdjustments: [new(savedRule.RuleId, savedRule.Version, Guid.NewGuid())]);
             using var creator = fixture.CreateAdminClient(ExpensePermissionCodes.Create);
-            using var previewResponse = await creator.PostAsJsonAsync("/api/commerce/v1/expenses/preview", request);
+            using var previewResponse = await client.PostAsJsonAsync("/api/commerce/v1/expenses/preview", request);
             Assert.True(previewResponse.IsSuccessStatusCode, await previewResponse.Content.ReadAsStringAsync());
             var preview = (await previewResponse.Content.ReadFromJsonAsync<ExpensePreview>())!;
             Assert.True(preview.CanConfirm);
@@ -100,19 +99,20 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
             Assert.Equal(142_800m, preview.Withholding.GrossAmount);
             Assert.Equal(139_800m, preview.Withholding.NetAmount);
 
-            // One batch resolution + rules + profiles, independent of the number of lines.
+            // One batch resolution + selected catalog, independent of the number of lines.
             using var scope = fixture.Services.CreateScope();
             var service = scope.ServiceProvider.GetRequiredService<ExpenseService>();
             var identity = new ExpenseUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
-                new HashSet<string> { ExpensePermissionCodes.Create, ExpensePermissionCodes.Read });
+                new HashSet<string> { ExpensePermissionCodes.Create, ExpensePermissionCodes.Read, TaxationPermissionCodes.ManageWithholdingRules });
             var configuredConcept = new SaveExpenseConceptRequest(Guid.NewGuid(), fixture.BusinessId,
                 "Concepto automático de prueba", account.AccountId, classification, true);
             var configurator = identity with { Permissions = new HashSet<string> { ExpensePermissionCodes.Configure } };
             await service.SaveConceptAsync(configurator, configuredConcept);
             var automaticLine = lines[0] with { ExpenseAccountId = null, ConceptId = configuredConcept.ConceptId };
             var automaticRequest = request with { ExpenseId = Guid.NewGuid(),
-                SupplierDocumentNumber = Guid.NewGuid().ToString("N"), Lines = [automaticLine] };
+                SupplierDocumentNumber = Guid.NewGuid().ToString("N"), Lines = [automaticLine], WithholdingAdjustments = [] };
             var automaticPreview = await service.PreviewAsync(identity, automaticRequest);
+            Assert.Empty(automaticPreview.Withholding.Lines);
             Assert.Equal(account.AccountId, Assert.Single(automaticPreview.Lines).ExpenseAccountId);
             await Assert.ThrowsAsync<ExpenseValidationException>(() => service.PreviewAsync(identity,
                 automaticRequest with { Lines = [automaticLine with { ExpenseAccountId = Guid.NewGuid() }] }));
@@ -161,7 +161,7 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
                 var calculated = await service.PreviewAsync(identity, batch);
                 watch.Stop();
                 output.WriteLine($"Preview {size} líneas: {counter.Count} SQL, {watch.ElapsedMilliseconds} ms.");
-                Assert.Equal(3, counter.Count);
+                Assert.Equal(2, counter.Count);
                 Assert.True(watch.ElapsedMilliseconds < (size == 100 ? 1500 : 800));
                 Assert.Equal(3_000m, calculated.Withholding.WithholdingTotal);
                 var before = counter.Count;
@@ -217,8 +217,8 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
                 Assert.Equal(131_400m, reader.GetDecimal(2));
             }
             var adjustments = new[] {
-                new WithholdingAdjustmentRequest(savedRule.RuleId, "Override", 120_000m, 2_400m, "Tarifa pactada según revisión contable"),
-                new WithholdingAdjustmentRequest(savedManualRule.RuleId, "Add", 10_000m, 100m, "Retención específica de esta operación") };
+                new WithholdingAdjustmentRequest(savedRule.RuleId, 1, Guid.NewGuid(), 120_000m, 2_400m, "Tarifa pactada según revisión contable"),
+                new WithholdingAdjustmentRequest(savedManualRule.RuleId, 1, Guid.NewGuid(), 10_000m, 100m, "Retención específica de esta operación") };
             var adjustedRequest = request with { ExpenseId = Guid.NewGuid(),
                 SupplierDocumentNumber = Guid.NewGuid().ToString("N"), CalculationHash = null,
                 WithholdingAdjustments = adjustments };
@@ -244,7 +244,7 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
                 $"/api/commerce/v1/expenses/{adjustedRequest.ExpenseId}"))!;
             Assert.Equal(140_300m, adjustedDetail.Payable!.OriginalAmount);
             Assert.Equal(2_500m, adjustedDetail.Withholding!.WithholdingTotal);
-            Assert.Equal("Override", adjustedDetail.Withholding.Adjustments![0].Action);
+            Assert.Equal("Manual", adjustedDetail.Withholding.Adjustments![0].Action);
             await using (var connection = new SqlConnection(fixture.ConnectionString))
             {
                 await connection.OpenAsync();
@@ -269,8 +269,8 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
             }
             var manualTemplate = rule with { Code = "ONE-" + Guid.NewGuid().ToString("N")[..12],
                 Name = "ReteICA puntual", Kind = WithholdingKinds.IndustryCommerce,
-                ConceptCode = null, JurisdictionCode = "11001", Rate = 1m, MinimumBase = 0,
-                AppliesAutomatically = false, DefaultAccountId = manualAccountId };
+                JurisdictionCode = "11001", Rate = 1m, MinimumBase = 0,
+                PurchaseAccountId = manualAccountId };
             oneOffTemplate = manualTemplate;
             using (var savedTemplate = await client.PostAsJsonAsync(
                 "/api/commerce/v1/taxation/withholding-rules", manualTemplate))
@@ -279,27 +279,25 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
                 savedOneOffRule = (await savedTemplate.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
             }
             var manualId = Guid.NewGuid();
-            var manualAdjustment = new WithholdingAdjustmentRequest(Guid.Empty, "Manual", 120_000m,
-                1_200m, "Aplicación puntual revisada", manualId, WithholdingKinds.IndustryCommerce,
-                "ReteICA puntual", 1m, "11001", manualAccountId);
+            var manualAdjustment = new WithholdingAdjustmentRequest(savedOneOffRule.RuleId, savedOneOffRule.Version,
+                manualId, 120_000m, 1_200m, "Aplicación puntual revisada");
             var oneOffRequest = request with { ExpenseId = Guid.NewGuid(),
                 SupplierDocumentNumber = Guid.NewGuid().ToString("N"), CalculationHash = null,
                 WithholdingAdjustments = [manualAdjustment] };
             using (var invalidAccount = await client.PostAsJsonAsync(
                 "/api/commerce/v1/expenses/preview", oneOffRequest with {
-                    WithholdingAdjustments = [manualAdjustment with { AccountId = account.AccountId }] }))
+                    WithholdingAdjustments = [manualAdjustment with { RuleId = Guid.NewGuid() }] }))
                 Assert.Equal(HttpStatusCode.BadRequest, invalidAccount.StatusCode);
             using (var duplicateType = await client.PostAsJsonAsync(
                 "/api/commerce/v1/expenses/preview", oneOffRequest with {
-                    WithholdingAdjustments = [manualAdjustment with { Kind = WithholdingKinds.IncomeTax,
-                        JurisdictionCode = null }] }))
+                    WithholdingAdjustments = [manualAdjustment, manualAdjustment with { ManualLineId = Guid.NewGuid() }] }))
                 Assert.Equal(HttpStatusCode.BadRequest, duplicateType.StatusCode);
             using var oneOffPreviewResponse = await client.PostAsJsonAsync(
                 "/api/commerce/v1/expenses/preview", oneOffRequest);
             Assert.True(oneOffPreviewResponse.IsSuccessStatusCode,
                 await oneOffPreviewResponse.Content.ReadAsStringAsync());
             var oneOffPreview = (await oneOffPreviewResponse.Content.ReadFromJsonAsync<ExpensePreview>())!;
-            Assert.Equal(4_200m, oneOffPreview.Withholding.WithholdingTotal);
+            Assert.Equal(1_200m, oneOffPreview.Withholding.WithholdingTotal);
             Assert.Contains(oneOffPreview.Withholding.Lines,
                 line => line.ManualLineId == manualId && line.AccountId == manualAccountId);
             using (var acceptedOneOff = await SendAsync(client,
@@ -321,27 +319,29 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
                 evidence.Parameters.AddWithValue("@ManualId", manualId);
                 await using var reader = await evidence.ExecuteReaderAsync();
                 Assert.True(await reader.ReadAsync());
-                Assert.True(reader.IsDBNull(0));
+                Assert.Equal(savedOneOffRule.RuleId, reader.GetGuid(0));
                 Assert.Equal(manualAccountId, reader.GetGuid(1));
                 Assert.Equal(1_200m, reader.GetDecimal(2));
             }
             using var excludedPreviewResponse = await client.PostAsJsonAsync("/api/commerce/v1/expenses/preview",
                 request with { ExpenseId = Guid.NewGuid(), CalculationHash = null,
-                    WithholdingAdjustments = [new WithholdingAdjustmentRequest(savedRule.RuleId,
-                        "Exclude", null, null, "No aplica en esta operación")] });
+                    WithholdingAdjustments = [] });
             excludedPreviewResponse.EnsureSuccessStatusCode();
             var excludedPreview = (await excludedPreviewResponse.Content.ReadFromJsonAsync<ExpensePreview>())!;
             Assert.Empty(excludedPreview.Withholding.Lines);
             Assert.Equal(0m, excludedPreview.Withholding.WithholdingTotal);
             // Current tax configuration cannot change an accepted replay.
-            using (var changed = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/withholding-rules/{savedRule.RuleId}", rule with { Rate = 3m }))
+            using (var changed = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/withholding-rules/{savedRule.RuleId}", rule with { Rate = 3m, Version = 1 }))
+            {
                 changed.EnsureSuccessStatusCode();
+                savedRule = (await changed.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
+            }
             using (var replay = await SendAsync(client, request))
             {
                 replay.EnsureSuccessStatusCode(); Assert.True((await replay.Content.ReadFromJsonAsync<ExpenseAcceptance>())!.IdempotentReplay);
             }
             using (var stale = await SendAsync(client, request with { ExpenseId = Guid.NewGuid(), SupplierDocumentNumber = Guid.NewGuid().ToString("N") }))
-                Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+                Assert.Equal(HttpStatusCode.BadRequest, stale.StatusCode);
             using (var cancel = await client.PostAsJsonAsync($"/api/commerce/v1/expenses/{request.ExpenseId}/cancel",
                 new CancelExpenseRequest(Guid.NewGuid(), "Servicio no realizado")))
                 Assert.True(cancel.IsSuccessStatusCode, await cancel.Content.ReadAsStringAsync());
@@ -370,17 +370,17 @@ public sealed partial class ExpenseCaptureTests(ServerSliceFixture fixture, ITes
             {
                 using var deactivateOneOff = await client.PutAsJsonAsync(
                     $"/api/commerce/v1/taxation/withholding-rules/{savedOneOffRule.RuleId}",
-                    oneOffTemplate with { IsActive = false });
+                    oneOffTemplate with { IsActive = false, Version = 1 });
                 deactivateOneOff.EnsureSuccessStatusCode();
             }
             using var deactivateManual = await client.PutAsJsonAsync(
-                $"/api/commerce/v1/taxation/withholding-rules/{savedManualRule.RuleId}", manualRule with { IsActive = false });
+                $"/api/commerce/v1/taxation/withholding-rules/{savedManualRule.RuleId}", manualRule with { IsActive = false, Version = 1 });
             deactivateManual.EnsureSuccessStatusCode();
-            using var deactivate = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/withholding-rules/{savedRule.RuleId}", rule with { IsActive = false });
+            using var deactivate = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/withholding-rules/{savedRule.RuleId}", rule with { IsActive = false, Version = savedRule.Version });
             deactivate.EnsureSuccessStatusCode();
             using var restore = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
                 new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId,
-                    previous?.AppliesWithholding ?? false, previous?.Responsibilities ?? [], previous?.JurisdictionCode));
+                    previous?.Responsibilities ?? [], previous?.JurisdictionCode));
             restore.EnsureSuccessStatusCode();
         }
     }

@@ -12,8 +12,8 @@ const accessRoles = [
   { roleId: "role-platform", name: "Administrativo", isActive: true },
 ];
 
-async function workspace(page: Page, baseURL: string, manageUsers = true, siteCount = 1, rejectRoleSave = false) {
-  const permissions = ["dashboard.read", "parties.read", "parties.update", "roles.read", "users.read",
+async function workspace(page: Page, baseURL: string, manageUsers = true, siteCount = 1, rejectRoleSave = false, taxRole?: "Supplier" | "Customer") {
+  const permissions = [...(taxRole ? ["commerce.taxation.withholdings.manage","commerce.taxation.withholdings.view","customers.update","suppliers.update"] : []), "dashboard.read", "parties.read", "parties.update", "roles.read", "users.read",
     ...(manageUsers ? ["users.update", "users.create", "users.assign_role", "users.remove_role", "pos.approvals.manage_credential"] : [])];
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, username: "admin", firstName: "Prueba", lastName: "E2E", roles: ["Administrator"], permissions };
   await page.context().addCookies([{ name: "auth_token", value: "e2e", url: baseURL, httpOnly: true }]);
@@ -27,7 +27,7 @@ async function workspace(page: Page, baseURL: string, manageUsers = true, siteCo
   const searchGate = new Promise<void>(resolve => { releaseSearch = resolve; });
   let releaseUser!: () => void;
   const userGate = new Promise<void>(resolve => { releaseUser = resolve; });
-  const identity = { partyId, partyType: "NaturalPerson", identificationCountryId: null, identificationTypeCode: "CC", identification: "100000001", displayName: "Elías Beltrán", firstName: "Elías", lastName: "Beltrán", email: "elias@example.test", phone: "3000000000", roles: ["User"], sites: [], primarySite: null, isActive: true, completionStatus: "Complete", rowVersion: "AAAA", userId: accountId };
+  const identity = { partyId, partyType: "NaturalPerson", identificationCountryId: null, identificationTypeCode: "CC", identification: "100000001", displayName: "Elías Beltrán", firstName: "Elías", lastName: "Beltrán", email: "elias@example.test", phone: "3000000000", roles: [taxRole ?? "User"], sites: [], primarySite: null, isActive: true, completionStatus: "Complete", rowVersion: "AAAA", userId: accountId };
   const sites = [{ businessId, name: "Sede principal" }, { businessId: secondSiteId, name: "Sede norte" },
     { businessId: thirdSiteId, name: "Sede sur" }].slice(0, siteCount);
   let grants = [{ roleId: "role-1", roleName: "Administrativo", businessId }];
@@ -80,7 +80,10 @@ async function workspace(page: Page, baseURL: string, manageUsers = true, siteCo
         if (route.request().postDataJSON().rowVersion !== rowVersion) return route.fulfill({ status: 409, json: { detail: "El tercero cambió. Recarga sus datos." } });
         identityWrites++; rowVersion = `VERSION-${identityWrites}`;
       } else detailReads++;
-      body = { ...identity, rowVersion, customer: null, supplier: null, seller: null, carrier: null, employee: null, user: account() };
+      body = { ...identity, rowVersion,
+        customer: taxRole === "Customer" ? {customerId:accountId,isActive:true,requiresElectronicInvoice:false} : null,
+        supplier: taxRole === "Supplier" ? {supplierId:accountId,isActive:true,defaultPaymentDueDays:30} : null,
+        seller: null, carrier: null, employee: null, user: taxRole ? null : account() };
     }
     else if (path.endsWith("/commerce/v1/parties")) {
       if (url.searchParams.get("search")) { searches++; await searchGate; }
@@ -293,3 +296,47 @@ test("sin permiso de usuarios el nombre es visible pero no editable", async ({ p
   await expect(page.getByLabel("Nombre de usuario", { exact: true })).toHaveValue("elias.beltran");
   await expect(page.getByLabel("Nombre de usuario", { exact: true })).toHaveAttribute("readonly", "");
 });
+
+for (const role of ["Supplier", "Customer"] as const) {
+  test(`la ficha de tercero guarda la retención y el auxiliar de ${role}`, async ({page,baseURL}, info) => {
+    await page.setViewportSize({ width: role === "Supplier" ? 390 : 1366, height: 844 });
+    await workspace(page, baseURL!, true, 1, false, role);
+    let saved: unknown;
+    await page.route("**/api/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      const send = (json: unknown) => route.fulfill({ json });
+      if (path.endsWith("/reference-options/party-role"))
+        return send([{ id:accountId, code:role, label:role==="Supplier" ? "Proveedor" : "Cliente" }]);
+      if (path.endsWith("/reference-options/accounting-withholding-kind"))
+        return send([{code:"IncomeTax",label:"Retención en la fuente"}]);
+      if (path.endsWith("/reference-options/counterparty-withholding-mode"))
+        return send([{code:"Always",label:"Permanente"},{code:"AboveBase",label:"Supera la base"}]);
+      if (path.endsWith("/withholding-rules"))
+        return send([{ruleId:partyId, version:1, kind:"IncomeTax", name:"Servicios", isActive:true, rate:4,
+          purchaseAccountId:accountId,purchaseAccountCode:"236525",saleAccountId:businessId,saleAccountCode:"135515"}]);
+      if (path.endsWith("/counterparty-profiles/"+accountId)) {
+        if (route.request().method()==="PUT") saved = route.request().postDataJSON();
+        return send(saved ?? {businessId,counterpartyId:accountId,responsibilities:[],withholdings:[]});
+      }
+      if (path.endsWith("/customer-pricing-options")) return send({priceChannels:[]});
+      if (path.endsWith("/credit-terms") || path.endsWith("/credit-policy"))
+        return send({allowsCreditSales:false,customerId:accountId});
+      await route.fallback();
+    });
+    await page.goto("/dashboard/parties");
+    await page.getByRole("button", { name: "Editar", exact: true }).first().click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("tab", { name: role==="Supplier" ? /^Proveedor/ : /^Cliente/ }).click();
+    await dialog.getByRole("combobox",{name:"Retención en la fuente", exact:true}).click({timeout:12000});
+    await page.getByRole("option",{name:"Permanente"}).click();
+    const account = dialog.getByRole("combobox",{name:"Cuenta de Retención en la fuente"});
+    await account.click();
+    await page.getByRole("option",{name:role==="Supplier" ? /236525/ : /135515/}).click();
+    await account.scrollIntoViewIfNeeded();
+    await page.screenshot({path:info.outputPath("perfil-"+role+".png")});
+    await dialog.getByRole("button",{name:"Guardar tercero",exact:true}).click();
+    await expect.poll(()=>saved).toMatchObject({counterpartyId:accountId,withholdings:[
+      {kind:"IncomeTax",mode:"Always",ruleId:partyId},
+    ]});
+  });
+}

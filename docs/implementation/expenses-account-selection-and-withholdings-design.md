@@ -72,7 +72,7 @@ Al agregar una línea, gasto frecuente empieza sin selección. La × dentro del 
 
 El cálculo se solicita al agregar, editar o quitar una línea válida, en una sola operación para la grilla completa; no se consulta durante cada pulsación o render. Basta con tener proveedor, fechas válidas y líneas: el número de factura sigue siendo obligatorio para confirmar, pero no para mostrar las retenciones. Al quitar la última línea se limpia el cálculo. Cambiar proveedor, fechas o tipo de respaldo con líneas presentes obtiene un cálculo nuevo; cambiar solo descripción o número de factura conserva el cálculo porque esos campos no integran su hash. El usuario confirma después de revisar base, tarifa, regla, versión, valor de retenciones, bruto y neto por pagar. La confirmación exige un cálculo vigente y el servidor lo valida de nuevo. Cancelar una edición no cambia la grilla ni invalida el cálculo previo.
 
-Las retenciones automáticas las determina el motor tributario a partir del perfil del proveedor, concepto, base, fecha y reglas vigentes. Su cuenta procede del mapeo por tipo de retención. Un usuario con `commerce.taxation.withholdings.manage` puede ajustar o excluir una retención automática, restaurarla y agregar una retención puntual con tipo, concepto, base, tarifa, importe editable, cuenta de pasivo y motivo. La retención puntual no exige crear una regla global: queda congelada en el snapshot del documento con identificador de línea y cuenta propia. El servidor impide duplicar el mismo tipo, jurisdicción y base ya retenidos en el documento; primero se ajusta o excluye la automática. La casilla opcional «Guardar como regla para usarla después» crea una regla de aplicación manual, con cuenta predeterminada, que nunca entra al cálculo automático y sigue disponible aunque se cierre el borrador. El cálculo final se revisa en el preview y se congela con el asiento y la CxP. El motor contable consume ese resultado; no calcula retenciones.
+El operador puede elegir cada retención del catálogo de la sede. Las responsabilidades del RUT son informativas. La selección inicial depende únicamente de las preferencias tributarias expresas del tercero.
 
 La recepción de compra aplica el mismo editor a la factura principal y a cada documento de costo. Los ajustes de un borrador permanecen en el borrador; antes de confirmar uno ajustado, el servidor exige el hash del preview vigente para ese documento. Las reglas automáticas conservan sus tarifas configuradas; una retención puntual se captura expresamente y el servidor valida base, tarifa, cuenta y motivo. Un ajuste inválido se devuelve como error de validación del módulo, sin aceptación parcial. Los comprobantes manuales no cambian en este alcance.
 
@@ -132,19 +132,17 @@ I/O por línea, cambio de fórmula, nuevo estado ni reconstrucción histórica.
 
 La captura nueva selecciona un perfil de IVA activo del tenant. El servidor calcula el importe con la tarifa persistida, a cuatro decimales. Una línea sin perfil no tiene IVA. `DeductibleInputVat` debita la cuenta de IVA descontable; `CapitalizedCost` suma el IVA al débito de la cuenta de gasto. Un comprobante interno con IVA no admite el tratamiento descontable.
 
-`WithholdingEngine.CalculateDocument` usa la misma elegibilidad y cálculo de línea que el motor existente. Agrupa las bases coincidentes de cada regla antes de aplicar el mínimo y redondear. Distribuir una misma operación entre cuentas o centros no divide el umbral; una regla por concepto no grava las líneas de otro concepto. ReteIVA conserva como base el IVA de las líneas coincidentes. El snapshot por regla/version/base/tarifa se reconcilia con las bases clasificadas y con el neto.
+La decisión del 19 de diciembre de 2026 sustituye la inferencia de retenciones por responsabilidades, la revisión obligatoria por falta de perfil y los ajustes sin catálogo. También rige compras, ventas, recibos de caja y comprobantes.
 
-`POST /expenses/preview` requiere `expenses.create`, no administración de impuestos. Carga cuentas/configuración por conjunto y usa `PrepareCalculationPlanAsync` para reglas y perfiles. No recibe responsabilidades tributarias desde el navegador ni sobrescribe la jurisdicción del proveedor con `CO`.
+### Configuración y cálculo
 
-Un perfil ausente bloquea la confirmación automática y explica dónde completarlo; si el usuario autorizado agrega una retención puntual validada, puede confirmar con el diagnóstico visible de que solo se aplicó esa retención manual. El diagnóstico diferencia un perfil que no aplica retención, una base inferior al mínimo y la ausencia de reglas coincidentes. Un cero con configuración revisable se muestra expresamente; no se presenta automáticamente como una exención legal. La decisión tributaria de la empresa sigue perteneciendo al responsable de su configuración.
-
-La confirmación recalcula y compara `CalculationHash`. Un cambio de resultado, versión aplicada, cuentas o configuración resuelta devuelve conflicto antes de aceptar. Las referencias de línea se vuelven a comprobar en la transacción serializable. El replay de un gasto ya aceptado ocurre antes de leer conceptos o recalcular impuestos y devuelve la aceptación histórica sin repetir señales ni efectos.
-
-### Consolidado de retenciones practicadas
-
-Contabilidad → Retenciones presenta dos pestañas: **Retenciones aplicadas** abre el consolidado y **Configuración** conserva las reglas y responsabilidades tributarias. Cada pestaña carga solo su recurso visible. El consolidado consulta `DocumentWithholdingSnapshots` y sus líneas ya causadas. El período corresponde a la fecha de reconocimiento en Colombia. El informe incluye gastos, recepción principal y cada factura adicional por separado, con documento, proveedor, identificación, base, tarifa, valor, tipo, jurisdicción y origen automático o puntual. El servidor limita el período a un año y pagina el detalle; resume renta y ReteIVA aparte de ReteICA. La consulta pertenece al módulo tributario, conserva el filtro por tenant y negocio y no crea un segundo motor, estado de pago ni copia de las líneas. El índice por negocio y fecha acota el período; una solicitud obtiene totales y página en un viaje SQL.
-
-El consolidado es soporte de revisión, no una declaración ni un pago. Los borradores fiscales `RETENCIONES` y `FORM-350` ya pertenecen a `ComplianceReportingService` y conservan su generación y artefactos: este detalle documental no crea otra ruta para presentarlos. [DIAN exige declaración mensual de retenciones nacionales en el formulario 350](https://www.dian.gov.co/atencionciudadano/formulariosinstructivos/Formularios/2026/Formulario_350_2026.pdf), mientras que la información exógena de pagos y retenciones practicadas se informa separadamente en el [formato 1001](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm). ReteICA sigue la jurisdicción municipal, fuera del 350. Los proveedores o conceptos sin movimiento no se convierten en filas ficticias. Los gastos anulados antes del cierre del período no integran los totales; una anulación posterior no reescribe el período histórico y debe conciliarse con su asiento de reversión antes de declarar. El informe todavía no cubre nómina, autorretenciones ni un formulario DIAN completo, y no afirma haber presentado o pagado esas obligaciones.
+- Cada retención activa tiene versión, código, nombre, tipo, tarifa, base mínima en COP y al menos una cuenta de movimiento autorizada. Compras y pagos usan la cuenta de pasivo. Ventas y recibos usan la de activo. La cuenta pertenece al mismo tenant y la configuración a la sede. El cambio de versión requiere la versión leída.
+- Renta e ICA se calculan sobre la base sin impuestos. ReteIVA utiliza el IVA elegible. El umbral se contrasta con la base de la operación. ICA requiere municipio y se muestra por mil. La tarifa interna se conserva en porcentaje.
+- En la ficha de cliente o proveedor se puede configurar por sede una retención vigente por impuesto. «Supera la base» la propone desde el mínimo inclusive. «Permanente» la propone también por debajo del mínimo y deja el motivo configurado. «Autorretenedor», «No aplica» y ninguna selección no precargan importes. Las responsabilidades tributarias del tercero se conservan por empresa.
+- La actualización 0.1.1-rc106 incorpora las opciones faltantes de `counterparty-withholding-mode` en el catálogo de referencia. Conserva las opciones existentes y no asigna retenciones a los terceros. El aprovisionamiento de una base nueva usa la misma definición en `SeedReferenceOptions.sql`.
+- La venta, compra o gasto con permiso `commerce.taxation.withholdings.manage` propone las selecciones del tercero. El operador puede quitarlas, cambiarlas o agregar otras. La selección explícita, incluida una lista vacía, prevalece en ese documento. Recibos y comprobantes agregan partidas mediante el selector manual. Un importe diferente, una base parcial o una retención por debajo del mínimo requiere motivo. El servidor verifica cada selección con `WithholdingEngine`.
+- En el motor, la ausencia de selección produce cero sin consultar reglas ni el perfil del tercero. Un cambio de base conserva una selección sin importe fijado y calcula su nuevo valor. La confirmación de un gasto contrasta la huella del cálculo y rechaza versiones desactualizadas. Se conserva la evidencia original de los documentos aceptados.
+- El informe separa las retenciones de ventas y recibos de las practicadas en gastos, compras y comprobantes. El servidor aplica sede, rango y dirección antes de totalizar y paginar. El detalle se completa solo para la página requerida.
 
 ## Compatibilidad
 
@@ -254,11 +252,7 @@ sin cambios en saldos, pagos, numeración, cupos ni hashes de los snapshots.
 
 Las pruebas comprueban XML y XSD del repositorio; no equivalen a aceptación real en DIAN ni a una validación profesional de tarifas de una empresa. No se cambia la versión de plantillas de impresión ni se crean certificados alternos; impresión/exportación y trazabilidad mantienen sus propietarios actuales.
 
-La revisión de bases de adquisición, ajustes de retenciones y diagnóstico de
-perfil corresponde a `WithholdingService.ReviewPurchaseDocument`. Gastos lo
-reutiliza con el mismo plan cargado por lote, permisos y hash de revisión; no
-cambia la forma ni el orden de los campos firmados del preview anterior. Es el
-punto reutilizable para la captura fiscal manual pendiente, sin otro calculador.
+La validación de bases y ajustes corresponde a `WithholdingService.Calculate` y se comparte entre los documentos de adquisición. La evidencia de regresión siguiente corresponde al comportamiento histórico.
 La regresión SQL/API pasó los siete casos de esta tanda, incluidos perfil,
 retenciones automáticas y manuales, preview/aceptación/replay/anulación y las
 cuatro variantes de desaplicación. Con 1/20/100 líneas mantuvo tres comandos de
@@ -277,7 +271,7 @@ su nombre ni por obligaciones previas.
 
 `ExpenseForm` utiliza `SupplierSiteSelect`, el catálogo de conceptos, `DatePicker` y `FormattedNumberInput`. Las opciones de respaldo, tratamiento y estados proceden de catálogos persistidos. Los proveedores con sus sedes se buscan por páginas en servidor; la carga de opciones de Gastos omite esos directorios completos. El detalle y el cálculo reutilizan `ExpenseBreakdown`; durante la captura las líneas se muestran una sola vez en la grilla y debajo quedan retenciones y totales. El concepto conserva su etiqueta en memoria; abrir el editor de una línea no consulta una cuenta. El selector de cuenta de retenciones puntuales sigue perteneciendo al editor tributario autorizado.
 
-Con una línea capturada, «Agregar retención» se muestra antes de los totales: se habilita con preview vigente y permiso de gestión tributaria, incluso sin reglas configuradas ni perfil tributario. El mismo modal permite elegir una regla manual guardada como plantilla y cambiar sus campos para este documento. La cuenta se busca por código o nombre entre cuentas de pasivo activas; la casilla de guardar regla está apagada por defecto. Una regla automática coincidente aparece sola y se puede editar, excluir o restaurar. El preview bloquea la edición, pero permite cerrar el modal; desde que se pulsa «Confirmar gasto», el cierre queda protegido hasta terminar la confirmación o fallar su validación.
+Con una línea válida, «Agregar retención» abre el catálogo de compras antes de los totales. El usuario puede editar o quitar cada selección.
 
 El listado, opciones y detalle tienen un único dueño de consulta por empresa. No hay polling. El preview se solicita por las acciones explícitas de agregar, editar o quitar una línea, o al confirmar un documento modificado, y bloquea la edición mientras está en curso para impedir respuestas antiguas sobre datos nuevos. Una creación necesita una sola lectura de la página filtrada, porque cambia su composición, totales y paginación. La edición de una plantilla reutiliza la respuesta guardada y actualiza el catálogo en memoria. El acuse de anulación no contiene el detalle resultante ni la página: se consulta cada recurso visible una sola vez para conservar el estado real, saldo y pertenencia a filtros. Al completar un pago se actualiza una vez la página de Gastos; el detalle cerrado se consulta solamente al abrirlo de nuevo.
 
@@ -294,7 +288,7 @@ El calendario se aloja dentro del diálogo activo, como el combo paginado. Escap
 
 ## Aceptación, rendimiento y publicación
 
-Presupuesto: preview de 20 líneas <800 ms y de 100 <1.5 s; confirmación de 20 <2 s y de 100 <3 s en la medición local aislada. La previsualización automática usa tres comandos SQL para 1/20/100 líneas: resolución, reglas y perfiles. Con retenciones puntuales se agrega una consulta por conjunto para validar todas las cuentas seleccionadas. La confirmación no debe aumentar sus viajes al agregar líneas, incluyendo el motor financiero en la prueba instrumentada; la inicialización del primer documento puede consumir un viaje adicional. No hay SQL/HTTP por línea.
+El presupuesto local para la previsualización es de 800 ms para 20 líneas y 1,5 s para 100. La confirmación admite 2 s para 20 líneas y 3 s para 100. La carga de selecciones se realiza por documento y la validación de auxiliares por conjunto. No se permiten lecturas por partida.
 
 La regresión cubre cuenta directa sin concepto ficticio, plantillas existentes, retención sobre base acumulada, IVA mixto, CxP neta, cambio de reglas, replay, permisos, referencias inválidas, anulación multilínea, XML/nota y consumidores de cargos. La prueba de navegador verifica selección de concepto sin pedir ni consultar su cuenta automática, calendario, cálculo por cambio de línea, invalidación por edición, perfil incompleto, conflicto y una sola recarga del listado al aceptar, campos monetarios formateados, cero/referencia obligatoria, límites de calendario, bloqueo durante envío, alta/edición/eliminación en grilla, cancelación sin cambios ni consultas por fila, conservación de datos ante error y una lectura de cada recurso visible después de anular. El formulario se cierra únicamente después del acuse exitoso del servidor; la edición de conceptos y la anulación bloquean cambios/cierre mientras su comando está pendiente.
 
@@ -370,41 +364,3 @@ aprobó con 23 comandos por confirmación (157/90/166 ms) y tres por preview.
 Una ronda anterior registró 25/26 y excedió por 34 ms el presupuesto de dos
 segundos; se conserva como evidencia fallida, sin ampliar el límite. La
 regresión transversal ampliada se documenta en comprobantes, sección 14.12.
-
-
-### Revisión explícita de un gasto sin perfil tributario
-
-Decisión del usuario del 2026-11-24: cerrar la continuidad de proveedores reales
-sin inventar un perfil RUT ni una exención. El editor existente ofrece
-«Confirmar revisión» exclusivamente en Gastos, con el mismo permiso de gestión
-tributaria que los ajustes manuales. Se exige motivo y un cálculo vigente.
-El caso de uso de Gastos habilita explícitamente esa capacidad en el servicio
-tributario compartido. Los demás comprobantes mantienen la capacidad deshabilitada
-en servidor, rechazan la acción y conservan su contrato de revisión anterior.
-`WithholdingService.ReviewPurchaseDocument` conserva las retenciones automáticas
-y puntuales; la revisión no es una línea monetaria ni modifica el proveedor.
-Sin perfil, puede confirmar un resultado cero explícitamente revisado. Sin
-perfil, retención puntual o revisión autorizada, el documento sigue bloqueado.
-Compras conserva su flujo existente; no recibe una nueva exigencia ni una opción
-que su contrato no tenga habilitada.
-
-La revisión se liga mediante `ReviewBasisHash` a sede, proveedor, bases, fecha,
-perfil y cálculo con sus ajustes monetarios. Cambiar esos datos exige revisarla
-otra vez; el servidor rechaza evidencia anterior aunque se fuerce desde API.
-Motivo, usuario y hash quedan en los snapshots/fuente existentes. No se agrega
-otro motor, job, tabla ni escritura de cartera. El mismo processor contable
-crea una sola CxP y, si corresponde, un asiento balanceado. Replay devuelve el
-resultado persistido sin recalcular ni volver a aplicar el efecto.
-
-El formulario retira la revisión al cambiar proveedor, datos tributarios o
-líneas; editar retenciones también exige nueva revisión. Conserva un solo dueño
-de preview y reutiliza su respuesta. La función no agrega viajes SQL: permanecen
-los tres del preview por conjuntos y el presupuesto vigente de confirmación.
-El rollback conserva los documentos y sus snapshots ya aceptados; una versión
-anterior no debe volver a editar una captura pendiente con la acción nueva sin
-retirar primero esa revisión. Los documentos contabilizados son inmutables.
-
-La captura mantiene columnas explícitas de ancho flexible también en móvil y
-campos que pueden encogerse dentro de ellas. La revisión se prueba con nombres
-largos de proveedor y sede, además de los nombres cortos: seleccionar un tercero
-no puede ensanchar el formulario ni ocultar campos fuera del modal.

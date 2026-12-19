@@ -27,7 +27,8 @@ public sealed record PosCustomerPricing(
     IReadOnlyList<PosCustomerSite>? Sites = null,
     Guid? PartySiteId = null,
     string? SiteName = null,
-    string? SiteAddress = null);
+    string? SiteAddress = null,
+    string? WithholdingPreferencesJson = null);
 
 public sealed record PosCustomerSite(
     Guid PartySiteId,
@@ -39,10 +40,7 @@ public sealed record PosCustomerSite(
 
 public sealed record PosWithholdingRule(
     Guid RuleId, int Version, string Code, string Name, string Kind,
-    string Direction, string Moment, string BaseKind, string? ConceptCode,
-    string? JurisdictionCode, decimal Rate, decimal MinimumBase,
-    IReadOnlyList<string> RequiredResponsibilities, DateOnly EffectiveFrom,
-    DateOnly? EffectiveTo, bool IsActive);
+    string? JurisdictionCode, decimal Rate, decimal MinimumBase, Guid SaleAccountId);
 
 public sealed record PosPromotionCondition(
     int ItemType, Guid? ProductId, Guid? ServiceId,

@@ -57,7 +57,8 @@ import {
 } from "@/services/api/goods-receipts";
 import { useAuthStore } from "@/stores/auth-store";
 import { taxationApi, type WithholdingAdjustment } from "@/services/api/taxation";
-import { WithholdingAdjustmentEditor } from "@/components/taxation/withholding-adjustment-editor";
+import { rateLabel } from "@/lib/manual-withholdings";
+import { useSupplierWithholdings, WithholdingAdjustmentEditor } from "@/components/taxation/withholding-adjustment-editor";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
@@ -460,7 +461,7 @@ function ReceiptDetailDialog({
       document.lines.reduce((sum, line) => sum + (line.taxTreatment === "DeductibleInputVat"
         ? line.functionalTaxAmount ?? line.taxAmount * document.exchangeRate : 0), 0), 0);
   const mainWithholdingRows = (detail.withholding?.lines ?? []).map(line => ({
-    label: `${line.name}${hasExtendedSummary ? " mercancía" : ""} (${line.rate}%)`,
+    label: `${line.name}${hasExtendedSummary ? " mercancía" : ""} (${rateLabel(line)})`,
     value: -line.amount,
   }));
   const additionalWithheld = (detail.additionalCostDocuments ?? []).reduce((total, document) =>
@@ -618,7 +619,7 @@ function ReceiptDetailDialog({
               <div className="flex items-start justify-between gap-3"><div><p className="font-semibold">{document.documentNumber}</p><p className="text-xs text-muted-foreground">{purchaseEvidenceLabels[document.purchaseEvidenceType]}</p></div><Badge variant="outline">{document.currencyCode}</Badge></div>
               <div className="mt-3 space-y-1 text-sm">{document.lines.map((line) => <div key={line.lineNumber} className="flex justify-between gap-3"><span>{line.description}</span><span>{formatCurrency(line.functionalAmount ?? line.amount)}</span></div>)}
                 <div className="flex justify-between"><span>IVA del documento</span><span>{formatCurrency(document.functionalTaxAmount ?? 0)}</span></div>
-                {(document.withholding?.lines ?? []).map(line => <div key={`${line.ruleId}-${line.ruleVersion}`} className="flex justify-between text-amber-700"><span>{line.name} ({line.rate}%)</span><span>-{formatCurrency(line.amount)}</span></div>)}
+                {(document.withholding?.lines ?? []).map(line => <div key={`${line.ruleId}-${line.ruleVersion}`} className="flex justify-between text-amber-700"><span>{line.name} ({rateLabel(line)})</span><span>-{formatCurrency(line.amount)}</span></div>)}
                 <div className="flex justify-between"><span>Total bruto en COP</span><span>{formatCurrency(document.functionalGrandTotal ?? 0)}</span></div>
                 <div className="flex justify-between border-t pt-2 font-semibold"><span>Neto por pagar</span><span>{formatCurrency(document.withholding?.netAmount ?? document.functionalGrandTotal ?? 0)}</span></div></div>
             </div>)}
@@ -663,13 +664,23 @@ function DetailValue({ label, value }: { label: string; value: string }) {
 }
 
 function ReceiptEditor({
-  open, draft, businessId, canConfirm, canAssociateProducts, canAdjustWithholdings, canUseCostVouchers, onChange, onClose, onClear,
+  open, draft: input, businessId, canConfirm, canAssociateProducts, canAdjustWithholdings, canUseCostVouchers, onChange, onClose, onClear,
 }: {
   open: boolean; draft?: EditorDraft; businessId: string | null; canConfirm: boolean;
   canAssociateProducts: boolean; canAdjustWithholdings: boolean; canUseCostVouchers: boolean;
   onChange: (draft: EditorDraft) => void; onClose: () => void; onClear: () => Promise<void>;
 }) {
   const { timeZone, today: todayInput, dateInput } = useBusinessDates(businessId);
+  const withholdingRules = useQuery({queryKey:["withholding-rules",businessId,"purchase-adjustments"],
+    queryFn:() => taxationApi.listRules(false), enabled:open && canAdjustWithholdings && !!businessId});
+  const totals = calculateGoodsReceiptTotals(input?.lines ?? []);
+  const mainRate = !input || input.currencyCode === "COP" ? 1 : input.exchangeRate;
+  const proposeMain = useSupplierWithholdings(businessId, input?.supplierId,
+    open && canAdjustWithholdings && !input?.costEditOfReceiptId && input?.withholdingAdjustments == null, withholdingRules);
+  const mainPreference = useMemo(() => proposeMain({ subtotal: totals.net * mainRate, vat: totals.tax * mainRate }),
+    [proposeMain, totals.net, totals.tax, mainRate]);
+  const draft = useMemo(() => input && mainPreference.items.length
+    ? { ...input, withholdingAdjustments: mainPreference.items } : input, [input, mainPreference.items]);
   const localToday = open && draft ? todayInput() : undefined;
   const plusDaysFrom = useCallback((value: string, days: number) => value ? addCalendarDays(dateInput(value), days) : "", [dateInput]);
   const options = useGoodsReceiptOptions(open);
@@ -700,17 +711,23 @@ function ReceiptEditor({
     setQuotaNoticeOpen(true);
     return false;
   };
-  const withholdingRules = useQuery({queryKey:["withholding-rules",businessId,"purchase-adjustments"],
-    queryFn:() => taxationApi.listRules(false), enabled:open && canAdjustWithholdings && !!businessId});
   const [productSearch, setProductSearch] = useState("");
   const [includeUnassociated, setIncludeUnassociated] = useState(false);
   const [productMenuOpen, setProductMenuOpen] = useState(false);
   const { selectProduct: selectSupplierProduct, isAssociating } = useSelectSupplierProduct(draft?.supplierId, canAssociateProducts);
   const [costsExpanded, setCostsExpanded] = useState(false);
   const [financialDiscountExpanded, setFinancialDiscountExpanded] = useState(Boolean(draft?.financialDiscount));
-  const [editingCostDocument, setEditingCostDocument] = useState<GoodsReceiptCostDocument | undefined>(
+  const [costInput, setEditingCostDocument] = useState<GoodsReceiptCostDocument | undefined>(
     () => draft?.pendingCostDocument ?? undefined,
   );
+  const costRate = !costInput || costInput.currencyCode === "COP" ? 1 : costInput.exchangeRate;
+  const costPreference = useSupplierWithholdings(businessId, costInput?.supplierId,
+    open && canAdjustWithholdings && costInput?.withholdingAdjustments == null, withholdingRules)({
+      subtotal: (costInput?.lines.reduce((sum, line) => sum + line.amount, 0) ?? 0) * costRate,
+      vat: (costInput?.lines.reduce((sum, line) => sum + line.taxAmount, 0) ?? 0) * costRate,
+    });
+  const editingCostDocument = costInput && costPreference.items.length
+    ? { ...costInput, withholdingAdjustments: costPreference.items } : costInput;
   const [costSupplierNames, setCostSupplierNames] = useState<Record<string, string>>({});
   const [costSupplierPolicies, setCostSupplierPolicies] = useState<Record<string, SupplierSiteSelection["supplierPurchaseEvidencePolicy"]>>({});
   const [pendingSupplierChange, setPendingSupplierChange] = useState<PendingSupplierChange>();
@@ -799,7 +816,7 @@ function ReceiptEditor({
         exchangeRate: draft.currencyCode === "COP" ? 1 : draft.exchangeRate,
       });
     },
-    enabled: withholdingPreviewReady,
+    enabled: withholdingPreviewReady && !!draft?.withholdingAdjustments?.length,
     staleTime: 10_000,
   });
   const previewCostDocuments = editingCostDocument
@@ -809,7 +826,7 @@ function ReceiptEditor({
       : [...(draft?.additionalCostDocuments ?? []), editingCostDocument]
     : (draft?.additionalCostDocuments ?? []);
   const readyCostDocuments = previewCostDocuments.filter(document =>
-    document.supplierId && document.issuedAt && document.exchangeRate > 0 && document.lines.length > 0);
+    document.withholdingAdjustments?.length && document.supplierId && document.issuedAt && document.exchangeRate > 0 && document.lines.length > 0);
   const costWithholdingBatch = useQuery({
     queryKey: ["goods-receipt-cost-withholdings-preview", businessId, readyCostDocuments.map(costWithholdingInputKey), timeZone],
     queryFn: () => goodsReceiptsApi.previewCostWithholdings({
@@ -842,8 +859,6 @@ function ReceiptEditor({
     : costSupplierById.get(id)?.supplierPurchaseEvidencePolicy ?? null;
   if (!draft || !businessId) return null;
   const costEdit = Boolean(draft.costEditOfReceiptId);
-  const totals = calculateGoodsReceiptTotals(draft.lines);
-  const mainRate = draft.currencyCode === "COP" ? 1 : draft.exchangeRate;
   const purchaseCostPreview = previewGoodsReceiptPurchaseCosts(
     draft.lines, draft.currencyCode, draft.exchangeRate, previewCostDocuments, draft.referencedCostDocuments,
     draft.financialDiscount,
@@ -895,7 +910,7 @@ function ReceiptEditor({
     ? item.code === originalEvidence || (canLinkSupplierInvoice && item.code === "SupplierElectronicInvoice")
     : allowedEvidenceTypes.includes(item.code)) ?? [];
 
-  const change = (values: Partial<EditorDraft>) => onChange({ ...draft, ...values });
+  const change = (values: Partial<EditorDraft>) => onChange({ ...input!, ...values });
   const editCostDocument = (document: GoodsReceiptCostDocument) => {
     setEditingCostDocument(document);
     change({ pendingCostDocument: document });
@@ -917,7 +932,8 @@ function ReceiptEditor({
   };
   const updateCostDocument = (values: Partial<GoodsReceiptCostDocument>) => {
     if (!editingCostDocument) return;
-    editCostDocument({ ...editingCostDocument, ...values });
+    editCostDocument({ ...costInput!, ...values, ...(values.supplierId !== undefined &&
+      values.supplierId !== costInput?.supplierId ? { withholdingAdjustments: undefined } : {}) });
   };
   const updateCostLine = (document: GoodsReceiptCostDocument, lineNumber: number,
     values: Partial<GoodsReceiptCostLine>) =>
@@ -948,6 +964,7 @@ function ReceiptEditor({
     })),
   });
   const saveCostDocument = () => {
+    if (costPreference.error) { toast.error(costPreference.error); return; }
     if (!editingCostDocument) return;
     if (costEdit && draft.existingCostDocumentIds?.includes(editingCostDocument.costDocumentId)) {
       toast.error("Esta factura ya está contabilizada. Puedes quitar su asociación con el costo y agregar otra factura.");
@@ -986,7 +1003,7 @@ function ReceiptEditor({
     setSelectedSupplier(supplier ?? null);
     const evidenceType = supplier?.supplierPurchaseEvidencePolicy ?? "";
     const issueDate = draft.supplierInvoiceDate || todayInput();
-    change({ supplierId, partySiteId: supplier?.partySiteId ?? "", lines: [], purchaseOrderId: "", purchaseEvidenceType: evidenceType,
+    change({ supplierId, withholdingAdjustments: undefined, partySiteId: supplier?.partySiteId ?? "", lines: [], purchaseOrderId: "", purchaseEvidenceType: evidenceType,
       financialDiscount: null,
       supplierInvoiceNumber: "", supplierInvoiceDate: issueDate,
       dueDate: supplier
@@ -1179,6 +1196,7 @@ function ReceiptEditor({
   };
 
   const confirmIssues: string[] = [];
+  if (mainPreference.error) confirmIssues.push(mainPreference.error);
   const centerIssue = centerId ? null : "Selecciona el centro de costo.";
   if (!draft.supplierId) confirmIssues.push("Selecciona el proveedor.");
   else if (!costEdit && !draft.partySiteId) confirmIssues.push(draft.purchaseOrderId
@@ -1214,7 +1232,7 @@ function ReceiptEditor({
         toast.error("Espera el cálculo actualizado de las retenciones antes de confirmar.");
         return;
       }
-      if (draft.additionalCostDocuments.some(document =>
+      if (draft.additionalCostDocuments.some(document => document.withholdingAdjustments?.length &&
           (!costWithholdingById.has(document.costDocumentId) || costWithholdingBatch.isFetching || costWithholdingBatch.isError))) {
         toast.error("Revisa las retenciones de las facturas adicionales antes de confirmar.");
         return;
@@ -1331,6 +1349,7 @@ function ReceiptEditor({
                   costCenterId: order.costCenterId,
                   warehouseId: order.warehouseId,
                   supplierId: order.supplierId,
+                  withholdingAdjustments: sameSupplier ? input?.withholdingAdjustments : undefined,
                   partySiteId: "",
                   purchaseEvidenceType: sameSupplier ? current.purchaseEvidenceType : "",
                   supplierInvoiceNumber: sameSupplier ? current.supplierInvoiceNumber : "",
@@ -1740,8 +1759,7 @@ function ReceiptEditor({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <p className="max-w-3xl text-sm text-muted-foreground">Cada documento conserva su proveedor, vencimiento, IVA, retención y cuenta por pagar. Solo el valor marcado como capitalizable se distribuye al inventario.</p>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" disabled={!readyCostDocuments.length || costWithholdingBatch.isFetching}
-                  onClick={() => void costWithholdingBatch.refetch()}>Actualizar retenciones</Button>
+
                 <Button type="button" variant="outline" onClick={addCostDocument}><Plus className="mr-2 h-4 w-4" />Agregar factura</Button>
                 {canUseCostVouchers && <Button type="button" variant="outline" disabled={!options.data} onClick={() => setVoucherEditor("new")}><Plus className="mr-2 h-4 w-4" />Agregar comprobante</Button>}
               </div>
@@ -1812,7 +1830,7 @@ function ReceiptEditor({
                 {document.currencyCode !== "COP" && <><Field label="Tasa pactada/registrada a COP"><FormattedNumberInput kind="currency" value={document.exchangeRate} onValueChange={(value) => updateCostDocument({ exchangeRate: value ?? 0 })} /></Field><Field label="Fecha de la tasa"><DatePicker today={localToday} value={document.exchangeRateDate?.slice(0, 10) ?? document.issuedAt.slice(0, 10)} onChange={(exchangeRateDate) => updateCostDocument({ exchangeRateDate })} /></Field><Field label="Fuente de la tasa"><Select value={document.exchangeRateSource} onValueChange={(exchangeRateSource) => updateCostDocument({ exchangeRateSource })}><SelectTrigger disabled={options.isLoading || !(options.data?.exchangeRateSources.length)}><SelectValue placeholder="Selecciona la fuente" /></SelectTrigger><SelectContent>{(options.data?.exchangeRateSources ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select></Field></>}
                 <Field label="Condición"><Input readOnly value="Crédito · cuenta por pagar independiente" /></Field>
                 {document.createsPayable && <Field label="Vencimiento"><DatePicker today={localToday} min={dateInput(document.issuedAt)} value={dateInput(document.dueDate ?? "")} onChange={(dueDate) => updateCostDocument({ dueDate })} /></Field>}
-                <Field label="Concepto para retención"><Select value={document.withholdingConceptCode || "__none"} onValueChange={(value) => updateCostDocument({ withholdingConceptCode: value === "__none" ? null : value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none">Sin concepto</SelectItem>{(options.data?.withholdingConcepts ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select></Field>
+
               </div>
               <div className="space-y-3">
                 {document.lines.map((line) => {
@@ -1862,17 +1880,16 @@ function ReceiptEditor({
                 <DocumentTotal label="Neto por pagar" value={withholding?.data?.netAmount ?? functionalGross} suffix="COP" strong />
                 <p className="text-xs text-muted-foreground md:col-span-2 xl:col-span-5">El IVA descontable se reconoce separado; únicamente las bases y los impuestos marcados como mayor valor se llevan al costo o gasto.</p>
                 {withholding?.isFetching && <p className="text-xs text-muted-foreground md:col-span-2 xl:col-span-5">Calculando retenciones con el motor tributario…</p>}
-                {withholding?.isError && <p role="alert" className="text-xs text-amber-700 md:col-span-2 xl:col-span-5">No fue posible calcular las retenciones. Actualiza el cálculo antes de confirmar.</p>}
+                {withholding?.isError && <p role="alert" className="text-xs text-amber-700 md:col-span-2 xl:col-span-5">No fue posible calcular las retenciones.
+                  <Button type="button" variant="link" disabled={withholding.isFetching} onClick={() => void costWithholdingBatch.refetch()}>Reintentar</Button></p>}
               </div>
-              <div className="flex justify-end"><Button type="button" variant="outline"
-                disabled={withholding.isFetching || !readyCostDocuments.some(item => item.costDocumentId === document.costDocumentId)}
-                onClick={() => void costWithholdingBatch.refetch()}>Actualizar retenciones</Button></div>
-              <WithholdingAdjustmentEditor businessId={businessId} occurredAt={document.issuedAt} calculation={withholding.data ?? null}
+
+              {costPreference.error && <p role="status">{costPreference.error}</p>}
+              <WithholdingAdjustmentEditor bases={{ subtotal: documentNet * rate, vat: documentTax * rate }}
                 adjustments={document.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
-                disabled={!canAdjustWithholdings || withholding.isFetching}
+                disabled={!canAdjustWithholdings || !document.supplierId || withholding.isFetching}
                 onChange={withholdingAdjustments => updateCostDocument({withholdingAdjustments})}/>
-              {!withholding.data && !withholding.isFetching && !withholding.isError &&
-                <p className="text-xs text-muted-foreground">Completa el concepto, la fecha y el valor del costo para habilitar la retención.</p>}
+
               </div>
               <DialogFooter className="border-t px-6 py-4">
                 <Button type="button" variant="outline" onClick={closeCostDocument}>Cancelar</Button>
@@ -1883,12 +1900,10 @@ function ReceiptEditor({
           })}
         </section>
 
-        <div className="flex justify-end"><Button type="button" variant="outline"
-          disabled={!withholdingPreviewReady || withholdingPreview.isFetching}
-          onClick={() => void withholdingPreview.refetch()}>Actualizar retenciones de mercancía</Button></div>
-        <WithholdingAdjustmentEditor businessId={businessId} occurredAt={draft.supplierInvoiceDate ?? ""} calculation={withholdingPreview.data ?? null}
+        {mainPreference.error && <p role="status">{mainPreference.error}</p>}
+        <WithholdingAdjustmentEditor bases={{ subtotal: totals.net * mainRate, vat: totals.tax * mainRate }}
           adjustments={draft.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
-          disabled={!canAdjustWithholdings || withholdingPreview.isFetching}
+          disabled={!canAdjustWithholdings || !withholdingPreviewReady || withholdingPreview.isFetching}
           onChange={withholdingAdjustments => change({withholdingAdjustments})}/>
         {!withholdingPreviewReady &&
           <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
@@ -1903,7 +1918,7 @@ function ReceiptEditor({
               <Amount label="Subtotal antes de IVA" value={totals.net} />
               <Amount label="IVA de compra" value={totals.tax} />
               <Amount label="Total factura" value={totals.total} />
-              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} (${line.rate}%)`} value={-line.amount} />)}
+              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} (${rateLabel(line)})`} value={-line.amount} />)}
               <Amount label="Total retenciones" value={withholdingPreview.data?.withholdingTotal ? -withholdingPreview.data.withholdingTotal : 0} />
               {draft.financialDiscount?.anticipateInCost && <Amount label="Descuento financiero anticipado"
                 value={-anticipatedFinancialDiscount} />}
@@ -1918,7 +1933,7 @@ function ReceiptEditor({
               {additionalSummary.expensed > 0 && <Amount label="Costos llevados al gasto" value={additionalSummary.expensed} />}
               <Amount label="IVA descontable separado" value={mainDeductibleVat + additionalSummary.deductibleVat} />
               <Amount label="Total bruto de documentos" value={totals.total * mainRate + additionalSummary.gross} />
-              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} mercancía (${line.rate}%)`} value={-line.amount} />)}
+              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} mercancía (${rateLabel(line)})`} value={-line.amount} />)}
               {additionalSummary.withheld > 0 && <Amount label="Retenciones otras facturas" value={-additionalSummary.withheld} />}
               <Amount label="Total retenciones" value={totalWithheld ? -totalWithheld : 0} />
               {draft.financialDiscount?.anticipateInCost && <Amount label="Descuento financiero anticipado"
@@ -1934,25 +1949,15 @@ function ReceiptEditor({
             {withholdingPreview.isError && <p className="text-right text-xs text-amber-300">
               No fue posible calcular la retención: {withholdingPreview.error instanceof Error
                 ? withholdingPreview.error.message
-                : "el motor tributario rechazó los datos actuales"}.
+                : "revisa los datos de la compra"}.
+              <Button type="button" variant="link" className="text-inherit" disabled={withholdingPreview.isFetching} onClick={() => void withholdingPreview.refetch()}>Reintentar</Button>
             </p>}
             {!withholdingPreviewReady && draft.lines.length > 0 && <p className="text-right text-xs text-slate-300">
               Completa cantidades, costo, fecha, soporte y tasa de cambio para calcular la retención.
             </p>}
           </dl>
         </section>
-        <section className="grid gap-3 rounded-2xl border p-4 md:grid-cols-2">
-          <Field label="Concepto fiscal de la compra">
-            <Select value={draft.withholdingConceptCode || "__none"} disabled={costEdit} onValueChange={(value) => change({ withholdingConceptCode: value === "__none" ? "" : value })}>
-              <SelectTrigger><SelectValue placeholder="Sin concepto" /></SelectTrigger>
-              <SelectContent><SelectItem value="__none">Sin concepto</SelectItem>{(options.data?.withholdingConcepts ?? []).map((item) => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
-            </Select>
-          </Field>
-          <Field label="Jurisdicción para reteICA">
-            <Input readOnly value={withholdingPreview.data?.lines.find(line => line.kind === "IndustryCommerce")?.jurisdictionCode ?? "Automática desde el perfil del proveedor"}/>
-          </Field>
-          <p className="text-xs text-muted-foreground md:col-span-2">El concepto identifica la naturaleza de la compra. La jurisdicción y las responsabilidades vienen del perfil del proveedor; el motor tributario calcula la vista previa y vuelve a validarla al confirmar.</p>
-        </section>
+
       </div>
 
       <SupplierChangeConfirmationDialog
@@ -2012,7 +2017,7 @@ function emptyDraft(timeZone: string | undefined): EditorDraft {
     supplierInvoiceNumber: "", supplierInvoiceDate: day, purchaseEvidenceType: "",
     receivedAt: new Date().toISOString(), dueDate: addCalendarDays(day,30),
     notes: "", lines: [], concurrencyToken: null,
-    withholdingConceptCode: "", withholdingJurisdictionCode: "", withholdingAdjustments: [], purchaseOrderId: "",
+    withholdingConceptCode: "", withholdingJurisdictionCode: "", purchaseOrderId: "",
     currencyCode: "COP", exchangeRate: 1, exchangeRateDate: day,
     exchangeRateSource: "FunctionalCurrency", additionalCostDocuments: [], referencedCostDocuments: [],
     financialDiscount: null,
@@ -2039,23 +2044,8 @@ function fromDetailForCostEdit(detail: GoodsReceiptDetail, baseCostRevisionNumbe
     dueDate: detail.dueDate ?? "",
     notes: detail.notes ?? "",
     withholdingConceptCode: detail.withholdingConceptCode ?? "",
-    withholdingAdjustments: (detail.withholding?.adjustments ?? []).map(adjustment => {
-      const manual = detail.withholding?.lines.find(line =>
-        line.manualLineId && line.manualLineId === adjustment.manualLineId);
-      return {
-        ruleId: adjustment.ruleId,
-        action: adjustment.action,
-        taxableBase: adjustment.taxableBase,
-        amount: adjustment.amount,
-        reason: adjustment.reason,
-        manualLineId: adjustment.manualLineId,
-        kind: manual?.kind as WithholdingAdjustment["kind"],
-        name: manual?.name,
-        rate: manual?.rate,
-        jurisdictionCode: manual?.jurisdictionCode,
-        accountId: adjustment.accountId ?? manual?.accountId,
-      };
-    }),
+    withholdingAdjustments: restoreSelections(detail.withholding),
+
     lines: detail.lines.map(line => ({ ...line, supplierTaxAmount: restoredSupplierTax(line),
       discountAmount: line.commercialDiscountPercent == null ? line.discountAmount : 0,
     })),
@@ -2131,14 +2121,25 @@ function fromDraft(draft: GoodsReceiptDraft, timeZone: string | undefined): Edit
   };
 }
 
+function restoreSelections(snapshot: GoodsReceiptDetail["withholding"] | undefined): WithholdingAdjustment[] {
+  return (snapshot?.adjustments ?? []).flatMap(adjustment =>
+      adjustment.manualLineId && adjustment.ruleVersion > 0 ? [{
+        ruleId: adjustment.ruleId, ruleVersion: adjustment.ruleVersion, manualLineId: adjustment.manualLineId,
+        taxableBase: adjustment.hasExplicitBase ? adjustment.taxableBase : null,
+        amount: adjustment.hasExplicitAmount ? adjustment.amount : null, reason: adjustment.reason,
+      }] : []);
+}
+
 function openDraftCostDocument(document: GoodsReceiptCostDocument): GoodsReceiptCostDocument {
+  if (!document.withholdingAdjustments && document.withholding?.adjustments?.length) {
+    document = { ...document, withholdingAdjustments: restoreSelections(document.withholding) };
+  }
   // A historical cash draft becomes a new obligation due on its issue date.
   // Only editable capture changes here; accepted receipt details stay immutable.
   return document.createsPayable ? document : {
     ...document, createsPayable: true, dueDate: document.dueDate || document.issuedAt,
   };
 }
-
 
 function toIsoOrNull(value: string, timeZone: string | undefined) {
   if (!value) return null;

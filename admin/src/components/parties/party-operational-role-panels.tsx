@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, CircleDollarSign, KeyRound, ReceiptText, Scissors, X } from "lucide-react";
+import { CalendarDays, CircleDollarSign, KeyRound, Scissors, X } from "lucide-react";
 import { ScheduleExceptionsEditor } from "@/components/settings/schedule-exceptions-editor";
 import { WorkingHoursEditor } from "@/components/settings/working-hours-editor";
 import { Badge } from "@/components/ui/badge";
@@ -19,8 +19,8 @@ import { employeesApi, usersApi } from "@/services/api";
 import type { PartySiteDetail, UserRoleDetail } from "@/services/api/parties";
 import { configuredPasswordMask, userRoleChanges, type UserGrant } from "@/lib/party-user-role-selection";
 import { UserAccessEditor } from "@/components/users/user-access-fields";
-import { counterpartyWithholdingRuleIsCandidate, isIncomeTaxSelfWithholdingSupplier } from "@/lib/party-tax-profile";
-import { taxationApi, type WithholdingRule } from "@/services/api/taxation";
+import { rateLabel } from "@/lib/manual-withholdings";
+import { taxationApi, type CounterpartyWithholding, type WithholdingKind } from "@/services/api/taxation";
 import { receivablesApi } from "@/services/api/receivables";
 import { payrollApi } from "@/services/api/payroll";
 import { posApprovalClient } from "@/services/pos/pos-approval-client";
@@ -105,7 +105,60 @@ export function CustomerCreditTermsFields({ enabled, limit, dueDays, onLimitChan
 
 function CreditReadValue({label,value,help}:{label:string;value:string;help:string}) { return <div className="space-y-2"><Label>{label}</Label><p className="rounded-xl border bg-background p-3 font-medium">{value}</p><p className="text-xs text-muted-foreground">{help}</p></div>; }
 
-export type PartyCounterpartyTaxDraft = { appliesWithholding: boolean; responsibilities: string[] };
+export type PartyCounterpartyTaxDraft = { responsibilities: string[]; withholdings?: CounterpartyWithholding[] };
+
+export function PartyWithholdingFields({ supplier, editing, value, onChange }: {
+  supplier: boolean; editing: boolean; value: CounterpartyWithholding[];
+  onChange: (next: CounterpartyWithholding[]) => void;
+}) {
+  const businessId = useBusinessContextStore(state => state.selectedBusinessId);
+  const kinds = useReferenceOptions("accounting-withholding-kind", !!businessId);
+  const modes = useReferenceOptions("counterparty-withholding-mode", !!businessId);
+  const rules = useQuery({ queryKey: ["withholding-rules", businessId, "active"],
+    queryFn: () => taxationApi.listRules(false), enabled: !!businessId && (editing || value.some(item => !!item.ruleId)), retry: false });
+  const failed = kinds.isError || modes.isError || rules.isError;
+  return <fieldset className="col-span-full space-y-3 border-t pt-3" disabled={!editing || failed}>
+    <legend className="px-1 text-sm font-semibold">Retenciones en {supplier ? "compras" : "ventas"}</legend>
+    {failed && <p role="alert" className="text-sm text-destructive">No se pudieron consultar las retenciones.</p>}
+    {kinds.data?.map(kind => {
+      const current = value.find(item => item.kind === kind.code);
+      const options = rules.data?.filter(rule => rule.kind === kind.code &&
+        (supplier ? rule.purchaseAccountId : rule.saleAccountId)) ?? [];
+      const update = (mode: string, ruleId: string | null) => {
+        const rest = value.filter(item => item.kind !== kind.code);
+        onChange(mode === "none" ? rest : [...rest, { kind: kind.code as WithholdingKind,
+          mode: mode as CounterpartyWithholding["mode"], ruleId }]);
+      };
+      return <div key={kind.code} className="grid gap-3 md:grid-cols-[minmax(12rem,1fr)_2fr]">
+        <div className="space-y-1"><Label>{kind.label}</Label>
+          <Select disabled={!editing || failed} value={current?.mode ?? "none"}
+            onValueChange={mode => update(mode, mode === "AboveBase" || mode === "Always" ? current?.ruleId ?? null : null)}>
+            <SelectTrigger aria-label={kind.label}><SelectValue /></SelectTrigger>
+            <SelectContent><SelectItem value="none">Ninguna</SelectItem>
+              {modes.data?.map(mode => <SelectItem key={mode.code} value={mode.code}>{mode.label}</SelectItem>)}
+            </SelectContent>
+          </Select></div>
+        {current && (current.mode === "AboveBase" || current.mode === "Always") &&
+          <div className="min-w-0 space-y-1"><Label>Retención y cuenta</Label>
+            <Select value={current.ruleId ?? ""} disabled={!editing || rules.isLoading || failed}
+              onValueChange={id => update(current.mode, id)}>
+              <SelectTrigger className="w-full" aria-label={`Cuenta de ${kind.label}`}><SelectValue placeholder="Selecciona una retención" /></SelectTrigger>
+              <SelectContent>{options.map(rule => <SelectItem key={rule.ruleId} value={rule.ruleId}>
+                {supplier ? rule.purchaseAccountCode : rule.saleAccountCode} · {rule.name} · {rateLabel(rule)}
+              </SelectItem>)}</SelectContent>
+            </Select>
+            {!rules.isLoading && !options.some(rule => rule.ruleId === current.ruleId) &&
+              <p className="text-xs text-destructive">Selecciona una retención activa para esta sede.</p>}
+          </div>}
+      </div>;
+    })}
+  </fieldset>;
+}
+
+export function validatePartyWithholdings(choices: CounterpartyWithholding[]) {
+  if (choices.some(item => (item.mode === "AboveBase" || item.mode === "Always") && !item.ruleId))
+    throw new Error("Selecciona la cuenta de cada retención configurada.");
+}
 
 export function PartyCustomerTaxRolePanel({ customerId, editing, primarySite, registerSave, initialDraft, onDraftChange }: { customerId: string; editing: boolean; primarySite: PartySiteDetail | null; registerSave: RegisterSave; initialDraft?: PartyCounterpartyTaxDraft; onDraftChange?: (draft: PartyCounterpartyTaxDraft) => void }) {
   return <PartyCounterpartyTaxRolePanel counterpartyId={customerId} role="customer" editing={editing} primarySite={primarySite} registerSave={registerSave} initialDraft={initialDraft} onDraftChange={onDraftChange}/>;
@@ -119,33 +172,33 @@ function PartyCounterpartyTaxRolePanel({ counterpartyId, role, editing, primaryS
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const queryClient = useQueryClient();
   const profile = useQuery({ queryKey: ["withholding-profile", businessId, counterpartyId], queryFn: () => taxationApi.getProfile(counterpartyId), enabled: Boolean(businessId && counterpartyId), retry: false });
-  const rules = useQuery({ queryKey: ["withholding-rules", businessId, `${role}-profile-options`], queryFn: () => taxationApi.listRules(false), enabled: Boolean(businessId) });
   const responsibilityOptions = useReferenceOptions("tax-responsibility", Boolean(businessId));
   const cities = useCities(primarySite?.administrativeDivisionId ?? "");
-  const [appliesWithholding, setAppliesWithholding] = useState(false);
   const [responsibilities, setResponsibilities] = useState<Set<string>>(new Set());
+  const [withholdings, setWithholdings] = useState<CounterpartyWithholding[]>([]);
   const [responsibilityToAdd, setResponsibilityToAdd] = useState("");
 
   useEffect(() => {
+    setWithholdings((initialDraft ?? profile.data)?.withholdings ?? []);
     if (initialDraft) {
-      setAppliesWithholding(initialDraft.appliesWithholding);
       setResponsibilities(new Set(initialDraft.responsibilities));
       return;
     }
-    setAppliesWithholding(profile.data?.appliesWithholding ?? false);
     setResponsibilities(new Set(profile.data?.responsibilities ?? []));
   }, [initialDraft, profile.data]);
   useEffect(() => {
-    if (initialDraft || profile.data) onDraftChange?.({ appliesWithholding, responsibilities: [...responsibilities] });
-  }, [appliesWithholding, initialDraft, onDraftChange, profile.data, responsibilities]);
+    if (initialDraft || profile.isSuccess) onDraftChange?.({ responsibilities: [...responsibilities], withholdings });
+  }, [initialDraft, onDraftChange, profile.isSuccess, responsibilities, withholdings]);
 
-  const save = async () => {
+  const save = useCallback(async () => {
     if (!businessId) return;
     const cityCode = cities.data?.find((city) => city.cityId === primarySite?.cityId)?.code ?? profile.data?.jurisdictionCode ?? null;
-    await taxationApi.saveProfile({ businessId, counterpartyId, appliesWithholding, responsibilities: [...responsibilities], jurisdictionCode: cityCode });
-    await queryClient.invalidateQueries({ queryKey: ["withholding-profile", businessId, counterpartyId] });
-  };
-  useEffect(() => registerSave(`${role}-tax-${counterpartyId}`, save), [registerSave, role, counterpartyId, businessId, appliesWithholding, responsibilities, cities.data, primarySite?.cityId, profile.data?.jurisdictionCode]);
+    if (!profile.isSuccess && !initialDraft) throw new Error("Espera a que se carguen los datos tributarios.");
+    validatePartyWithholdings(withholdings);
+    const saved = await taxationApi.saveProfile({ businessId, counterpartyId, withholdings, responsibilities: [...responsibilities], jurisdictionCode: cityCode });
+    queryClient.setQueryData(["withholding-profile", businessId, counterpartyId], saved);
+  }, [businessId, counterpartyId, cities.data, primarySite?.cityId, profile.data?.jurisdictionCode, profile.isSuccess, initialDraft, withholdings, responsibilities, queryClient]);
+  useEffect(() => registerSave(`${role}-tax-${counterpartyId}`, save), [registerSave, role, counterpartyId, save]);
 
   const responsibilityLabels = new Map((responsibilityOptions.data ?? [])
     .map((option) => [option.code, option.label] as const));
@@ -154,30 +207,13 @@ function PartyCounterpartyTaxRolePanel({ counterpartyId, role, editing, primaryS
   const city = cities.data?.find((item) => item.cityId === primarySite?.cityId);
 
   return <div className="space-y-4">
-    <PanelHeader icon={ReceiptText} title="Retenciones y perfil tributario" description={`Registra todas las responsabilidades vigentes del RUT de este ${role === "customer" ? "cliente" : "proveedor"}; no representan tarifas.`}><div className="flex items-center gap-3"><span className="text-sm">Aplicar retenciones</span><Switch checked={appliesWithholding} onCheckedChange={setAppliesWithholding} disabled={!editing}/></div></PanelHeader>
     {profile.isLoading ? <PanelLoading /> : <section className="space-y-4 rounded-2xl border p-5">
       <div className="grid gap-4 md:grid-cols-2">
         <div className={editing ? "space-y-2" : "grid content-start grid-rows-[auto_3rem_auto] gap-2"}><Label>Responsabilidades tributarias</Label>{editing&&<Select value={responsibilityToAdd} disabled={responsibilityOptions.isLoading||responsibilityOptions.isError||available.length===0} onValueChange={(value) => { setResponsibilityToAdd(""); setResponsibilities((current) => new Set(current).add(value)); }}><SelectTrigger><SelectValue placeholder={responsibilityOptions.isLoading?"Cargando catálogo...":responsibilityOptions.isError?"No fue posible cargar el catálogo":catalog.length===0?"No hay responsabilidades configuradas":"Agregar responsabilidad"}/></SelectTrigger><SelectContent>{available.map((code) => <SelectItem key={code} value={code}>{code} · {responsibilityLabels.get(code) ?? "Responsabilidad configurada"}</SelectItem>)}</SelectContent></Select>}<div className="flex min-h-12 flex-wrap items-center gap-2 rounded-xl border bg-muted/10 p-3">{[...responsibilities].map((code) => <Badge key={code} variant="secondary" className="gap-1">{code} · {responsibilityLabels.get(code) ?? "Responsabilidad configurada"}{editing&&<button type="button" aria-label={`Quitar ${code}`} onClick={() => setResponsibilities((current) => { const next = new Set(current); next.delete(code); return next; })}><X className="h-3 w-3"/></button>}</Badge>)}{responsibilities.size===0&&<span className="text-sm text-muted-foreground">Sin responsabilidades seleccionadas</span>}</div><p className="text-xs text-muted-foreground">Un tercero puede tener varias calidades vigentes en su RUT. Las tarifas pertenecen a las reglas, no a estas responsabilidades. <Link className="font-medium text-primary underline underline-offset-2" href="/dashboard/accounting?section=withholdings">Abrir Retenciones</Link></p></div>
         <div className="grid content-start grid-rows-[auto_3rem_auto] gap-2"><Label>Ciudad o jurisdicción tributaria</Label><Input className="h-12" value={city?`${city.name} (${city.code})`:cities.isError?"No fue posible cargar la ciudad":primarySite?"Ciudad de la sede no disponible":"Sin sede principal"} readOnly/><p className="text-xs text-muted-foreground">Se sincroniza automáticamente con la ciudad de la sede principal.</p></div>
+        <PartyWithholdingFields supplier={role === "supplier"} editing={editing} value={withholdings} onChange={setWithholdings}/>
       </div>
-      <CounterpartyWithholdingRules rules={rules.data ?? []} loading={rules.isLoading} error={rules.isError} role={role} responsibilities={responsibilities} jurisdictionCode={city?.code ?? profile.data?.jurisdictionCode ?? null}/>
     </section>}
-  </div>;
-}
-
-export function CounterpartyWithholdingRules({ rules, loading, error, role, responsibilities = new Set(), jurisdictionCode = null }: { rules: WithholdingRule[]; loading: boolean; error: boolean; role: "customer" | "supplier"; responsibilities?: ReadonlySet<string>; jurisdictionCode?: string | null }) {
-  const applicable = rules.filter((rule) => counterpartyWithholdingRuleIsCandidate(
-    rule, role, responsibilities, jurisdictionCode,
-  ));
-  const selfWithholdingSupplier = isIncomeTaxSelfWithholdingSupplier(role, responsibilities);
-  return <div className="space-y-2 border-t pt-4">
-    <Label>Reglas tributarias aplicables</Label>
-    {selfWithholdingSupplier&&<p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">ReteFuente de renta no aplicable: el proveedor está registrado como autorretenedor. Otras retenciones se evalúan normalmente.</p>}
-    {loading ? <p className="text-sm text-muted-foreground">Cargando reglas…</p>
-      : error ? <p className="text-sm text-destructive">No fue posible cargar las reglas de retención.</p>
-      : applicable.length ? <div className="flex flex-wrap gap-2">{applicable.map((rule) => <Badge key={rule.ruleId} variant="outline">{rule.name} · {rule.rate}%</Badge>)}</div>
-      : <p className="text-sm text-muted-foreground">Ninguna regla activa coincide con la operación, responsabilidades y jurisdicción actuales.</p>}
-    <p className="text-xs text-muted-foreground">Esta lista es informativa. El motor confirma vigencia, concepto y base mínima cuando contabiliza cada documento.</p>
   </div>;
 }
 

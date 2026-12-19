@@ -57,8 +57,7 @@ async function prepare(page: Page) {
   }));
   await page.route("**/api/commerce/v1/goods-receipts/options", route => json(route, {
     warehouses: [{ warehouseId, code: "PPL", name: "Principal" }],
-    suppliers: [], purchaseEvidenceTypes: [], withholdingConcepts: [], withholdingJurisdictions: [],
-    purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [],
+    suppliers: [], purchaseEvidenceTypes: [], purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [],
     purchaseCostAllocationMethods: [], purchaseTaxRates: [], purchaseTaxTreatments: [],
     purchaseCurrencies: [{ code: "COP", label: "Peso colombiano", description: null }],
     exchangeRateSources: [],

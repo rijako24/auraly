@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using Auraly.Application.Sales;
-using Auraly.Commerce.Taxation.Application;
 using Auraly.Commerce.Taxation.Contracts;
 using Auraly.Contracts.Expenses;
 using Auraly.Contracts.Purchasing;
@@ -13,7 +12,7 @@ namespace Auraly.Infrastructure.Persistence;
 public sealed partial class SqlExpenseStore
 {
     internal static async Task AcceptInvoiceChargesAsync(SqlConnection connection, SqlTransaction transaction,
-        PosSaleUploadRequest sale, WithholdingService taxation,
+        PosSaleUploadRequest sale,
         Auraly.BuildingBlocks.Domain.Identifiers.IAuralyIdGenerator ids, DateTimeOffset now, CancellationToken ct)
     {
         if (sale.Charges is not { Count: > 0 } charges) return;
@@ -21,20 +20,11 @@ public sealed partial class SqlExpenseStore
         var payableCharges = charges.Where(charge => charge.Amount > 0).ToArray();
         if (payableCharges.Length == 0) return;
         var issuedAt = sale.CommercialSnapshot.IssuedAt;
-        // Rules are loaded once for the independently accepted supplier expenses.
-        // Supplier profiles come from the verified charge version, not mutable masters.
-        var plan = await taxation.PrepareCalculationPlanAsync(sale.TenantId, sale.BusinessId, [], ct);
         var numbers = await SqlOperationalDocumentAllocator.AllocateNumbersAsync(connection, transaction,
             sale.BusinessId, ExpenseDocumentTypes.Expense, payableCharges.Length, now, ct);
         var accepted = payableCharges.Select((charge, index) => {
             var supplier = charge.Supplier;
-            var profile = new CounterpartyTaxProfileView(sale.BusinessId, supplier.SupplierId,
-                supplier.AppliesWithholding, supplier.TaxResponsibilities ?? [], supplier.TaxJurisdictionCode, issuedAt);
-            var withholding = taxation.Calculate(plan with {
-                Profiles = new Dictionary<Guid, CounterpartyTaxProfileView> { [supplier.SupplierId] = profile }
-            }, new WithholdingPreviewRequest(sale.BusinessId, WithholdingDirections.Purchase,
-                WithholdingRecognitionMoments.Accrual, supplier.SupplierId, charge.WithholdingConceptCode,
-                supplier.TaxJurisdictionCode, charge.SupplierUntaxedAmount, charge.SupplierVatAmount, issuedAt));
+            var withholding = new WithholdingCalculationSnapshot(charge.Amount, 0, charge.Amount, []);
             var number = numbers[index];
             var payload = new ExpenseDocumentPayload(sale.TenantId, sale.BusinessId, charge.AppliedChargeId,
                 supplier.SupplierId, charge.ExpenseConceptId, charge.ExpenseAccountId, sale.CostCenterId,

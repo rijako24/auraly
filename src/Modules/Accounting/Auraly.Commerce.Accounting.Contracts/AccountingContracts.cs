@@ -441,7 +441,9 @@ public sealed record ManualVoucherLineRequest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     Guid? FinancialConceptId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    Guid? FinancialConceptTargetLineId = null);
+    Guid? FinancialConceptTargetLineId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Auraly.Commerce.Taxation.Contracts.WithholdingAdjustmentRequest? Withholding = null);
 
 public sealed record ConfirmManualAccountingVoucherRequest(
     Guid VoucherId, Guid BusinessId, DateTimeOffset OccurredAt,
@@ -643,7 +645,7 @@ public sealed record AccountingPostingView(
 
 public sealed record AccountingAccountOptionQuery(int Page, int PageSize, string? Search, bool ExpenseOnly = false, Guid? AccountId = null,
     bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false,
-    string? PaymentType = null, Guid? PaymentBankId = null);
+    string? PaymentType = null, Guid? PaymentBankId = null, bool AssetOnly = false);
 public sealed record AccountingAccountOptionPage(IReadOnlyList<AccountingAccountView> Items, int Page, int PageSize, int TotalCount)
 {
     public int TotalPages => (int)Math.Ceiling(TotalCount / (decimal)PageSize);

@@ -191,7 +191,7 @@ export const accountingApi = {
       "baseAmount" | "lineId" | "dueDate" | "reference" | "partySiteId">>;
   }) => apiClient.post<AccountingManualAcceptance>(`/commerce/v1/accounting/manual/vouchers/${sourceId}/correction`, request),
   sendVoucherDraft: (id: string, rowVersion: string) => apiClient.post<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${id}/send`, { rowVersion }),
-  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
+  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;assetOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
   accounts: () => apiClient.get<AccountingAccount[]>("/commerce/v1/accounting/accounts"),
   bankAccounts: (includeInactive=false) => apiClient.get<BankAccount[]>("/commerce/v1/accounting/bank-accounts", {includeInactive}),
   bankAccountOptions:(params:{page:number;pageSize:number;search?:string})=>apiClient.get<{items:BankAccountOption[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/bank-account-options",params),
@@ -259,7 +259,7 @@ export interface VoucherAppliedPaymentMethod { sourceLineId:string;paymentMethod
 export interface VoucherDraftLine { accountId:string|null;partyId:string|null;costCenterId:string|null;description:string;debit:number;credit:number;reference?:string|null;lineId?:string|null;baseAmount?:number|null;
   existingPosition?:{subledgerKind:"Payable"|"Receivable"|"SupplierCredit"|"CustomerCredit";subledgerId:string;reversesTransactionId?:string|null}|null;
   financialGroupId?:string|null;dueDate?:string|null;partySiteId?:string|null;paymentEvidence?:VoucherPaymentEvidence|null;
-  financialDiscountEarned?:boolean|null;financialConceptId?:string|null;financialConceptTargetLineId?:string|null; }
+  financialDiscountEarned?:boolean|null;financialConceptId?:string|null;financialConceptTargetLineId?:string|null; withholding?:WithholdingAdjustment|null; }
 export interface VoucherDraftAdjustment { subledgerKind:"Receivable"|"Payable";subledgerId:string;direction:"Increase"|"Decrease";amount:number;counterpartAccountId:string|null;costCenterId:string|null; }
 export interface VoucherFiscalAcquisition {
   sourceLineId:string;taxExclusiveAmount:number;taxProfileId:string|null;

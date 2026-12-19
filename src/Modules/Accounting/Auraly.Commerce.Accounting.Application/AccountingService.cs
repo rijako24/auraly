@@ -301,7 +301,7 @@ public sealed partial class AccountingService(
             throw new AccountingConflictException("Este comprobante requiere la corrección propia de sus efectos financieros.");
         var financial = openings.Count > 0;
         var corrected = request.Lines.Select(line => new ManualVoucherLineRequest(line.AccountId, line.PartyId,
-            line.CostCenterId, line.Description, line.Debit, line.Credit, BaseAmount: line.BaseAmount,
+            line.CostCenterId, Normalize(line.Description) ?? request.Description, line.Debit, line.Credit, BaseAmount: line.BaseAmount,
             LineId: financial ? line.LineId : null, DueDate: financial ? line.DueDate : null,
             Reference: financial ? line.Reference : null, PartySiteId: financial ? line.PartySiteId : null)).ToArray();
         var replacement = new ConfirmManualAccountingVoucherRequest(request.CorrectionId,
@@ -370,7 +370,7 @@ public sealed partial class AccountingService(
         if (request.PayloadVersion != 4 && (request.VoucherTypeCode is not null || request.WorkSessionId is not null ||
             request.CurrencyCode is not null || request.FinancialEffects is not null || request.FiscalCapture is not null ||
             request.Lines?.Any(line => line is not null && (line.ExistingPosition is not null || line.FinancialGroupId is not null ||
-                line.DueDate is not null || line.PartySiteId is not null || line.PaymentEvidence is not null || line.Reference is not null || line.FinancialConceptId is not null || line.FinancialConceptTargetLineId is not null)) == true))
+                line.DueDate is not null || line.PartySiteId is not null || line.PaymentEvidence is not null || line.Reference is not null || line.FinancialConceptId is not null || line.FinancialConceptTargetLineId is not null || line.Withholding is not null)) == true))
             throw new AccountingValidationException("Los vínculos y efectos financieros requieren la versión financiera del comprobante.");
         if (request.VoucherId == Guid.Empty || request.BusinessId != user.BusinessId || request.MainPartyId == Guid.Empty ||
             request.Lines is null || request.Lines.Count is < 2 or > 500)
@@ -383,7 +383,7 @@ public sealed partial class AccountingService(
             if (line is null)
                 throw new AccountingValidationException("El comprobante contiene una partida vacía.");
             if(line.FinancialConceptId==Guid.Empty || line.FinancialConceptTargetLineId == Guid.Empty ||
-                line.FinancialConceptTargetLineId is not null && line.FinancialConceptId is null)
+                line.FinancialConceptTargetLineId is not null && line.FinancialConceptId is null && line.Withholding is null)
                 throw new AccountingValidationException("La identidad del concepto financiero no es válida.");
             ValidateText(line.Description, 500, "Descripción de la partida");
         }
@@ -505,7 +505,7 @@ public sealed partial class AccountingService(
         var canRead = user.Permissions.Contains(AccountingPermissionCodes.Read) ||
             user.Permissions.Contains(AccountingPermissionCodes.ManualCreate);
         if (!canRead && !(query.ExpenseOnly && (user.Permissions.Contains(ExpensePermissionCodes.Create) || user.Permissions.Contains(ExpensePermissionCodes.Configure))) &&
-            !(query.LiabilityOnly && user.Permissions.Contains(Auraly.Commerce.Taxation.Contracts.TaxationPermissionCodes.ManageWithholdingRules)))
+            !((query.LiabilityOnly || query.AssetOnly) && user.Permissions.Contains(Auraly.Commerce.Taxation.Contracts.TaxationPermissionCodes.ManageWithholdingRules)))
             throw new AccountingForbiddenException("No tienes permiso para consultar estas cuentas.");
         if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.Search?.Length > 160)
             throw new AccountingValidationException("La página o la búsqueda de cuentas no es válida.");

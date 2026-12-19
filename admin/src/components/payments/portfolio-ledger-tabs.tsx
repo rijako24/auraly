@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, FileText, RefreshCw } from "lucide-react";
 import { AccountingDocumentDialog } from "@/components/accounting/accounting-document-dialog";
 import { PortfolioPaymentCorrectionDialog, type PaymentCorrectionTarget } from "@/components/payments/portfolio-payment-correction-dialog";
+import { useRouter } from "next/navigation";
 import { ReceiptAllocationEditor } from "@/components/payments/receipt-allocation-editor";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -25,7 +26,7 @@ const onlineCatalogClient = { mode: "online" as const, referenceOptions: referen
 
 export type PortfolioLedgerTab = "parties" | "invoices" | "payments";
 export type PartyRow={id:string;name:string;identification:string;partySiteId?:string|null;partySiteName?:string|null;invoiceCount:number;originalAmount:number;paidAmount:number;outstandingAmount:number;overdueAmount:number;supplierCreditAmount:number;currencyCode:string};
-type PaymentRow={paymentId:string;sourceDocumentId?:string;paidAt:string;partyName:string|null;documentNumber:string;status:string;appliedDocumentCount:number;payments:Array<{methodCode:string}>;applications:Array<{invoiceId:string;documentNumber:string;amount:number;internalDocumentNumber?:string|null;fiscalNumber?:string|null}>;totalAmount:number;currencyCode:string;netAppliedAmount?:number|null;allocationCorrectionId?:string|null};
+type PaymentRow={paymentId:string;sourceDocumentId?:string;sourceDocumentType?:string;paidAt:string;partyName:string|null;documentNumber:string;status:string;appliedDocumentCount:number;payments:Array<{methodCode:string}>;applications:Array<{invoiceId:string;documentNumber:string;amount:number;internalDocumentNumber?:string|null;fiscalNumber?:string|null}>;totalAmount:number;currencyCode:string;netAppliedAmount?:number|null;allocationCorrectionId?:string|null};
 type Page<T>={items:T[];page:number;pageSize:number;totalCount:number;totalPages:number;totalOutstanding?:number;totalOverdue?:number;totalInvoiceCount?:number;totalSupplierCredit?:number;currencyTotals?:Array<{currencyCode:string;outstandingAmount:number;overdueAmount:number}>};
 type LedgerSort = { by: string; direction: "asc" | "desc" };
 
@@ -68,6 +69,7 @@ export function PortfolioLedgerTabs({
   children: ReactNode;
 }) {
   const { formatDate, timeZone } = useBusinessDates();
+  const router = useRouter();
   const queryClient=useQueryClient();
   const businessId=useBusinessContextStore(state=>state.selectedBusinessId);
   const canViewVoucher=useAuthStore(state=>state.user?.permissions.includes("accounting.read")??false);
@@ -139,6 +141,20 @@ export function PortfolioLedgerTabs({
   const loading = value === "parties" ? parties.isLoading : payments.isLoading;
   const failed = value === "parties" ? parties.isError : payments.isError;
 
+  if (reallocation && businessId) return <ReceiptAllocationEditor businessId={businessId}
+      paymentId={reallocation.paymentId} documentNumber={reallocation.documentNumber}
+      onClose={()=>setReallocation(undefined)} onCorrected={documentId=>{
+        queryClient.setQueryData<Page<PaymentRow>>(paymentsKey, current => current && {
+          ...current,
+          items: current.items.map(item => item.paymentId === reallocation.paymentId
+            ? { ...item, allocationCorrectionId: documentId } : item),
+        });
+
+        for (const key of ["receivables", "receivable-customers", "receivable"]) {
+          void queryClient.invalidateQueries({queryKey:[key,businessId],refetchType:"none"});
+        }
+      }}/>;
+
   return <Tabs value={value} onValueChange={next => onValueChange(next as PortfolioLedgerTab)} className="space-y-4">
     {value !== "payments" && <section className={`grid gap-3 ${direction === "payable" && value === "parties" ? "md:grid-cols-4" : "md:grid-cols-3"}`} aria-label="Resumen de cartera" aria-busy={value === "invoices" ? invoiceLoading : parties.isLoading}>
       <Card><CardContent className="p-5"><p className="text-xs font-medium uppercase text-muted-foreground">Saldo pendiente</p>{currencyTotals?.length?currencyTotals.map(item=><p key={item.currencyCode} className="mt-1 text-xl font-semibold">{item.currencyCode} {formatCurrency(item.outstandingAmount,item.currencyCode,4)}</p>):<p className="mt-1 text-2xl font-semibold">{summary?.totalOutstanding == null ? "—" : formatCurrency(summary.totalOutstanding,"COP",4)}</p>}</CardContent></Card>
@@ -174,7 +190,11 @@ export function PortfolioLedgerTabs({
             item.status==="Processed"&&paymentGrossApplied(item)>0&&item.netAppliedAmount===paymentGrossApplied(item)&&
             <div className="flex flex-col items-start gap-1">
               {canReallocate&&<Button type="button" variant="outline" size="sm"
-                onClick={()=>setReallocation(item)}>Editar recibo</Button>}
+                onClick={() => {
+                  if (item.sourceDocumentType === "ManualAccountingVoucher" && item.sourceDocumentId) {
+                    router.push(`/dashboard/cash-receipts?document=${encodeURIComponent(item.sourceDocumentId)}&editReceipt=1`);
+                  } else setReallocation(item);
+                }}>Editar recibo</Button>}
               {canCorrect&&<Button type="button" variant="outline" size="sm"
                 onClick={()=>setCorrection({paymentId:item.paymentId,documentNumber:item.documentNumber,direction})}>
                 {direction==="receivable"?"Anular recaudo":"Anular pago"}
@@ -189,19 +209,6 @@ export function PortfolioLedgerTabs({
       onClose={()=>setSelectedPaymentId(undefined)}/>}
     {correction&&businessId&&<PortfolioPaymentCorrectionDialog businessId={businessId} target={correction}
       onClose={()=>setCorrection(undefined)} onCorrected={()=>void payments.refetch()}/>}
-    {reallocation&&businessId&&<ReceiptAllocationEditor businessId={businessId}
-      paymentId={reallocation.paymentId} documentNumber={reallocation.documentNumber}
-      onClose={()=>setReallocation(undefined)} onCorrected={documentId=>{
-        queryClient.setQueryData<Page<PaymentRow>>(paymentsKey, current => current && {
-          ...current,
-          items: current.items.map(item => item.paymentId === reallocation.paymentId
-            ? { ...item, allocationCorrectionId: documentId } : item),
-        });
-        void payments.refetch();
-        for (const key of ["receivables", "receivable-customers", "receivable"]) {
-          void queryClient.invalidateQueries({queryKey:[key,businessId],refetchType:"none"});
-        }
-      }}/>}
   </Tabs>;
 }
 

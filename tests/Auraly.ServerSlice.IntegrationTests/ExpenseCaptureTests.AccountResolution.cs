@@ -46,7 +46,7 @@ public sealed partial class ExpenseCaptureTests
         try
         {
             using(var profile=await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,false,[],null)))
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],null)))
                 profile.EnsureSuccessStatusCode();
             if(!legacyHeader)
             {
@@ -102,7 +102,7 @@ public sealed partial class ExpenseCaptureTests
             await SetCurrentActiveAsync(true);
             using var restore=await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
                 new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,
-                    previous?.AppliesWithholding??false,previous?.Responsibilities??[],previous?.JurisdictionCode));
+                    previous?.Responsibilities??[],previous?.JurisdictionCode));
             restore.EnsureSuccessStatusCode();
         }
 

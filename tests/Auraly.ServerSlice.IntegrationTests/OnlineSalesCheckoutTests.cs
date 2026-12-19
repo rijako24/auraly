@@ -3,6 +3,9 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Xml.Linq;
 using Auraly.Application.Fiscal;
+using Auraly.Application.Sales;
+using Auraly.Commerce.Taxation.Application;
+using Auraly.Commerce.Taxation.Domain;
 using Auraly.Contracts.Authorization;
 using Auraly.Contracts.Fiscal;
 using Auraly.Contracts.Sales;
@@ -808,6 +811,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
         var userId = await CreateUserAsync("sale-withholding");
         var (customerId, partySiteId) = await CreateCustomerAsync(
             userId, false, "Cliente con retefuente");
+        WithholdingRuleView savedRule;
         using (var taxation = fixture.CreateAdminClient(
                    TaxationPermissionCodes.ViewWithholdingRules,
                    TaxationPermissionCodes.ManageWithholdingRules))
@@ -815,21 +819,19 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             using var profile = await taxation.PutAsJsonAsync(
                 $"/api/commerce/v1/taxation/counterparty-profiles/{customerId:D}",
                 new SaveCounterpartyTaxProfileRequest(
-                    fixture.BusinessId, customerId, true, ["O-23"], null));
+                    fixture.BusinessId, customerId, ["O-23"], null));
             Assert.Equal(HttpStatusCode.OK, profile.StatusCode);
             using var rule = await taxation.PostAsJsonAsync(
                 "/api/commerce/v1/taxation/withholding-rules",
                 new SaveWithholdingRuleRequest(
-                    fixture.BusinessId, ($"RF-VTA-{Guid.NewGuid():N}")[..15],
-                    "Retefuente venta", WithholdingKinds.IncomeTax,
-                    WithholdingDirections.Sale, WithholdingRecognitionMoments.Accrual,
-                    WithholdingBaseKinds.TaxExclusiveAmount, null, null,
-                    2.5m, 0m, ["O-23"], new DateOnly(2026, 1, 1), null, true));
+                    fixture.BusinessId, ($"RF-VTA-{Guid.NewGuid():N}")[..15], "Retefuente venta", WithholdingKinds.IncomeTax,
+                    null, 2.5m, 0m, true, null, await fixture.WithholdingAccountAsync("135515", true)));
+            savedRule = (await rule.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
             Assert.Equal(HttpStatusCode.Created, rule.StatusCode);
         }
 
         using var client = fixture.CreateUserClient(
-            userId, CommercePermissionCodes.SalesCreate);
+            userId, CommercePermissionCodes.SalesCreate, TaxationPermissionCodes.ManageWithholdingRules);
         var draft = await OpenAsync(client);
         using (var select = new HttpRequestMessage(
                    HttpMethod.Put, $"/api/commerce/v1/pos/drafts/{draft.DraftId:D}/customer")
@@ -849,9 +851,10 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             $"/api/commerce/v1/pos/drafts/{captured.DraftId:D}/settlement");
         Assert.NotNull(settlement);
         Assert.Equal(captured.PayableAmount, settlement.GrossAmount);
-        Assert.Equal(captured.UntaxedAmount * 0.025m, settlement.WithholdingTotal);
-        Assert.Equal(settlement.GrossAmount - settlement.WithholdingTotal, settlement.NetAmount);
-        Assert.Single(settlement.Lines);
+        Assert.Empty(settlement.Lines);
+        Assert.Equal(0, settlement.WithholdingTotal);
+        var expected = decimal.Round(captured.UntaxedAmount * 0.025m, 2, MidpointRounding.AwayFromZero);
+        settlement = settlement with { NetAmount = settlement.GrossAmount - expected, WithholdingTotal = expected };
 
         var completed = await CompleteAsync(
             client, captured.DraftId,
@@ -862,7 +865,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
                     settlement.NetAmount,
                     null,
                     RoundingAdjustment:
-                        PosPaymentRoundingPolicy.Adjustment(settlement.NetAmount))], CostCenterId: fixture.BusinessId),
+                        PosPaymentRoundingPolicy.Adjustment(settlement.NetAmount))], CostCenterId: fixture.BusinessId, WithholdingAdjustments: [new(savedRule.RuleId, savedRule.Version, Guid.NewGuid())]),
             $"sale-withholding-{Guid.NewGuid():N}");
 
         Assert.Equal(PosSaleRemoteStatuses.FiscalVerified, completed.Receipt.FiscalStatus);
@@ -875,6 +878,60 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
         Assert.Equal(settlement.GrossAmount, persisted.Gross);
         Assert.Equal(settlement.WithholdingTotal, persisted.Withholding);
         Assert.Equal(settlement.NetAmount, persisted.Net);
+        var day = completed.Receipt.IssuedAt.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        using var reporting = fixture.CreateAdminClient(TaxationPermissionCodes.ViewWithholdingRules);
+        var report = await reporting.GetFromJsonAsync<AppliedWithholdingReportView>(
+            $"/api/commerce/v1/taxation/withholdings/applied?from={day}&to={day}&page=1&pageSize=100&sales=true");
+        var row = Assert.Single(report!.Items, item => item.DocumentId == completed.Receipt.DocumentId);
+        Assert.Equal(expected, row.Amount);
+    }
+
+    [Fact]
+    public async Task Uploaded_manual_withholding_checks_seller_permission_and_immutable_amount()
+    {
+        var request = fixture.CreateUniqueValidRequest();
+        var (customer, _) = await CreateCustomerAsync(fixture.UserId, false, "Cliente de caja instalada");
+        using var admin = fixture.CreateAdminClient(TaxationPermissionCodes.ManageWithholdingRules);
+        var account = await fixture.WithholdingAccountAsync("135515", true);
+        using var saved = await admin.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules",
+            new SaveWithholdingRuleRequest(fixture.BusinessId, ("OFF" + Guid.NewGuid().ToString("N"))[..14],
+                "Retención en caja", WithholdingKinds.IncomeTax, null, 2.5m, 0m, true, null, account));
+        saved.EnsureSuccessStatusCode();
+        var definition = (await saved.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
+        var rule = WithholdingRule.Create(definition.RuleId, fixture.BusinessId, definition.Version,
+            definition.Code, definition.Name, WithholdingKind.IncomeTax, null, 2.5m, 0m, true, null, account);
+        var snapshot = WithholdingService.Calculate(new WithholdingEngine(),
+            new(fixture.BusinessId, new Dictionary<Guid, WithholdingRule> { [rule.RuleId] = rule }),
+            WithholdingDirection.Sale, 10_000m, 1_900m, [new(rule.RuleId, rule.Version, Guid.NewGuid())], fixture.UserId);
+        request = request with { CustomerId = customer, CommercialSnapshot = request.CommercialSnapshot with { Withholding = snapshot } };
+        using var scope = fixture.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IPosSaleServerStore>();
+        await Assert.ThrowsAsync<PosSaleInvalidException>(() => store.ValidateContextAsync(request, default));
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var grant = new SqlCommand("""
+            INSERT dbo.RolePermissions(RolePermissionId,RoleId,PermissionId,AssignedAt)
+            SELECT @Id,@Role,PermissionId,SYSUTCDATETIME() FROM dbo.Permissions WHERE Resource=@Permission;
+            """, connection);
+        grant.Parameters.AddWithValue("@Id", Guid.NewGuid());
+        grant.Parameters.AddWithValue("@Role", fixture.RoleId);
+        grant.Parameters.AddWithValue("@Permission", TaxationPermissionCodes.ManageWithholdingRules);
+        Assert.Equal(1, await grant.ExecuteNonQueryAsync());
+        try
+        {
+            var context = await store.ValidateContextAsync(request, default);
+            Assert.True(context.IsValid, context.Reason);
+            var tampered = snapshot with { Lines = [snapshot.Lines.Single() with { Amount = 1m }] };
+            await Assert.ThrowsAsync<PosSaleInvalidException>(() => store.ValidateContextAsync(request with
+            {
+                CommercialSnapshot = request.CommercialSnapshot with { Withholding = tampered }
+            }, default));
+        }
+        finally
+        {
+            grant.CommandText = "DELETE dbo.RolePermissions WHERE RolePermissionId=@Id";
+            await grant.ExecuteNonQueryAsync();
+        }
     }
 
     [Fact]

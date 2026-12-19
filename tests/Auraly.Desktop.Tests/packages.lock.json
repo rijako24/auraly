@@ -1534,6 +1534,7 @@
         "dependencies": {
           "Auraly.Application.Sales": "[1.0.0, )",
           "Auraly.BuildingBlocks.Domain": "[1.0.0, )",
+          "Auraly.Commerce.Taxation.Application": "[1.0.0, )",
           "Auraly.Commerce.Taxation.Contracts": "[1.0.0, )",
           "Auraly.Commerce.Taxation.Domain": "[1.0.0, )",
           "Auraly.Contracts.Authorization": "[1.0.0, )",

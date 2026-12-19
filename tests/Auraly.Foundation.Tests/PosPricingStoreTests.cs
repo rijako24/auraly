@@ -260,9 +260,11 @@ public sealed class PosPricingStoreTests
                     new(second, "2", "Second", null, true)
                 ]));
 
+            const string preferences = """[{"kind":"IncomeTax","mode":"Always","ruleId":"16D1897D-4539-43C4-AC3A-E72B637FFFEC"}]""";
             await store.ApplyCustomerChangesAsync(new PosCustomerDeltaPage(
                 10, 11, false,
-                [new(11, "Upsert", first, new(first, "1", "First updated", null, true))]));
+                [new(11, "Upsert", first, new(first, "1", "First updated", null, true,
+                    WithholdingPreferencesJson: preferences))]));
             await store.ApplyPricingSnapshotAsync(new PosPricingSnapshot(
                 [new(channel, "C", "Channel", "PercentageOverBasePrice", -10m)],
                 [], [], [], ConfigurationCursor: 12));
@@ -271,6 +273,9 @@ public sealed class PosPricingStoreTests
                 .OrderBy(value => value.Identification).ToArray();
             Assert.Equal(2, customers.Length);
             Assert.Equal("First updated", customers[0].Name);
+            Assert.Equal(preferences, customers[0].WithholdingPreferencesJson);
+            Assert.Equal("Always", (await store.GetCustomerWithholdingsAsync(first, default))[0].GetProperty("mode").GetString());
+            Assert.Equal(0, (await store.GetCustomerWithholdingsAsync(second, default)).GetArrayLength());
             Assert.Null(customers[0].PriceChannelId);
             Assert.Equal("Second", customers[1].Name);
             Assert.Equal(11, await store.CustomerCursorAsync());

@@ -77,7 +77,7 @@ public sealed class GoodsReceiptService(
         if (request.ExchangeRate <= 0)
             throw new PurchasingValidationException("La tasa de cambio debe ser positiva.");
         var plan = await withholdingService.PrepareCalculationPlanAsync(user.TenantId, user.BusinessId,
-            [request.SupplierId], cancellationToken, ManualAccountIds(request.WithholdingAdjustments));
+            request.WithholdingAdjustments is { Count: > 0 }, cancellationToken);
         return CalculateWithholding(plan,
             user, request.SupplierId, request.WithholdingConceptCode,
             request.WithholdingJurisdictionCode,
@@ -117,8 +117,7 @@ public sealed class GoodsReceiptService(
         foreach (var document in request.Documents)
             ValidateCostWithholdingInput(user, document);
         var plan = await withholdingService.PrepareCalculationPlanAsync(user.TenantId, user.BusinessId,
-            request.Documents.Select(document => document.SupplierId).Distinct().ToArray(), cancellationToken,
-            request.Documents.SelectMany(document => ManualAccountIds(document.WithholdingAdjustments)).Distinct().ToArray());
+            request.Documents.Any(document => document.WithholdingAdjustments is { Count: > 0 }), cancellationToken);
         return request.Documents.Select(document => new GoodsReceiptCostWithholdingPreview(document.CostDocumentId,
             CalculateWithholding(plan, user, document.SupplierId, document.WithholdingConceptCode,
                 document.WithholdingJurisdictionCode,
@@ -254,11 +253,9 @@ public sealed class GoodsReceiptService(
         var costCalculation = GoodsReceiptCostCalculator.Calculate(normalizedRequest, calculation);
         var withholdingPlan = await withholdingService.PrepareCalculationPlanAsync(
             user.TenantId, user.BusinessId,
-            costCalculation.AdditionalDocuments.Select(item => item.Request.SupplierId)
-                .Append(request.SupplierId).Distinct().ToArray(), cancellationToken,
-            ManualAccountIds((normalizedRequest.AdditionalCostDocuments ?? [])
-                .SelectMany(document => document.WithholdingAdjustments ?? [])
-                .Concat(request.WithholdingAdjustments ?? []).ToArray()));
+            request.WithholdingAdjustments is { Count: > 0 } ||
+            costCalculation.AdditionalDocuments.Any(item => item.Request.WithholdingAdjustments is { Count: > 0 }),
+            cancellationToken);
         var withholding = CalculateWithholding(withholdingPlan,
             user, request.SupplierId, request.WithholdingConceptCode,
             request.WithholdingJurisdictionCode, FunctionalCalculation(
@@ -342,21 +339,17 @@ public sealed class GoodsReceiptService(
         string? jurisdictionCode,
         GoodsReceiptCalculation calculation,
         DateTimeOffset occurredAt,
-        IReadOnlyList<WithholdingAdjustmentRequest>? adjustments) =>
-        ReviewedWithholding(ApplyValidatedAdjustments(plan, withholdingService.Calculate(plan,
-            new WithholdingPreviewRequest(user.BusinessId, WithholdingDirections.Purchase,
-                WithholdingRecognitionMoments.Accrual, supplierId, conceptCode,
-                jurisdictionCode, calculation.NetAmount, calculation.TaxAmount, occurredAt)),
-            adjustments, user.UserId, occurredAt, calculation.TaxAmount),
-            user.BusinessId, supplierId, conceptCode, jurisdictionCode, occurredAt,
-            calculation, adjustments);
-
-    private WithholdingCalculationSnapshot ApplyValidatedAdjustments(
-        WithholdingCalculationPlan plan, WithholdingCalculationSnapshot automatic,
-        IReadOnlyList<WithholdingAdjustmentRequest>? adjustments, Guid userId,
-        DateTimeOffset occurredAt, decimal vatAmount)
+        IReadOnlyList<WithholdingAdjustmentRequest>? adjustments)
     {
-        try { return withholdingService.ApplyAdjustments(plan, automatic, adjustments, userId, occurredAt, vatAmount); }
+        RequireWithholdingAdjustmentPermission(user, adjustments);
+        try
+        {
+            var snapshot = withholdingService.Calculate(plan,
+                Auraly.Commerce.Taxation.Domain.WithholdingDirection.Purchase,
+                calculation.NetAmount, calculation.TaxAmount, adjustments, user.UserId);
+            return ReviewedWithholding(snapshot, user.BusinessId, supplierId, conceptCode,
+                jurisdictionCode, occurredAt, calculation, adjustments);
+        }
         catch (TaxationValidationException error) { throw new PurchasingValidationException(error.Message); }
     }
 
@@ -389,10 +382,6 @@ public sealed class GoodsReceiptService(
             !user.Permissions.Contains(TaxationPermissionCodes.ManageWithholdingRules))
             throw new PurchasingForbiddenException("No tienes permiso para ajustar retenciones manualmente.");
     }
-
-    private static Guid[] ManualAccountIds(IReadOnlyList<WithholdingAdjustmentRequest>? adjustments) =>
-        (adjustments ?? []).Where(item => item.Action == "Manual" && item.AccountId.HasValue)
-            .Select(item => item.AccountId!.Value).Distinct().ToArray();
 
     private static GoodsReceiptCalculation Calculate(
         IReadOnlyCollection<GoodsReceiptLineRequest> normalizedLines)

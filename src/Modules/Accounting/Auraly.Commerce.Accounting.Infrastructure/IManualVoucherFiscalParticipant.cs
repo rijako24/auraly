@@ -20,6 +20,8 @@ public interface IManualVoucherFiscalParticipant
     Task<PreparedManualVoucherFiscal> PrepareAsync(SqlConnection connection, SqlTransaction transaction,
         AccountingUserIdentity user, ConfirmManualAccountingVoucherRequest request,
         VoucherFiscalCalculation calculation, VoucherFiscalPreview preview, CancellationToken token);
+    Task PersistWithholdingsAsync(SqlConnection connection, SqlTransaction transaction,
+        AccountingUserIdentity user, ConfirmManualAccountingVoucherRequest request, CancellationToken token);
     Task PersistAsync(SqlConnection connection, SqlTransaction transaction, AccountingUserIdentity user,
         ConfirmManualAccountingVoucherRequest request, PreparedManualVoucherFiscal prepared, CancellationToken token);
 }

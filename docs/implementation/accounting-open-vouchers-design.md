@@ -3296,7 +3296,7 @@ compatibles deben mantenerse mientras existan capturas o fuentes fiscales
 manuales pendientes. No se elimina evidencia para retroceder una versión.
 
 La aceptación del soporte manual ya está conectada al mismo motor. La revisión
-reutiliza `WithholdingService.ReviewPurchaseDocument` y la precisión de IVA de
+reutiliza `WithholdingService.Calculate` y la precisión de IVA de
 `AcquisitionTaxAmounts`; no calcula impuestos en el editor. La prueba contable
 comprueba adquisición, IVA descontable, retenciones y una sola CxP neta del
 proveedor principal. Una revisión incompleta conserva el cálculo y explica las
@@ -6253,3 +6253,13 @@ Las reaplicaciones tienen un índice filtrado para que las sumas de cartera
 consulten sus movimientos sin recorrer los ajustes y cruces. Los informes
 resuelven el número del asiento por su clave de origen cuando el pago no
 tiene un número propio.
+
+## Retenciones elegidas en recibos y comprobantes
+
+La acción «Agregar retención» usa el [catálogo tributario](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo). Inserta una partida de débito en el recibo o de crédito en el comprobante, con tercero, centro, base y cuenta configurada. Con varias facturas la persona elige la factura. Una partida vinculada comparte el grupo financiero del documento y el ajuste no monetario existente. Para una aplicación de 100 con retención de 10, el movimiento de caja es 90. La aceptación valida la misma cuenta y versión, y guarda el detalle tributario en la transacción de origen. El documento soporte conserva su editor fiscal.
+
+### Edición y estado del comprobante, 19 de diciembre de 2026
+
+El recibo con origen en comprobante se edita en el editor original. El recaudo sin comprobante conserva la reasignación del mismo importe y tercero dentro de su vista. El asistente de balance calcula la diferencia entre débitos y créditos de todas las demás líneas y reemplaza el valor de la línea actual. Una descripción vacía de partida manual adopta la observación general. Mientras se consulta si hay un único centro activo para completar las partidas, el editor espera el resultado antes de habilitar el guardado. El documento soporte conserva sus validaciones.
+
+Al contabilizar, el motor escribe una señal `ManualVouchers` en la bandeja transaccional de sincronización. Comparte una sola escritura con los avisos de los clientes afectados, conservando un cursor por sede y canal. Si el asiento queda pendiente por configuración se revierten ambos avisos. La sesión visible recibe el aviso y consulta una vez el estado del comprobante pendiente de esa sede. Un comprobante contabilizado muestra la edición según sus permisos sin actualización periódica.

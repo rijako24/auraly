@@ -83,8 +83,11 @@ CREATE TABLE [accounting].[VoucherDraftLines]
     [FinancialDiscountEarned] BIT NULL,
     [FinancialConceptId] UNIQUEIDENTIFIER NULL REFERENCES reference.FinancialConcepts(FinancialConceptId),
     [FinancialConceptTargetLineId] UNIQUEIDENTIFIER NULL,
+    [WithholdingJson] NVARCHAR(MAX) NULL,
+    CONSTRAINT [CK_VoucherDraftLines_Withholding] CHECK ([WithholdingJson] IS NULL OR
+      (ISJSON([WithholdingJson])=1 AND [FinancialConceptId] IS NULL)),
     CONSTRAINT [CK_VoucherDraftLines_ConceptTarget] CHECK ([FinancialConceptTargetLineId] IS NULL OR
-      ([FinancialConceptTargetLineId]<>'00000000-0000-0000-0000-000000000000' AND [FinancialConceptId] IS NOT NULL)),
+      ([FinancialConceptTargetLineId]<>'00000000-0000-0000-0000-000000000000' AND ([FinancialConceptId] IS NOT NULL OR [WithholdingJson] IS NOT NULL))),
     [FinancialGroupId] UNIQUEIDENTIFIER NULL,
     [DueDate] DATETIMEOFFSET(7) NULL,
     [PartySiteId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[PartySites]([PartySiteId]),

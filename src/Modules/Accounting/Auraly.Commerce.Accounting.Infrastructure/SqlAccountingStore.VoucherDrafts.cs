@@ -170,15 +170,15 @@ public sealed partial class SqlAccountingStore
             DELETE accounting.VoucherDraftLines WHERE DocumentId=@Id;
             INSERT accounting.VoucherDraftLines(DocumentId,LineNumber,LineId,AccountId,PartyId,CostCenterId,Description,Reference,Debit,Credit,BaseAmount,
               TargetSubledgerKind,TargetSubledgerId,FinancialGroupId,DueDate,PartySiteId,CardFranchiseCode,ApprovalNumber,TenderedAmount,PaymentNotes,ReversesTransactionId,FinancialDiscountEarned,
-              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId)
+              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId,WithholdingJson)
             SELECT @Id,LineNumber,LineId,AccountId,PartyId,CostCenterId,Description,Reference,Debit,Credit,BaseAmount,
               TargetSubledgerKind,TargetSubledgerId,FinancialGroupId,DueDate,PartySiteId,CardFranchiseCode,ApprovalNumber,TenderedAmount,PaymentNotes,ReversesTransactionId,FinancialDiscountEarned,
-              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId
+              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId,WithholdingJson
             FROM OPENJSON(@Lines) WITH(LineNumber int,LineId uniqueidentifier,AccountId uniqueidentifier,PartyId uniqueidentifier,
               CostCenterId uniqueidentifier,Description nvarchar(500),Reference nvarchar(100),Debit decimal(19,4),Credit decimal(19,4),BaseAmount decimal(19,4),
               TargetSubledgerKind nvarchar(16),TargetSubledgerId uniqueidentifier,FinancialGroupId uniqueidentifier,DueDate datetimeoffset(7),
               PartySiteId uniqueidentifier,CardFranchiseCode nvarchar(64),ApprovalNumber nvarchar(100),TenderedAmount decimal(19,4),PaymentNotes nvarchar(500),ReversesTransactionId uniqueidentifier,FinancialDiscountEarned bit,
-              PaymentMethodId uniqueidentifier,PaymentMethodTypeCode nvarchar(32),PaymentMethodVersion int,PaymentMethodCode nvarchar(64),PaymentMethodName nvarchar(160),FinancialConceptId uniqueidentifier,FinancialConceptTargetLineId uniqueidentifier);
+              PaymentMethodId uniqueidentifier,PaymentMethodTypeCode nvarchar(32),PaymentMethodVersion int,PaymentMethodCode nvarchar(64),PaymentMethodName nvarchar(160),FinancialConceptId uniqueidentifier,FinancialConceptTargetLineId uniqueidentifier,WithholdingJson nvarchar(max) '$.Withholding' AS JSON);
             """, connection, transaction))
         {
             AddDraftScope(save, user, request.DocumentId);
@@ -211,7 +211,7 @@ public sealed partial class SqlAccountingStore
                     PaymentMethodId=line.PaymentEvidence?.PaymentMethodId,PaymentMethodTypeCode=line.PaymentEvidence?.PaymentMethodTypeCode,
                     PaymentMethodVersion=line.PaymentEvidence?.PaymentMethodVersion,PaymentMethodCode=line.PaymentEvidence?.PaymentMethodCode,
                     PaymentMethodName=line.PaymentEvidence?.PaymentMethodName,
-                    ReversesTransactionId=line.ExistingPosition?.ReversesTransactionId,line.FinancialDiscountEarned,line.FinancialConceptId,line.FinancialConceptTargetLineId }));
+                    ReversesTransactionId=line.ExistingPosition?.ReversesTransactionId,line.FinancialDiscountEarned,line.FinancialConceptId,line.FinancialConceptTargetLineId,line.Withholding }));
             try { await save.ExecuteNonQueryAsync(cancellationToken); }
             catch (SqlException error) when (error.Number == 51001) { throw new AccountingConflictException(error.Message); }
             catch (SqlException error) when (error.Number == 51002) { throw new AccountingValidationException(error.Message); }
@@ -277,7 +277,7 @@ public sealed partial class SqlAccountingStore
                 WHEN l.CostCenterId IS NOT NULL AND (c.CostCenterId IS NULL OR c.IsActive=0) THEN N'El centro de costo no está activo.' END,l.LineId,l.BaseAmount,l.TargetSubledgerKind,l.TargetSubledgerId,l.FinancialGroupId,l.DueDate,l.PartySiteId,
               l.CardFranchiseCode,l.ApprovalNumber,l.TenderedAmount,l.PaymentNotes,l.ReversesTransactionId,l.FinancialDiscountEarned,
               l.PaymentMethodId,l.PaymentMethodTypeCode,l.PaymentMethodVersion,l.PaymentMethodCode,l.PaymentMethodName,
-              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId
+              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId,l.WithholdingJson
             FROM accounting.VoucherDraftLines l
             JOIN accounting.VoucherDrafts d ON d.DocumentId=l.DocumentId
             LEFT JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=d.TenantId
@@ -362,7 +362,8 @@ public sealed partial class SqlAccountingStore
                 reader.IsDBNull(20)&&reader.IsDBNull(21)&&reader.IsDBNull(22)&&reader.IsDBNull(23)&&reader.IsDBNull(26)?null:
                   new VoucherPaymentEvidence(NullableText(reader,20),NullableText(reader,21),reader.IsDBNull(22)?null:reader.GetDecimal(22),NullableText(reader,23),
                     NullableId(reader,26),NullableText(reader,27),reader.IsDBNull(28)?null:reader.GetInt32(28),NullableText(reader,29),NullableText(reader,30)),
-                reader.IsDBNull(25)?null:reader.GetBoolean(25),conceptId,NullableId(reader,35)), NullableText(reader, 7),
+                reader.IsDBNull(25)?null:reader.GetBoolean(25),conceptId,NullableId(reader,35),
+                reader.IsDBNull(36) ? null : JsonSerializer.Deserialize<Auraly.Commerce.Taxation.Contracts.WithholdingAdjustmentRequest>(reader.GetString(36))), NullableText(reader, 7),
                 NullableText(reader, 8), NullableText(reader, 9), NullableText(reader, 10), NullableText(reader, 11), NullableText(reader, 12),
                 conceptCode,conceptName,conceptId is null?null:sent is null?NullableText(reader,34):reader.GetDecimal(4)>0?"Debit":"Credit"));
         }

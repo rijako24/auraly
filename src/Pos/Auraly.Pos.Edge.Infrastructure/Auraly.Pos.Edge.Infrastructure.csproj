@@ -22,6 +22,7 @@
     <ProjectReference Include="..\..\Modules\Sales\Auraly.Application.Sales\Auraly.Application.Sales.csproj" />
     <ProjectReference Include="..\..\Modules\Sales\Auraly.Contracts.Sales\Auraly.Contracts.Sales.csproj" />
     <ProjectReference Include="..\..\Modules\Taxation\Auraly.Commerce.Taxation.Domain\Auraly.Commerce.Taxation.Domain.csproj" />
+    <ProjectReference Include="..\..\Modules\Taxation\Auraly.Commerce.Taxation.Application\Auraly.Commerce.Taxation.Application.csproj" />
     <ProjectReference Include="..\..\Modules\Taxation\Auraly.Commerce.Taxation.Contracts\Auraly.Commerce.Taxation.Contracts.csproj" />
 
   </ItemGroup>
