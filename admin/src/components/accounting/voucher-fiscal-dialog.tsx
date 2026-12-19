@@ -11,7 +11,6 @@ import { WithholdingAdjustmentEditor } from "@/components/taxation/withholding-a
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -36,7 +35,7 @@ export function VoucherFiscalDialog({ businessId, draft, lines, onApply, onClose
   const treatments = useReferenceOptions("purchase-tax-treatment");
   const canAdjust = permissions.includes("commerce.taxation.withholdings.manage");
   const rules = useQuery({ queryKey: ["withholding-rules", businessId, "active"], queryFn: () => taxationApi.listRules(false),
-    enabled: permissions.includes("commerce.taxation.withholdings.view"), staleTime: 300_000 });
+    enabled: canAdjust, staleTime: 300_000 });
   const debitLines = lines.filter(line => line.value.lineId && line.value.accountId && line.value.debit > 0 && !line.value.credit);
   const creditLines = lines.filter(line => line.value.lineId && line.value.accountId && line.value.credit > 0 && !line.value.debit);
   const lineLabel = (id: string) => {

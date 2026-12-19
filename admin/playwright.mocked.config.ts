@@ -101,6 +101,7 @@ export default defineConfig(base, {
     "voucher-fiscal.spec.ts",
     "voucher-payment-methods.spec.ts",
     "voucher-support-cancellation.spec.ts",
+    "withholdings-manual.spec.ts",
   ],
   use: { channel: undefined, viewport: { width: 1366, height: 768 } },
 });

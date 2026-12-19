@@ -15,24 +15,6 @@ public static class WithholdingKinds
     public const string IndustryCommerce = "IndustryCommerce";
 }
 
-public static class WithholdingDirections
-{
-    public const string Purchase = "Purchase";
-    public const string Sale = "Sale";
-}
-public static class WithholdingRecognitionMoments
-{
-    public const string Accrual = "Accrual";
-    public const string Payment = "Payment";
-}
-
-
-public static class WithholdingBaseKinds
-{
-    public const string TaxExclusiveAmount = "TaxExclusiveAmount";
-    public const string VatAmount = "VatAmount";
-}
-
 public sealed record TaxationUserIdentity(
     Guid TenantId, Guid BusinessId, Guid UserId, IReadOnlySet<string> Permissions);
 
@@ -85,7 +67,7 @@ public sealed record WithholdingCalculationSnapshot(
 
 public sealed record AppliedWithholdingLineView(
     Guid DocumentId, string DocumentType, int LineNumber, DateTimeOffset RecognizedAt,
-    string DocumentNumber, string SupplierName, string SupplierIdentification,
+    string DocumentNumber, string SupplierName, string? SupplierIdentification,
     string Kind, string Name, string RuleCode, string? JurisdictionCode,
     decimal TaxableBase, decimal Rate, decimal Amount, bool IsManual,
     string? DocumentTypeLabel = null, string? KindLabel = null);

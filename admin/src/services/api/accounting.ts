@@ -191,7 +191,7 @@ export const accountingApi = {
       "baseAmount" | "lineId" | "dueDate" | "reference" | "partySiteId">>;
   }) => apiClient.post<AccountingManualAcceptance>(`/commerce/v1/accounting/manual/vouchers/${sourceId}/correction`, request),
   sendVoucherDraft: (id: string, rowVersion: string) => apiClient.post<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${id}/send`, { rowVersion }),
-  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
+  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;assetOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
   accounts: () => apiClient.get<AccountingAccount[]>("/commerce/v1/accounting/accounts"),
   bankAccounts: (includeInactive=false) => apiClient.get<BankAccount[]>("/commerce/v1/accounting/bank-accounts", {includeInactive}),
   bankAccountOptions:(params:{page:number;pageSize:number;search?:string})=>apiClient.get<{items:BankAccountOption[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/bank-account-options",params),

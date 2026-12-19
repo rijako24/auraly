@@ -1980,7 +1980,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         using var expenseUser = fixture.CreateAdminClient(
             ExpensePermissionCodes.Read,
             ExpensePermissionCodes.Create,
-            ExpensePermissionCodes.Configure);
+            ExpensePermissionCodes.Configure,
+            TaxationPermissionCodes.ManageWithholdingRules);
         ExpenseWorkspaceOptions expenseOptions;
         using (var optionsResponse = await expenseUser.GetAsync(
                    "/api/commerce/v1/expenses/options"))
@@ -2025,7 +2026,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             var saveWatch = System.Diagnostics.Stopwatch.StartNew();
             using var expenseResponse = await expenseUser.SendAsync(expenseMessage);
             saveWatch.Stop();
-            Assert.Equal(HttpStatusCode.Accepted, expenseResponse.StatusCode);
+            Assert.True(expenseResponse.StatusCode == HttpStatusCode.Accepted, await expenseResponse.Content.ReadAsStringAsync());
             output.WriteLine($"Expense acceptance: {saveWatch.Elapsed.TotalMilliseconds:F1} ms, {counter.Count} SQL.");
             if (saveWatch.ElapsedMilliseconds >= 1_000)
                 foreach (var sample in sqlElapsed.OrderByDescending(item => item.Value).Take(5))
@@ -2550,7 +2551,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var fullyPaidExpense = new ConfirmExpenseRequest(fullyPaidExpenseId, fixture.BusinessId,
             fixture.SupplierId, expenseConceptId, fixture.BusinessId, $"GASTO-{Guid.NewGuid():N}",
             receivedAt.AddHours(4), receivedAt.AddDays(30), "COP",
-            "Servicio pagado antes de anular", 100_000m, 19_000m, "11001", null);
+            "Servicio pagado antes de anular", 100_000m, 19_000m, "11001", null,
+            WithholdingAdjustments: selectedTaxes.Select(item => item with { ManualLineId = Guid.NewGuid() }).ToArray());
         using (var expenseMessage = new HttpRequestMessage(HttpMethod.Post,
                    "/api/commerce/v1/expenses/confirm") { Content = JsonContent.Create(fullyPaidExpense) })
         {

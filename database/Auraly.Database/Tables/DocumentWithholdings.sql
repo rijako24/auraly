@@ -17,7 +17,8 @@ CREATE TABLE [dbo].[DocumentWithholdingSnapshots]
 GO
 CREATE INDEX [IX_DocumentWithholdingSnapshots_Business_Recognized]
     ON [dbo].[DocumentWithholdingSnapshots] ([BusinessId],[RecognizedAt] DESC)
-    INCLUDE ([DocumentId],[DocumentType]);
+    INCLUDE ([DocumentId],[DocumentType])
+    WHERE [WithholdingTotal]>0;
 GO
 CREATE TABLE [dbo].[DocumentWithholdingLines]
 (

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, CircleDollarSign, KeyRound, ReceiptText, Scissors, X } from "lucide-react";
+import { CalendarDays, CircleDollarSign, KeyRound, Scissors, X } from "lucide-react";
 import { ScheduleExceptionsEditor } from "@/components/settings/schedule-exceptions-editor";
 import { WorkingHoursEditor } from "@/components/settings/working-hours-editor";
 import { Badge } from "@/components/ui/badge";
@@ -134,13 +134,13 @@ function PartyCounterpartyTaxRolePanel({ counterpartyId, role, editing, primaryS
     if (initialDraft || profile.data) onDraftChange?.({ responsibilities: [...responsibilities] });
   }, [initialDraft, onDraftChange, profile.data, responsibilities]);
 
-  const save = async () => {
+  const save = useCallback(async () => {
     if (!businessId) return;
     const cityCode = cities.data?.find((city) => city.cityId === primarySite?.cityId)?.code ?? profile.data?.jurisdictionCode ?? null;
-    await taxationApi.saveProfile({ businessId, counterpartyId, responsibilities: [...responsibilities], jurisdictionCode: cityCode });
-    await queryClient.invalidateQueries({ queryKey: ["withholding-profile", businessId, counterpartyId] });
-  };
-  useEffect(() => registerSave(`${role}-tax-${counterpartyId}`, save), [registerSave, role, counterpartyId, businessId, responsibilities, cities.data, primarySite?.cityId, profile.data?.jurisdictionCode]);
+    const saved = await taxationApi.saveProfile({ businessId, counterpartyId, responsibilities: [...responsibilities], jurisdictionCode: cityCode });
+    queryClient.setQueryData(["withholding-profile", businessId, counterpartyId], saved);
+  }, [businessId, counterpartyId, cities.data, primarySite?.cityId, profile.data?.jurisdictionCode, responsibilities, queryClient]);
+  useEffect(() => registerSave(`${role}-tax-${counterpartyId}`, save), [registerSave, role, counterpartyId, save]);
 
   const responsibilityLabels = new Map((responsibilityOptions.data ?? [])
     .map((option) => [option.code, option.label] as const));

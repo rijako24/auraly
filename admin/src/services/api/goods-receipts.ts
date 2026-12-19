@@ -181,23 +181,7 @@ export interface GoodsReceiptDetail {
   lines: GoodsReceiptLineSnapshot[];
   purchaseEvidenceType: PurchaseEvidenceType;
   purchaseOrderId: string | null;
-  withholding: {
-    grossAmount: number;
-    withholdingTotal: number;
-    netAmount: number;
-    lines: Array<{
-      ruleId: string; ruleVersion: number; ruleCode: string; name: string;
-      kind: string; baseKind: string; taxableBase: number; rate: number;
-      amount: number; jurisdictionCode: string | null;
-      accountId?: string | null; manualLineId?: string | null;
-    }>;
-    adjustments?: Array<{
-      ruleId: string; ruleVersion: number; action: string;
-      taxableBase: number | null; amount: number | null; reason: string;
-      hasExplicitBase?: boolean; hasExplicitAmount?: boolean;
-      manualLineId?: string | null; accountId?: string | null;
-    }> | null;
-  } | null;
+  withholding: WithholdingCalculation | null;
   exchangeRate: number; exchangeRateDate: string | null; exchangeRateSource: string;
   functionalNetAmount: number; functionalTaxAmount: number; functionalGrandTotal: number;
   additionalCostDocuments: GoodsReceiptCostDocument[] | null;

@@ -8,7 +8,7 @@ import type { CustomerPaymentAcceptance, CustomerPaymentHistoryPage, ReceivableD
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
 import type { SupplierPaymentHistoryPage } from "../src/services/api/payables";
 import type { ExpenseDetail, ExpenseOptions } from "../src/services/api/expenses";
-import { realAccountingAuxiliary, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
+import { realAccountingAuxiliary, realAccountingContext, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
 import type { PosWorkSessionClosurePreview as WorkSessionClosurePreview } from "../src/services/pos/pos-edge-client";
 
 async function postedEditorResponse(page: Page, context: Awaited<ReturnType<typeof realAccountingWorkspace>>, response: Response): Promise<VoucherDraft> {
@@ -536,7 +536,7 @@ test("un gasto pendiente aparece debajo del tercero en el comprobante manual", a
     purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 0,
   });
   await scopedJson("PUT", `${api}/taxation/counterparty-profiles/${supplier.supplierId}`, {
-    businessId, counterpartyId: supplier.supplierId, appliesWithholding: false, responsibilities: [], jurisdictionCode: "11001",
+    businessId, counterpartyId: supplier.supplierId, responsibilities: [], jurisdictionCode: "11001",
   });
   const options = await scopedJson<ExpenseOptions>("GET", `${api}/expenses/options?includeDirectories=false`);
   const concept = options.concepts.find(item => item.isActive)!;
@@ -597,7 +597,7 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
     purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 0,
   });
   await scopedJson("PUT", `${api}/taxation/counterparty-profiles/${supplier.supplierId}`, {
-    businessId, counterpartyId: supplier.supplierId, appliesWithholding: false, responsibilities: [], jurisdictionCode: "11001",
+    businessId, counterpartyId: supplier.supplierId, responsibilities: [], jurisdictionCode: "11001",
   });
   const options = await scopedJson<ExpenseOptions>("GET", `${api}/expenses/options?includeDirectories=false`);
   const concept = options.concepts.find(item => item.isActive)!;
@@ -731,4 +731,49 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
   });
   expect((await scopedJson<SupplierPaymentHistoryPage>("GET", `${api}/suppliers/${supplier.supplierId}/payments?page=1&pageSize=25`)).items).toEqual(correctedHistory);
   await detailDialog.screenshot({ path: "../work/gasto-anulado-tras-desaplicacion-real.png" });
+});
+
+test("retenciones manuales reales conservan las cuentas de recibo y comprobante", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { scopedJson, businessId } = await realAccountingContext(page);
+  const api = "/api/commerce/v1";
+  const rules = api + "/taxation/withholding-rules";
+  const code = "QA-" + randomUUID().slice(0, 8);
+  const name = "Retención " + code;
+  const account = async (filter: string, prefix: string) => {
+    const { items } = await scopedJson<{ items: AccountingAccount[] }>("GET",
+      `${api}/accounting/account-options?page=1&pageSize=10&${filter}=true&search=${prefix}`);
+    const value = items.find(item => item.code.startsWith(prefix));
+    expect(value, `Falta el auxiliar de pruebas ${prefix}`).toBeDefined();
+    return value!;
+  };
+  const purchase = await account("liabilityOnly", "2365");
+  const sale = await account("assetOnly", "1355");
+  const input = { businessId, code, name, kind: "IncomeTax", jurisdictionCode: null, rate: 2.5,
+    minimumBase: 0, isActive: true, purchaseAccountId: purchase.accountId, saleAccountId: sale.accountId };
+  const saved = await scopedJson<{ruleId: string; version: number}>("POST", rules, input);
+  try {
+    await page.goto("/dashboard/accounting/withholdings");
+    await expect(page.getByText(name, {exact:true})).toBeVisible();
+    for (const receipt of [true, false]) {
+      await page.goto(receipt ? "/dashboard/cash-receipts?new=1" : "/dashboard/financial-traceability?new=1");
+      await page.getByRole("combobox", {name:"Seleccionar tercero principal", exact:true}).click();
+      await page.getByRole("option").first().click();
+      await page.getByRole("button", {name:"Agregar retención"}).click();
+      const dialog = page.getByRole("dialog", {name:"Agregar retención"});
+      await dialog.getByLabel("Retención", {exact:true}).click();
+      await page.getByRole("option").filter({ hasText:name }).click();
+      const base = dialog.getByLabel("Base de retención");
+      await base.fill("100000");
+      await base.blur();
+      await dialog.getByRole("button", {name:"Agregar retención"}).click();
+      const row = page.getByRole("row", {name:"Partida 1", exact:true});
+      await expect(row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true}))
+        .toContainText(receipt ? sale.code : purchase.code);
+      await expect(row.getByRole("textbox", {name:receipt ? "Débito de la partida" : "Crédito de la partida", exact:true}))
+        .toHaveValue("2 500");
+    }
+  } finally {
+    await scopedJson("PUT", rules + "/" + saved.ruleId, {...input, version:saved.version, isActive:false});
+  }
 });

@@ -70,7 +70,7 @@ export function AppliedWithholdingsReport() {
             <tbody>{data.items.map(item => <tr key={`${item.documentType}-${item.documentId}-${item.lineNumber}`} className="border-t align-top">
               <td className="p-3 whitespace-nowrap">{new Date(item.recognizedAt).toLocaleDateString("es-CO", { timeZone: "America/Bogota" })}</td>
               <td className="p-3 font-medium">{item.documentNumber}<small className="block font-normal text-muted-foreground">{item.documentTypeLabel ?? item.documentType}</small></td>
-              <td className="p-3">{item.supplierName}<small className="block text-muted-foreground">{item.supplierIdentification}</small></td>
+              <td className="p-3">{item.supplierName}<small className="block text-muted-foreground">{item.supplierIdentification || <span className="text-destructive">Falta identificación</span>}</small></td>
               <td className="p-3">{item.name}<small className="block text-muted-foreground">{item.kindLabel ?? item.kind}{item.jurisdictionCode ? ` · ${item.jurisdictionCode}` : ""} · {item.isManual ? "Puntual" : item.ruleCode}</small></td>
               <td className="p-3 text-right tabular-nums">{money.format(item.taxableBase)}</td>
               <td className="p-3 text-right tabular-nums">{rateLabel(item)}</td>

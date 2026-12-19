@@ -4,7 +4,7 @@ import { login } from "./support/auth";
 for (const mode of ["browser", "installed-online", "prepared"] as const) {
   for (const catalogState of ["ready", "retention", "credit", "credit-multiple", "credit-missing", "cards", "missing", "previous", "rejected"] as const) {
   const configuredCredit = catalogState === "credit" || catalogState === "credit-multiple";
-  test(`${catalogState === "retention" ? "retención manual al cobrar" : catalogState === "rejected" ? "rejected confirmation shows its error inside checkout without printing" : catalogState === "cards" ? "native card capture opens only after selecting a form and preserves approval" : catalogState === "missing" || catalogState === "previous" ? `unavailable ${catalogState} catalog blocks new capture without legacy fallback` : catalogState === "credit-missing" ? "credit without a configured form cannot be selected by button or shortcut" : configuredCredit ? `configured money and ${catalogState} form keep the existing checkout` : "printing letters preserve amounts and a failed logo never blocks sales"} (${mode})`, async ({ page, baseURL }) => {
+  test(`${catalogState === "retention" ? "retención manual al cobrar" : catalogState === "rejected" ? "rejected confirmation shows its error inside checkout without printing" : catalogState === "cards" ? "native card capture opens only after selecting a form and preserves approval" : catalogState === "missing" || catalogState === "previous" ? `unavailable ${catalogState} catalog blocks new capture without legacy fallback` : catalogState === "credit-missing" ? "credit without a configured form cannot be selected by button or shortcut" : configuredCredit ? `configured money and ${catalogState} form keep the existing checkout` : "printing letters preserve amounts and a failed logo never blocks sales"} (${mode})`, async ({ page, baseURL }, info) => {
     test.setTimeout(150_000);
     if (process.env.AURALY_E2E_TENANT_KEY) await login(page, undefined, 90_000);
     else await page.context().addCookies([{ name: "auth_token", value: "printing-test", url: baseURL!, httpOnly: true }]);
@@ -122,6 +122,8 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
 
     if (catalogState === "retention") {
       test.setTimeout(75_000);
+      const width = mode === "prepared" ? 1024 : mode === "installed-online" ? 1366 : 1440;
+      await page.setViewportSize({ width, height: width === 1440 ? 900 : 768 });
       await page.goto("/pos");
       await expect(page.locator("#pos-scanner")).toBeEnabled({ timeout: 60000 });
       const add = page.getByRole("button", { name: "Agregar retención" });
@@ -133,6 +135,7 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
       await expect(editor.getByLabel("Valor retenido")).toHaveValue("100");
       await editor.getByRole("button", { name: "Agregar retención" }).click();
       await expect(page.getByText("Retenciones", { exact: true })).toBeVisible();
+      await page.screenshot({ path: info.outputPath("venta.png") });
       await page.getByRole("button", { name: /^Cobrar/ }).click();
       const payment = page.getByRole("dialog", { name: "Finalizar venta" });
       await expect(payment.getByText("Retenciones", { exact: true })).toBeVisible();

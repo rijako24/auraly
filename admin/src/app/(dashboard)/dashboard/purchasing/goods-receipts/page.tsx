@@ -57,6 +57,7 @@ import {
 } from "@/services/api/goods-receipts";
 import { useAuthStore } from "@/stores/auth-store";
 import { taxationApi, type WithholdingAdjustment } from "@/services/api/taxation";
+import { rateLabel } from "@/lib/manual-withholdings";
 import { WithholdingAdjustmentEditor } from "@/components/taxation/withholding-adjustment-editor";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
@@ -460,7 +461,7 @@ function ReceiptDetailDialog({
       document.lines.reduce((sum, line) => sum + (line.taxTreatment === "DeductibleInputVat"
         ? line.functionalTaxAmount ?? line.taxAmount * document.exchangeRate : 0), 0), 0);
   const mainWithholdingRows = (detail.withholding?.lines ?? []).map(line => ({
-    label: `${line.name}${hasExtendedSummary ? " mercancía" : ""} (${line.rate}%)`,
+    label: `${line.name}${hasExtendedSummary ? " mercancía" : ""} (${rateLabel(line)})`,
     value: -line.amount,
   }));
   const additionalWithheld = (detail.additionalCostDocuments ?? []).reduce((total, document) =>
@@ -618,7 +619,7 @@ function ReceiptDetailDialog({
               <div className="flex items-start justify-between gap-3"><div><p className="font-semibold">{document.documentNumber}</p><p className="text-xs text-muted-foreground">{purchaseEvidenceLabels[document.purchaseEvidenceType]}</p></div><Badge variant="outline">{document.currencyCode}</Badge></div>
               <div className="mt-3 space-y-1 text-sm">{document.lines.map((line) => <div key={line.lineNumber} className="flex justify-between gap-3"><span>{line.description}</span><span>{formatCurrency(line.functionalAmount ?? line.amount)}</span></div>)}
                 <div className="flex justify-between"><span>IVA del documento</span><span>{formatCurrency(document.functionalTaxAmount ?? 0)}</span></div>
-                {(document.withholding?.lines ?? []).map(line => <div key={`${line.ruleId}-${line.ruleVersion}`} className="flex justify-between text-amber-700"><span>{line.name} ({line.rate}%)</span><span>-{formatCurrency(line.amount)}</span></div>)}
+                {(document.withholding?.lines ?? []).map(line => <div key={`${line.ruleId}-${line.ruleVersion}`} className="flex justify-between text-amber-700"><span>{line.name} ({rateLabel(line)})</span><span>-{formatCurrency(line.amount)}</span></div>)}
                 <div className="flex justify-between"><span>Total bruto en COP</span><span>{formatCurrency(document.functionalGrandTotal ?? 0)}</span></div>
                 <div className="flex justify-between border-t pt-2 font-semibold"><span>Neto por pagar</span><span>{formatCurrency(document.withholding?.netAmount ?? document.functionalGrandTotal ?? 0)}</span></div></div>
             </div>)}
@@ -1861,7 +1862,8 @@ function ReceiptEditor({
                 <DocumentTotal label="Neto por pagar" value={withholding?.data?.netAmount ?? functionalGross} suffix="COP" strong />
                 <p className="text-xs text-muted-foreground md:col-span-2 xl:col-span-5">El IVA descontable se reconoce separado; únicamente las bases y los impuestos marcados como mayor valor se llevan al costo o gasto.</p>
                 {withholding?.isFetching && <p className="text-xs text-muted-foreground md:col-span-2 xl:col-span-5">Calculando retenciones con el motor tributario…</p>}
-                {withholding?.isError && <p role="alert" className="text-xs text-amber-700 md:col-span-2 xl:col-span-5">No fue posible calcular las retenciones. Actualiza el cálculo antes de confirmar.</p>}
+                {withholding?.isError && <p role="alert" className="text-xs text-amber-700 md:col-span-2 xl:col-span-5">No fue posible calcular las retenciones.
+                  <Button type="button" variant="link" disabled={withholding.isFetching} onClick={() => void costWithholdingBatch.refetch()}>Reintentar</Button></p>}
               </div>
 
               <WithholdingAdjustmentEditor bases={{ subtotal: documentNet * rate, vat: documentTax * rate }}
@@ -1896,7 +1898,7 @@ function ReceiptEditor({
               <Amount label="Subtotal antes de IVA" value={totals.net} />
               <Amount label="IVA de compra" value={totals.tax} />
               <Amount label="Total factura" value={totals.total} />
-              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} (${line.rate}%)`} value={-line.amount} />)}
+              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} (${rateLabel(line)})`} value={-line.amount} />)}
               <Amount label="Total retenciones" value={withholdingPreview.data?.withholdingTotal ? -withholdingPreview.data.withholdingTotal : 0} />
               {draft.financialDiscount?.anticipateInCost && <Amount label="Descuento financiero anticipado"
                 value={-anticipatedFinancialDiscount} />}
@@ -1911,7 +1913,7 @@ function ReceiptEditor({
               {additionalSummary.expensed > 0 && <Amount label="Costos llevados al gasto" value={additionalSummary.expensed} />}
               <Amount label="IVA descontable separado" value={mainDeductibleVat + additionalSummary.deductibleVat} />
               <Amount label="Total bruto de documentos" value={totals.total * mainRate + additionalSummary.gross} />
-              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} mercancía (${line.rate}%)`} value={-line.amount} />)}
+              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} mercancía (${rateLabel(line)})`} value={-line.amount} />)}
               {additionalSummary.withheld > 0 && <Amount label="Retenciones otras facturas" value={-additionalSummary.withheld} />}
               <Amount label="Total retenciones" value={totalWithheld ? -totalWithheld : 0} />
               {draft.financialDiscount?.anticipateInCost && <Amount label="Descuento financiero anticipado"
@@ -1927,7 +1929,8 @@ function ReceiptEditor({
             {withholdingPreview.isError && <p className="text-right text-xs text-amber-300">
               No fue posible calcular la retención: {withholdingPreview.error instanceof Error
                 ? withholdingPreview.error.message
-                : "el motor tributario rechazó los datos actuales"}.
+                : "revisa los datos de la compra"}.
+              <Button type="button" variant="link" className="text-inherit" disabled={withholdingPreview.isFetching} onClick={() => void withholdingPreview.refetch()}>Reintentar</Button>
             </p>}
             {!withholdingPreviewReady && draft.lines.length > 0 && <p className="text-right text-xs text-slate-300">
               Completa cantidades, costo, fecha, soporte y tasa de cambio para calcular la retención.
@@ -2021,12 +2024,7 @@ function fromDetailForCostEdit(detail: GoodsReceiptDetail, baseCostRevisionNumbe
     dueDate: detail.dueDate ?? "",
     notes: detail.notes ?? "",
     withholdingConceptCode: detail.withholdingConceptCode ?? "",
-    withholdingAdjustments: (detail.withholding?.adjustments ?? []).flatMap(adjustment =>
-      adjustment.manualLineId && adjustment.ruleVersion > 0 ? [{
-        ruleId: adjustment.ruleId, ruleVersion: adjustment.ruleVersion, manualLineId: adjustment.manualLineId,
-        taxableBase: adjustment.hasExplicitBase ? adjustment.taxableBase : null,
-        amount: adjustment.hasExplicitAmount ? adjustment.amount : null, reason: adjustment.reason,
-      }] : []),
+    withholdingAdjustments: restoreSelections(detail.withholding),
 
     lines: detail.lines.map(line => ({ ...line, supplierTaxAmount: restoredSupplierTax(line),
       discountAmount: line.commercialDiscountPercent == null ? line.discountAmount : 0,
@@ -2103,7 +2101,19 @@ function fromDraft(draft: GoodsReceiptDraft, timeZone: string | undefined): Edit
   };
 }
 
+function restoreSelections(snapshot: GoodsReceiptDetail["withholding"] | undefined): WithholdingAdjustment[] {
+  return (snapshot?.adjustments ?? []).flatMap(adjustment =>
+      adjustment.manualLineId && adjustment.ruleVersion > 0 ? [{
+        ruleId: adjustment.ruleId, ruleVersion: adjustment.ruleVersion, manualLineId: adjustment.manualLineId,
+        taxableBase: adjustment.hasExplicitBase ? adjustment.taxableBase : null,
+        amount: adjustment.hasExplicitAmount ? adjustment.amount : null, reason: adjustment.reason,
+      }] : []);
+}
+
 function openDraftCostDocument(document: GoodsReceiptCostDocument): GoodsReceiptCostDocument {
+  if (!document.withholdingAdjustments && document.withholding?.adjustments?.length) {
+    document = { ...document, withholdingAdjustments: restoreSelections(document.withholding) };
+  }
   // A historical cash draft becomes a new obligation due on its issue date.
   // Only editable capture changes here; accepted receipt details stay immutable.
   return document.createsPayable ? document : {

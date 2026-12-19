@@ -403,6 +403,7 @@ for (const count of [2, 100]) test(`las facturas adicionales comparten consultas
     partySiteId: `99999999-9999-9999-9999-${String(index + 1).padStart(12, "0")}`, displayName: `Transportador ${index + 1}` }));
   const costs = suppliers.map((supplier, index) => ({ costDocumentId: crypto.randomUUID(), supplierId: supplier.roleId,
     partySiteId: supplier.partySiteId,
+    withholdingAdjustments: [{ruleId:"rf", ruleVersion:1, manualLineId:crypto.randomUUID(), taxableBase:null, amount:null, reason:""}],
     purchaseEvidenceType: "InternalReceiptVoucher", documentNumber: `FLETE-${index + 1}`, issuedAt: "2026-10-01",
     createsPayable: true, dueDate: "2026-10-31", currencyCode: "COP", exchangeRate: 1,
     exchangeRateDate: "2026-10-01", exchangeRateSource: "FunctionalCurrency", lines: [{ lineNumber: 1,
@@ -458,12 +459,12 @@ for (const count of [2, 100]) test(`las facturas adicionales comparten consultas
     expect(previewReads).toBe(1);
     expect(metadataReads).toBe(1);
     failPreview = true;
-    await editing.getByRole("button", { name: "Actualizar retenciones", exact: true }).click();
+    await editing.getByText("Valor antes de IVA", { exact: true }).locator("..").getByRole("textbox").fill("2000");
     await expect(editing.getByRole("alert")).toContainText("No fue posible calcular las retenciones");
     await expect(number).toHaveValue("REFERENCIA-CORREGIDA");
     expect(previewReads).toBe(2);
     failPreview = false;
-    await editing.getByRole("button", { name: "Actualizar retenciones", exact: true }).click();
+    await editing.getByRole("button", { name: "Reintentar", exact: true }).click();
     await expect(editing.getByRole("alert")).toHaveCount(0);
     await editing.getByRole("button", { name: "Guardar cambios", exact: true }).click();
     await expect(editing).toBeHidden();

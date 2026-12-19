@@ -26,22 +26,25 @@ public sealed partial class SqlWithholdingRuleStore(
             JOIN dbo.Businesses b ON b.BusinessId=s.BusinessId AND b.TenantId=@TenantId
             LEFT JOIN dbo.Expenses e ON s.DocumentType=N'Expense'
               AND e.ExpenseId=s.DocumentId AND e.BusinessId=s.BusinessId
-            WHERE s.BusinessId=@BusinessId AND s.RecognizedAt>=@From AND s.RecognizedAt<@ToExclusive
+            -- The immutable voucher type already distinguishes a collection from a payment.
+            -- Classify once per document without scanning its retention lines or tax catalog.
+            LEFT JOIN dbo.AccountingSourceDocuments source ON s.DocumentType=N'ManualAccountingVoucher'
+              AND source.SourceDocumentType=N'ManualAccountingVoucher' AND source.SourceDocumentId=s.DocumentId
+              AND source.BusinessId=@BusinessId AND source.TenantId=@TenantId
+            WHERE s.BusinessId=@BusinessId AND s.WithholdingTotal>0 AND s.RecognizedAt>=@From AND s.RecognizedAt<@ToExclusive
               AND ((@Sales=0 AND s.DocumentType IN (N'Expense',N'GoodsReceipt',N'GoodsReceiptCostDocument'))
                 OR (@Sales=1 AND s.DocumentType IN (N'SalesReceipt',N'SalesInvoice'))
-                OR (s.DocumentType=N'ManualAccountingVoucher' AND @Sales=CASE WHEN EXISTS(
-                    SELECT 1 FROM dbo.DocumentWithholdingLines l
-                    JOIN dbo.WithholdingRules r ON r.RuleId=l.RuleId AND r.Version=l.RuleVersion
-                      AND r.BusinessId=s.BusinessId AND r.SaleAccountId=l.AccountId
-                    WHERE l.DocumentId=s.DocumentId AND l.DocumentType=s.DocumentType
-                ) THEN 1 ELSE 0 END))
-              AND (s.DocumentType<>N'ManualAccountingVoucher' OR (
-                (EXISTS(SELECT 1 FROM dbo.AccountingEntries posted
-                    WHERE posted.SourceDocumentId=s.DocumentId AND posted.SourceDocumentType=s.DocumentType
-                      AND posted.TenantId=@TenantId AND posted.BusinessId=@BusinessId)
-                 OR EXISTS(SELECT 1 FROM dbo.FiscalDocuments fiscal
+                OR (s.DocumentType=N'ManualAccountingVoucher'
+                    AND @Sales=CASE WHEN source.VoucherTypeCode=N'CashReceipt' THEN 1 ELSE 0 END))
+              AND (s.DocumentType<>N'ManualAccountingVoucher'
+                OR source.VoucherTypeCode=N'SupportDocument'
+                OR (source.SourceDocumentId IS NULL AND EXISTS(
+                    SELECT 1 FROM dbo.FiscalDocuments fiscal
                     WHERE fiscal.DocumentId=s.DocumentId AND fiscal.SourceDocumentType=s.DocumentType
                       AND fiscal.BusinessId=@BusinessId AND fiscal.FiscalDocumentType=N'SupportDocument'))
+                OR (EXISTS(SELECT 1 FROM dbo.AccountingEntries posted
+                    WHERE posted.SourceDocumentId=s.DocumentId AND posted.SourceDocumentType=s.DocumentType
+                      AND posted.TenantId=@TenantId AND posted.BusinessId=@BusinessId)
                 AND NOT EXISTS(SELECT 1 FROM dbo.AccountingSourceDocuments reversal
                   JOIN dbo.AccountingEntries posted ON posted.SourceDocumentId=reversal.SourceDocumentId
                     AND posted.SourceDocumentType=reversal.SourceDocumentType AND posted.BusinessId=reversal.BusinessId
@@ -77,8 +80,9 @@ public sealed partial class SqlWithholdingRuleStore(
             SELECT page.DocumentId,page.DocumentType,page.LineNumber,page.RecognizedAt,
                    COALESCE(e.DocumentNumber,g.DocumentNumber,c.DocumentNumber,manual.FiscalNumber,
                        sale.FiscalNumber,sale.DocumentNumber,entry.EntryNumber),
-                   COALESCE(supplier.Name,sale.CustomerNameSnapshot,journalLine.PartyNameSnapshot),
-                   COALESCE(supplier.Identification,sale.CustomerIdentification,journalLine.PartyIdentificationSnapshot),page.Kind,page.Name,page.RuleCode,page.JurisdictionCode,
+                   COALESCE(supplier.Name,sale.CustomerNameSnapshot,journalLine.PartyNameSnapshot,payee.Name),
+                   COALESCE(supplier.Identification,sale.CustomerIdentification,journalLine.PartyIdentificationSnapshot,payee.Identification),
+                   page.Kind,page.Name,page.RuleCode,page.JurisdictionCode,
                    page.TaxableBase,page.Rate,page.Amount,page.IsManual,
                    COALESCE(documentType.Label,page.DocumentType),COALESCE(kind.Label,page.Kind)
             FROM page
@@ -98,6 +102,8 @@ public sealed partial class SqlWithholdingRuleStore(
               AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId
             LEFT JOIN dbo.AccountingEntryLines journalLine ON journalLine.EntryId=entry.EntryId
               AND journalLine.SourceLineId=page.ManualLineId
+            LEFT JOIN dbo.Suppliers payee ON payee.PartyId=journalLine.PartyId AND payee.TenantId=@TenantId
+              AND @Sales=0
             LEFT JOIN dbo.FiscalDocuments manual ON page.DocumentType=N'ManualAccountingVoucher'
               AND manual.DocumentId=page.DocumentId AND manual.BusinessId=@BusinessId
               AND manual.SourceDocumentType=page.DocumentType AND manual.FiscalDocumentType=N'SupportDocument'
@@ -131,12 +137,12 @@ public sealed partial class SqlWithholdingRuleStore(
         var items = new List<AppliedWithholdingLineView>();
         while (await reader.ReadAsync(ct))
         {
-            if (reader.IsDBNull(4) || reader.IsDBNull(5) || reader.IsDBNull(6))
+            if (reader.IsDBNull(4) || reader.IsDBNull(5))
                 throw new TaxationValidationException("No se pudo completar el informe: una retención no conserva el documento o tercero de origen. Revisa su integridad antes de usar los totales.");
             items.Add(new AppliedWithholdingLineView(
                 reader.GetGuid(0), reader.GetString(1), reader.GetInt32(2),
                 reader.GetDateTimeOffset(3), reader.GetString(4), reader.GetString(5),
-                reader.GetString(6), reader.GetString(7), reader.GetString(8),
+                reader.IsDBNull(6) ? null : reader.GetString(6), reader.GetString(7), reader.GetString(8),
                 reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10),
                 reader.GetDecimal(11), reader.GetDecimal(12), reader.GetDecimal(13),
                 reader.GetBoolean(14),reader.GetString(15),reader.GetString(16)));

@@ -13,15 +13,21 @@ for (const width of [390, 820, 1440]) {
     await page.route("**/api/**", async route => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
-      if (path.endsWith("/withholding-rules")) {
+      if (path.endsWith("/withholding-rules") || path.endsWith("/withholding-rules/ret")) {
         if (request.method() === "GET") { queries++; return route.fulfill({ json: [] }); }
         writes.push(request.postDataJSON());
-        return route.fulfill({ json: { ...writes[0], ruleId:"ret", version:1, baseKind:"TaxExclusiveAmount" } });
+        return route.fulfill({ json: { ...writes.at(-1), ruleId:"ret", version:writes.length, baseKind:"TaxExclusiveAmount",
+          saleAccountCode:"135515", saleAccountName:"Retención a favor", purchaseAccountCode:"236540", purchaseAccountName:"Retención por pagar" } });
       }
-      if (path.endsWith("/accounting/account-options")) return route.fulfill({ json: {
-        items: [{accountId:"asset", code:"135515", name:"Retención a favor", accountType:"Asset", isActive:true, allowsPosting:true},
-          {accountId:"liability", code:"236540", name:"Retención por pagar", accountType:"Liability", isActive:true, allowsPosting:true}],
-        totalCount:2, page:1, pageSize:10, totalPages:1 } });
+      if (path.endsWith("/accounting/account-options")) {
+        const params = new URL(request.url()).searchParams;
+        const asset = params.get("assetOnly") === "true";
+        expect(params.get("liabilityOnly") === "true").toBe(!asset);
+        const account = asset ? {accountId:"asset", code:"135515", name:"Retención a favor", accountType:"Asset"}
+          : {accountId:"liability", code:"236540", name:"Retención por pagar", accountType:"Liability"};
+        return route.fulfill({ json: {items:[{ ...account, isActive:true, allowsPosting:true }], totalCount:1,
+          page:1, pageSize:10, totalPages:1 } });
+      }
       if (path.endsWith("/reference-options/accounting-withholding-kind")) return route.fulfill({json:[
         {id:"rf", code:"IncomeTax", label:"Retefuente", isActive:true, sortOrder:1},
         {id:"iva", code:"Vat", label:"ReteIVA", isActive:true, sortOrder:2},
@@ -45,6 +51,13 @@ for (const width of [390, 820, 1440]) {
     await modal.getByRole("button", {name:/Guardar/}).click();
     await expect(page.getByText("Retención servicios",{exact:true})).toBeVisible();
     expect(writes).toMatchObject([{rate:2.5, minimumBase:100000, saleAccountId:"asset", purchaseAccountId:"liability"}]);
+    await page.getByRole("button", {name:"Editar Retención servicios"}).click();
+    const edit = page.getByRole("dialog");
+    await expect(edit.getByRole("combobox", {name:"Cuenta de compras"})).toContainText("236540");
+    await edit.getByRole("button", {name:"Quitar selección de Cuenta de compras"}).click();
+    await edit.getByRole("button", {name:/Guardar/}).click();
+    await expect(edit).toBeHidden();
+    expect(writes[1]).toMatchObject({version:1, saleAccountId:"asset", purchaseAccountId:null});
     expect(queries).toBe(1);
   });
 }

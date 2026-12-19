@@ -1341,10 +1341,14 @@ export default function PosPage() {
   }, [draft, saveOrder]);
 
   const activePosPermissions = client?.mode === "edge" ? edgePermissions : permissions;
+  const retentionBases = useMemo(() => ({
+    subtotal: draft?.untaxedAmount ?? 0,
+    vat: draft?.lines.reduce((sum, line) => sum + (line.taxCode === "01" ? line.tax : 0), 0) ?? 0,
+  }), [draft?.lines, draft?.untaxedAmount]);
   const retentions = useSaleWithholdings(
     [workstation?.businessId, draft?.draftId.value, draft?.customerId].join(":"),
     client, !!draft?.customerId && !!draft.lines.length && activePosPermissions.includes("commerce.taxation.withholdings.manage"),
-    { subtotal: draft?.untaxedAmount ?? 0, vat: draft?.lines.reduce((sum, line) => sum + (line.taxCode === "01" ? line.tax : 0), 0) ?? 0 },
+    retentionBases,
     draft?.payableAmount ?? 0);
   const canReprintSales = activePosPermissions.includes("sales.reprint");
   const canSelectSeller = Boolean(draft) && activePosPermissions.includes("sales.create");

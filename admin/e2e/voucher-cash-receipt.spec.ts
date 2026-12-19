@@ -459,6 +459,13 @@ for (const receipt of [true, false]) {
     await editor.getByLabel("Base de retención").fill("100000");
     await editor.getByLabel("Base de retención").blur();
     await expect(editor.getByLabel("Valor retenido")).toHaveValue("2 500");
+    const initialViewport = page.viewportSize()!;
+    for (const width of [820, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(editor.getByRole("button", { name: "Cancelar" })).toBeInViewport();
+      await page.screenshot({ path: info.outputPath(`retencion-${width}.png`) });
+    }
+    await page.setViewportSize(initialViewport);
     await editor.getByRole("button", { name: "Agregar retención" }).click();
     const first = page.getByRole("row", { name: "Partida 1", exact: true });
     await expect(first.getByRole("textbox", { name: receipt ? "Débito de la partida" : "Crédito de la partida", exact: true })).toHaveValue("2 500");

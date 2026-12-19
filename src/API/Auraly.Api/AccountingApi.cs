@@ -29,12 +29,12 @@ public static class AccountingApi
                     partyId, accountId, search, dueFrom, dueTo, subledgerId, counterpartyRoleId, manualSupportOnly == true, effectiveOn, voucherTypeCode, AdvancesOnly: advancesOnly == true), token), Results.Ok))
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/account-options", async (HttpContext context,
-            int? page, int? pageSize, string? search, bool? expenseOnly, Guid? accountId, bool? liabilityOnly,
+            int? page, int? pageSize, string? search, bool? expenseOnly, Guid? accountId, bool? liabilityOnly, bool? assetOnly,
             string? paymentType, Guid? paymentBankId,
             AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.AccountOptionsAsync(context.User.ToAccountingIdentity(),
                 new(page ?? 1, pageSize ?? 10, search, expenseOnly == true, accountId,
-                    LiabilityOnly: liabilityOnly == true,
+                    LiabilityOnly: liabilityOnly == true, AssetOnly: assetOnly == true,
                     PaymentType: paymentType, PaymentBankId: paymentBankId), token), Results.Ok))
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/readiness", async (HttpContext context, DateOnly? effectiveFrom, string? openingBalanceMode, AccountingService service, CancellationToken token) =>

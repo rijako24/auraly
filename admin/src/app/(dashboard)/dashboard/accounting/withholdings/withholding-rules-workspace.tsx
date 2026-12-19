@@ -181,12 +181,16 @@ function RuleDialog({ businessId, source, onClose }: { businessId: string; sourc
                 {cities.data?.map(item => <SelectItem key={item.cityId} value={item.code}>{item.name} · {item.code}</SelectItem>)}
               </SelectContent></Select></Field>
           </>}
-          <Field label="Cuenta de compras · Pasivo"><AccountSelect ariaLabel="Cuenta de compras" liabilityOnly value={purchase} onChange={setPurchase}/></Field>
-          <Field label="Cuenta de ventas · Activo"><AccountSelect ariaLabel="Cuenta de ventas" value={sale}
-            onChange={(id, account) => {
-              if (id && account?.accountType !== "Asset") return toast.error("Selecciona una cuenta de activo.");
-              setSale(id);
-            }}/></Field>
+          <Field label="Cuenta de compras · Pasivo">
+            <AccountSelect ariaLabel="Cuenta de compras" clearable liabilityOnly value={purchase} onChange={setPurchase}
+              accounts={source?.purchaseAccountId && source.purchaseAccountCode ? [{ accountId: source.purchaseAccountId,
+                code: source.purchaseAccountCode, name: source.purchaseAccountName ?? "" }] : []}/>
+          </Field>
+          <Field label="Cuenta de ventas · Activo">
+            <AccountSelect ariaLabel="Cuenta de ventas" clearable assetOnly value={sale} onChange={setSale}
+              accounts={source?.saleAccountId && source.saleAccountCode ? [{ accountId: source.saleAccountId,
+                code: source.saleAccountCode, name: source.saleAccountName ?? "" }] : []}/>
+          </Field>
         </div>
         <label className="flex items-center gap-2 text-sm"><Checkbox checked={isActive}
           onCheckedChange={value => setActive(value === true)}/>Retención activa</label>

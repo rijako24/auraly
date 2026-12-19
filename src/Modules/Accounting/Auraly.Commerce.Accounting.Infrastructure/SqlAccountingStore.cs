@@ -433,6 +433,7 @@ public sealed partial class SqlAccountingStore(
               AND (@IncludeStructural=1 OR AllowsPosting=1)
               AND (@ExpenseOnly=0 OR AccountType IN(N'Expense',N'Cost'))
               AND (@LiabilityOnly=0 OR AccountType=N'Liability')
+              AND (@AssetOnly=0 OR AccountType=N'Asset')
               AND (@AccountId IS NULL OR AccountId=@AccountId)
               AND (@Search IS NULL OR Code LIKE @Search ESCAPE N'~' OR Name LIKE @Search ESCAPE N'~')
             """;
@@ -451,6 +452,7 @@ public sealed partial class SqlAccountingStore(
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@ExpenseOnly", query.ExpenseOnly);
         command.Parameters.AddWithValue("@LiabilityOnly", query.LiabilityOnly);
+        command.Parameters.AddWithValue("@AssetOnly", query.AssetOnly);
         if (query.PaymentType is not null)
         {
             command.Parameters.Add("@PaymentType", SqlDbType.NVarChar, 32).Value = query.PaymentType;

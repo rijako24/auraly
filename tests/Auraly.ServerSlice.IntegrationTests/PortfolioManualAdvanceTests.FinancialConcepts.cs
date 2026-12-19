@@ -32,7 +32,8 @@ public sealed partial class PortfolioManualAdvanceTests
         using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
             AccountingPermissionCodes.Activate, AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend,
             AccountingPermissionCodes.Retry, CatalogPermissionCodes.Read, CatalogPermissionCodes.Update,
-            ReceivablesPermissionCodes.RegisterPayment, PayablesPermissionCodes.RegisterPayment, TaxationPermissionCodes.ManageWithholdingRules);
+            ReceivablesPermissionCodes.RegisterPayment, PayablesPermissionCodes.RegisterPayment, TaxationPermissionCodes.ViewWithholdingRules,
+            TaxationPermissionCodes.ManageWithholdingRules);
         using (var defaults = await client.PutAsync("/api/commerce/v1/accounting/defaults", null)) defaults.EnsureSuccessStatusCode();
         using (var active = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
             new ActivateAccountingRequest(new(2026, 1, 1), "COP", "ZeroDeclared"))) active.EnsureSuccessStatusCode();
@@ -47,7 +48,7 @@ public sealed partial class PortfolioManualAdvanceTests
             general.AccountId, sides.Single(item => item.Code == (supplier ? "Credit" : "Debit")).Id, !supplier, supplier, true, true, 10);
         using (var savedConcept = await client.PutAsJsonAsync($"/api/commerce/v1/financial-concepts/{concept.FinancialConceptId}", concept))
             savedConcept.EnsureSuccessStatusCode();
-        var at = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
+        var at = new DateTimeOffset(2026, withholding ? 11 : 8, 10, 12, 0, 0, TimeSpan.Zero);
         var invoice = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Obligación antes de reducción", "OBL-RED",
             [new(control.AccountId, party, fixture.BusinessId, "Obligación", supplier ? 0 : 100, supplier ? 100 : 0,
@@ -160,6 +161,19 @@ public sealed partial class PortfolioManualAdvanceTests
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM dbo.AccountingEntries WHERE SourceDocumentId=@Id", capture.DocumentId));
         Assert.Equal(0, await CountAsync($"SELECT COUNT(*) FROM dbo.{role}Credits WHERE SourceDocumentId=@Id", capture.DocumentId));
         Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM dbo.WorkSessionMovements WHERE DocumentId=@Id", capture.DocumentId));
+        if (withholding)
+        {
+            using var response = await client.GetAsync(
+                $"/api/commerce/v1/taxation/withholdings/applied?from={at:yyyy-MM-dd}&to={at:yyyy-MM-dd}&page=1&pageSize=25&sales={!supplier}");
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            var report = await response.Content.ReadFromJsonAsync<AppliedWithholdingReportView>();
+            var row = Assert.Single(report!.Items, item => item.DocumentId == capture.DocumentId);
+            Assert.Equal(10m, row.Amount);
+            Assert.Equal(100m, row.TaxableBase);
+            Assert.False(string.IsNullOrWhiteSpace(row.DocumentNumber));
+            if (supplier) Assert.Equal("900999001", row.SupplierIdentification);
+            else Assert.Null(row.SupplierIdentification);
+        }
         if (creditId is { } usedCredit)
         {
             Assert.Equal(1, await CountAsync($"SELECT COUNT(*) FROM dbo.{role}Credits WHERE {role}CreditId=@Id AND AvailableAmount=0", usedCredit));

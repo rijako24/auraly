@@ -1,7 +1,6 @@
 import { apiClient } from "./client";
 
 export type WithholdingKind = "IncomeTax" | "Vat" | "IndustryCommerce";
-export type WithholdingDirection = "Purchase" | "Sale";
 export type WithholdingBaseKind = "TaxExclusiveAmount" | "VatAmount";
 
 export interface WithholdingRule {
@@ -23,7 +22,7 @@ export interface AppliedWithholdingReport {
   incomeTaxTotal: number; vatTotal: number; industryCommerceTotal: number;
   items: Array<{ documentId: string; documentType: string; lineNumber: number;
     recognizedAt: string; documentNumber: string; supplierName: string;
-    supplierIdentification: string; kind: WithholdingKind; name: string;
+    supplierIdentification: string | null; kind: WithholdingKind; name: string;
     ruleCode: string; jurisdictionCode: string | null; taxableBase: number;
     rate: number; amount: number; isManual: boolean;
     documentTypeLabel?: string | null; kindLabel?: string | null }>;
@@ -42,9 +41,11 @@ export interface WithholdingCalculation {
     kind: WithholdingKind; baseKind: WithholdingBaseKind; taxableBase: number;
     rate: number; amount: number; jurisdictionCode: string | null;
     accountId?: string | null; manualLineId?: string | null; }>;
-  adjustments?: Array<{ruleId:string;ruleVersion:number;action:"Add"|"Override"|"Exclude"|"Manual"|"Review";
-    automaticTaxableBase:number|null;automaticAmount:number|null;taxableBase:number|null;
-    amount:number|null;reason:string;adjustedByUserId:string}>|null;
+  adjustments?: Array<{
+    ruleId: string; ruleVersion: number; manualLineId?: string | null;
+    taxableBase: number | null; amount: number | null; reason: string;
+    hasExplicitBase?: boolean; hasExplicitAmount?: boolean;
+  }> | null;
 }
 
 export type WithholdingAdjustment = {

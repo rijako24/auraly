@@ -39,7 +39,8 @@ public sealed class WithholdingService(
     public async Task<IReadOnlyList<WithholdingRuleView>> ListAsync(
         TaxationUserIdentity user, bool includeInactive, CancellationToken ct = default)
     {
-        Require(user, TaxationPermissionCodes.ViewWithholdingRules);
+        if (includeInactive || !user.Permissions.Contains(TaxationPermissionCodes.ManageWithholdingRules))
+            Require(user, TaxationPermissionCodes.ViewWithholdingRules);
         return (await store.ListAsync(user.TenantId, user.BusinessId, includeInactive, ct))
             .Select(ToView).ToArray();
     }
