@@ -19,6 +19,12 @@ for (const direction of ["receivables", "payables"] as const) {
       localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
     }, { user, businessId });
     const reportRequests: URL[] = [];
+    // React Strict Mode can abort a first mount before the server responds.
+    // Count every HTTP response, including failures, once per report query.
+    page.on("response", response => {
+      const url = new URL(response.url());
+      if (url.pathname.endsWith(`/${direction}/report`)) reportRequests.push(url);
+    });
     const printRequests: URL[] = [];
     const exportRequests: URL[] = [];
     const logoSource = direction === "receivables" ? `data:image/png;base64,${(await readFile("public/brand/auraly-mark.png")).toString("base64")}` : null;
@@ -49,7 +55,7 @@ for (const direction of ["receivables", "payables"] as const) {
           body: "<!doctype html><html lang=\"es\"><body><h1>Informe completo</h1></body></html>" });
       } else if (path.endsWith(`/${direction}/report`) || path.endsWith(`/${direction}/report/export`)) {
         const isExport = path.endsWith("/export");
-        (isExport ? exportRequests : reportRequests).push(url);
+        if (isExport) exportRequests.push(url);
         if (!isExport && url.searchParams.get("search") === "error-consulta" && !recoverReport)
           return route.fulfill({status:503,contentType:"application/problem+json",body:JSON.stringify({status:503,detail:"Fallo de consulta de prueba"})});
         const currentPage = Number(url.searchParams.get("page"));
@@ -58,7 +64,8 @@ for (const direction of ["receivables", "payables"] as const) {
           items: [{ ...(isPayable ? { supplierId: "sup-1", supplierName: "Proveedor A", payableId: `pay-${currentPage}` }
             : { customerId: "cus-1", customerName: "Cliente A", receivableId: `rec-${currentPage}` }),
             identification: "900100001", partySiteId: "site-1", partySiteName: "Centro", currencyCode: "COP",
-            invoiceCount: 1, originalAmount: 10000, paidAmount: 2500, outstandingAmount: 7500, otherImpact: 0,
+            invoiceCount: 1, originalAmount: isPayable ? 11500 : 10000, paidAmount: 2500, outstandingAmount: 7500, otherImpact: isPayable ? 1500 : 0,
+            ...(isPayable ? {daysPastDue:22,returnedAmount:2000,returnCreditAmount:500} : {}),
             overdueAmount: 7500, notDueAmount: 0, overdue1To30Amount: 7500,
             overdue31To60Amount: 0, overdue61To90Amount: 0, overdueOver90Amount: 0,
             documentNumber: url.searchParams.get("documentNumber") ?? `FAC-${currentPage}`, issuedAt: "2026-10-01T12:00:00Z",
@@ -217,6 +224,12 @@ for (const direction of ["receivables", "payables"] as const) {
     expect((await readFile((await pdf.path())!)).subarray(0,4).toString()).toBe("%PDF");
     expect(exportRequests).toHaveLength(2);
     expect(brandingReads).toBe(1);
+    if (direction === "payables") {
+      await expect(dialog.getByRole("columnheader", { name: "Mora (días)", exact: true })).toBeVisible();
+      await expect(dialog.getByRole("cell", { name: "22", exact: true })).toBeVisible();
+      await expect(dialog.getByText(/Devuelto.*2[.]000/)).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath("proveedor-mora-y-notas.png"), fullPage: true });
+    }
     if (direction === "receivables") {
       await expect(dialog.getByRole("columnheader",{name:"Plazo (días)",exact:true})).toBeVisible();
       await expect(dialog.getByRole("columnheader",{name:"Edad (días)",exact:true})).toBeVisible();

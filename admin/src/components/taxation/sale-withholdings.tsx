@@ -61,7 +61,7 @@ export function useSaleWithholdings(scope: string, client: PosClient | null, ena
     {error && <p role={loading ? "status" : "alert"} className="text-sm">{error}</p>}
     {profileError && <button type="button" onClick={() => void (profile.isError ? profile.refetch() : catalog.refetch())}>Reintentar</button>}
     {proposal?.error && <button type="button" onClick={() => update([])}>Quitar retenciones del cliente</button>}
-    {enabled && (applyProfile || editing !== undefined) && <ManualWithholdingDialog
+    {enabled && editing !== undefined && <ManualWithholdingDialog
       rules={rules.filter(rule => !remaining.some(item => item.ruleId === rule.ruleId))}
       bases={bases} initial={editing ?? undefined} loading={catalog.isFetching}
       error={catalog.isError ? "No se pudo cargar el catálogo. Vuelve a abrir la retención." : undefined}

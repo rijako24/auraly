@@ -221,7 +221,7 @@ function ReturnEditor({ receipt, editing, open, canConfirm, canManageReasons, on
     if (!reason) { toast.error("Selecciona un motivo de devolución."); return; }
     if (!complete) return;
     if (chosen.some((line) => (quantities[line.originalLineNumber] ?? 0) > line.availableQuantity)) {
-      toast.error("Una cantidad supera el saldo disponible de la entrada."); return;
+      return;
     }
     try {
       const result = await confirm.mutateAsync({
@@ -267,17 +267,23 @@ function ReturnEditor({ receipt, editing, open, canConfirm, canManageReasons, on
       </div>
 
       <div className="overflow-hidden rounded-2xl border">
-        <div className="grid grid-cols-[minmax(0,1fr)_8rem_9rem_9rem] gap-3 bg-muted/60 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <div className="hidden md:grid md:grid-cols-[minmax(0,1fr)_7rem_8rem_9rem] gap-3 bg-muted/60 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           <span>Producto</span><span>Recibido</span><span>Disponible</span><span>Devolver</span>
         </div>
         {receipt.lines.map((line) => <div key={line.originalLineNumber}
-          className="grid grid-cols-[minmax(0,1fr)_8rem_9rem_9rem] items-center gap-3 border-t px-4 py-3">
-          <div><p className="font-medium">{line.description}</p><p className="text-xs text-muted-foreground">Costo {formatCurrency(line.unitCost)} · Devuelto {line.returnedQuantity}</p></div>
-          <span>{line.receivedQuantity}</span><span className="font-semibold text-primary">{line.availableQuantity}</span>
-          <FormattedNumberInput maximumFractionDigits={6} ariaLabel={`Cantidad a devolver de ${line.description}`}
+          className="grid grid-cols-2 items-center gap-3 border-t px-4 py-3 first-of-type:border-t-0 md:grid-cols-[minmax(0,1fr)_7rem_8rem_9rem]">
+          <div className="col-span-2 min-w-0 wrap-anywhere md:col-span-1"><p className="font-medium">{line.description}</p><p className="text-xs text-muted-foreground">Costo {formatCurrency(line.unitCost)} · Devuelto {line.returnedQuantity}</p></div>
+          <div className="min-w-0 wrap-anywhere tabular-nums"><span className="block text-xs text-muted-foreground md:hidden">Recibido</span>{line.receivedQuantity}</div>
+          <div className="min-w-0 wrap-anywhere font-semibold tabular-nums text-primary"><span className="block text-xs font-normal text-muted-foreground md:hidden">Disponible</span>{line.availableQuantity}</div>
+          <div className="col-span-2 min-w-0 space-y-1 md:col-span-1">
+            <span className="block text-xs text-muted-foreground md:hidden">Devolver</span>
+            <FormattedNumberInput maximumFractionDigits={6} ariaLabel={`Cantidad a devolver de ${line.description}`}
             disabled={confirm.isPending || line.availableQuantity <= 0} value={quantities[line.originalLineNumber] || ""}
             onValueChange={(amount) => setQuantities((current) => ({ ...current,
               [line.originalLineNumber]: amount ?? 0 }))} />
+            {(quantities[line.originalLineNumber] ?? 0) > line.availableQuantity &&
+              <p role="alert" className="text-xs text-destructive">La cantidad supera el saldo disponible.</p>}
+          </div>
         </div>)}
       </div>
 

@@ -53,6 +53,9 @@ for (const width of [390, 820, 1440]) {
     const save = dialog.getByRole("button", { name: "Guardar corrección" });
     const quantity = dialog.getByLabel("Cantidad a devolver de Producto A");
     await expect(quantity).toHaveValue("4");
+    const bounds = await quantity.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
     await quantity.fill("9");
     await save.click();
     await expect(page.getByText(/supera el saldo disponible/)).toBeVisible();

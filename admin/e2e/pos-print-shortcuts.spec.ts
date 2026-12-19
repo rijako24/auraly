@@ -85,6 +85,10 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
         requiresElectronicInvoice: false, isCreditEnabled: true, availableCredit: 10000,
       };
       else if (path.endsWith("/inventory-validation")) body = { isValid: true, wasValidated: true, issues: [] };
+      else if (path.endsWith("/counterparty-profiles/customer") || path.endsWith("/withholdings/customer/customer")) {
+        const preferences = [{ kind: "IncomeTax", mode: "AboveBase", ruleId: "RETENTION" }];
+        body = path.includes("/counterparty-profiles/") ? { withholdings: preferences } : preferences;
+      }
       else if (path.endsWith("/withholding-rules") || path.endsWith("/withholdings")) body = [{
         ruleId: "retention", version: 1, businessId, isActive: true, code: "RET", name: "Retención prueba",
         kind: "IncomeTax", rate: 10, minimumBase: 0, saleAccountId: "cuenta",
@@ -127,6 +131,11 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
       await page.goto("/pos");
       await expect(page.locator("#pos-scanner")).toBeEnabled({ timeout: 60000 });
       const add = page.getByRole("button", { name: "Agregar retención" });
+      const proposed = page.getByRole("button", { name: "Editar retención Retención prueba" });
+      await expect(proposed).toBeVisible();
+      await proposed.click();
+      await page.getByRole("dialog", { name: "Editar retención" }).getByRole("button", { name: "Quitar", exact: true }).click();
+      await expect(proposed).toHaveCount(0);
       await expect(page.getByText("Retenciones", { exact: true })).toHaveCount(0);
       await add.click();
       const editor = page.getByRole("dialog", { name: "Agregar retención" });
