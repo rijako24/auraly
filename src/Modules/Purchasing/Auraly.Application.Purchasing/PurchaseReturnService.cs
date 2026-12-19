@@ -5,6 +5,8 @@ namespace Auraly.Application.Purchasing;
 
 public interface IPurchaseReturnStore
 {
+    Task<SupplierNotePage> ListNotesAsync(PurchasingUserIdentity user, string? search, int page, int pageSize, CancellationToken token);
+    Task<SupplierNoteDetail?> GetNoteAsync(PurchasingUserIdentity user, Guid id, CancellationToken token);
     Task<ReturnableGoodsReceiptPage> ListReturnableReceiptsAsync(
         PurchasingUserIdentity user, string? search, DateOnly? from, DateOnly? to,
         bool? withAvailableQuantity, int page, int pageSize,
@@ -21,6 +23,20 @@ public sealed class PurchaseReturnService(
     IPurchaseReturnStore store,
     IDocumentProcessingSignalPublisher signalPublisher)
 {
+    public Task<SupplierNotePage> ListNotesAsync(PurchasingUserIdentity user, string? search, int page, int pageSize, CancellationToken token)
+    {
+        Require(user, PurchasingPermissionCodes.ReadPurchaseReturns);
+        if (page < 1 || pageSize is < 1 or > 100)
+            throw new PurchasingValidationException("La paginación no es válida.");
+        return store.ListNotesAsync(user, Normalize(search, 160), page, pageSize, token);
+    }
+
+    public Task<SupplierNoteDetail?> GetNoteAsync(PurchasingUserIdentity user, Guid id, CancellationToken token)
+    {
+        Require(user, PurchasingPermissionCodes.ReadPurchaseReturns);
+        return store.GetNoteAsync(user, id, token);
+    }
+
     public Task<ReturnableGoodsReceiptPage> ListReturnableReceiptsAsync(
         PurchasingUserIdentity user, string? search, DateOnly? from, DateOnly? to,
         bool? withAvailableQuantity, int page, int pageSize,
@@ -56,17 +72,30 @@ public sealed class PurchaseReturnService(
             throw new PurchasingForbiddenException("La devolución de compra pertenece a otra sede.");
         Require(user, PurchasingPermissionCodes.CreatePurchaseReturns);
         Require(user, PurchasingPermissionCodes.ConfirmPurchaseReturns);
-        if (request.ReturnId == Guid.Empty)
+        if (request.ReturnId == Guid.Empty || request.ReplacesReturnId == Guid.Empty || request.ReplacesReturnId == request.ReturnId)
             throw new PurchasingValidationException("Se requiere una devolución válida.");
-        if (request.OriginalGoodsReceiptId == Guid.Empty)
+        if (request.ReplacesReturnId.HasValue)
+            Require(user, PurchasingPermissionCodes.ReadPurchaseReturns);
+        if (request.Lines is null)
+            throw new PurchasingValidationException("Indica el detalle de la nota crédito.");
+        if (request.Discount is { } discount)
+        {
+            if (request.OriginalGoodsReceiptId.HasValue || request.Lines.Count != 0 ||
+                discount.SupplierId == Guid.Empty || discount.PartySiteId == Guid.Empty ||
+                discount.AccountId == Guid.Empty || discount.CostCenterId == Guid.Empty ||
+                discount.Amount <= 0 || discount.Amount >= 1_000_000_000_000_000m ||
+                decimal.Round(discount.Amount, 4) != discount.Amount)
+                throw new PurchasingValidationException("El descuento por valor requiere proveedor, sede, cuenta, centro y valor positivo sin recepción ni productos.");
+        }
+        else if (request.OriginalGoodsReceiptId is null || request.OriginalGoodsReceiptId == Guid.Empty)
             throw new PurchasingValidationException("Selecciona la recepción de compra original.");
         if (request.ReturnedAt == default)
             throw new PurchasingValidationException("Indica la fecha de devolución.");
         if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 160)
             throw new PurchasingValidationException("No se pudo identificar la operación. Vuelve a intentarlo con la misma solicitud.");
-        if (string.IsNullOrWhiteSpace(request.ReasonCode) || request.ReasonCode.Trim().Length > 40)
+        if (string.IsNullOrWhiteSpace(request.ReasonCode) || request.ReasonCode.Trim().Length > 32)
             throw new PurchasingValidationException("Selecciona un motivo.");
-        if (request.Lines.Count is < 1 or > 200)
+        if (request.Discount is null && request.Lines.Count is (< 1 or > 200))
             throw new PurchasingValidationException("La devolución debe contener entre 1 y 200 líneas.");
         if (request.Lines.Any(line => line.OriginalLineNumber <= 0 || line.Quantity <= 0))
             throw new PurchasingValidationException("Cada línea de devolución requiere una línea original y una cantidad válidas.");

@@ -1349,7 +1349,7 @@ export default function PosPage() {
     [workstation?.businessId, draft?.draftId.value, draft?.customerId].join(":"),
     client, !!draft?.customerId && !!draft.lines.length && activePosPermissions.includes("commerce.taxation.withholdings.manage"),
     retentionBases,
-    draft?.payableAmount ?? 0);
+    draft?.payableAmount ?? 0, draft?.customerId);
   const canReprintSales = activePosPermissions.includes("sales.reprint");
   const canSelectSeller = Boolean(draft) && activePosPermissions.includes("sales.create");
   const canSelectChannel = orderHeaderAvailable && activePosPermissions.includes("sales.price_channels.select");

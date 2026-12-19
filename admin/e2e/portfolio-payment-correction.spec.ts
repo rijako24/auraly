@@ -18,6 +18,7 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
       username: "correction-e2e", firstName: "Prueba", lastName: "Cartera", roles: [], permissions };
     await page.context().addCookies([{ name: "auth_token", value: "correction-e2e", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
     await page.addInitScript(({ user, businessId }) => {
+      localStorage.setItem("auraly:pwa-install-dismissed", "1");
       localStorage.setItem("selected_tenant_id", user.tenantId);
       localStorage.setItem("selected_business_id", businessId);
       localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
@@ -117,13 +118,14 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     await expect(row.getByRole("button", { name: "Registrar devolución" })).toHaveCount(0);
     if (exerciseReallocation) {
       await row.getByRole("button", { name: "Editar recibo" }).click();
-      const dialog = page.getByRole("dialog", { name: "Editar recibo de caja" });
+      await expect(page.getByRole("dialog", { name: "Editar recibo de caja" })).toHaveCount(0);
+      const dialog = page.getByRole("region", { name: "Editar aplicaciones del recibo" });
       await expect(dialog.getByText("FAC-1", { exact: true })).toBeVisible();
       const save = dialog.getByRole("button", { name: "Guardar cambios" });
       await expect(save).toBeDisabled();
       await dialog.getByLabel("Motivo de la corrección").fill("Documento equivocado");
       await dialog.getByRole("combobox", { name: "Agregar factura" }).click();
-      await dialog.getByRole("option").filter({ hasText: "FAC-2" }).click();
+      await page.getByRole("option").filter({ hasText: "FAC-2" }).click();
       await dialog.getByLabel("Valor para FAC-2").fill("10001");
       await expect(save).toBeDisabled();
       expect(reallocationWrites).toBe(0);

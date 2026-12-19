@@ -588,10 +588,15 @@ public static class GoodsReceiptContractSerializer
 
 public sealed record PurchaseReturnLineRequest(int OriginalLineNumber, decimal Quantity);
 
+public sealed record PurchaseReturnDiscount(Guid SupplierId, Guid PartySiteId,
+    Guid AccountId, Guid CostCenterId, decimal Amount);
+
 public sealed record ConfirmPurchaseReturnRequest(
-    Guid ReturnId, Guid BusinessId, Guid OriginalGoodsReceiptId,
+    Guid ReturnId, Guid BusinessId, Guid? OriginalGoodsReceiptId,
     DateTimeOffset ReturnedAt, string ReasonCode, string? Notes,
-    IReadOnlyCollection<PurchaseReturnLineRequest> Lines);
+    IReadOnlyCollection<PurchaseReturnLineRequest> Lines,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PurchaseReturnDiscount? Discount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ReplacesReturnId = null);
 
 public sealed record PurchaseReturnLineSnapshot(
     int LineNumber, int OriginalLineNumber, Guid ProductId, string Description,
@@ -604,14 +609,21 @@ public sealed record PurchaseReturnLineSnapshot(
     decimal FinancialDiscountAdjustment = 0m);
 
 public sealed record PurchaseReturnDocumentPayload(
-    Guid TenantId, Guid BusinessId, Guid ReturnId, Guid OriginalGoodsReceiptId,
-    Guid WarehouseId, Guid SupplierId, Guid ConfirmedByUserId,
+    Guid TenantId, Guid BusinessId, Guid ReturnId, Guid? OriginalGoodsReceiptId,
+    Guid? WarehouseId, Guid SupplierId, Guid ConfirmedByUserId,
     string DocumentNumber, Guid DocumentSeriesId, string DocumentPrefix,
     string DocumentSeriesCode, long DocumentConsecutive, DateTimeOffset ReturnedAt,
     string ReasonCode, string? Notes, string CurrencyCode, decimal NetAmount,
     decimal TaxAmount, decimal TotalAmount, IReadOnlyList<PurchaseReturnLineSnapshot> Lines,
-    string? SupplierNameSnapshot = null,string? WarehouseNameSnapshot = null);
+    string? SupplierNameSnapshot = null,string? WarehouseNameSnapshot = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PurchaseReturnDiscount? Discount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ReplacesReturnId = null);
 
+public sealed record SupplierNoteSummary(Guid ReturnId, string DocumentNumber, string SupplierName,
+    DateTimeOffset ReturnedAt, decimal TotalAmount, Guid? OriginalGoodsReceiptId, bool Posted, bool IsFiscal);
+public sealed record SupplierNotePage(IReadOnlyList<SupplierNoteSummary> Items, int Page, int PageSize, int TotalCount);
+public sealed record SupplierNoteDetail(string ReasonCode, string? Notes, PurchaseReturnDiscount? Discount,
+    IReadOnlyList<PurchaseReturnLineRequest> Lines);
 public sealed record PurchaseReturnAcceptance(
     Guid ReturnId, Guid MovementId, string DocumentNumber, string Status,
     long ProcessingSequence, bool IdempotentReplay);

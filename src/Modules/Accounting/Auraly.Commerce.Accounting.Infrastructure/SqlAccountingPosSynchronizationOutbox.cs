@@ -8,6 +8,11 @@ namespace Auraly.Commerce.Accounting.Infrastructure;
 
 internal static class SqlAccountingPosSynchronizationOutbox
 {
+    public static Task InsertPostedVoucherAsync(SqlConnection connection, SqlTransaction transaction,
+        Guid businessId, IAuralyIdGenerator ids, DateTimeOffset occurredAt, CancellationToken cancellationToken) =>
+        InsertAsync(connection, transaction, PosSynchronizationStreams.ManualVouchers,
+            [new Notice(ids.NewId(), businessId, null)], occurredAt, cancellationToken);
+
     public static Task InsertCustomersAsync(SqlConnection connection, SqlTransaction transaction,
         Guid businessId, IReadOnlyCollection<Guid> customerIds, IAuralyIdGenerator ids,
         DateTimeOffset occurredAt, CancellationToken cancellationToken)

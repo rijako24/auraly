@@ -61,3 +61,22 @@ CREATE TABLE [dbo].[CounterpartyTaxProfiles]
     CONSTRAINT [FK_CounterpartyTaxProfiles_Users] FOREIGN KEY ([UpdatedByUserId]) REFERENCES [dbo].[AppUsers] ([UserId])
 );
 GO
+
+-- The RUT is company-wide. A chosen rate and its auxiliary belong to the issuing site.
+CREATE TABLE [dbo].[CounterpartyWithholdings]
+(
+    [TenantId] UNIQUEIDENTIFIER NOT NULL,
+    [CounterpartyId] UNIQUEIDENTIFIER NOT NULL,
+    [BusinessId] UNIQUEIDENTIFIER NOT NULL REFERENCES [dbo].[Businesses]([BusinessId]),
+    [Kind] NVARCHAR(32) NOT NULL,
+    [Mode] NVARCHAR(32) NOT NULL,
+    [RuleId] UNIQUEIDENTIFIER NULL,
+    CONSTRAINT [PK_CounterpartyWithholdings] PRIMARY KEY ([TenantId],[CounterpartyId],[BusinessId],[Kind]),
+    CONSTRAINT [FK_CounterpartyWithholdings_Profile] FOREIGN KEY ([TenantId],[CounterpartyId])
+      REFERENCES [dbo].[CounterpartyTaxProfiles]([TenantId],[CounterpartyId]),
+    CONSTRAINT [CK_CounterpartyWithholdings_Kind] CHECK ([Kind] IN (N'IncomeTax',N'Vat',N'IndustryCommerce')),
+    CONSTRAINT [CK_CounterpartyWithholdings_Mode] CHECK (
+      ([Mode] IN(N'AboveBase',N'Always') AND [RuleId] IS NOT NULL)
+      OR ([Mode] IN(N'NotApplicable',N'SelfWithholding') AND [RuleId] IS NULL))
+);
+GO

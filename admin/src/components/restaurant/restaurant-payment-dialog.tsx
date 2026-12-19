@@ -109,8 +109,8 @@ export function RestaurantPaymentDialog({ draft, summary, client, bases, canWith
   })).filter((line) => line.quantity > 0), [available, quantities, selectionMode]);
   const grossSelected = round(selection.reduce((sum, line) =>
     sum + line.quantity * line.unitPrice, 0));
-  const retentions = useSaleWithholdings(draft.account.accountId, client,
-    canWithhold && !!draft.account.customerId && !summary.collections.length, bases, summary.remaining);
+  const retentions = useSaleWithholdings([draft.account.accountId, draft.account.customerId].join(":"), client,
+    canWithhold && !!draft.account.customerId && !summary.collections.length, bases, summary.remaining, draft.account.customerId);
   const selectedTotal = round(grossSelected - retentions.total);
   const remainingNet = round(summary.remaining - retentions.total);
   const currentAdjustment = selectedTotal > 0

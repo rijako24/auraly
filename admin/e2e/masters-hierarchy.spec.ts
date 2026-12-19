@@ -120,3 +120,26 @@ test("sin permiso de caja el selector de motivos no ofrece ni consulta operacion
   await expect(page.getByRole("option",{name:/de dinero/})).toHaveCount(0);
   expect(cashReads).toBe(0);
 });
+
+
+test("administrar motivos desde devoluciones abre la operación del proveedor", async ({page,baseURL}) => {
+  const context = financialVoucherScenario();
+  context.user.permissions.push("inventory.reasons.manage");
+  await installFinancialVoucherContext(page,baseURL!,context);
+  await page.route("**/api/**", async route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (pathname.endsWith("/reference-options/inventory-operation-type"))
+      return route.fulfill({json:[{code:"StockCount",label:"Inventarios"}]});
+    if (pathname.endsWith("/reference-options/business-reason-operation"))
+      return route.fulfill({json:[{code:"PurchaseReturn",label:"Devolución a proveedor"}]});
+    if (pathname.endsWith("/inventory/reasons")) {
+      expect(searchParams.get("operationType")).toBe("PurchaseReturn");
+      return route.fulfill({json:[{inventoryReasonId:"01",code:"WrongProduct",name:"Producto equivocado",isActive:true,
+        operationType:"PurchaseReturn",displayOrder:10,requiresReference:false}]});
+    }
+    return route.fallback();
+  });
+  await page.goto("/dashboard/settings/masters?reasonOperation=PurchaseReturn");
+  await expect(page.getByRole("combobox",{name:"Operación",exact:true})).toContainText("Devolución a proveedor");
+  await expect(page.getByText("Producto equivocado")).toBeVisible();
+});

@@ -26,6 +26,16 @@ import { proposedAccountingDate } from "@/lib/accounting-document-date";
 type Direction = "receivable" | "payable";
 type ReportMode = "detail" | "summary";
 type Row = ReceivablesReportItem | PayablesReportItem;
+
+function NotesAndAdjustments({ item }: { item: Row }) {
+  return <td className="p-3 text-right tabular-nums">
+    {formatCurrency(item.otherImpact, item.currencyCode, 4)}
+    {"supplierId" in item && !!item.returnedAmount && <div className="text-xs text-muted-foreground">
+      Devuelto {formatCurrency(item.returnedAmount, item.currencyCode, 4)}
+      {!!item.returnCreditAmount && <p>A favor {formatCurrency(item.returnCreditAmount, item.currencyCode, 4)}</p>}
+    </div>}
+  </td>;
+}
 type AgingAmounts = Pick<Row, "notDueAmount" | "overdue1To30Amount" | "overdue31To60Amount" | "overdue61To90Amount" | "overdueOver90Amount">;
 const ageBands = portfolioAgingBands.map(([key,label,code,backgroundColor,color])=>({key,label,code,backgroundColor,color}));
 function ageLabel(amounts: AgingAmounts) {
@@ -142,7 +152,7 @@ export function PortfolioReportDialog({ direction, onClose, initialPartyId,
       overdue61To90Amount: report.data.totalOverdue61To90,
       overdueOver90Amount: report.data.totalOverdueOver90 }] : [];
   const hasOtherImpact = currencyTotals.some(total => total.otherImpact !== 0) ||
-    items.some(item => item.otherImpact !== 0);
+    items.some(item => item.otherImpact !== 0 || ("supplierId" in item && !!item.returnedAmount));
   const title = direction === "receivable" ? "Informe de cuentas por cobrar" : "Informe de cuentas por pagar";
   const exportUnavailable = filtersPending || !!filterError || invalidDates || printing || !!exporting || report.isLoading || report.isError || !report.data || !branding.isSuccess;
 
@@ -383,7 +393,8 @@ export function PortfolioReportDialog({ direction, onClose, initialPartyId,
                 {invoices.length > 0 ? <div className="overflow-x-auto"><table className={`w-full ${direction === "receivable" ? "min-w-[1320px]" : "min-w-[1020px]"} text-sm`}>
                   <thead className="bg-slate-50 text-left"><tr>
                     <th className="p-3">Documento</th><th className="p-3">Emisión</th><th className="p-3">Vencimiento</th>
-                    {direction === "receivable" && <><th className="p-3 text-right">Plazo (días)</th><th className="p-3 text-right">Edad (días)</th><th className="p-3 text-right">Mora (días)</th></>}
+                    {direction === "receivable" && <><th className="p-3 text-right">Plazo (días)</th><th className="p-3 text-right">Edad (días)</th></>}
+                    <th className="p-3 text-right">Mora (días)</th>
                     <th className="p-3 text-right">Original</th><th className="p-3 text-right">{direction === "receivable" ? "Abonado" : "Pagado"}</th>
                     <th className="p-3 text-right">Notas y ajustes</th><th className="p-3 text-right">Saldo pendiente</th><th className="p-3">Edad de cartera</th>
                   </tr></thead>
@@ -392,14 +403,15 @@ export function PortfolioReportDialog({ direction, onClose, initialPartyId,
                       <td className="p-3"><DocumentNumbers internalNumber={item.internalDocumentNumber??item.documentNumber} fiscalNumber={item.fiscalNumber}/>{item.internalDocumentNumber&&item.internalDocumentNumber!==item.documentNumber&&<span className="mt-1 block text-xs text-muted-foreground">Referencia: {item.documentNumber}</span>}</td>
                       <td className="p-3 whitespace-nowrap">{item.issuedAt ? formatDate(item.issuedAt) : "—"}</td>
                       <td className="p-3 whitespace-nowrap">{item.dueDate ? formatDate(item.dueDate) : "—"}</td>
-                      {"customerId" in item && <><td className="p-3 text-right tabular-nums">{item.termDays ?? "—"}</td><td className="p-3 text-right tabular-nums">{item.ageDays ?? "—"}</td><td className={`p-3 text-right tabular-nums ${(item.daysPastDue ?? 0) > 0 && item.outstandingAmount > 0 ? "font-semibold text-red-700" : ""}`}>{item.daysPastDue ?? "—"}</td></>}
+                      {"customerId" in item && <><td className="p-3 text-right tabular-nums">{item.termDays ?? "—"}</td><td className="p-3 text-right tabular-nums">{item.ageDays ?? "—"}</td></>}
+                      <td className={`p-3 text-right tabular-nums ${(item.daysPastDue ?? 0) > 0 && item.outstandingAmount > 0 ? "font-semibold text-red-700" : ""}`}>{item.daysPastDue ?? "—"}</td>
                       <td className="p-3 text-right tabular-nums">{formatCurrency(item.originalAmount,item.currencyCode,4)}</td>
                       <td className="p-3 text-right tabular-nums">{formatCurrency(item.paidAmount,item.currencyCode,4)}</td>
-                      <td className="p-3 text-right tabular-nums">{formatCurrency(item.otherImpact,item.currencyCode,4)}</td>
+                      <NotesAndAdjustments item={item} />
                       <td className="p-3 text-right font-semibold tabular-nums">{formatCurrency(item.outstandingAmount,item.currencyCode,4)}</td>
                       <td className="p-3 whitespace-nowrap"><span className="rounded-md px-2 py-1 text-xs font-semibold" style={ageStyle(item)}>{ageLabel(item)}</span></td>
                     </tr>
-                    {includeApplications && !("customerId" in item && item.isCreditBalance) && <tr><td colSpan={direction === "receivable" ? 11 : 8} className="border-t bg-slate-50 px-6 py-3">
+                    {includeApplications && !("customerId" in item && item.isCreditBalance) && <tr><td colSpan={direction === "receivable" ? 11 : 9} className="border-t bg-slate-50 px-6 py-3">
                       <p className="font-semibold text-slate-700">{employee ? "Recuperaciones de esta obligación" : direction === "receivable" ? "Abonos de esta factura" : "Pagos de esta obligación"}</p>
                       {item.applications?.length ? <ul className="mt-1 divide-y">{item.applications.map((application,line) =>
                         <li key={`${application.documentNumber}-${line}`} className="flex items-center justify-between gap-4 py-1">
@@ -432,7 +444,7 @@ export function PortfolioReportDialog({ direction, onClose, initialPartyId,
             <td className="p-3"><strong>{"customerName" in item ? item.customerName : item.supplierName}</strong><span className="block text-xs text-slate-500">{item.identification} · {item.partySiteName ?? "Sin sede identificada"}</span>
               <div className="mt-2 space-y-0.5 text-xs text-slate-600">{ageBands.filter(band => item[band.key] !== 0).map(band => <div key={band.key}>{band.label}: <strong>{formatCurrency(item[band.key],item.currencyCode,4)}</strong></div>)}</div></td>
             <td className="p-3">{item.invoiceCount}</td><td className="p-3">{item.currencyCode}</td><td className="p-3 text-right tabular-nums">{formatCurrency(item.originalAmount,item.currencyCode,4)}</td>
-            <td className="p-3 text-right tabular-nums">{formatCurrency(item.paidAmount,item.currencyCode,4)}</td>{hasOtherImpact && <td className="p-3 text-right tabular-nums">{formatCurrency(item.otherImpact,item.currencyCode,4)}</td>}
+            <td className="p-3 text-right tabular-nums">{formatCurrency(item.paidAmount,item.currencyCode,4)}</td>{hasOtherImpact && <NotesAndAdjustments item={item} />}
             <td className="p-3 text-right font-semibold tabular-nums">{formatCurrency(item.outstandingAmount,item.currencyCode,4)}
               {"customerId" in item && <CreditSummary {...item} currency={item.currencyCode}/>}</td>
           </tr>)}</tbody></table></div>}

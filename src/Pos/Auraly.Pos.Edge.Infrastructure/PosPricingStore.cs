@@ -58,7 +58,7 @@ public sealed partial class PosCatalogStore
                 SELECT CustomerId,Identification,Name,PriceChannelId,RequiresElectronicInvoice,IsActive,
                        AppliesWithholding,TaxResponsibilities,TaxJurisdictionCode,
                        IsCreditEnabled,CreditLimit,AvailableCredit,DefaultDueDays,
-                       PriceChannelValidFrom,PriceChannelValidUntil,SitesJson
+                       PriceChannelValidFrom,PriceChannelValidUntil,SitesJson,WithholdingPreferencesJson
                 FROM PosPricingCustomers;
                 """;
             await using var reader = await command.ExecuteReaderAsync(ct);
@@ -141,7 +141,7 @@ public sealed partial class PosCatalogStore
                    AppliesWithholding,TaxResponsibilities,TaxJurisdictionCode,
                    IsCreditEnabled,CreditLimit,AvailableCredit,DefaultDueDays,
                    PriceChannelValidFrom,PriceChannelValidUntil,
-                   json_array(site.value),
+                   json_array(site.value),customer.WithholdingPreferencesJson,
                    json_extract(site.value,'$.PartySiteId'),json_extract(site.value,'$.Name'),
                    json_extract(site.value,'$.AddressLine')
             FROM PosPricingCustomers customer
@@ -195,7 +195,7 @@ public sealed partial class PosCatalogStore
             SELECT CustomerId,Identification,Name,PriceChannelId,RequiresElectronicInvoice,IsActive,
                    AppliesWithholding,TaxResponsibilities,TaxJurisdictionCode,
                    IsCreditEnabled,CreditLimit,AvailableCredit,DefaultDueDays,
-                   PriceChannelValidFrom,PriceChannelValidUntil,SitesJson
+                   PriceChannelValidFrom,PriceChannelValidUntil,SitesJson,WithholdingPreferencesJson
             FROM PosPricingCustomers
             WHERE CustomerId IN (SELECT value FROM json_each(@CustomerIds)) AND IsActive=1;
             """;
@@ -315,11 +315,11 @@ public sealed partial class PosCatalogStore
               CustomerId,Identification,Name,PriceChannelId,RequiresElectronicInvoice,IsActive,
               AppliesWithholding,TaxResponsibilities,TaxJurisdictionCode,IsCreditEnabled,
               CreditLimit,AvailableCredit,DefaultDueDays,PriceChannelValidFrom,
-              PriceChannelValidUntil,SitesJson,IsPendingLocal)
+              PriceChannelValidUntil,SitesJson,WithholdingPreferencesJson,IsPendingLocal)
             VALUES(@CustomerId,@Identification,@Name,@PriceChannelId,@RequiresElectronicInvoice,@IsActive,
               @AppliesWithholding,@TaxResponsibilities,@TaxJurisdictionCode,@IsCreditEnabled,
               @CreditLimit,@AvailableCredit,@DefaultDueDays,@PriceChannelValidFrom,
-              @PriceChannelValidUntil,@SitesJson,0)
+              @PriceChannelValidUntil,@SitesJson,@WithholdingPreferencesJson,0)
             ON CONFLICT(CustomerId) DO UPDATE SET
               Identification=excluded.Identification,Name=excluded.Name,
               PriceChannelId=excluded.PriceChannelId,
@@ -331,7 +331,7 @@ public sealed partial class PosCatalogStore
               AvailableCredit=excluded.AvailableCredit,DefaultDueDays=excluded.DefaultDueDays,
               PriceChannelValidFrom=excluded.PriceChannelValidFrom,
               PriceChannelValidUntil=excluded.PriceChannelValidUntil,
-              SitesJson=excluded.SitesJson,IsPendingLocal=0;
+              SitesJson=excluded.SitesJson,WithholdingPreferencesJson=excluded.WithholdingPreferencesJson,IsPendingLocal=0;
             """, CustomerParameters(customer), ct);
 
     private static SqliteParameter[] CustomerParameters(PosCustomerPricing customer) =>
@@ -348,7 +348,7 @@ public sealed partial class PosCatalogStore
         Q("@DefaultDueDays", customer.DefaultDueDays),
         Q("@PriceChannelValidFrom", customer.PriceChannelValidFrom?.ToString("O", CultureInfo.InvariantCulture)),
         Q("@PriceChannelValidUntil", customer.PriceChannelValidUntil?.ToString("O", CultureInfo.InvariantCulture)),
-        Q("@SitesJson", JsonSerializer.Serialize(customer.Sites ?? []))
+        Q("@WithholdingPreferencesJson", customer.WithholdingPreferencesJson ?? "[]"), Q("@SitesJson", JsonSerializer.Serialize(customer.Sites ?? []))
     ];
 
     public async Task ApplyPricingSnapshotAsync(
@@ -397,11 +397,11 @@ public sealed partial class PosCatalogStore
                   CustomerId,Identification,Name,PriceChannelId,RequiresElectronicInvoice,IsActive,
                   AppliesWithholding,TaxResponsibilities,TaxJurisdictionCode,IsCreditEnabled,
                   CreditLimit,AvailableCredit,DefaultDueDays,PriceChannelValidFrom,
-                  PriceChannelValidUntil,SitesJson,IsPendingLocal)
+                  PriceChannelValidUntil,SitesJson,WithholdingPreferencesJson,IsPendingLocal)
                 VALUES(@CustomerId,@Identification,@Name,@PriceChannelId,@RequiresElectronicInvoice,@IsActive,
                   @AppliesWithholding,@TaxResponsibilities,@TaxJurisdictionCode,@IsCreditEnabled,
                   @CreditLimit,@AvailableCredit,@DefaultDueDays,@PriceChannelValidFrom,
-                  @PriceChannelValidUntil,@SitesJson,0)
+                  @PriceChannelValidUntil,@SitesJson,@WithholdingPreferencesJson,0)
                 ON CONFLICT(CustomerId) DO UPDATE SET
                   Identification=excluded.Identification,Name=excluded.Name,
                   PriceChannelId=excluded.PriceChannelId,
@@ -413,7 +413,7 @@ public sealed partial class PosCatalogStore
                   AvailableCredit=excluded.AvailableCredit,DefaultDueDays=excluded.DefaultDueDays,
                   PriceChannelValidFrom=excluded.PriceChannelValidFrom,
                   PriceChannelValidUntil=excluded.PriceChannelValidUntil,
-                  SitesJson=excluded.SitesJson,IsPendingLocal=0;
+                  SitesJson=excluded.SitesJson,WithholdingPreferencesJson=excluded.WithholdingPreferencesJson,IsPendingLocal=0;
                 """,
                 [Q("@CustomerId", customer.CustomerId), Q("@Identification", customer.Identification),
                  Q("@Name", customer.Name), Q("@PriceChannelId", customer.PriceChannelId),
@@ -427,7 +427,7 @@ public sealed partial class PosCatalogStore
                  Q("@DefaultDueDays", customer.DefaultDueDays),
                  Q("@PriceChannelValidFrom", customer.PriceChannelValidFrom?.ToString("O", CultureInfo.InvariantCulture)),
                  Q("@PriceChannelValidUntil", customer.PriceChannelValidUntil?.ToString("O", CultureInfo.InvariantCulture)),
-                 Q("@SitesJson", JsonSerializer.Serialize(customer.Sites ?? []))], ct);
+                 Q("@WithholdingPreferencesJson", customer.WithholdingPreferencesJson ?? "[]"), Q("@SitesJson", JsonSerializer.Serialize(customer.Sites ?? []))], ct);
         if (snapshot.WithholdingRules is { Count: > 0 })
             await ExecutePricingAsync(connection, transaction, """
                 INSERT INTO PosWithholdingRules(RuleId,Version,Code,Name,Kind,Direction,Moment,BaseKind,
@@ -686,6 +686,16 @@ public sealed partial class PosCatalogStore
         return new(channels, tiers, exclusions, [], [], null, allowCombination, promotions);
     }
 
+    public async Task<JsonElement> GetCustomerWithholdingsAsync(Guid customerId, CancellationToken ct)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT WithholdingPreferencesJson FROM PosPricingCustomers WHERE CustomerId=@CustomerId AND IsActive=1;";
+        command.Parameters.Add(Q("@CustomerId", customerId));
+        return JsonSerializer.Deserialize<JsonElement>(await command.ExecuteScalarAsync(ct) as string ?? "[]");
+    }
+
     public async Task<IReadOnlyList<PosWithholdingRule>> GetSaleWithholdingsAsync(CancellationToken ct)
     {
         await using var connection = new SqliteConnection(connectionString);
@@ -722,7 +732,7 @@ public sealed partial class PosCatalogStore
               TaxJurisdictionCode TEXT NULL,IsCreditEnabled INTEGER NOT NULL DEFAULT 0,
               CreditLimit TEXT NULL,AvailableCredit TEXT NULL,DefaultDueDays INTEGER NOT NULL DEFAULT 0,
               PriceChannelValidFrom TEXT NULL,PriceChannelValidUntil TEXT NULL,
-              SitesJson TEXT NOT NULL DEFAULT '[]',
+              SitesJson TEXT NOT NULL DEFAULT '[]',WithholdingPreferencesJson TEXT NOT NULL DEFAULT '[]',
               IsPendingLocal INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS IX_PosPricingCustomers_Identification ON PosPricingCustomers(Identification);
             CREATE TABLE IF NOT EXISTS PosPriceChannels(
@@ -827,7 +837,7 @@ public sealed partial class PosCatalogStore
             command.CommandText = "ALTER TABLE PosPricingCustomers ADD COLUMN TaxJurisdictionCode TEXT NULL;";
             await command.ExecuteNonQueryAsync(ct);
         }
-        var requiresCustomerSiteBootstrap = !columns.Contains("SitesJson");
+        var requiresCustomerSiteBootstrap = !columns.Contains("SitesJson") || !columns.Contains("WithholdingPreferencesJson");
         foreach (var migration in new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["IsCreditEnabled"] = "ALTER TABLE PosPricingCustomers ADD COLUMN IsCreditEnabled INTEGER NOT NULL DEFAULT 0;",
@@ -836,6 +846,7 @@ public sealed partial class PosCatalogStore
             ["DefaultDueDays"] = "ALTER TABLE PosPricingCustomers ADD COLUMN DefaultDueDays INTEGER NOT NULL DEFAULT 0;",
             ["PriceChannelValidFrom"] = "ALTER TABLE PosPricingCustomers ADD COLUMN PriceChannelValidFrom TEXT NULL;",
             ["PriceChannelValidUntil"] = "ALTER TABLE PosPricingCustomers ADD COLUMN PriceChannelValidUntil TEXT NULL;",
+            ["WithholdingPreferencesJson"] = "ALTER TABLE PosPricingCustomers ADD COLUMN WithholdingPreferencesJson TEXT NOT NULL DEFAULT '[]';",
             ["SitesJson"] = "ALTER TABLE PosPricingCustomers ADD COLUMN SitesJson TEXT NOT NULL DEFAULT '[]';",
             ["IsPendingLocal"] = "ALTER TABLE PosPricingCustomers ADD COLUMN IsPendingLocal INTEGER NOT NULL DEFAULT 0;"
         })
@@ -907,16 +918,17 @@ public sealed partial class PosCatalogStore
             reader.GetInt32(12),
             reader.IsDBNull(13) ? null : DateTimeOffset.Parse(reader.GetString(13), CultureInfo.InvariantCulture),
             reader.IsDBNull(14) ? null : DateTimeOffset.Parse(reader.GetString(14), CultureInfo.InvariantCulture),
-            JsonSerializer.Deserialize<PosCustomerSite[]>(reader.GetString(15)) ?? []);
+            JsonSerializer.Deserialize<PosCustomerSite[]>(reader.GetString(15)) ?? [],
+            WithholdingPreferencesJson: reader.GetString(16));
 
     private static PosCustomerPricing ReadSearchCustomer(SqliteDataReader reader)
     {
         var customer = ReadCustomer(reader);
         return customer with
         {
-            PartySiteId = Guid.Parse(reader.GetString(16)),
-            SiteName = reader.GetString(17),
-            SiteAddress = reader.GetString(18)
+            PartySiteId = Guid.Parse(reader.GetString(17)),
+            SiteName = reader.GetString(18),
+            SiteAddress = reader.GetString(19)
         };
     }
 

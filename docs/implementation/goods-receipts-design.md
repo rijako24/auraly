@@ -923,7 +923,7 @@ hosted service canónico vuelve a publicar los jobs pendientes desde
 `DocumentProcessingJobs`. Conteos, ajustes, averías, conversiones y ambos extremos
 de un traslado comparten el mismo publicador; no se crea otra tabla, otro motor,
 otro writer ni otro servicio desplegable.
-La confirmación carga reglas y perfiles de retención una sola vez para los proveedores de la factura principal y de todos los documentos adicionales. Cada retención se calcula luego en memoria con el plan congelado; agregar documentos no aumenta el número de lecturas SQL de retención.
+La pantalla propone las retenciones del proveedor para la factura y al editar cada costo. La confirmación carga el catálogo una vez si hay selecciones y omite la consulta si no las hay. Cada retención se calcula luego en memoria con el plan congelado; agregar documentos no aumenta el número de lecturas SQL de retención.
 
 ## Ampliación 2026-10-20: asociar comprobantes y cargos posteriores
 

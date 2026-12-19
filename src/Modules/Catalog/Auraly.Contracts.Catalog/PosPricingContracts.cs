@@ -27,7 +27,8 @@ public sealed record PosCustomerPricing(
     IReadOnlyList<PosCustomerSite>? Sites = null,
     Guid? PartySiteId = null,
     string? SiteName = null,
-    string? SiteAddress = null);
+    string? SiteAddress = null,
+    string? WithholdingPreferencesJson = null);
 
 public sealed record PosCustomerSite(
     Guid PartySiteId,

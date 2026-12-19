@@ -250,6 +250,9 @@ public sealed record PayablesReportItem(Guid SupplierId, string SupplierName,
 {
     public string? InternalDocumentNumber { get; init; }
     public string? FiscalNumber { get; init; }
+    public int? DaysPastDue { get; init; }
+    public decimal ReturnedAmount { get; init; }
+    public decimal ReturnCreditAmount { get; init; }
     public decimal OtherImpact => OriginalAmount - PaidAmount - OutstandingAmount;
     public decimal NotDueAmount { get; init; }
     public decimal Overdue1To30Amount { get; init; }

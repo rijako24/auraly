@@ -6,6 +6,16 @@ Una devolución de compra es un documento compensatorio `PurchaseReturn` con num
 
 La devolución se captura y confirma en línea. El servidor toma descripción, costo, impuesto, tratamiento tributario y valores monetarios desde las líneas inmutables de la entrada original. El cliente solo indica línea original, cantidad, motivo y observación.
 
+## Notas de proveedor y correcciones del 19 de diciembre de 2026
+
+La pantalla ofrece Compras y Notas crédito. El listado de notas filtra por sede y proveedor o consecutivo, cuenta con el mismo alcance y pagina antes de consultar el estado contable y fiscal. El editor reutiliza la captura original. La operación `PurchaseReturn` del maestro de motivos alimenta las dos modalidades. Se requieren los permisos de consulta, creación y confirmación para editar.
+
+- Una nota por valor documenta un descuento general en COP. Exige proveedor y sede del tercero, auxiliar de descuento de ingreso, costo o gasto, centro de costo, importe positivo y motivo activo. Genera saldo a favor del proveedor con contrapartida en el auxiliar elegido. No tiene compra de origen, productos, inventario ni IVA. No reduce una factura elegida por inferencia.
+- Una devolución física conserva la compra y el proveedor. El editor devuelve a cada renglón su cantidad anterior disponible para el cálculo. El servidor valida contra las demás devoluciones vigentes bajo bloqueo. El valor se calcula con los importes históricos y las cantidades corregidas.
+- Cada corrección genera otra DCP con `ReplacesReturnId` único. La original, sus líneas, asiento y movimientos permanecen como evidencia. Solo se corrige la revisión vigente contabilizada, sin nota de ajuste DIAN, en períodos abiertos, con saldo a favor íntegro y sin reservas. Una nueva clave sobre una revisión sustituida entra en conflicto. Reintentar con el mismo identificador, clave y contenido recupera la aceptación.
+- El handler documental registra en un lote la entrada compensatoria al costo de la salida original y las nuevas salidas. El procesador contable restaura la reducción de deuda, cancela el crédito íntegro anterior, aplica la nueva distribución y agrega al asiento las contrapartidas del asiento anterior. En una segunda corrección solo revierte las líneas propias de la última versión. El índice financiero y el asiento se guardan en la misma transacción del procesador.
+- El proyector de compras sustituye los hechos derivados de la versión anterior. El informe de obligaciones calcula el efecto de las transacciones y detalla en notas y ajustes las devoluciones vigentes al corte. La porción que abrió saldo a favor se identifica aparte y jamás se vuelve a restar de la deuda.
+
 ## Flujo conectado
 
 ```text

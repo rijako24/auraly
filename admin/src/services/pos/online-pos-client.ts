@@ -1,4 +1,4 @@
-import type { WithholdingAdjustment } from "@/services/api/taxation";
+import { taxationApi, type WithholdingAdjustment } from "@/services/api/taxation";
 import type { ManualRule } from "@/lib/manual-withholdings";
 import type { OrderInvoicePaymentDetails } from "@/services/orders/commerce-orders-client";
 import { paymentMethodsApi, type PaymentMethod, type PaymentMethodQuery } from "@/services/api/payment-methods";
@@ -1393,6 +1393,10 @@ export class OnlinePosClient implements PosClient {
       return { configuration: view.configuration, direct: true };
     }
     return { configuration: loadBrowserPrinterConfiguration(), direct: false };
+  }
+
+  async customerWithholdings(customerId: string) {
+    return (await taxationApi.getProfile(customerId))?.withholdings ?? [];
   }
 
   listSaleWithholdings() {

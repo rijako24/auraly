@@ -10,6 +10,42 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed partial class PayablesVerticalSliceTests
 {
     [Theory]
+    [InlineData("General", 0)]
+    [InlineData("Payable", 1)]
+    public async Task Manual_transport_voucher_opens_only_supplier_debt(string function, int expected)
+    {
+        await ConfigureSeriesAndAccountingAsync(Guid.NewGuid());
+        using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
+            AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend, PayablesPermissionCodes.Read);
+        var expense = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client, "5135", "Expense", "General", "Debit");
+        var tax = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client, "2408", "Liability", "General", "Debit");
+        var creditor = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client, "2335", "Liability", function, "Credit");
+        var at = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.FromHours(-5));
+        var id = Guid.NewGuid();
+        var capture = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher, at,
+            "MANUAL_VOUCHER", "Transporte", $"TRANS-{id:N}",
+            [new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "", 4_582_000m, 0m, LineId: Guid.NewGuid()),
+             new(tax.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "", 5_000m, 0m, LineId: Guid.NewGuid()),
+             new(creditor.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "", 0m, 4_587_000m,
+                LineId: Guid.NewGuid(), DueDate: expected == 1 ? at.AddDays(30) : null)], null, null,
+            MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
+        var path = $"/api/commerce/v1/accounting/manual/drafts/{id}";
+        using var draft = await client.PutAsJsonAsync(path, capture);
+        Assert.True(draft.IsSuccessStatusCode, await draft.Content.ReadAsStringAsync());
+        var saved = (await draft.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+        using var sent = await client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(saved.RowVersion));
+        Assert.True(sent.IsSuccessStatusCode, await sent.Content.ReadAsStringAsync());
+        var posted = (await client.GetFromJsonAsync<VoucherDraftView>(path))!;
+        Assert.Equal("Posted", posted.Status);
+        Assert.Equal(expected, posted.FinancialEffects!.Positions.Count);
+        Assert.Equal(expected, await ScalarAsync<int>("""
+            SELECT COUNT(*) FROM dbo.Payables p
+            JOIN dbo.AccountingEntryLines l ON l.EntryId=p.OpeningEntryId AND l.LineNumber=p.OpeningEntryLineNumber
+            WHERE p.SourceDocumentId=@Id AND l.Credit=4587000 AND p.OutstandingAmount=l.Credit
+            """, id));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Manual_payable_openings_bind_each_source_line_and_reuse_native_payment_application(bool differentAccounts)

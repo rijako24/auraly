@@ -301,7 +301,7 @@ public sealed partial class AccountingService(
             throw new AccountingConflictException("Este comprobante requiere la corrección propia de sus efectos financieros.");
         var financial = openings.Count > 0;
         var corrected = request.Lines.Select(line => new ManualVoucherLineRequest(line.AccountId, line.PartyId,
-            line.CostCenterId, line.Description, line.Debit, line.Credit, BaseAmount: line.BaseAmount,
+            line.CostCenterId, Normalize(line.Description) ?? request.Description, line.Debit, line.Credit, BaseAmount: line.BaseAmount,
             LineId: financial ? line.LineId : null, DueDate: financial ? line.DueDate : null,
             Reference: financial ? line.Reference : null, PartySiteId: financial ? line.PartySiteId : null)).ToArray();
         var replacement = new ConfirmManualAccountingVoucherRequest(request.CorrectionId,

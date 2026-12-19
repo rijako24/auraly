@@ -282,7 +282,9 @@ public sealed partial class SqlWithholdingRuleStore(
         await using var command = new SqlCommand("""
             IF NOT EXISTS(SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
               THROW 51300,'The business is outside the tenant.',1;
-            SELECT @BusinessId,CounterpartyId,Responsibilities,JurisdictionCode,UpdatedAt
+            SELECT @BusinessId,CounterpartyId,Responsibilities,JurisdictionCode,UpdatedAt,
+              (SELECT Kind,Mode,RuleId FROM dbo.CounterpartyWithholdings
+               WHERE TenantId=@TenantId AND CounterpartyId=@CounterpartyId AND BusinessId=@BusinessId ORDER BY Kind FOR JSON PATH)
             FROM dbo.CounterpartyTaxProfiles
             WHERE TenantId=@TenantId AND CounterpartyId=@CounterpartyId;
             """, connection);
@@ -297,7 +299,8 @@ public sealed partial class SqlWithholdingRuleStore(
                 reader.GetGuid(0), reader.GetGuid(1),
                 DeserializeResponsibilities(reader.GetString(2)),
                 reader.IsDBNull(3) ? null : reader.GetString(3),
-                reader.GetDateTimeOffset(4));
+                reader.GetDateTimeOffset(4), reader.IsDBNull(5) ? [] :
+                    JsonSerializer.Deserialize<CounterpartyWithholding[]>(reader.GetString(5)));
         }
         catch (SqlException exception) when (exception.Number == 51300)
         {
@@ -316,7 +319,15 @@ public sealed partial class SqlWithholdingRuleStore(
         try
         {
             await EnsureScopeAsync(connection, transaction, tenantId, request.BusinessId, userId, ct);
-            await EnsureCounterpartyAsync(connection, transaction, tenantId, request.CounterpartyId, ct);
+            var supplier = await EnsureCounterpartyAsync(connection, transaction, tenantId, request.CounterpartyId, ct);
+            if (request.Withholdings?.Any(choice => choice.RuleId.HasValue) == true)
+            {
+                var rules = await ListAsync(connection, transaction, tenantId, request.BusinessId, false, ct);
+                if (request.Withholdings.Any(choice => choice.RuleId.HasValue && !rules.Any(rule =>
+                    rule.RuleId == choice.RuleId && rule.Kind.ToString() == choice.Kind &&
+                    (supplier ? rule.PurchaseAccountId : rule.SaleAccountId).HasValue)))
+                    throw new TaxationValidationException("La retención no está activa o no tiene una cuenta para esta operación y sede.");
+            }
             var now = timeProvider.GetUtcNow();
             var responsibilities = request.Responsibilities
                 .Select(value => value.Trim().ToUpperInvariant())
@@ -330,20 +341,36 @@ public sealed partial class SqlWithholdingRuleStore(
                   INSERT dbo.CounterpartyTaxProfiles
                     (TenantId,CounterpartyId,Responsibilities,JurisdictionCode,UpdatedAt,UpdatedByUserId)
                   VALUES(@TenantId,@CounterpartyId,@Responsibilities,@Jurisdiction,@Now,@UserId);
+                IF @Choices IS NOT NULL
+                BEGIN
+                  DELETE dbo.CounterpartyWithholdings
+                    WHERE TenantId=@TenantId AND CounterpartyId=@CounterpartyId AND BusinessId=@BusinessId;
+                  INSERT dbo.CounterpartyWithholdings(TenantId,CounterpartyId,BusinessId,Kind,Mode,RuleId)
+                    SELECT @TenantId,@CounterpartyId,@BusinessId,Kind,Mode,RuleId FROM OPENJSON(@Choices)
+                    WITH(Kind nvarchar(32),Mode nvarchar(32),RuleId uniqueidentifier);
+                END;
+                SELECT Kind,Mode,RuleId FROM dbo.CounterpartyWithholdings
+                  WHERE TenantId=@TenantId AND CounterpartyId=@CounterpartyId AND BusinessId=@BusinessId ORDER BY Kind;
                 """, connection, transaction);
             command.Parameters.AddWithValue("@TenantId", tenantId);
+            command.Parameters.AddWithValue("@BusinessId", request.BusinessId);
             command.Parameters.AddWithValue("@CounterpartyId", request.CounterpartyId);
             command.Parameters.AddWithValue("@Responsibilities", JsonSerializer.Serialize(responsibilities));
             command.Parameters.AddWithValue("@Jurisdiction", (object?)request.JurisdictionCode ?? DBNull.Value);
             command.Parameters.AddWithValue("@Now", now);
             command.Parameters.AddWithValue("@UserId", userId);
-            await command.ExecuteNonQueryAsync(ct);
+            command.Parameters.Add("@Choices", SqlDbType.NVarChar, -1).Value = request.Withholdings is null
+                ? DBNull.Value : JsonSerializer.Serialize(request.Withholdings);
+            var choices = new List<CounterpartyWithholding>();
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+                while (await reader.ReadAsync(ct))
+                    choices.Add(new(reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetGuid(2)));
             await EnqueueCustomerSynchronizationAsync(
                 connection, transaction, request.BusinessId, request.CounterpartyId, ct);
             await transaction.CommitAsync(ct);
             return new CounterpartyTaxProfileView(
                 request.BusinessId, request.CounterpartyId, responsibilities,
-                request.JurisdictionCode, now);
+                request.JurisdictionCode, now, choices);
         }
         catch
         {
@@ -369,7 +396,7 @@ public sealed partial class SqlWithholdingRuleStore(
         { throw new TaxationForbiddenException(exception.Message); }
     }
 
-    private static async Task EnsureCounterpartyAsync(
+    private static async Task<bool> EnsureCounterpartyAsync(
         SqlConnection connection, SqlTransaction transaction, Guid tenantId,
         Guid counterpartyId, CancellationToken ct)
     {
@@ -381,10 +408,12 @@ public sealed partial class SqlWithholdingRuleStore(
               SELECT 1 FROM dbo.Customers
               WHERE CustomerId=@CounterpartyId AND TenantId=@TenantId)
               THROW 51303,'The counterparty is outside the tenant.',1;
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.Suppliers WHERE SupplierId=@CounterpartyId
+              AND TenantId=@TenantId) THEN 1 ELSE 0 END;
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         command.Parameters.AddWithValue("@CounterpartyId", counterpartyId);
-        try { await command.ExecuteNonQueryAsync(ct); }
+        try { return (int)(await command.ExecuteScalarAsync(ct))! == 1; }
         catch (SqlException exception) when (exception.Number == 51303)
         { throw new TaxationForbiddenException(exception.Message); }
     }

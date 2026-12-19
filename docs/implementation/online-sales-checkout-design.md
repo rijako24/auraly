@@ -319,7 +319,7 @@ El proyecto `Auraly.Database.sqlproj` continúa siendo el único dueño del esqu
 
 ## Retenciones y valor por cobrar
 
-La caja muestra la acción junto a los impuestos cuando hay cliente identificado y permiso. La selección manual pertenece a esa venta y a ese cliente. El catálogo se consulta al abrir el editor. Sin selección el precio a cobrar conserva su cálculo habitual. La caja enrolada utiliza el catálogo local versionado. El mismo motor valida bases, importes y cuentas al emitir. El servidor valida la versión declarada al sincronizar.
+La caja muestra la acción junto a los impuestos cuando hay cliente identificado y permiso. La selección manual pertenece a esa venta y a ese cliente. La ficha del cliente puede proponer retenciones por sede y umbral. El catálogo se consulta al recibir preferencias o al abrir el editor. Una selección explícita, incluso al quitar todas las retenciones, prevalece en la venta actual. Sin selección el precio a cobrar conserva su cálculo habitual. La caja enrolada utiliza el catálogo local versionado. El mismo motor valida bases, importes y cuentas al emitir. El servidor valida la versión declarada al sincronizar.
 
 La mesa con retención se cobra completa antes de registrar abonos. El editor bloquea combinaciones que mezclarían el ajuste con cobros parciales o propinas. Los cobros ya registrados se conservan.
 

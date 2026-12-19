@@ -2,8 +2,18 @@
 (
     [PurchaseReturnId] UNIQUEIDENTIFIER NOT NULL,
     [BusinessId] UNIQUEIDENTIFIER NOT NULL,
-    [OriginalGoodsReceiptId] UNIQUEIDENTIFIER NOT NULL,
-    [WarehouseId] UNIQUEIDENTIFIER NOT NULL,
+    [OriginalGoodsReceiptId] UNIQUEIDENTIFIER NULL,
+    [WarehouseId] UNIQUEIDENTIFIER NULL,
+    [ReplacesReturnId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[PurchaseReturns]([PurchaseReturnId]),
+    CONSTRAINT [CK_PurchaseReturns_Replacement] CHECK ([ReplacesReturnId] <> [PurchaseReturnId]),
+    [DiscountAccountId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[AccountingAccounts]([AccountId]),
+    [DiscountCostCenterId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
+    [DiscountPartySiteId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[PartySites]([PartySiteId]),
+    CONSTRAINT [CK_PurchaseReturns_Origin] CHECK (
+      ([OriginalGoodsReceiptId] IS NOT NULL AND [WarehouseId] IS NOT NULL AND
+       [DiscountAccountId] IS NULL AND [DiscountCostCenterId] IS NULL AND [DiscountPartySiteId] IS NULL)
+      OR ([OriginalGoodsReceiptId] IS NULL AND [WarehouseId] IS NULL AND [TaxAmount]=0 AND
+       [DiscountAccountId] IS NOT NULL AND [DiscountCostCenterId] IS NOT NULL AND [DiscountPartySiteId] IS NOT NULL)),
     [SupplierId] UNIQUEIDENTIFIER NOT NULL,
     [DocumentSeriesId] UNIQUEIDENTIFIER NOT NULL,
     [DocumentNumber] NVARCHAR(40) NOT NULL,
@@ -37,6 +47,9 @@
     CONSTRAINT [CK_PurchaseReturns_Currency] CHECK ([CurrencyCode] = 'COP'),
     CONSTRAINT [CK_PurchaseReturns_Status] CHECK ([Status] IN (N'Accepted',N'Processed'))
 );
+GO
+CREATE UNIQUE INDEX [UX_PurchaseReturns_Replaces] ON [dbo].[PurchaseReturns] ([ReplacesReturnId])
+    WHERE [ReplacesReturnId] IS NOT NULL;
 GO
 CREATE INDEX [IX_PurchaseReturns_Original]
     ON [dbo].[PurchaseReturns] ([BusinessId], [OriginalGoodsReceiptId], [ReturnedAt]);
@@ -78,6 +91,7 @@ CREATE TABLE [dbo].[PurchaseReturnFinancialEffects]
 (
     [PurchaseReturnId] UNIQUEIDENTIFIER NOT NULL,
     [PayableId] UNIQUEIDENTIFIER NULL,
+    [ReplacementLineCount] INT NULL CHECK ([ReplacementLineCount]>0),
     [PayableCreditAmount] DECIMAL(19,4) NOT NULL,
     [SupplierCreditAmount] DECIMAL(19,4) NOT NULL,
     [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
@@ -86,6 +100,12 @@ CREATE TABLE [dbo].[PurchaseReturnFinancialEffects]
     CONSTRAINT [FK_PurchaseReturnFinancialEffects_Payable] FOREIGN KEY ([PayableId]) REFERENCES [dbo].[Payables] ([PayableId]),
     CONSTRAINT [CK_PurchaseReturnFinancialEffects_Amounts] CHECK ([PayableCreditAmount] >= 0 AND [SupplierCreditAmount] >= 0 AND [PayableCreditAmount] + [SupplierCreditAmount] > 0)
 );
+GO
+
+CREATE INDEX [IX_PurchaseReturnFinancialEffects_Payable]
+    ON [dbo].[PurchaseReturnFinancialEffects] ([PayableId], [CreatedAt])
+    INCLUDE ([PayableCreditAmount], [SupplierCreditAmount])
+    WHERE [PayableId] IS NOT NULL;
 GO
 
 CREATE TABLE [dbo].[SupplierCredits]

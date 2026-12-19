@@ -92,7 +92,9 @@ public sealed partial class AccountingService
         ValidateDraftVersion(request.RowVersion, required: false);
         foreach (var line in request.Lines)
         {
-            if (line is null || string.IsNullOrWhiteSpace(line.Description) || line.Description.Length > 500 ||
+            if (line is null || line.Description?.Length > 500 ||
+                (string.IsNullOrWhiteSpace(line.Description) && (request.DocumentType != AccountingManualDocumentTypes.ManualVoucher ||
+                    request.VoucherTypeCode is not (null or "Accounting" or "Disbursement") || request.FiscalCapture is not null)) ||
                 !ValidDraftAmount(line.Debit) || !ValidDraftAmount(line.Credit) ||
                 line.BaseAmount is { } recordedBase && !ValidDraftAmount(decimal.Abs(recordedBase)) ||
                 line.AccountId == Guid.Empty || line.PartyId == Guid.Empty || line.CostCenterId == Guid.Empty || line.FinancialConceptId==Guid.Empty ||
@@ -146,7 +148,7 @@ public sealed partial class AccountingService
             Description = request.Description.Trim(), ConceptCode = request.ConceptCode.Trim(),
             Reference = Normalize(request.Reference), VoucherTypeCode = Normalize(request.VoucherTypeCode),
             Lines = request.Lines.Select(line => line with {
-                Description = line.Description.Trim(), Reference = Normalize(line.Reference),
+                Description = Normalize(line.Description) ?? request.Description.Trim(), Reference = Normalize(line.Reference),
                 PaymentEvidence = NormalizeVoucherPaymentEvidence(line.PaymentEvidence) }).ToArray()
         }), cancellationToken);
     }

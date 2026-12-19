@@ -545,6 +545,7 @@ public sealed partial class SqlGoodsReceiptStore
               ON desired.LineNumber=returned.OriginalLineNumber
             WHERE r.OriginalGoodsReceiptId=@ReceiptId AND r.BusinessId=@BusinessId
               AND r.Status IN(N'Accepted',N'Processed')
+              AND NOT EXISTS(SELECT 1 FROM dbo.PurchaseReturns revision WHERE revision.ReplacesReturnId=r.PurchaseReturnId)
             GROUP BY desired.LineNumber,desired.Quantity,desired.NetAmount,desired.TaxAmount
             HAVING SUM(returned.Quantity)>desired.Quantity OR SUM(returned.NetAmount)>desired.NetAmount
               OR SUM(returned.TaxAmount)>desired.TaxAmount

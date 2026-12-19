@@ -1,4 +1,4 @@
-import type { WithholdingAdjustment, WithholdingRule } from "@/services/api/taxation";
+import type { CounterpartyWithholding, WithholdingAdjustment, WithholdingRule } from "@/services/api/taxation";
 
 export type WithholdingBases = { subtotal: number; vat: number };
 export type ManualRule = Pick<WithholdingRule, "ruleId" | "version" | "name" | "kind" |
@@ -30,4 +30,21 @@ export function selectedWithholdings(rules: ManualRule[], selections: Withholdin
     const rule = rules.find(value => value.ruleId === item.ruleId && value.version === item.ruleVersion);
     return { item, rule, values: rule ? withholdingValues(rule, item, bases) : null };
   });
+}
+
+// Only propose configured selections. The document owns any subsequent changes, including clearing all.
+export function preferredWithholdings(choices: readonly CounterpartyWithholding[], rules: readonly ManualRule[],
+  side: "purchase" | "sale", bases: WithholdingBases) {
+  const items: WithholdingAdjustment[] = [];
+  for (const choice of choices) {
+    if (choice.mode !== "Always" && choice.mode !== "AboveBase") continue;
+    const rule = rules.find(candidate => candidate.ruleId.toLowerCase() === choice.ruleId?.toLowerCase() && candidate.kind === choice.kind &&
+      (side === "sale" ? candidate.saleAccountId : candidate.purchaseAccountId));
+    if (!rule) return { items, error: "Revisa la retención del tercero. Su cuenta o tarifa ya no está disponible." };
+    const values = withholdingValues(rule, { taxableBase: null, amount: null }, bases);
+    if (values.amount <= 0 || (values.belowMinimum && choice.mode === "AboveBase")) continue;
+    items.push({ ruleId: rule.ruleId, ruleVersion: rule.version, manualLineId: rule.ruleId,
+      taxableBase: null, amount: null, reason: values.belowMinimum ? "Retención permanente configurada en el tercero" : "" });
+  }
+  return { items, error: "" };
 }

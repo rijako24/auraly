@@ -40,7 +40,8 @@ export function NotificationsDropdown({ className }: { className?: string }) {
     user.permissions.includes("pos.approvals.authorize"),
   );
   const canReceivePush = canApprove;
-  const needsConnection = canApprove || (pathname === "/dashboard/purchasing/goods-receipts" &&
+  const voucherPage = pathname === "/dashboard/financial-traceability" || pathname === "/dashboard/cash-receipts";
+  const needsConnection = canApprove || (voucherPage && !!user?.permissions.includes("accounting.read")) || (pathname === "/dashboard/purchasing/goods-receipts" &&
     !!user?.permissions.includes("purchasing.goods-receipts.read"));
   const canManageSubscription = Boolean(user?.permissions.includes("subscription.manage"));
   const canReadFiscalCertificateExpiry = Boolean(user?.permissions.includes("platform.fiscal_certificates.expiry.read"));
@@ -183,6 +184,9 @@ export function NotificationsDropdown({ className }: { className?: string }) {
     navigator.serviceWorker?.addEventListener("message", receiveServiceWorkerMessage);
     void posApprovalClient.subscribe(() => active && void refresh(), {
       tenantId, businessId, onChanged: () => active && void refreshPendingGoodsReceipts(queryClient, businessId),
+      onVoucherChanged: () => {
+        if (active) queryClient.setQueryData<number>(["voucher-posting-event", tenantId, businessId], n => (n ?? 0) + 1);
+      },
     })
       .then((stop) => {
         if (!active) { stop(); return; }

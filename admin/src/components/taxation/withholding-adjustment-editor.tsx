@@ -1,11 +1,28 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { selectedWithholdings, type WithholdingBases } from "@/lib/manual-withholdings";
-import type { WithholdingAdjustment, WithholdingRule } from "@/services/api/taxation";
+import { useQuery } from "@tanstack/react-query";
+import { preferredWithholdings, selectedWithholdings, type WithholdingBases } from "@/lib/manual-withholdings";
+import { taxationApi, type WithholdingAdjustment, type WithholdingRule } from "@/services/api/taxation";
 import { ManualWithholdingDialog } from "./manual-withholding-dialog";
+
+export function useSupplierWithholdings(businessId: string | null, supplierId: string | undefined,
+  enabled: boolean, catalog: { data?: WithholdingRule[]; isError: boolean; isLoading: boolean }) {
+  const active = !!(enabled && supplierId && businessId);
+  const profile = useQuery({ queryKey: ["withholding-profile", businessId, supplierId],
+    queryFn: () => taxationApi.getProfile(supplierId!), enabled: active, retry: false, refetchOnWindowFocus: false });
+  const { data, isError, isLoading } = catalog;
+  return useCallback((bases: WithholdingBases) => {
+    const choices = active ? profile.data?.withholdings ?? [] : [];
+    if (active && (profile.isError || (isError && choices.some(choice => choice.ruleId))))
+      return { error: "No se pudieron consultar las retenciones del proveedor.", items: [] };
+    if (active && (profile.isLoading || (isLoading && choices.some(choice => choice.ruleId))))
+      return { error: "Consultando retenciones del proveedor…", items: [] };
+    return preferredWithholdings(choices, data ?? [], "purchase", bases);
+  }, [active, profile.data, profile.isError, profile.isLoading, data, isError, isLoading]);
+}
 
 export function WithholdingAdjustmentEditor({ bases, adjustments, rules, onChange, disabled }: {
   bases: WithholdingBases; adjustments: WithholdingAdjustment[]; rules: WithholdingRule[];

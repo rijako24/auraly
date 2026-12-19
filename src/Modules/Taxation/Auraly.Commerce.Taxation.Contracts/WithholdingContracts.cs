@@ -29,14 +29,17 @@ public sealed record SaveWithholdingRuleRequest(
     decimal Rate, decimal MinimumBase, bool IsActive, Guid? PurchaseAccountId, Guid? SaleAccountId,
     int? Version = null);
 
+public sealed record CounterpartyWithholding(string Kind, string Mode, Guid? RuleId = null);
+
 public sealed record CounterpartyTaxProfileView(
     Guid BusinessId, Guid CounterpartyId,
     IReadOnlyList<string> Responsibilities, string? JurisdictionCode,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt, IReadOnlyList<CounterpartyWithholding>? Withholdings = null);
 
 public sealed record SaveCounterpartyTaxProfileRequest(
     Guid BusinessId, Guid CounterpartyId,
-    IReadOnlyCollection<string> Responsibilities, string? JurisdictionCode);
+    IReadOnlyCollection<string> Responsibilities, string? JurisdictionCode,
+    IReadOnlyList<CounterpartyWithholding>? Withholdings = null);
 
 public sealed record WithholdingLineSnapshot(
     Guid RuleId, int RuleVersion, string RuleCode, string Name, string Kind,

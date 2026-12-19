@@ -161,6 +161,13 @@ internal static class PosSaleHostModule
             return Results.Ok(new { document, fiscal });
         });
 
+        edge.MapGet("/withholdings/customer/{customerId:guid}", async (Guid customerId, PosLocalSessionAccessor sessions, PosCatalogStore catalog, CancellationToken ct) =>
+        {
+            if (!sessions.Required().Permissions.Contains(TaxationPermissionCodes.ManageWithholdingRules))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return Results.Ok(await catalog.GetCustomerWithholdingsAsync(customerId, ct));
+        });
+
         edge.MapGet("/withholdings", async (PosLocalSessionAccessor sessions, PosCatalogStore catalog, CancellationToken ct) =>
         {
             var session = sessions.Required();

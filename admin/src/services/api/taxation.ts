@@ -1,4 +1,4 @@
-import { apiClient } from "./client";
+import { apiClient, ApiClientError } from "./client";
 
 export type WithholdingKind = "IncomeTax" | "Vat" | "IndustryCommerce";
 export type WithholdingBaseKind = "TaxExclusiveAmount" | "VatAmount";
@@ -12,8 +12,13 @@ export interface WithholdingRule {
   saleAccountCode?: string | null; saleAccountName?: string | null;
 }
 
+export type CounterpartyWithholding = {
+  kind: WithholdingKind;
+  mode: "Always" | "AboveBase" | "NotApplicable" | "SelfWithholding";
+  ruleId: string | null;
+};
 export interface CounterpartyTaxProfile {
-  businessId: string; counterpartyId: string; responsibilities: string[];
+  businessId: string; counterpartyId: string; responsibilities: string[]; withholdings?: CounterpartyWithholding[];
   jurisdictionCode: string | null; updatedAt: string;
 }
 
@@ -29,7 +34,7 @@ export interface AppliedWithholdingReport {
 }
 
 export interface SaveCounterpartyTaxProfile {
-  businessId: string; counterpartyId: string; responsibilities: string[];
+  businessId: string; counterpartyId: string; responsibilities: string[]; withholdings?: CounterpartyWithholding[];
   jurisdictionCode: string | null;
 }
 export type SaveWithholdingRule = Omit<WithholdingRule, "ruleId" | "version" | "baseKind"> & { version?: number };
@@ -64,7 +69,10 @@ export const taxationApi = {
   updateRule: (ruleId: string, request: SaveWithholdingRule) => apiClient.put<WithholdingRule>(
     `/commerce/v1/taxation/withholding-rules/${ruleId}`, request),
   getProfile: (counterpartyId: string) => apiClient.get<CounterpartyTaxProfile>(
-    `/commerce/v1/taxation/counterparty-profiles/${counterpartyId}`),
+    `/commerce/v1/taxation/counterparty-profiles/${counterpartyId}`).catch(error => {
+      if (error instanceof ApiClientError && error.statusCode === 404) return null;
+      throw error;
+    }),
   saveProfile: (request: SaveCounterpartyTaxProfile) => apiClient.put<CounterpartyTaxProfile>(
     `/commerce/v1/taxation/counterparty-profiles/${request.counterpartyId}`, request),
 };

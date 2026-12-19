@@ -4,7 +4,7 @@ const tenantId = "11111111-1111-1111-1111-111111111111", businessId = "22222222-
 const accountId = "44444444-4444-4444-4444-444444444444", supplierId = "55555555-5555-5555-5555-555555555555";
 const conceptId = "66666666-6666-6666-6666-666666666666";
 async function openExpenses(page: Page, baseURL: string, enterSupplierInvoice = true,
-  behavior: {timeZone?: string; holdPreview?: boolean; manageWithholdings?: boolean; rules?: object[];
+  behavior: {timeZone?: string; holdPreview?: boolean; manageWithholdings?: boolean; rules?: object[]; preferences?: object[];
     supplierSearch?: string; supplierPolicy?: "InternalReceiptVoucher"; supplierName?: string} = {}) {
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, tenantKey: "@expense",
     username: "accountant", firstName: "Prueba", lastName: "Gastos", roles: [], permissions: ["expenses.read", "expenses.create", "expenses.configure", "expenses.cancel",
@@ -45,6 +45,10 @@ async function openExpenses(page: Page, baseURL: string, enterSupplierInvoice = 
       { partyId: supplierId, roleId: supplierId, partySiteId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", siteName: "Sede principal", displayName: behavior.supplierName ?? "Proveedor de prueba", identification: "900123456", isPrimary: true, supplierPurchaseEvidencePolicy: null, supplierDefaultPaymentDueDays: 30 },
       { partyId: supplierId, roleId: supplierId, partySiteId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", siteName: "Sede norte", displayName: "Proveedor de prueba", identification: "900123456", isPrimary: false, supplierPurchaseEvidencePolicy: null, supplierDefaultPaymentDueDays: 30 },
     ].map(site => ({...site,supplierPurchaseEvidencePolicy:behavior.supplierPolicy??null})), page: 1, pageSize: 20, totalCount: 2, totalPages: 1 };
+    }
+    else if (path.endsWith(`/taxation/counterparty-profiles/${supplierId}`)) {
+      if (!behavior.preferences) return route.fulfill({status:404,json:{message:"Sin perfil"}});
+      body = { businessId, counterpartyId: supplierId, withholdings: behavior.preferences };
     }
     else if (path.endsWith("/taxation/withholding-rules")) body = behavior.rules ?? [];
     else if (path.endsWith("/accounting/account-options")) { state.accountReads++; const liability = new URL(request.url()).searchParams.get("liabilityOnly") === "true"; body = { items: liability

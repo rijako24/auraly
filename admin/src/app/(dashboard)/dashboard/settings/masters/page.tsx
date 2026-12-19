@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { BookOpen, Globe2, Settings2, Warehouse } from "lucide-react";
 import { GeographyMaster } from "@/components/masters/geography-master";
 import { WarehouseMaster } from "@/components/inventory/warehouse-master";
@@ -19,14 +20,19 @@ const sections = [
   { id: "geography", label: "Ubicación", detail: "Países, departamentos y ciudades", icon: Globe2 },
   { id: "products", label: "Productos", detail: "Áreas, líneas, grupos y subgrupos", icon: BookOpen },
   { id: "warehouses", label: "Bodegas", detail: "Existencias, negativos y costos", icon: Warehouse },
-  { id: "reasons", label: "Motivos", detail: "Conteos, ajustes y movimientos", icon: Settings2 },
+  { id: "reasons", label: "Motivos", detail: "Inventario, entregas y devoluciones", icon: Settings2 },
   { id: "taxes", label: "IVA", detail: "Tarifas de compra y venta", icon: Settings2 },
   { id: "payments", label: "Formas de pago", detail: "Tipos, usos y cuentas", icon: Settings2 },
 ] as const;
 
 export default function MastersPage() {
+  return <Suspense fallback={<p>Cargando maestros…</p>}><MastersWorkspace /></Suspense>;
+}
+
+function MastersWorkspace() {
+  const reasonOperation = useSearchParams().get("reasonOperation") ?? "";
   const permissions = useAuthStore((state) => new Set(state.user?.permissions ?? []));
-  const [section, setSection] = useState<Section>("geography");
+  const [section, setSection] = useState<Section>(reasonOperation ? "reasons" : "geography");
 
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const businessId = useBusinessContextStore(state => state.selectedBusinessId);
@@ -39,18 +45,19 @@ export default function MastersPage() {
     {section === "products" && <ProductCategoriesMaster canManage={permissions.has("products.update")} />}
     {section === "warehouses" && <WarehouseMaster canManage={permissions.has("inventory.warehouses.manage")} />}
     {section === "reasons" && tenantId && businessId &&
-      <Reasons key={tenantId + "/" + businessId} tenantId={tenantId} businessId={businessId}
+      <Reasons initialOperation={reasonOperation} key={tenantId + "/" + businessId} tenantId={tenantId} businessId={businessId}
         canManageInventory={permissions.has("inventory.reasons.manage")} />}
     {section === "taxes" && <VatMaster canManage={permissions.has("catalog.update") || permissions.has("products.update")} />}
   </div>;
 }
 
-function Reasons({ tenantId, businessId, canManageInventory }: {
+function Reasons({ tenantId, businessId, canManageInventory, initialOperation }: {
+  initialOperation: string;
   tenantId: string; businessId: string; canManageInventory: boolean;
 }) {
   const inventory = useReferenceOptions("inventory-operation-type");
   const other = useReferenceOptions("business-reason-operation");
-  const [operation, setOperation] = useState("");
+  const [operation, setOperation] = useState(initialOperation);
   const [saving, setSaving] = useState(false);
   if (inventory.isError || other.isError) return <p role="alert">No se pudieron cargar las operaciones de los motivos.</p>;
   if (inventory.isPending || other.isPending) return <p role="status">Cargando operaciones…</p>;

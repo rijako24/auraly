@@ -325,9 +325,7 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   if (receiptPath) await page.goto(receiptPath);
   const paymentRow = nativePayment ? page.getByRole("row").filter({ hasText: nativePayment.documentNumber }) : page;
   await paymentRow.getByRole("button", { name: "Editar recibo", exact: true }).click();
-  const correction = receiptPath
-    ? page.getByRole("region", { name: "Editar aplicaciones del recibo", exact: true })
-    : page.getByRole("dialog", { name: "Editar recibo de caja", exact: true });
+  const correction = page.getByRole("region", { name: "Editar aplicaciones del recibo", exact: true });
 
   async function registerPortfolioReceipt() {
     await page.goto("/dashboard/receivables");

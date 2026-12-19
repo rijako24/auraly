@@ -159,7 +159,7 @@ public sealed partial class SqlSalesReportingProjectionWriter(
                 line.LineNumber, line.OriginalLineNumber, line.ProductId,
                 line.Description, line.Quantity, line.UnitCost,
                 line.DiscountAmount, line.NetAmount, line.TaxAmount,
-                line.LineTotal,line.NetAmount,line.TaxAmount,line.LineTotal)).ToArray(), -1, cancellationToken);
+                line.LineTotal,line.NetAmount,line.TaxAmount,line.LineTotal)).ToArray(), -1, cancellationToken, value.ReplacesReturnId);
 
     private async Task ProjectPurchaseAsync(
         SalesReportingSqlSession session,
@@ -172,7 +172,7 @@ public sealed partial class SqlSalesReportingProjectionWriter(
         DateTimeOffset occurredAt,
         Guid supplierId,
         string? supplierName,
-        Guid warehouseId,
+        Guid? warehouseId,
         string? warehouseName,
         string currencyCode,
         decimal net,
@@ -180,12 +180,14 @@ public sealed partial class SqlSalesReportingProjectionWriter(
         decimal total,decimal exchangeRate,decimal functionalNet,decimal functionalTax,decimal functionalTotal,
         IReadOnlyList<PurchaseProjectionLine> lines,
         int sign,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Guid? previousReturnId = null)
     {
         if(exchangeRate<=0 || (currencyCode!="COP" && ((total>0&&functionalTotal<=0)||originalReceiptId is not null)))
             throw new InvalidOperationException("La compra no contiene importes funcionales y tasa de cambio válidos para reporting.");
-        if(lines.Sum(line=>line.FunctionalNet)!=functionalNet||lines.Sum(line=>line.FunctionalTax)!=functionalTax||
-            lines.Sum(line=>line.FunctionalTotal)!=functionalTotal)
+        var discount = documentType == "PurchaseReturn" && originalReceiptId is null && warehouseId is null &&
+            lines.Count == 0 && functionalTotal == functionalNet && functionalTax == 0 && total > 0 && total == functionalTotal;
+        if (!discount && (warehouseId is null || lines.Sum(line=>line.FunctionalNet)!=functionalNet ||
+            lines.Sum(line=>line.FunctionalTax)!=functionalTax || lines.Sum(line=>line.FunctionalTotal)!=functionalTotal))
             throw new InvalidOperationException("Los importes funcionales de la compra no concilian con sus líneas.");
         var local = await ResolveLocalDateAsync(
             session, businessId, occurredAt, cancellationToken);
@@ -193,6 +195,16 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             session, supplierId, warehouseId, supplierName, warehouseName,
             cancellationToken);
         await using (var document = new SqlCommand("""
+            IF @PreviousReturn IS NOT NULL
+            BEGIN
+              DELETE reporting.PurchaseReportLineFacts
+                WHERE BusinessId=@Business AND TenantId=@Tenant AND SourceDocumentType=N'PurchaseReturn'
+                  AND SourceDocumentId=@PreviousReturn;
+              DELETE reporting.PurchaseReportDocuments
+                WHERE BusinessId=@Business AND TenantId=@Tenant AND SourceDocumentType=N'PurchaseReturn'
+                  AND SourceDocumentId=@PreviousReturn;
+              IF @@ROWCOUNT<>1 THROW 51684,N'Falta proyectar la nota crédito original.',1;
+            END;
             INSERT reporting.PurchaseReportDocuments
               (SourceDocumentId,TenantId,BusinessId,SourceDocumentType,OriginalGoodsReceiptId,
                DocumentNumber,OccurredAt,BusinessLocalDate,TimeZoneId,SupplierId,SupplierName,
@@ -213,9 +225,10 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             document.Parameters.Add("@Date", SqlDbType.Date).Value = local.Date.ToDateTime(TimeOnly.MinValue);
             document.Parameters.AddWithValue("@TimeZone", local.TimeZoneId);
             document.Parameters.AddWithValue("@Supplier", supplierId);
+            document.Parameters.Add("@PreviousReturn",SqlDbType.UniqueIdentifier).Value=(object?)previousReturnId ?? DBNull.Value;
             document.Parameters.AddWithValue("@SupplierName", names.Supplier);
-            document.Parameters.AddWithValue("@Warehouse", warehouseId);
-            document.Parameters.AddWithValue("@WarehouseName", names.Warehouse);
+            document.Parameters.Add("@Warehouse", SqlDbType.UniqueIdentifier).Value = (object?)warehouseId ?? DBNull.Value;
+            document.Parameters.Add("@WarehouseName", SqlDbType.NVarChar, 200).Value = discount ? DBNull.Value : names.Warehouse;
             document.Parameters.AddWithValue("@Currency", currencyCode);
             AddDecimal(document, "@Net", sign * net, 19, 4);
             AddDecimal(document, "@Tax", sign * tax, 19, 4);
@@ -226,6 +239,7 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             await document.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (discount) return;
         var itemsSql = """
             INSERT reporting.PurchaseReportLineFacts
               (PurchaseFactId,TenantId,BusinessId,SourceDocumentId,SourceDocumentType,
@@ -345,7 +359,7 @@ public sealed partial class SqlSalesReportingProjectionWriter(
     private static async Task<(string Supplier, string Warehouse)> ResolvePurchaseNamesAsync(
         SalesReportingSqlSession session,
         Guid supplierId,
-        Guid warehouseId,
+        Guid? warehouseId,
         string? supplierName,
         string? warehouseName,
         CancellationToken cancellationToken)
@@ -353,17 +367,17 @@ public sealed partial class SqlSalesReportingProjectionWriter(
         await using var command = new SqlCommand("""
             SELECT supplier.Name,warehouse.Name
             FROM dbo.Suppliers supplier
-            CROSS JOIN dbo.Warehouses warehouse
-            WHERE supplier.SupplierId=@SupplierId AND warehouse.WarehouseId=@WarehouseId;
+            LEFT JOIN dbo.Warehouses warehouse ON warehouse.WarehouseId=@WarehouseId
+            WHERE supplier.SupplierId=@SupplierId AND (@WarehouseId IS NULL OR warehouse.WarehouseId IS NOT NULL);
             """, session.Connection, session.Transaction);
         command.Parameters.AddWithValue("@SupplierId", supplierId);
-        command.Parameters.AddWithValue("@WarehouseId", warehouseId);
+        command.Parameters.Add("@WarehouseId", SqlDbType.UniqueIdentifier).Value = (object?)warehouseId ?? DBNull.Value;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) &&
             (supplierName is null || warehouseName is null))
             throw new InvalidOperationException(
                 "No fue posible resolver los datos de la compra para proyectarla.");
-        return (supplierName ?? reader.GetString(0), warehouseName ?? reader.GetString(1));
+        return (supplierName ?? reader.GetString(0), warehouseName ?? (warehouseId is null ? string.Empty : reader.GetString(1)));
     }
 
     private sealed record PurchaseProjectionLine(

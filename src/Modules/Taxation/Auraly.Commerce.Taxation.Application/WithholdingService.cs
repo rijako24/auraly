@@ -69,7 +69,8 @@ public sealed class WithholdingService(
     public async Task<CounterpartyTaxProfileView?> GetProfileAsync(
         TaxationUserIdentity user, Guid counterpartyId, CancellationToken ct = default)
     {
-        Require(user, TaxationPermissionCodes.ViewWithholdingRules);
+        if (!user.Permissions.Contains(TaxationPermissionCodes.ManageWithholdingRules))
+            Require(user, TaxationPermissionCodes.ViewWithholdingRules);
         if (counterpartyId == Guid.Empty)
             throw new TaxationValidationException("Se requiere un tercero válido.");
         return await store.GetProfileAsync(
@@ -89,6 +90,12 @@ public sealed class WithholdingService(
             throw new TaxationValidationException("Se permiten máximo 20 responsabilidades tributarias.");
         if (request.Responsibilities.Any(value => value?.Trim().Length > 32))
             throw new TaxationValidationException("Cada responsabilidad tributaria admite máximo 32 caracteres.");
+        if (request.Withholdings is { } choices && (choices.Count > 3 ||
+            choices.Any(choice => choice is null || choice.Kind is not ("IncomeTax" or "Vat" or "IndustryCommerce") ||
+                choice.Mode is not ("AboveBase" or "Always" or "SelfWithholding" or "NotApplicable") ||
+                choice.RuleId == Guid.Empty || choice.RuleId.HasValue != (choice.Mode is "AboveBase" or "Always")) ||
+            choices.DistinctBy(choice => choice.Kind).Count() != choices.Count))
+            throw new TaxationValidationException("Selecciona una modalidad y una retención válida por impuesto.");
         var normalized = request with
         {
             Responsibilities = await ValidateResponsibilitiesAsync(request.Responsibilities, ct),

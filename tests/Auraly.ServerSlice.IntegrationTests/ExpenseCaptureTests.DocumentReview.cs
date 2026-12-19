@@ -20,8 +20,11 @@ public sealed partial class ExpenseCaptureTests
         var account = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             "5198", "Expense", "General", "Debit");
         using var priorResponse = await client.GetAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}");
+        Assert.True(priorResponse.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotFound,
+            await priorResponse.Content.ReadAsStringAsync());
         var prior = priorResponse.StatusCode == HttpStatusCode.NotFound ? null :
             await priorResponse.Content.ReadFromJsonAsync<CounterpartyTaxProfileView>();
+        Assert.True(prior is null || prior.Responsibilities is not null, await priorResponse.Content.ReadAsStringAsync());
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
         Assert.StartsWith("AuralyServerSlice_", connection.Database);
@@ -67,8 +70,8 @@ public sealed partial class ExpenseCaptureTests
             {
                 using var restored = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
                     new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId,
-                        prior.Responsibilities, prior.JurisdictionCode));
-                restored.EnsureSuccessStatusCode();
+                        prior.Responsibilities, prior.JurisdictionCode, prior.Withholdings));
+                Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
             }
         }
     }

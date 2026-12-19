@@ -303,3 +303,23 @@ test.describe("calendario de sede en gastos", () => {
     expect(state.contextReads).toBe(1);
   });
 });
+
+for (const [mode, minimumBase, applied] of [
+  ["AboveBase",120000,true], ["AboveBase",130000,false], ["Always",130000,true], ["NotApplicable",0,false],
+] as const) {
+  test(`preferencia del proveedor ${mode} mínimo ${minimumBase} permite quitar la retención`, async ({page,baseURL}) => {
+    const { state, dialog } = await openExpenses(page,baseURL!,true,{
+      manageWithholdings:true, rules:[{ ...retention, minimumBase }],
+      preferences:[{kind:"IncomeTax",mode,ruleId:mode==="NotApplicable" ? null : retention.ruleId}],
+    });
+    await expect.poll(() => state.preview.length).toBeGreaterThan(0);
+    const remove = dialog.getByRole("button",{name:"Quitar retención"});
+    if (applied) {
+      await expect(remove).toBeVisible();
+      await expect.poll(() => state.preview.at(-1)?.withholdingAdjustments).toMatchObject([{ruleId:retention.ruleId}]);
+      await remove.click();
+    }
+    await expect(remove).toHaveCount(0);
+    await expect.poll(() => state.preview.at(-1)?.withholdingAdjustments ?? []).toEqual([]);
+  });
+}

@@ -56,10 +56,24 @@ export interface PurchaseReturnAcceptance {
   idempotentReplay: boolean;
 }
 
+export interface SupplierNoteSummary {
+  returnId: string;
+  documentNumber: string;
+  supplierName: string;
+  returnedAt: string;
+  totalAmount: number;
+  originalGoodsReceiptId: string | null;
+  posted: boolean;
+  isFiscal: boolean;
+}
+export type SupplierNoteDetail = Pick<ConfirmPurchaseReturnRequest, "reasonCode" | "notes" | "lines" | "discount">;
+
 export interface ConfirmPurchaseReturnRequest {
+  replacesReturnId?: string;
   returnId: string;
   businessId: string;
-  originalGoodsReceiptId: string;
+  originalGoodsReceiptId: string | null;
+  discount?: { supplierId: string; partySiteId: string; accountId: string; costCenterId: string; amount: number };
   returnedAt: string;
   reasonCode: string;
   notes: string | null;
@@ -67,6 +81,11 @@ export interface ConfirmPurchaseReturnRequest {
 }
 
 export const purchaseReturnsApi = {
+  listNotes: (params: { search?: string; page: number; pageSize: number }) =>
+    apiClient.get<{ items: SupplierNoteSummary[]; totalCount: number; page: number; pageSize: number }>(
+      "/commerce/v1/purchase-returns/notes", withPagedDefaults(params),
+    ),
+  getNote: (id: string) => apiClient.get<SupplierNoteDetail>(`/commerce/v1/purchase-returns/notes/${id}`),
   listReceipts: (params: { search?: string; from?: string; to?: string; withAvailableQuantity?: boolean; page: number; pageSize: number }) =>
     apiClient.get<ReturnableReceiptPage>(
       "/commerce/v1/purchase-returns/receipts", withPagedDefaults(params),

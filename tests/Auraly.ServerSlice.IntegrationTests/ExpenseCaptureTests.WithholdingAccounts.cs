@@ -44,8 +44,16 @@ public sealed partial class ExpenseCaptureTests
         try
         {
             using(var profile=await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],null)))
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],null,
+                    [new("IncomeTax","Always",saved.RuleId), new("Vat","NotApplicable") ])))
                 profile.EnsureSuccessStatusCode();
+            var configured = await client.GetFromJsonAsync<CounterpartyTaxProfileView>(
+                $"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}");
+            Assert.Equal(saved.RuleId, Assert.Single(configured!.Withholdings!, item => item.Kind=="IncomeTax").RuleId);
+            using (var invalid = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,[],null,
+                    [new("Vat","AboveBase",saved.RuleId)])))
+                Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
             var preview=await service.PreviewAsync(actor,request);
             Assert.Equal(1m,preview.Withholding.WithholdingTotal);
             request=request with {CalculationHash=preview.CalculationHash};
@@ -90,7 +98,7 @@ public sealed partial class ExpenseCaptureTests
             await SetActiveAsync(true);
             using var restore=await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
                 new SaveCounterpartyTaxProfileRequest(fixture.BusinessId,fixture.SupplierId,
-                    previous?.Responsibilities??[],previous?.JurisdictionCode));
+                    previous?.Responsibilities??[],previous?.JurisdictionCode, previous?.Withholdings ?? []));
             restore.EnsureSuccessStatusCode();
         }
         async Task<object?> ScalarAsync(string sql)

@@ -38,13 +38,13 @@ public sealed partial class GoodsReceiptWorkspaceTests
                 var results = await service.PreviewCostWithholdingsAsync(actor,
                     new(fixture.BusinessId, documents.Take(count).ToArray()));
                 timer.Stop();
-                Assert.Equal(2, counter.Count);
+                Assert.Equal(0, counter.Count);
                 Assert.Equal(count, results.Count);
                 Assert.Equal(documents.Take(count).Select(item => item.CostDocumentId), results.Select(item => item.CostDocumentId));
                 samples.Add(timer.Elapsed.TotalMilliseconds);
             }
             var p95 = samples.Order().ElementAt(18);
-            output.WriteLine($"Cost preview {count} documents: p95={p95:F1} ms, SQL=2.");
+            output.WriteLine($"Cost preview {count} documents: p95={p95:F1} ms, SQL=0.");
             Assert.True(p95 < 500, $"Cost preview p95={p95:F1} ms exceeded 500 ms.");
         }
         using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.CreateGoodsReceipts);

@@ -6,7 +6,6 @@ import { Trash2 } from "lucide-react";
 import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,8 +16,8 @@ import { useTenantContextStore } from "@/stores/tenant-context-store";
 
 type Allocation = { lineId: string; position: AccountingOpenPosition; amount: number | null };
 
-export function ReceiptAllocationEditor({ businessId, paymentId, documentNumber, inline = false, onClose, onCorrected, onBusyChange }: {
-  businessId: string; paymentId: string; documentNumber: string; inline?: boolean;
+export function ReceiptAllocationEditor({ businessId, paymentId, documentNumber, onClose, onCorrected, onBusyChange }: {
+  businessId: string; paymentId: string; documentNumber: string;
   onClose: () => void; onCorrected: (documentId: string) => void; onBusyChange?: (busy: boolean) => void;
 }) {
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
@@ -133,27 +132,17 @@ export function ReceiptAllocationEditor({ businessId, paymentId, documentNumber,
       <p className="text-sm font-medium">A aplicar {formatCurrency(applied, "COP", 4)} de {formatCurrency(receipt.amount, "COP", 4)}</p>
     </div>}
     {result && <p role="status">{result}</p>}
-    <DialogFooter className={inline ? "mt-3" : undefined}>
+    <div className="mt-3 flex flex-wrap justify-end gap-2">
       <Button variant="outline" disabled={busy} onClick={onClose}>{result ? "Cerrar" : "Cancelar"}</Button>
       {!result && <Button disabled={busy || !receipt || !actualCenter || !reason.trim() || !rows.length || !valid || applied !== receipt.amount}
         onClick={() => void submit()}>{busy ? "Guardando…" : "Guardar cambios"}</Button>}
-    </DialogFooter>
+    </div>
   </>;
   const reference = receipt ? `${documentNumber} · ${receipt.partyName}` : documentNumber;
 
-  if (inline) return <section aria-label="Editar aplicaciones del recibo" className="space-y-3 rounded-xl border bg-card p-4">
+  return <section aria-label="Editar aplicaciones del recibo" className="space-y-3 rounded-xl border bg-card p-4">
     <h2 ref={heading} tabIndex={-1} className="font-semibold focus:outline-none">Editar aplicaciones del recibo</h2>
+    <p className="text-sm text-muted-foreground">{reference}</p>
     {fields}
   </section>;
-
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
-    <DialogContent showClose={!busy} onInteractOutside={event => event.preventDefault()}
-      className="max-h-[94dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto">
-      <DialogHeader>
-        <DialogTitle>Editar recibo de caja</DialogTitle>
-        <DialogDescription>{reference}</DialogDescription>
-      </DialogHeader>
-      {fields}
-    </DialogContent>
-  </Dialog>;
 }

@@ -1,4 +1,5 @@
 import type { WithholdingAdjustment } from "@/services/api/taxation";
+import type { CounterpartyWithholding } from "@/services/api/taxation";
 import type { ManualRule } from "@/lib/manual-withholdings";
 import { toast } from "sonner";
 import type { OrderInvoicePaymentDetails } from "@/services/orders/commerce-orders-client";
@@ -809,6 +810,7 @@ export interface PosClient {
   deleteTemporary(draftId: string, authorization?: PosSensitiveAuthorization): Promise<void>;
   recoverTemporary(draftId: string): Promise<PosDraft>;
   validateDraftInventory(draftId: string): Promise<PosInventoryValidation>;
+  customerWithholdings(customerId: string): Promise<CounterpartyWithholding[]>;
   listSaleWithholdings(): Promise<ManualRule[]>;
   previewSettlement(draftId: string): Promise<PosSaleSettlement>;
   printerConfigurationForSale(): Promise<{ configuration: PosPrinterConfiguration; direct: boolean }>;
@@ -1968,6 +1970,10 @@ export class PosEdgeClient implements PosClient {
     return this.request<PosInventoryValidation>(
       `/edge/v1/drafts/${draftId}/inventory-validation`,
     );
+  }
+
+  customerWithholdings(customerId: string) {
+    return this.request<CounterpartyWithholding[]>(`/edge/v1/withholdings/customer/${encodeURIComponent(customerId)}`);
   }
 
   listSaleWithholdings() {

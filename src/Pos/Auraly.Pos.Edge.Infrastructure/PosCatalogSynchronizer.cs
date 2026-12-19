@@ -364,6 +364,7 @@ public sealed class PosCatalogSynchronizer(
         previous.RequiresElectronicInvoice == current.RequiresElectronicInvoice &&
         previous.AppliesWithholding == current.AppliesWithholding &&
         previous.TaxJurisdictionCode == current.TaxJurisdictionCode &&
+        (previous.WithholdingPreferencesJson ?? "[]") == (current.WithholdingPreferencesJson ?? "[]") &&
         previous.IsCreditEnabled == current.IsCreditEnabled &&
         previous.CreditLimit == current.CreditLimit &&
         previous.AvailableCredit == current.AvailableCredit &&

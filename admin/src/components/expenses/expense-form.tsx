@@ -21,7 +21,7 @@ import type { PaymentMethod } from "@/services/api/payment-methods";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import type { PurchaseEvidenceType } from "@/services/api/goods-receipts";
 import { ExpenseBreakdown } from "./expense-breakdown";
-import { WithholdingAdjustmentEditor } from "@/components/taxation/withholding-adjustment-editor";
+import { useSupplierWithholdings, WithholdingAdjustmentEditor } from "@/components/taxation/withholding-adjustment-editor";
 import { taxationApi } from "@/services/api/taxation";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessDates } from "@/hooks/use-business-dates";
@@ -74,6 +74,16 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
       : value;
   }
   const lines = withExpenseCenter(capturedLines, form.costCenterId);
+  const proposed = useSupplierWithholdings(businessId, form.supplierId,
+    canAdjustWithholdings && form.withholdingAdjustments == null, withholdingRules);
+  function forLines(value: EditableLine[]) {
+    return proposed({
+      subtotal: value.reduce((sum, line) => sum + line.taxExclusiveAmount, 0),
+      vat: value.reduce((sum, line) => sum + line.taxExclusiveAmount *
+        (options.taxes?.find(tax => tax.taxProfileId === line.taxProfileId)?.rate ?? 0) / 100, 0),
+    });
+  }
+  const preference = forLines(lines);
   const centers=useCostCenterLabels([...lines.map(line=>line.costCenterId),editingLine?.costCenterId,form.costCenterId]);
   const [preview, setPreview] = useState<ExpensePreview | null>(null);
   const [phase, setPhase] = useState<"calculate" | "confirm" | null>(null);
@@ -87,12 +97,12 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   function change(patch: Partial<ConfirmExpense>) {
     const next = { ...form, ...patch };
     if (("supplierId" in patch && patch.supplierId !== form.supplierId) ||
-        ("partySiteId" in patch && patch.partySiteId !== form.partySiteId)) next.withholdingAdjustments = [];
+        ("partySiteId" in patch && patch.partySiteId !== form.partySiteId)) next.withholdingAdjustments = undefined;
     setForm(next);
     if ("supplierId" in patch || "partySiteId" in patch || "issuedAt" in patch || "dueDate" in patch || "purchaseEvidenceType" in patch || "costCenterId" in patch || "withholdingAdjustments" in patch) {
       invalidate();
       const nextLines = withExpenseCenter(capturedLines, next.costCenterId);
-      if (canPreview(nextLines, next)) void calculate(nextLines, next);
+      if (next.supplierId === form.supplierId && canPreview(nextLines, next)) void calculate(nextLines, next);
     } else setError(null);
   }
   function changeLine(patch: Partial<EditableLine>) { setEditingLine(current => current ? { ...current, ...patch } : null); }
@@ -123,12 +133,15 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   function canPreview(value: EditableLine[], header: ConfirmExpense = form) {
     return !!header.costCenterId && !!header.supplierId && !!header.issuedAt && !!header.dueDate && header.dueDate >= header.issuedAt &&
     value.length > 0 && value.every(validLine); }
-  const valid = canPreview(lines) && !!form.partySiteId && evidence.some(option => option.code === form.purchaseEvidenceType) &&
+  const valid = !preference.error && canPreview(lines) && !!form.partySiteId && evidence.some(option => option.code === form.purchaseEvidenceType) &&
     (!supplierInvoice || !!form.supplierDocumentNumber?.trim()) && !editingLine && (!dispatchReport||!!form.dispatchCashPaymentMethodId);
   function request(value: EditableLine[], hash: string | null, header: ConfirmExpense = form): ConfirmExpense {
-    return { ...header, lines: value.map(line => ({ expenseAccountId:null,conceptId:line.conceptId,costCenterId:line.costCenterId,description:line.description,taxExclusiveAmount:line.taxExclusiveAmount,taxProfileId:line.taxProfileId,taxTreatment:line.taxTreatment,withholdingConceptCode:line.withholdingConceptCode })), calculationHash: hash };
+    const selected = forLines(value);
+    return { ...header, withholdingAdjustments: header.withholdingAdjustments ??
+      (selected.items.length ? selected.items : undefined), lines: value.map(line => ({ expenseAccountId:null,conceptId:line.conceptId,costCenterId:line.costCenterId,description:line.description,taxExclusiveAmount:line.taxExclusiveAmount,taxProfileId:line.taxProfileId,taxTreatment:line.taxTreatment,withholdingConceptCode:line.withholdingConceptCode })), calculationHash: hash };
   }
   async function calculate(value: EditableLine[], header: ConfirmExpense = form) {
+    if (forLines(value).error) return null;
     const version = ++calculationVersion.current;
     pendingCalculations.current++;
     setPhase("calculate"); setError(null); setPreview(null);
@@ -215,11 +228,12 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
     </fieldset>
     {error && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
     {lines.length > 0 && <section className="space-y-4 rounded-xl border p-4" aria-label="Cálculo del gasto">
+      {preference.error && <p role="status">{preference.error}</p>}
       <WithholdingAdjustmentEditor bases={{
         subtotal: preview?.lines.reduce((sum, line) => sum + line.taxExclusiveAmount, 0) ?? 0,
         vat: preview?.lines.reduce((sum, line) => sum + line.vatAmount, 0) ?? 0,
       }}
-        adjustments={form.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
+        adjustments={form.withholdingAdjustments ?? preference.items} rules={withholdingRules.data ?? []}
         disabled={!!phase || !canAdjustWithholdings || (!preview && !form.withholdingAdjustments?.length)}
         onChange={withholdingAdjustments => change({withholdingAdjustments})}/>
       {phase === "calculate" && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Calculando el gasto…</p>}
