@@ -2567,7 +2567,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         var customers=receivableInvoices.Select(line=>line.NewInvoice!.CounterpartyRoleId)
             .Concat(advances.Where(line=>line.NewAdvance!.SubledgerKind=="CustomerCredit").Select(line=>line.NewAdvance!.CounterpartyRoleId)).Distinct().ToArray();
         if(customers.Length>0)
-            await SqlAccountingPosSynchronizationOutbox.InsertCustomersAsync(connection,transaction,source.BusinessId,
+            await SqlAccountingPosSynchronizationOutbox.InsertPortfolioNoticesAsync(connection,transaction,source.BusinessId,
                 customers,ids,timeProvider.GetUtcNow(),token);
         return FinancialFactsResult.Ready(FinancialFacts.Manual(opening.Description, opening.Lines.Select(line =>
             new ManualLineSpec(line.AccountId, line.Debit, line.Credit, line.PartyId, line.CostCenterId,
@@ -2859,9 +2859,6 @@ public sealed partial class SqlAccountingPostingProcessor(
         readyDispatch.Direction = ParameterDirection.Output;
         if (Convert.ToInt32(await complete.ExecuteScalarAsync(cancellationToken)) != 1)
             throw new DBConcurrencyException("The accounting posting could not be completed.");
-        if (status == AccountingPostingStatuses.Posted && source.DocumentType == AccountingManualDocumentTypes.ManualVoucher)
-            await SqlAccountingPosSynchronizationOutbox.InsertPostedVoucherAsync(
-                connection, transaction, source.BusinessId, ids, now, cancellationToken);
         return readyDispatch.Value is Guid operationId ? operationId : null;
     }
 

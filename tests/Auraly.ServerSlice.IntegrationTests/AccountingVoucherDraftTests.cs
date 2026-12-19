@@ -846,7 +846,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var user = new AccountingUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
             new HashSet<string> { AccountingPermissionCodes.Read, AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend });
         await Assert.ThrowsAsync<AccountingValidationException>(() => service.SaveVoucherDraftAsync(user,
-            request with { Lines = [new(null, null, fixture.BusinessId, " ", 0, 0)] }));
+            request with { Lines = [new(null, null, fixture.BusinessId, new string('X', 501), 0, 0)] }));
         await Assert.ThrowsAsync<AccountingValidationException>(() => service.SaveVoucherDraftAsync(user,
             request with { MainPartyId = Guid.NewGuid() }));
         request = request with { MainPartyId = fixture.SupplierPartyId };
@@ -870,9 +870,11 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         await AssertEffectCounts(0);
         request = request with { RowVersion = saved.RowVersion, Lines = [
-            new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Débito", 1200, 0),
+            new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, " ", 1200, 0),
             new(counterpart.AccountId, null, fixture.BusinessId, "Crédito", 0, 1200)] };
         saved = await Save(request);
+        Assert.Equal(request.Description, saved.Lines.First().Value.Description);
+        Assert.Equal("Crédito", saved.Lines.Last().Value.Description);
         using (var stale = await client.PutAsJsonAsync(path, request with { Description = "No sobrescribir" }))
             Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
         using (var staleSend = await client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(request.RowVersion!)))
