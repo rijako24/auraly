@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page, type Response } from "@playwright/test";
 import readExcelFile from "read-excel-file/node";
-import type { AccountingAccount, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
+import type { AccountingAccount, AccountingCostCenterPage, AccountingEntry, AccountingOpenPositionPage, SaveVoucherDraft, VoucherDraft } from "../src/services/api/accounting";
 import type { CustomerAcceptance, PartyRoleOptionPage, SupplierAcceptance } from "../src/services/api/parties";
 import type { CustomerPaymentAcceptance, CustomerPaymentHistoryPage, ReceivableDetail } from "../src/services/api/receivables";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
@@ -15,6 +15,12 @@ async function postedEditorResponse(page: Page, context: Awaited<ReturnType<type
   const accepted = await response.json() as VoucherDraft;
   if (accepted.status !== "Pending") return accepted;
   await waitForRealPosting(context, accepted.documentId);
+  // The isolated local API has no cloud push service. In DEV, verify the posted state without a manual refresh.
+  if (process.env.AURALY_E2E_TARGET === "dev") {
+    await expect(page.getByRole("button", { name: "Ver comprobante contabilizado", exact: true }))
+      .toBeVisible({ timeout: 30_000 });
+    return context.scopedJson<VoucherDraft>("GET", `/api/commerce/v1/accounting/manual/drafts/${accepted.documentId}`);
+  }
   const refreshing = page.waitForResponse(value => value.request().method() === "GET" && value.url().endsWith(`/manual/drafts/${accepted.documentId}`));
   await page.getByRole("button", { name: "Actualizar estado", exact: true }).click();
   const refreshed = await refreshing;
@@ -82,6 +88,8 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
   const originalCredit = credits.items.find(item => item.sourceDocumentId === draft.documentId)!;
   const debtAccount = draft.lines.find(line => line.value.existingPosition?.subledgerId === positionId)?.value.accountId;
   if (!debtAccount) throw new Error("La desaplicación guardada debe conservar la cuenta original de la obligación.");
+  const costCenterId = draft.lines[0].value.costCenterId;
+  expect(costCenterId).toBeTruthy();
   const groupId = randomUUID();
   const crossId = randomUUID();
   const crossCapture: SaveVoucherDraft = {
@@ -89,10 +97,10 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
     occurredAt: proposedAccountingDate(context.timeZone), conceptCode: "MANUAL_VOUCHER", voucherTypeCode: "Accounting",
     mainPartyId: partyId, description: "Aplicar el anticipo existente", reference: null, adjustment: null, rowVersion: null,
     lines: [
-      { accountId: debtAccount, partyId, costCenterId: null, description: "Cruzar obligación", debit: payable ? 25 : 0,
+      { accountId: debtAccount, partyId, costCenterId, description: "Cruzar obligación", debit: payable ? 25 : 0,
         credit: payable ? 0 : 25, lineId: randomUUID(), financialGroupId: groupId,
         existingPosition: { subledgerKind: kind, subledgerId: positionId } },
-      { accountId: advance.accountId, partyId, costCenterId: null, description: "Usar anticipo", debit: payable ? 0 : 25,
+      { accountId: advance.accountId, partyId, costCenterId, description: "Usar anticipo", debit: payable ? 0 : 25,
         credit: payable ? 25 : 0, lineId: randomUUID(), financialGroupId: groupId,
         existingPosition: { subledgerKind: payable ? "SupplierCredit" : "CustomerCredit", subledgerId: originalCredit.subledgerId } },
     ],
@@ -442,7 +450,10 @@ test("abono real de cartera conserva la obligación, el recaudo y un solo asient
   const receivableId = randomUUID();
   const documentNumber = `CXC-E2E-${randomUUID()}`;
   const date = proposedAccountingDate(context.timeZone);
-  await scopedJson("POST", `${api}/receivables/preexisting/import`, { businessId, items: [{
+  const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET",
+    `${api}/accounting/cost-centers?isActive=true&pageSize=1`);
+  expect(center).toBeTruthy();
+  await scopedJson("POST", `${api}/receivables/preexisting/import`, { businessId, costCenterId: center.costCenterId, items: [{
     receivableId, customerId: customer.customerId, customerIdentification: null, partySiteId: null,
     documentNumber, issuedAt: date, dueDate: date, amount: 1000.5001,
     counterpartAccountId: counterpart!.accountId, notes: "Apertura aislada para regresión de recaudo",
@@ -464,6 +475,8 @@ test("abono real de cartera conserva la obligación, el recaudo y un solo asient
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
   await page.getByRole("option").filter({ hasText: name }).click();
   await expect(wizard.getByText("Pendiente", { exact: true }).locator("..")).toContainText("1.000,5001");
+  await wizard.getByRole("combobox", { name: "Centro de costo del pago" }).click();
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await wizard.getByLabel(`Abono para ${documentNumber}`, { exact: true }).fill("100.25");
   await expect(wizard.getByText("Total seleccionado", { exact: true }).locator("../..")).toContainText("100,25");
   await wizard.getByRole("button", { name: "Ir a pagar", exact: true }).click();

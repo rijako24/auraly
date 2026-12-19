@@ -326,6 +326,43 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         Assert.Equal(27_000m,details?.Discount?.Amount);
         Assert.Equal(82_000m,await ScalarAsync<decimal>("SELECT DebitTotal FROM dbo.AccountingEntries WHERE SourceDocumentId=@Id",corrected.ReturnId));
         Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM reporting.PurchaseReportDocuments WHERE SourceDocumentId=@Id",note.ReturnId));
+
+        var blocked = corrected with { ReturnId = Guid.NewGuid(), ReplacesReturnId = corrected.ReturnId,
+            Discount = corrected.Discount! with { Amount = 13_000m } };
+        var periodId = await ScalarAsync<Guid>(
+            "SELECT PeriodId FROM dbo.AccountingEntries WHERE SourceDocumentId=@Id", corrected.ReturnId);
+        await ExecuteAsync("UPDATE dbo.AccountingPeriods SET Status=N'Closed' WHERE PeriodId=@Id", periodId);
+        try
+        {
+            using var closed = await SendAsync(client, blocked, blocked.ReturnId.ToString("N"));
+            Assert.Equal(HttpStatusCode.Conflict, closed.StatusCode);
+            Assert.Contains("períodos", await closed.Content.ReadAsStringAsync());
+        }
+        finally
+        {
+            await ExecuteAsync("UPDATE dbo.AccountingPeriods SET Status=N'Open' WHERE PeriodId=@Id", periodId);
+        }
+
+        await ExecuteAsync("""
+            UPDATE dbo.SupplierCredits SET AvailableAmount=26000, Status=N'PartiallyApplied'
+            WHERE SourcePurchaseReturnId=@Id;
+            """, corrected.ReturnId);
+        try
+        {
+            using var used = await SendAsync(client, blocked, blocked.ReturnId.ToString("N"));
+            Assert.Equal(HttpStatusCode.Conflict, used.StatusCode);
+            Assert.Contains("saldo a favor", await used.Content.ReadAsStringAsync());
+            Assert.Equal(0, await CountAsync("PurchaseReturns", "PurchaseReturnId", blocked.ReturnId));
+            Assert.Equal(26_000m, await ScalarAsync<decimal>(
+                "SELECT AvailableAmount FROM dbo.SupplierCredits WHERE SourcePurchaseReturnId=@Id", corrected.ReturnId));
+        }
+        finally
+        {
+            await ExecuteAsync("""
+                UPDATE dbo.SupplierCredits SET AvailableAmount=OriginalAmount, Status=N'Open'
+                WHERE SourcePurchaseReturnId=@Id;
+                """, corrected.ReturnId);
+        }
     }
 
     [Fact]
