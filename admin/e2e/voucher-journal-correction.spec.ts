@@ -416,7 +416,6 @@ test("contabiliza y corrige recibos y obligaciones con API y SQL reales", async 
 
 test("edita un recibo de caja en su propia vista con API y SQL reales", async ({ page }) => {
   test.setTimeout(240_000);
-  page.setDefaultTimeout(20_000);
   const context = await realAccountingContext(page);
   try {
     await verifyReceiptReallocation(page, context, randomUUID());

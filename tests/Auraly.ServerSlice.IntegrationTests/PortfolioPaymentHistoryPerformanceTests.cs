@@ -305,6 +305,7 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
         {
             var samples = new List<double>();
             await using var diagnosticCommand = new SqlCommand { Connection = connection };
+            await using var invoicePageDiagnostic = new SqlCommand { Connection = connection };
             for (var sample = 0; sample <= 20; sample++)
             {
                 using var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
@@ -312,11 +313,16 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
                     {
                         // Capture only the warmup in memory. Profiling a failed
                         // read runs after all measured samples, never inside them.
-                        if (sample == 0 && command.CommandText.Contains("INTO #Report", StringComparison.Ordinal))
+                        if (sample != 0) return;
+                        if (command.CommandText.Contains("INTO #Report", StringComparison.Ordinal) ||
+                            command.CommandText.Contains("INTO #FilteredReceivables", StringComparison.Ordinal))
                         {
                             CaptureReadCommand(command, diagnosticCommand);
                             if (scenario == "report-after-1") CaptureReadCommand(command, originPlanCommand);
                         }
+                        else if (scenario.StartsWith("invoices", StringComparison.Ordinal) &&
+                            command.CommandText.Contains("INTO #Page", StringComparison.Ordinal))
+                            CaptureReadCommand(command, invoicePageDiagnostic);
                     });
                 var timer = Stopwatch.StartNew();
                 var pageNumber = scenario.EndsWith('2') ? 2 : 1;
@@ -389,8 +395,11 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
             output.WriteLine("{0} applied totals: {1}, p95={2:F1}ms; SQL={3}; 10000 payments/unapplications; 20 samples", position, scenario, p95, scenario.StartsWith("invoices")?3:2);
             if (p95 >= 1000)
             {
-                try { await CaptureReportProfileAsync(diagnosticCommand, output); }
-                catch (Exception diagnostic) { output.WriteLine($"Report diagnostics unavailable: {diagnostic.Message}"); }
+                foreach (var captured in new[] { diagnosticCommand, invoicePageDiagnostic })
+                {
+                    try { await CaptureReportProfileAsync(captured, output); }
+                    catch (Exception diagnostic) { output.WriteLine($"Report diagnostics unavailable: {diagnostic.Message}"); }
+                }
             }
             Assert.True(p95 < 1000, $"Applied totals exceeded their budget: {position}, {scenario}, p95 {p95:F1}ms.");
         }
