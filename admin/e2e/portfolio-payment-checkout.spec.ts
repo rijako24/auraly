@@ -236,7 +236,8 @@ test(`pago a proveedor muestra cuatro medios en el selector y captura tarjeta ($
     else if (path.endsWith("/payables/suppliers")) {
       supplierReads++;
       body = { items: [{ supplierId, supplierName: "Proveedor prueba", identification: "1001", partySiteId, partySiteName: "Sede principal", invoiceCount: 1,
-        originalAmount: 12400, paidAmount: paid ? 12400 : 0, outstandingAmount: paid ? 0 : 12400, overdueAmount: 0 }], page: 1,
+        currencyCode: "COP", supplierCreditAmount: 0, originalAmount: 12400, paidAmount: paid ? 12400 : 0,
+        outstandingAmount: paid ? 0 : 12400, overdueAmount: 0 }], page: 1,
         pageSize: 20, totalCount: 1, totalPages: 1, totalOutstanding: paid ? 0 : 12400, totalOverdue: 0, totalInvoiceCount: 1 };
     }
     else if (path.endsWith("/payables")) {
@@ -327,7 +328,9 @@ test(`pago a proveedor muestra cuatro medios en el selector y captura tarjeta ($
   }
   await expect(page.getByLabel("Resumen de cartera")).toContainText("$ 0");
   const readsAfterPayment = paymentInvoiceReads;
-  await page.getByRole("row", { name: /Proveedor prueba/ }).click();
+  const settled = page.getByRole("row", { name: /Proveedor prueba/ });
+  await expect(settled).toContainText("Sede principal · COP");
+  await settled.getByText("Proveedor prueba", { exact: true }).click();
   await expect(page.getByText("No hay facturas pendientes que coincidan con los filtros.")).toBeVisible();
   expect(paymentInvoiceReads).toBe(readsAfterPayment + 1);
 });
