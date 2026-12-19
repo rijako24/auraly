@@ -654,7 +654,8 @@ public sealed class AccountingSourceAcceptanceTests(ServerSliceFixture fixture, 
             acquire.Parameters.AddWithValue("@Resource", resource);
             Assert.True((int)(await acquire.ExecuteScalarAsync())! >= 0);
         }
-        const string boundary = "SELECT * FROM #Documents ORDER BY OccurredAt DESC,SourceDocumentId,SourceDocumentType;";
+        // Pause after materializing the page, independently of the requested sort order.
+        const string boundary = "SELECT d.* FROM #Documents d";
         var session = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var probe = new InventoryBalanceProcessingTests.CommandCounter(gate.Database,
             commandFilter: command => !session.Task.IsCompleted && command.CommandText.Contains(boundary, StringComparison.Ordinal)
