@@ -754,11 +754,14 @@ public sealed class ArchitectureDebtRatchetTests
             "admin/src/app/(dashboard)/dashboard/settings/masters/page.tsx",
             "admin/src/app/(dashboard)/dashboard/agents/new/page.tsx",
             "admin/src/components/products/product-create-workspace.tsx",
-            "admin/src/components/products/product-supplier-editor.tsx"
+            "admin/src/components/products/product-purchase-package-fields.tsx"
         };
 
         foreach (var path in adminPaths)
             Assert.Contains("useReferenceOptions", File.ReadAllText(Path.Combine(RepositoryRoot, path)));
+
+        const string supplierEditorPath = "admin/src/components/products/product-supplier-editor.tsx";
+        Assert.Contains("<PartyRoleSelect role=\"Supplier\"", File.ReadAllText(Path.Combine(RepositoryRoot, supplierEditorPath)));
     }
 
     [Fact]

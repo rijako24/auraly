@@ -68,6 +68,7 @@ CREATE TABLE [purchasing].[PurchaseOrders]
     [DocumentConsecutive] BIGINT NOT NULL,
     [IdempotencyKey] NVARCHAR(160) NOT NULL,
     [PayloadHash] BINARY(32) NOT NULL,
+    [AmendmentNumber] INT NOT NULL CONSTRAINT [DF_PurchaseOrders_AmendmentNumber] DEFAULT 0,
     [OrderedAt] DATETIMEOFFSET(7) NOT NULL,
     [ExpectedAt] DATETIMEOFFSET(7) NULL,
     [CurrencyCode] CHAR(3) NOT NULL,

@@ -11,6 +11,7 @@ public static class AccountingPermissionCodes
     public const string Activate = "accounting.activate";
     public const string ManualCreate = "accounting.manual.create";
     public const string ManualSend = "accounting.manual.send";
+    public const string CorrectJournalVoucher = "accounting.manual.correct-journal";
     public const string BankReconciliationRead = "accounting.bank-reconciliation.read";
     public const string BankReconciliationManage = "accounting.bank-reconciliation.manage";
     public const string BankReconciliationClose = "accounting.bank-reconciliation.close";
@@ -463,9 +464,32 @@ public sealed record ConfirmManualAccountingVoucherRequest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     VoucherFiscalCapture? FiscalCapture = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    Guid? ReversesDocumentId = null);
+    Guid? ReversesDocumentId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? CorrectionReason = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? ReallocatedReceiptId = null);
 
 public sealed record CancelManualAccountingVoucherRequest(Guid CancellationId, DateTimeOffset OccurredAt);
+
+public sealed record CorrectJournalVoucherRequest(
+    Guid CorrectionId, DateTimeOffset OccurredAt, string Reason, string Description,
+    IReadOnlyList<JournalCorrectionLine> Lines);
+
+public sealed record JournalCorrectionLine(
+    Guid AccountId, Guid? PartyId, Guid? CostCenterId, string Description,
+    decimal Debit, decimal Credit, decimal? BaseAmount, Guid? LineId = null,
+    DateTimeOffset? DueDate = null, string? Reference = null, Guid? PartySiteId = null);
+
+public sealed record ReceiptAllocationCorrectionRequest(Guid CorrectionId, DateTimeOffset OccurredAt,
+    string Reason, Guid CostCenterId, IReadOnlyList<ReceiptCorrectionAllocation> Allocations);
+
+public sealed record ReceiptCorrectionAllocation(Guid LineId, Guid ReceivableId, Guid AccountId, decimal Amount);
+
+public sealed record ReceiptCorrectionCapture(Guid PartyId, string PartyName, string DocumentNumber, decimal Amount,
+    IReadOnlyList<ReceiptOriginalApplication> Applications);
+
+public sealed record ReceiptOriginalApplication(Guid ReceivableId, string DocumentNumber, decimal Amount);
 
 public sealed record AccountingManualDocumentAcceptance(
     Guid DocumentId, string DocumentType, string Status, bool IsDuplicate);
@@ -579,7 +603,9 @@ public sealed record AccountingDocumentRow(
     Guid? ReversalDocumentId = null, string? ReversalStatus = null,string? VoucherTypeCode = null,
     string? FiscalErrorMessage = null,
     [property: System.Text.Json.Serialization.JsonIgnore(
-        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool AccountingRetryQueued = false);
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool AccountingRetryQueued = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ReversalIsCorrection = false);
 
 public sealed record AccountingDocumentPage(
     IReadOnlyList<AccountingDocumentRow> Items, int Page, int PageSize, int TotalCount)

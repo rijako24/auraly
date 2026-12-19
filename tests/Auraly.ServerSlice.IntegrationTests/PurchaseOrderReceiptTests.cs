@@ -11,6 +11,69 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
 {
     [Fact]
+    public async Task Amend_order_preserves_number_and_refuses_drafts_stale_receipts_and_confirmed_receipts()
+    {
+        using var client = CreateClient(PurchasingPermissionCodes.EditConfirmedPurchaseOrders);
+        using var withoutEditPermission = CreateClient();
+        var order = await ConfirmOrderAsync(client, 10m);
+        var orderPath = $"/api/commerce/v1/purchase-orders/{order.PurchaseOrderId:D}";
+        var original = (await client.GetFromJsonAsync<PurchaseOrderDetail>(orderPath))!;
+        var originalSource = (await client.GetFromJsonAsync<PurchaseOrderReceiptSource>($"{orderPath}/receipt-source"))!;
+        var amendment = CreateOrderRequest(12m) with
+        {
+            PurchaseOrderId = order.PurchaseOrderId,
+            Lines = [CreateOrderRequest(12m).Lines.Single() with { LineId = original.Lines.Single().LineId }],
+            DraftConcurrencyToken = original.ConcurrencyToken,
+            AmendmentReason = "Cantidad acordada con proveedor"
+        };
+        var key = $"amend-{Guid.NewGuid():N}";
+        async Task<HttpResponseMessage> SendAmendment(HttpClient sender, ConfirmPurchaseOrderRequest request, string requestKey)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/purchase-orders/confirm")
+                { Content = JsonContent.Create(request) };
+            message.Headers.Add("Idempotency-Key", requestKey);
+            return await sender.SendAsync(message);
+        }
+
+        using var denied = await SendAmendment(withoutEditPermission, amendment, key);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var draftId = Guid.NewGuid();
+        var draftPath = $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}";
+        var line = originalSource.Lines.Single();
+        using var draftResponse = await client.PutAsJsonAsync(draftPath, new SaveGoodsReceiptDraftRequest(
+            draftId, fixture.BusinessId, originalSource.WarehouseId, originalSource.SupplierId, null,
+            originalSource.OrderedAt, originalSource.OrderedAt, false, null, "COP", null,
+            [new GoodsReceiptLineRequest(1, line.ProductId, line.Description, 1m, line.UnitCost,
+                0m, line.TaxCode, line.TaxRate, line.TaxTreatment, PurchaseOrderLineId: line.LineId)],
+            null, PurchaseOrderId: order.PurchaseOrderId, CostCenterId: fixture.BusinessId));
+        Assert.True(draftResponse.IsSuccessStatusCode, await draftResponse.Content.ReadAsStringAsync());
+        var savedDraft = (await draftResponse.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+        using var blocked = await SendAmendment(client, amendment, key);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        using var remove = await client.DeleteAsync($"{draftPath}?concurrencyToken={Uri.EscapeDataString(savedDraft.ConcurrencyToken)}");
+        remove.EnsureSuccessStatusCode();
+
+        using var updated = await SendAmendment(client, amendment, key);
+        Assert.True(updated.IsSuccessStatusCode, await updated.Content.ReadAsStringAsync());
+        var after = (await client.GetFromJsonAsync<PurchaseOrderDetail>(orderPath))!;
+        Assert.Equal(order.DocumentNumber, after.DocumentNumber);
+        Assert.Equal(12m, Assert.Single(after.Lines).OrderedQuantity);
+        Assert.Equal(1, after.AmendmentNumber);
+        using var replay = await SendAmendment(client, amendment, key);
+        Assert.True((await replay.Content.ReadFromJsonAsync<PurchaseOrderConfirmation>())!.IdempotentReplay);
+        using var stale = await SendAmendment(client, amendment, $"amend-{Guid.NewGuid():N}");
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+
+        using var staleReceipt = await client.SendAsync(CreateReceiptMessage(originalSource, 1m, null));
+        Assert.Equal(HttpStatusCode.BadRequest, staleReceipt.StatusCode);
+        var currentSource = (await client.GetFromJsonAsync<PurchaseOrderReceiptSource>($"{orderPath}/receipt-source"))!;
+        await ConfirmReceiptAsync(client, currentSource, 1m);
+        using var received = await SendAmendment(client,
+            amendment with { DraftConcurrencyToken = after.ConcurrencyToken }, $"amend-{Guid.NewGuid():N}");
+        Assert.Equal(HttpStatusCode.Conflict, received.StatusCode);
+    }
+
+    [Fact]
     public async Task Purchase_order_suggestion_is_scoped_and_returns_the_requested_horizon()
     {
         using var client = CreateClient();
@@ -626,7 +689,8 @@ public sealed class PurchaseOrderReceiptTests(ServerSliceFixture fixture)
                 orderLine.TaxRate, orderLine.TaxTreatment, orderLine.PresentationName,
                 quantity / orderLine.UnitsPerPresentation, orderLine.UnitsPerPresentation,
                 orderLine.LineId, overReceiptReason)], PurchaseEvidenceType:
-                PurchaseEvidenceTypes.SupplierElectronicInvoice, PurchaseOrderId: source.PurchaseOrderId, CostCenterId: fixture.BusinessId);
+                PurchaseEvidenceTypes.SupplierElectronicInvoice, PurchaseOrderId: source.PurchaseOrderId, CostCenterId: fixture.BusinessId,
+                PurchaseOrderAmendment: source.AmendmentNumber == 0 ? null : source.AmendmentNumber);
         var message = new HttpRequestMessage(HttpMethod.Post,
             "/api/commerce/v1/goods-receipts/confirm") { Content = JsonContent.Create(request) };
         message.Headers.Add("Idempotency-Key", $"purchase-receipt-{request.DocumentId:N}");

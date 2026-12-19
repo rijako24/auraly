@@ -174,12 +174,31 @@ BEGIN
           ELSE N'No se aplicó el cruce: el importe supera el saldo disponible de la obligación o del saldo a favor, incluidas sus reservas.' END
         FROM @CreditPositions position
         JOIN(SELECT BusinessId,Kind,PositionId,SUM(Amount) Amount FROM @CreditTargets
-          WHERE EffectKind IN(N'CreditApplication',N'Cancellation',N'Adjustment') GROUP BY BusinessId,Kind,PositionId) requested
+          WHERE EffectKind IN(N'CreditApplication',N'Cancellation',N'Adjustment',N'Reapplication') GROUP BY BusinessId,Kind,PositionId) requested
           ON requested.BusinessId=position.BusinessId AND requested.Kind=position.Kind AND requested.PositionId=position.PositionId
         CROSS APPLY accounting.ObligationAvailability(position.BusinessId,position.Kind,position.PositionId,position.Outstanding,NULL) available
         WHERE available.SourceCancelled=1 OR available.PendingCancellationCount>0 OR requested.Amount>available.AvailableAmount
         ORDER BY position.BusinessId,position.Kind,position.PositionId;
       IF @ApplicationError IS NOT NULL THROW 51848,@ApplicationError,1;
+
+      IF EXISTS(SELECT 1 FROM @CreditTargets target
+          JOIN @Sources source ON source.DocumentId=target.DocumentId AND source.DocumentType=N'ManualAccountingVoucher'
+          JOIN @CreditPositions position ON position.BusinessId=target.BusinessId AND position.Kind=target.Kind
+            AND position.PositionId=target.PositionId
+          CROSS APPLY accounting.ObligationAvailability(position.BusinessId,position.Kind,position.PositionId,position.Outstanding,NULL) available
+          WHERE target.EffectKind=N'Cancellation' AND JSON_VALUE(source.Payload,'$.CorrectionReason') IS NOT NULL
+            AND (position.Status<>N'Open' OR position.Outstanding<>target.Amount OR available.PendingAdjustmentCount>0
+              OR (target.Kind=N'Payable' AND (NOT EXISTS(SELECT 1 FROM dbo.Payables original
+                  WHERE original.PayableId=target.PositionId AND original.BusinessId=target.BusinessId
+                    AND original.SourceDocumentId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(source.Payload,'$.ReversesDocumentId'))
+                    AND original.SourceDocumentType=N'ManualAccountingVoucher' AND original.OriginalAmount=target.Amount)
+                OR EXISTS(SELECT 1 FROM dbo.PayableTransactions entry WHERE entry.PayableId=target.PositionId AND entry.TransactionType<>N'Opening')))
+              OR (target.Kind=N'Receivable' AND (NOT EXISTS(SELECT 1 FROM dbo.Receivables original
+                  WHERE original.ReceivableId=target.PositionId AND original.BusinessId=target.BusinessId
+                    AND original.SourceDocumentId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(source.Payload,'$.ReversesDocumentId'))
+                    AND original.SourceDocumentType=N'ManualAccountingVoucher' AND original.OriginalAmount=target.Amount)
+                OR EXISTS(SELECT 1 FROM dbo.ReceivableTransactions entry WHERE entry.ReceivableId=target.PositionId AND entry.TransactionType<>N'Opening')))))
+        THROW 51848,N'El comprobante tiene una obligación con movimientos o ajustes pendientes. La corrección conserva sus saldos.',1;
 
       -- A settled obligation can be reopened, but its original application
       -- cannot be unapplied twice. Position locks serialize captures; the same

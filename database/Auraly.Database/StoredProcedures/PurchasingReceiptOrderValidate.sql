@@ -4,7 +4,9 @@ CREATE PROCEDURE [purchasing].[ReceiptOrderValidate]
     @WarehouseId UNIQUEIDENTIFIER,
     @SupplierId UNIQUEIDENTIFIER,
     @CanAuthorizeOverReceipt BIT,
-    @LinesJson NVARCHAR(MAX)
+    @LinesJson NVARCHAR(MAX),
+    @PurchaseOrderAmendment INT = NULL,
+    @ForDraft BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -17,6 +19,13 @@ BEGIN
           AND WarehouseId=@WarehouseId AND SupplierId=@SupplierId
           AND purchaseOrder.Status IN(N'Open',N'PartiallyReceived',N'Received') AND fulfillment.Status<>N'Received'
     ) THROW 51209,'The purchase order is unavailable, closed or belongs to another supplier or warehouse.',1;
+
+    IF EXISTS(SELECT 1 FROM purchasing.PurchaseOrders
+        WHERE PurchaseOrderId=@PurchaseOrderId AND BusinessId=@BusinessId
+          AND AmendmentNumber<>COALESCE(@PurchaseOrderAmendment,0))
+        THROW 51209,N'La orden fue editada. Vuelve a cargarla en la recepción antes de confirmar.',1;
+
+    IF @ForDraft=1 RETURN;
 
     IF EXISTS(SELECT 1 FROM dbo.GoodsReceipts receipt
       JOIN purchasing.GoodsReceiptCostRevisions revision ON revision.GoodsReceiptId=receipt.GoodsReceiptId

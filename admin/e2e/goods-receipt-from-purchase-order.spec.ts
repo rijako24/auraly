@@ -33,6 +33,7 @@ for (const multipleSites of [false, true]) {
       supplierPurchaseEvidencePolicy: multipleSites ? "SupplierElectronicInvoice" : "InternalReceiptVoucher", supplierDefaultPaymentDueDays: 15 };
     let receivedOrder = 0;
     let scopedSiteQueries = 0;
+    let linkedDraftSaves = 0;
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url());
       const path = url.pathname;
@@ -47,7 +48,7 @@ for (const multipleSites of [false, true]) {
       else if (path.endsWith("/purchase-orders")) json = pageOf(url.searchParams.get("status") === "Open" ? [order] : []);
       else if (path.endsWith("/receipt-source")) {
         receivedOrder++;
-        json = { ...order, lines: [{ lineId, productId, productCode: "P01", description: "Aceite de coco",
+        json = { ...order, amendmentNumber: 2, lines: [{ lineId, productId, productCode: "P01", description: "Aceite de coco",
           remainingQuantity: 2.75, orderedQuantity: 2.75, baseUnitCode: "KG", unitsPerPresentation, presentationName,
           unitCost: 4000, taxCode: "IVA19", taxRate: 19, taxTreatment: multipleSites ? "DeductibleInputVat" : "CapitalizedCost" }] };
       } else if (path.endsWith("/portfolio/parties/site-options")) {
@@ -68,6 +69,13 @@ for (const multipleSites of [false, true]) {
         json = { lines: [], adjustments: [], withholdingTotal: 0, netAmount: 11000 };
       } else if (path.includes("/goods-receipts/drafts/") && route.request().method() === "PUT") {
         const draft = route.request().postDataJSON();
+        expect(draft).toMatchObject({ purchaseOrderId: orderId, purchaseOrderAmendment: 2 });
+        if (++linkedDraftSaves === 1) {
+          expect(draft).toMatchObject({ supplierId, warehouseId, concurrencyToken: null,
+            lines: [{ productId, quantity: 2.75, purchaseOrderLineId: lineId }] });
+          return route.fulfill({ json: { draftId: draft.draftId, concurrencyToken: "AQIDBA==" } });
+        }
+        expect(draft.concurrencyToken).toBe("AQIDBA==");
         expect(draft).toMatchObject({ supplierId, warehouseId, partySiteId: siteId, purchaseOrderId: orderId,
           purchaseEvidenceType: site.supplierPurchaseEvidencePolicy, lines: [{ productId, quantity: 2.75, purchaseOrderLineId: lineId,
             ...(multipleSites ? { unitCost: 0, taxCode: "IVA19", taxRate: 19, supplierTaxAmount: 1900 }
@@ -107,6 +115,7 @@ for (const multipleSites of [false, true]) {
     await page.getByRole("option", { name: /OCP01-00000001/ }).click();
     const supplier = dialog.getByRole("textbox", { name: "Proveedor de la orden" });
     await expect(supplier).toHaveValue(supplierName);
+    expect(linkedDraftSaves).toBe(1);
     await expect(supplier).toHaveAttribute("readonly", "");
     await expect(dialog.getByRole("combobox", { name: "Seleccionar proveedor y sede" })).toHaveCount(0);
     await expect(warehouse).toContainText("Bodega principal");

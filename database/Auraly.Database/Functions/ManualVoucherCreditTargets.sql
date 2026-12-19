@@ -33,11 +33,20 @@ AS RETURN
     SELECT cancellation.EffectId,cancellation.SubledgerKind,cancellation.PositionId,
       cancellation.SourceLineId,cancellation.Amount,CONVERT(nvarchar(24),N'Cancellation'),CONVERT(uniqueidentifier,NULL)
     FROM OPENJSON(CASE WHEN JSON_VALUE(@PayloadJson,'$.PayloadVersion')=N'4'
-      AND JSON_VALUE(@PayloadJson,'$.VoucherTypeCode')=N'SupportDocumentCancellation'
+      AND (JSON_VALUE(@PayloadJson,'$.VoucherTypeCode')=N'SupportDocumentCancellation'
+        OR (JSON_VALUE(@PayloadJson,'$.VoucherTypeCode')=N'Accounting' AND JSON_VALUE(@PayloadJson,'$.CorrectionReason') IS NOT NULL))
       THEN @PayloadJson ELSE N'{}' END,'$.FinancialEffects.Positions')
     WITH(EffectId uniqueidentifier,EffectKind nvarchar(24),SubledgerKind nvarchar(16),PositionId uniqueidentifier,
       SourceLineId uniqueidentifier,Amount decimal(19,4)) cancellation
-    WHERE cancellation.EffectKind=N'Cancellation' AND cancellation.SubledgerKind=N'Payable'
+    WHERE cancellation.EffectKind=N'Cancellation' AND cancellation.SubledgerKind IN(N'Payable',N'Receivable')
+    UNION ALL
+    SELECT applied.EffectId,applied.SubledgerKind,applied.PositionId,applied.SourceLineId,applied.Amount,
+      CONVERT(nvarchar(24),N'Reapplication'),CONVERT(uniqueidentifier,NULL)
+    FROM OPENJSON(CASE WHEN JSON_VALUE(@PayloadJson,'$.PayloadVersion')=N'4'
+      AND JSON_VALUE(@PayloadJson,'$.ReallocatedReceiptId') IS NOT NULL THEN @PayloadJson ELSE N'{}' END,'$.FinancialEffects.Positions')
+    WITH(EffectId uniqueidentifier,EffectKind nvarchar(24),SubledgerKind nvarchar(16),PositionId uniqueidentifier,
+      SourceLineId uniqueidentifier,Amount decimal(19,4)) applied
+    WHERE applied.EffectKind=N'Reapplication' AND applied.SubledgerKind=N'Receivable'
     UNION ALL
     SELECT adjustment.EffectId,adjustment.SubledgerKind,adjustment.PositionId,
       adjustment.SourceLineId,adjustment.Amount,CONVERT(nvarchar(24),N'Adjustment'),CONVERT(uniqueidentifier,NULL)

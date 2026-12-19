@@ -56,6 +56,18 @@ public static class AccountingApi
             Guid documentId, CancelManualAccountingVoucherRequest request, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.CancelJournalVoucherAsync(context.User.ToAccountingIdentity(), documentId, request, token),
                 value => Results.Accepted($"/api/commerce/v1/accounting/entries/by-document/{value.DocumentId:D}", value))).RequireAuthorization("accounting.user");
+        endpoints.MapPost("/api/commerce/v1/accounting/manual/vouchers/{documentId:guid}/correction", async (HttpContext context,
+            Guid documentId, CorrectJournalVoucherRequest request, AccountingService service, CancellationToken token) =>
+            await ExecuteAsync(() => service.CorrectJournalVoucherAsync(context.User.ToAccountingIdentity(), documentId, request, token),
+                value => Results.Accepted($"/api/commerce/v1/accounting/entries/by-document/{value.DocumentId:D}", value))).RequireAuthorization("accounting.user");
+        endpoints.MapGet("/api/commerce/v1/accounting/manual/receipts/{paymentId:guid}/allocation-correction", async (HttpContext context,
+            Guid paymentId, AccountingService service, CancellationToken token) =>
+            await ExecuteAsync(() => service.GetReceiptReallocationCaptureAsync(context.User.ToAccountingIdentity(), paymentId, token),
+                value => value is null ? Results.NotFound() : Results.Ok(value))).RequireAuthorization("accounting.user");
+        endpoints.MapPost("/api/commerce/v1/accounting/manual/receipts/{paymentId:guid}/allocation-correction", async (HttpContext context,
+            Guid paymentId, ReceiptAllocationCorrectionRequest request, AccountingService service, CancellationToken token) =>
+            await ExecuteAsync(() => service.ReallocateReceiptAsync(context.User.ToAccountingIdentity(), paymentId, request, token),
+                value => Results.Accepted($"/api/commerce/v1/accounting/entries/by-document/{value.DocumentId:D}", value))).RequireAuthorization("accounting.user");
         endpoints.MapPost("/api/commerce/v1/accounting/manual/fiscal-preview", async (HttpContext context, ConfirmManualAccountingVoucherRequest request, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.PreviewFiscalVoucherAsync(context.User.ToAccountingIdentity(), request, token), Results.Ok)).RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/support-cancellation-capture", async (HttpContext context,

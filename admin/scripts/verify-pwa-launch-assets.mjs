@@ -24,12 +24,26 @@ for (const [width, height] of expectedScreens) {
   }
 }
 
-const manifest = JSON.parse(await readFile(path.join(root, "public", "app.webmanifest"), "utf8"));
-if (manifest.display !== "standalone" || manifest.background_color !== "#f8fafc" || manifest.theme_color !== "#f8fafc")
-  throw new Error("The app manifest must use standalone mode and the light launch background.");
-for (const icon of manifest.icons) {
-  const iconPath = new URL(icon.src, "https://auraly.local").pathname;
-  await access(path.join(root, "public", iconPath.replace(/^\//, "")));
+const nativeIcon = await readFile(path.join(root, "..", "src", "Desktop", "Auraly.Desktop", "Assets", "Auraly.ico"));
+const nativeSizes = Array.from({ length: nativeIcon.readUInt16LE(4) }, (_, index) => 6 + index * 16);
+const nativePng = nativeSizes.find(offset => nativeIcon[offset] === 0 && nativeIcon[offset + 1] === 0);
+if (nativePng === undefined) throw new Error("The installer icon is missing its 256px image.");
+const nativePngStart = nativeIcon.readUInt32LE(nativePng + 12);
+const nativePngEnd = nativePngStart + nativeIcon.readUInt32LE(nativePng + 8);
+const appIcon = "/brand/auraly-app-icon.png";
+const iconFile = await readFile(path.join(root, "public", appIcon));
+if (!iconFile.equals(nativeIcon.subarray(nativePngStart, nativePngEnd)))
+  throw new Error("The browser must use the same icon as the Windows installer.");
+const iconStats = await sharp(iconFile).stats();
+if (iconStats.isOpaque) throw new Error("The app icon must retain its transparent background.");
+
+for (const manifestName of ["app.webmanifest", "pos.webmanifest"]) {
+  const manifest = JSON.parse(await readFile(path.join(root, "public", manifestName), "utf8"));
+  if (manifest.display !== "standalone" || manifest.background_color !== "#f8fafc" || manifest.theme_color !== "#f8fafc")
+    throw new Error(`${manifestName} must use standalone mode and the light launch background.`);
+  if (manifest.icons.length !== 1 || manifest.icons[0].src !== appIcon || manifest.icons[0].sizes !== "256x256" ||
+    manifest.icons[0].type !== "image/png" || manifest.icons[0].purpose !== "any")
+    throw new Error(`${manifestName} must use the transparent Windows icon for browser installation.`);
 }
 
 const layout = await readFile(path.join(root, "src", "app", "layout.tsx"), "utf8");
@@ -83,4 +97,4 @@ if (!offlineDatabase.includes('"seller-order-snapshots"') ||
     !sellerOrdersPanel.includes("Por sincronizar"))
   throw new Error("Seller orders must be rendered from local snapshots before server reconciliation.");
 
-console.log(`Verified ${expectedScreens.length} opaque iOS launch screens and ${manifest.icons.length} Android PWA icons.`);
+console.log(`Verified ${expectedScreens.length} opaque iOS launch screens and the shared transparent browser and Windows icon.`);

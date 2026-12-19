@@ -21,6 +21,8 @@ export interface PurchaseOrderDetail {
   orderedAt: string; expectedAt: string | null; currencyCode: string; notes: string | null;
   netAmount: number; taxAmount: number; grandTotal: number; updatedAt: string;
   concurrencyToken: string | null; lines: PurchaseOrderLine[];
+  editBlockReason?: string | null;
+  amendmentNumber?: number;
 }
 export interface PurchaseOrderListItem {
   purchaseOrderId: string; documentNumber: string | null; status: PurchaseOrderStatus;
@@ -57,7 +59,10 @@ export const purchaseOrdersApi = {
   saveDraft: (request: SavePurchaseOrderRequest) => apiClient.put<PurchaseOrderDetail>(`/commerce/v1/purchase-orders/${request.purchaseOrderId}/draft`, request),
   deleteDraft: (id: string, concurrencyToken: string) => apiClient.delete<{ deleted: boolean }>(
     `/commerce/v1/purchase-orders/${id}/draft?concurrencyToken=${encodeURIComponent(concurrencyToken)}`),
-  confirm: (request: Omit<SavePurchaseOrderRequest,"warehouseId"|"supplierId"|"concurrencyToken"> & { warehouseId: string; supplierId: string; draftConcurrencyToken: string | null }) =>
-    apiClient.postIdempotent<{ purchaseOrderId: string; documentNumber: string; status: string }>("/commerce/v1/purchase-orders/confirm", request, `purchase-order-${request.purchaseOrderId}`),
+  confirm: ({ amendmentId, ...request }: Omit<SavePurchaseOrderRequest,"warehouseId"|"supplierId"|"concurrencyToken"> & {
+    warehouseId: string; supplierId: string; draftConcurrencyToken: string | null;
+    amendmentReason?: string; amendmentId?: string;
+  }) => apiClient.postIdempotent<{ purchaseOrderId: string; documentNumber: string; status: string }>(
+    "/commerce/v1/purchase-orders/confirm", request, `purchase-order-${amendmentId ?? request.purchaseOrderId}`),
   close: (id: string, reason: string, concurrencyToken: string) => apiClient.post<{ closed: boolean }>(`/commerce/v1/purchase-orders/${id}/close`, { reason, concurrencyToken }),
 };

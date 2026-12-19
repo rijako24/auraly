@@ -368,7 +368,8 @@ public sealed partial class SqlAccountingStore
               reversal.SourceDocumentId ReversalDocumentId,reversalJob.Status ReversalStatus,
               COALESCE(accepted.VoucherTypeCode,draft.VoucherTypeCode,sourceNumber.VoucherTypeCode) VoucherTypeCode,
               COALESCE(fiscalProcess.LastErrorMessage,fiscalProcess.LastStatusDescription) FiscalErrorMessage,
-              ISNULL(posting.IsExplicitRetryQueued,CONVERT(bit,0)) AccountingRetryQueued
+              ISNULL(posting.IsExplicitRetryQueued,CONVERT(bit,0)) AccountingRetryQueued,
+              CONVERT(bit,CASE WHEN JSON_VALUE(reversal.PayloadJson,'$.CorrectionReason') IS NOT NULL THEN 1 ELSE 0 END) ReversalIsCorrection
             INTO #Documents
             FROM #DocumentPage job
             LEFT JOIN dbo.AccountingSourceDocuments accepted ON accepted.SourceDocumentId=job.SourceDocumentId

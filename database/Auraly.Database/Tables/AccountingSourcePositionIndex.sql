@@ -24,7 +24,8 @@ CREATE TABLE [accounting].[SourcePositionIndex]
     CONSTRAINT [CK_SourcePositionIndex_Effect] CHECK (
       ([EffectKind]=N'CreditApplication' AND [ReversesTransactionId] IS NULL) OR
       ([EffectKind]=N'Adjustment' AND [SubledgerKind] IN(N'Payable',N'Receivable') AND [ReversesTransactionId] IS NULL) OR
-      ([EffectKind]=N'Cancellation' AND [SubledgerKind]=N'Payable' AND [ReversesTransactionId] IS NULL) OR
+      ([EffectKind]=N'Cancellation' AND [SubledgerKind] IN(N'Payable',N'Receivable') AND [ReversesTransactionId] IS NULL) OR
+      ([EffectKind]=N'Reapplication' AND [SubledgerKind]=N'Receivable' AND [ReversesTransactionId] IS NULL) OR
       ([EffectKind]=N'Unapplication' AND [SubledgerKind] IN(N'Payable',N'Receivable')
         AND [ReversesTransactionId] IS NOT NULL AND [ReversesTransactionId]<>'00000000-0000-0000-0000-000000000000') OR
       ([EffectKind]=N'CreditUnapplication'
@@ -41,4 +42,8 @@ CREATE INDEX [IX_SourcePositionIndex_Reversal] ON [accounting].[SourcePositionIn
 GO
 CREATE UNIQUE INDEX [UX_SourcePositionIndex_Cancellation] ON [accounting].[SourcePositionIndex]
   ([BusinessId],[SubledgerKind],[SubledgerId]) WHERE [EffectKind]=N'Cancellation';
+GO
+CREATE INDEX [IX_SourcePositionIndex_ReceiptReapplication] ON [accounting].[SourcePositionIndex] ([BusinessId],[SubledgerId])
+  INCLUDE ([TenantId],[SourceDocumentId],[SourceDocumentType],[EffectId])
+  WHERE [SubledgerKind]=N'Receivable' AND [EffectKind]=N'Reapplication';
 GO

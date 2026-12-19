@@ -11,6 +11,7 @@ public static class PurchasingPermissionCodes
     public const string ReadPurchaseOrders = "purchasing.purchase-orders.read";
     public const string CreatePurchaseOrders = "purchasing.purchase-orders.create";
     public const string ConfirmPurchaseOrders = "purchasing.purchase-orders.confirm";
+    public const string EditConfirmedPurchaseOrders = "purchasing.purchase-orders.edit-confirmed";
     public const string ClosePurchaseOrders = "purchasing.purchase-orders.close";
     public const string AuthorizeOverReceipt = "purchasing.goods-receipts.over-receive";
     public const string ReadGoodsReceipts = "purchasing.goods-receipts.read";
@@ -268,7 +269,8 @@ public sealed record ConfirmGoodsReceiptRequest(
     GoodsReceiptFinancialDiscountRequest? FinancialDiscount = null,
     Guid? CostEditOfReceiptId = null,
     Guid? CostEditDraftId = null,
-    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null);
+    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PurchaseOrderAmendment = null);
 
 public sealed record GoodsReceiptLineSnapshot(
     int LineNumber,
@@ -433,7 +435,7 @@ public sealed record SaveGoodsReceiptDraftRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     GoodsReceiptFinancialDiscountRequest? FinancialDiscount = null,
     Guid? CostEditOfReceiptId = null,
-    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null);
+    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null, int? PurchaseOrderAmendment = null);
 
 public sealed record GoodsReceiptDraft(
     Guid DraftId, Guid BusinessId, Guid? WarehouseId, Guid? SupplierId,
@@ -456,7 +458,7 @@ public sealed record GoodsReceiptDraft(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     GoodsReceiptFinancialDiscountRequest? FinancialDiscount = null,
     Guid? CostEditOfReceiptId = null,
-    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null);
+    int? BaseCostRevisionNumber = null, Guid? CostCenterId = null, int? PurchaseOrderAmendment = null);
 
 public sealed record GoodsReceiptCostEditState(
     Guid GoodsReceiptId, int BaseCostRevisionNumber, GoodsReceiptDraft? Draft, int LastLineNumber = 0);

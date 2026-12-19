@@ -9,6 +9,7 @@ CREATE TABLE [dbo].[GoodsReceiptDrafts]
     [SupplierId] UNIQUEIDENTIFIER NULL,
     [PartySiteId] UNIQUEIDENTIFIER NULL,
     [PurchaseOrderId] UNIQUEIDENTIFIER NULL,
+    [PurchaseOrderAmendment] INT NULL,
     [PurchaseEvidenceType] NVARCHAR(40) NULL,
     [SupplierInvoiceNumber] NVARCHAR(80) NULL,
     [SupplierInvoiceDate] DATETIMEOFFSET(7) NULL,
@@ -58,6 +59,10 @@ GO
 CREATE UNIQUE INDEX [UX_GoodsReceiptDrafts_CostEditReceipt]
     ON [dbo].[GoodsReceiptDrafts] ([BusinessId], [CostEditOfReceiptId])
     WHERE [CostEditOfReceiptId] IS NOT NULL;
+GO
+CREATE INDEX [IX_GoodsReceiptDrafts_PurchaseOrder]
+    ON [dbo].[GoodsReceiptDrafts] ([PurchaseOrderId],[BusinessId])
+    WHERE [PurchaseOrderId] IS NOT NULL;
 GO
 
 CREATE TABLE [dbo].[GoodsReceiptDraftLines]

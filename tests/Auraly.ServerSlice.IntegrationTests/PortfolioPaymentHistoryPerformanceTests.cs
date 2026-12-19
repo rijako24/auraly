@@ -110,6 +110,7 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
         var permissions = new HashSet<string> { PayablesPermissionCodes.Read, ReceivablesPermissionCodes.Read };
         var payableUser = new PayablesUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId, permissions);
         var receivableUser = new ReceivablesUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId, permissions);
+        await using var historyDiagnostic = new SqlCommand { Connection = connection };
         if(!creditReportOnly)
         foreach (var filtered in new[] { false, true })
         foreach (var pageNumber in new[] { 1, 2 })
@@ -119,7 +120,11 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
             for (var sample = 0; sample < 20; sample++)
             {
                 var from = filtered ? new DateOnly(2026, 8, 2) : (DateOnly?)null;
-                using var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database);
+                using var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
+                    beforeExecute: command => {
+                        if (sample == 0 && command.CommandText.Contains("CREATE TABLE #FilteredPayments(", StringComparison.Ordinal))
+                            CaptureReadCommand(command, historyDiagnostic);
+                    });
                 var timer = Stopwatch.StartNew();
                 Guid[] ids;
                 if (supplier)
@@ -162,6 +167,11 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
             var p95 = samples.Order().ElementAt(18);
             output.WriteLine("{0} history: page={1}, dateFilter={2}, first={3:F1}ms, p95={4:F1}ms; SQL={5}; 10000 payments; 20 samples",
                 position, pageNumber, filtered, samples[0], p95, filtered ? 2 : 1);
+            if (p95 >= 800)
+            {
+                try { await CaptureReportProfileAsync(historyDiagnostic, output); }
+                catch (SqlException error) { output.WriteLine("History profiling could not complete: {0}", error.Message); }
+            }
             Assert.True(p95 < 800, $"History exceeded its budget: {position}, page {pageNumber}, p95 {p95:F1}ms.");
         }
 
@@ -295,6 +305,7 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
         {
             var samples = new List<double>();
             await using var diagnosticCommand = new SqlCommand { Connection = connection };
+            await using var invoicePageDiagnostic = new SqlCommand { Connection = connection };
             for (var sample = 0; sample <= 20; sample++)
             {
                 using var counter = new InventoryBalanceProcessingTests.CommandCounter(connection.Database,
@@ -302,11 +313,16 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
                     {
                         // Capture only the warmup in memory. Profiling a failed
                         // read runs after all measured samples, never inside them.
-                        if (sample == 0 && command.CommandText.Contains("INTO #Report", StringComparison.Ordinal))
+                        if (sample != 0) return;
+                        if (command.CommandText.Contains("INTO #Report", StringComparison.Ordinal) ||
+                            command.CommandText.Contains("INTO #FilteredReceivables", StringComparison.Ordinal))
                         {
                             CaptureReadCommand(command, diagnosticCommand);
                             if (scenario == "report-after-1") CaptureReadCommand(command, originPlanCommand);
                         }
+                        else if (scenario.StartsWith("invoices", StringComparison.Ordinal) &&
+                            command.CommandText.Contains("INTO #Page", StringComparison.Ordinal))
+                            CaptureReadCommand(command, invoicePageDiagnostic);
                     });
                 var timer = Stopwatch.StartNew();
                 var pageNumber = scenario.EndsWith('2') ? 2 : 1;
@@ -379,8 +395,11 @@ public sealed class PortfolioPaymentHistoryPerformanceTests(ServerSliceFixture f
             output.WriteLine("{0} applied totals: {1}, p95={2:F1}ms; SQL={3}; 10000 payments/unapplications; 20 samples", position, scenario, p95, scenario.StartsWith("invoices")?3:2);
             if (p95 >= 1000)
             {
-                try { await CaptureReportProfileAsync(diagnosticCommand, output); }
-                catch (Exception diagnostic) { output.WriteLine($"Report diagnostics unavailable: {diagnostic.Message}"); }
+                foreach (var captured in new[] { diagnosticCommand, invoicePageDiagnostic })
+                {
+                    try { await CaptureReportProfileAsync(captured, output); }
+                    catch (Exception diagnostic) { output.WriteLine($"Report diagnostics unavailable: {diagnostic.Message}"); }
+                }
             }
             Assert.True(p95 < 1000, $"Applied totals exceeded their budget: {position}, {scenario}, p95 {p95:F1}ms.");
         }

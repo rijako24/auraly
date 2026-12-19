@@ -314,7 +314,11 @@ Las tablas de órdenes pertenecen al esquema `purchasing`. Las consultas y mutac
 
 `Draft -> Open -> PartiallyReceived -> Received`
 
-Una orden abierta o parcial también puede pasar a `Closed` cuando un usuario autorizado cierra explícitamente el saldo con un motivo. No se permite cerrar si una recepción aceptada aún espera procesamiento. Una orden confirmada no se edita: la realidad se registra en recepciones separadas y auditables.
+Una orden abierta o parcial también puede pasar a `Closed` cuando un usuario autorizado cierra explícitamente el saldo con un motivo. No se permite cerrar si una recepción aceptada aún espera procesamiento.
+
+Una orden confirmada se puede editar mientras esté abierta y carezca de recepciones aceptadas y borradores de compra vinculados. El permiso `purchasing.purchase-orders.edit-confirmed` habilita la acción. El confirmador conserva el consecutivo, exige el motivo y comprueba la versión bajo el mismo bloqueo que usa la recepción. Registra el antes y el después en la auditoría existente. Una recepción anterior sigue bloqueando la edición aunque una corrección de compra deje unidades pendientes otra vez. El saldo pendiente se puede recibir por el flujo habitual.
+
+Seleccionar o desvincular la orden guarda el borrador vinculado mediante su comando existente. La confirmación y el guardado de borrador validan la revisión de la orden. Una captura local anterior a una edición debe recuperar la orden vigente. Las capturas históricas sin número de revisión se interpretan como revisión cero.
 
 ## Cantidades reales
 
@@ -329,6 +333,9 @@ Recuperar una orden propone el saldo pendiente, pero no bloquea la cantidad:
 Las partidas recuperadas de una orden y los borradores guardados en el servidor
 muestran la unidad base del catálogo junto con la presentación de compra
 guardada. La consulta existente trae ambos datos por partida.
+La recepción propone la tasa equivalente al descuento comercial de cada línea
+de la orden. El cálculo de compras aplica la tasa a la cantidad recibida y
+permite ajustar el descuento facturado antes de confirmar.
 
 La recepción congela `PurchaseOrderId`, `PurchaseOrderLineId`, motivo y autorización del excedente. El handler bloquea orden y líneas, acumula lo recibido y deriva el estado en la misma transacción que aplica inventario. Esto evita dobles aplicaciones por reintentos.
 

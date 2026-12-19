@@ -235,8 +235,8 @@ public sealed partial class SqlAccountingStore
               CASE WHEN d.SentAt IS NOT NULL THEN COALESCE(JSON_VALUE(source.PayloadJson,'$.VoucherTypeCode'),d.VoucherTypeCode) ELSE d.VoucherTypeCode END,
               d.WorkSessionId,JSON_QUERY(source.PayloadJson,'$.FinancialEffects'),d.FiscalCaptureJson,
               fiscal.FiscalDocumentType,fiscal.FiscalNumber,fiscal.UniqueCodeType,fiscal.UniqueCode,fiscal.FiscalStatus,
-              reversal.SourceDocumentId,reversalJob.Status,j.AppliedPaymentMethodsJson,JSON_QUERY(source.PayloadJson,'$.Lines'),
-              ISNULL(j.IsExplicitRetryQueued,CONVERT(bit,0))
+              COALESCE(reversal.SourceDocumentId,receiptCorrection.SourceDocumentId),reversalJob.Status,j.AppliedPaymentMethodsJson,JSON_QUERY(source.PayloadJson,'$.Lines'),
+              ISNULL(j.IsExplicitRetryQueued,CONVERT(bit,0)),JSON_VALUE(COALESCE(reversal.PayloadJson,receiptCorrection.PayloadJson),'$.CorrectionReason')
             FROM accounting.VoucherDrafts d
             LEFT JOIN dbo.Parties mainParty ON mainParty.PartyId=d.MainPartyId AND mainParty.TenantId=d.TenantId
             LEFT JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=d.DocumentId
@@ -253,8 +253,13 @@ public sealed partial class SqlAccountingStore
               AND fiscal.BusinessId=d.BusinessId AND fiscal.SourceDocumentType=d.DocumentType
             LEFT JOIN dbo.AccountingSourceDocuments reversal ON reversal.ReversesDocumentId=d.DocumentId
               AND reversal.TenantId=d.TenantId AND reversal.BusinessId=d.BusinessId
-            LEFT JOIN dbo.AccountingPostingJobs reversalJob ON reversalJob.SourceDocumentId=reversal.SourceDocumentId
-              AND reversalJob.SourceDocumentType=reversal.SourceDocumentType
+            -- The collected payment has its own ID even when the receipt has one group.
+            LEFT JOIN dbo.AccountingSourceDocuments receiptCorrection ON receiptCorrection.TenantId=d.TenantId
+              AND receiptCorrection.BusinessId=d.BusinessId AND receiptCorrection.ReversesDocumentId=TRY_CONVERT(uniqueidentifier,
+                CASE WHEN d.VoucherTypeCode=N'CashReceipt' AND JSON_QUERY(source.PayloadJson,'$.FinancialEffects.Payments[1]') IS NULL
+                  THEN JSON_VALUE(source.PayloadJson,'$.FinancialEffects.Payments[0].PaymentId') END)
+            LEFT JOIN dbo.AccountingPostingJobs reversalJob ON reversalJob.SourceDocumentId=COALESCE(reversal.SourceDocumentId,receiptCorrection.SourceDocumentId)
+              AND reversalJob.SourceDocumentType=COALESCE(reversal.SourceDocumentType,receiptCorrection.SourceDocumentType)
               AND reversalJob.TenantId=d.TenantId AND reversalJob.BusinessId=d.BusinessId
             WHERE d.DocumentId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId;
             SELECT l.AccountId,l.PartyId,l.CostCenterId,l.Description,l.Debit,l.Credit,l.Reference,
@@ -309,6 +314,7 @@ public sealed partial class SqlAccountingStore
         var appliedPaymentMethods = appliedJson is null ? null : JsonSerializer.Deserialize<VoucherAppliedPaymentMethod[]>(appliedJson)
             ?? throw new InvalidOperationException("The completed payment form evidence is invalid.");
         var acceptedLinesJson = NullableText(reader, 41);
+        var reversalCorrectionReason = NullableText(reader, 43);
         var acceptedReferences = sent is not null && payloadVersion == 4 && acceptedLinesJson is not null
             ? (JsonSerializer.Deserialize<ManualVoucherLineRequest[]>(acceptedLinesJson)
                 ?? throw new InvalidOperationException("Las partidas aceptadas del comprobante no son válidas."))
@@ -320,7 +326,7 @@ public sealed partial class SqlAccountingStore
             reader.IsDBNull(20) ? null : reader.GetDateTimeOffset(20), NullableText(reader, 33), NullableText(reader, 34),
             NullableText(reader, 35), NullableText(reader, 36), NullableText(reader, 37), true,
             mainPartyId, mainPartyName, mainPartyIdentification, reversalDocumentId, reversalStatus,voucherType,
-            AccountingRetryQueued: reader.GetBoolean(42));
+            AccountingRetryQueued: reader.GetBoolean(42), ReversalIsCorrection: reversalCorrectionReason is not null);
         var lines = new List<VoucherDraftLineView>();
         var capturedConcepts=financialEffects?.Concepts?.ToDictionary(item=>item.FinancialConceptId);
         await reader.NextResultAsync(token);
@@ -358,7 +364,7 @@ public sealed partial class SqlAccountingStore
             sent is null && user.Permissions.Contains(AccountingPermissionCodes.ManualCreate),
             sent is null && user.Permissions.Contains(AccountingPermissionCodes.ManualSend), row,
             mainPartyId, mainPartyName, mainPartyIdentification, clonedFromDocumentId, payloadVersion, acceptedReference, voucherType, workSessionId, financialEffects, fiscalCapture,
-            reversalDocumentId, reversalStatus, appliedPaymentMethods);
+            reversalDocumentId, reversalStatus, appliedPaymentMethods, reversalCorrectionReason);
     }
 
     private static string? NullableText(SqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
