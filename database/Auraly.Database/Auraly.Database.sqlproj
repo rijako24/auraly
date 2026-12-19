@@ -49,6 +49,7 @@
     <Build Include="Functions\OrderReservedInventory.sql" />
     <Build Include="Functions\OrderReservedRecipeVersion.sql" />
     <Build Include="Functions\ProductPresentation.sql" />
+    <Build Include="StoredProcedures\ProductPurchasePackagesBackfill.sql" />
     <Build Include="Functions\ProductPriceCostBasis.sql" />
     <Build Include="Functions\SalesReportActivity.sql" />
     <Build Include="Functions\SalesReportDocumentMovements.sql" />

@@ -63,7 +63,9 @@
 :r .\Migrations\RemoveLegacyFiscalConfiguration.sql
 GO
 :r .\Seeds\SeedReferenceOptions.sql
-:r .\Releases\0.1.1-rc102\post.sql
+BEGIN TRANSACTION;
+EXEC dbo.ProductPurchasePackagesBackfill;
+COMMIT TRANSACTION;
 GO
 :r .\Seeds\SeedAuralyGeography.sql
 -- Catálogo global disponible antes de aprovisionar un tenant inicial.

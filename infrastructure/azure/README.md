@@ -113,6 +113,10 @@ elegible. El post valida pedidos e inventario, completa los motivos de caja
 pendientes y registra la definición de liberación en el catálogo de permisos.
 Las asignaciones existentes de roles y permisos se conservan. Los recibos de
 ejecución impiden repetir el ajuste inicial del cupo de sedes.
+RC105 admite el salto directo desde RC99. Conserva el traslado de empaques de
+RC102 en el procedimiento `ProductPurchasePackagesBackfill` y aplica solo las
+concesiones pendientes de edición a los roles administrativos. Los productos
+que ya tienen configurado su empaque conservan su valor.
 El job del instalador espera que el job de nube termine correctamente, incluida
 la comprobación de salud de los binarios compatibles, antes de anunciar el cliente
 nuevo. Si el release solo incluye el instalador, el job de nube se omite y la
