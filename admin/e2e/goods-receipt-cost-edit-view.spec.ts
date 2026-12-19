@@ -93,8 +93,7 @@ test(`actualiza y edita la recepción con ${missingCostCenter ? "centro pendient
       purchaseEvidenceTypes: [
         { code: "InternalReceiptVoucher", label: "Comprobante interno" },
         { code: "SupplierElectronicInvoice", label: "Factura electrónica del proveedor" },
-      ], withholdingConcepts: [], withholdingJurisdictions: [],
-      purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [],
+      ], purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [],
       purchaseCostAllocationMethods: [], purchaseTaxRates: [], purchaseTaxTreatments: [],
       purchaseCurrencies: [{ code: "COP", label: "Peso colombiano", description: null }],
       exchangeRateSources: [], purchaseCostAssociationModes: [],

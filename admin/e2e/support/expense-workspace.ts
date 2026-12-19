@@ -5,7 +5,7 @@ const accountId = "44444444-4444-4444-4444-444444444444", supplierId = "55555555
 const conceptId = "66666666-6666-6666-6666-666666666666";
 async function openExpenses(page: Page, baseURL: string, enterSupplierInvoice = true,
   behavior: {timeZone?: string; holdPreview?: boolean; manageWithholdings?: boolean; rules?: object[];
-    supplierSearch?: string; supplierPolicy?: "InternalReceiptVoucher"; incompleteTaxProfile?: boolean; supplierName?: string} = {}) {
+    supplierSearch?: string; supplierPolicy?: "InternalReceiptVoucher"; supplierName?: string} = {}) {
   const user = { userId: "33333333-3333-3333-3333-333333333333", tenantId, tenantKey: "@expense",
     username: "accountant", firstName: "Prueba", lastName: "Gastos", roles: [], permissions: ["expenses.read", "expenses.create", "expenses.configure", "expenses.cancel",
       ...(behavior.manageWithholdings ? ["commerce.taxation.withholdings.manage"] : [])] };
@@ -14,13 +14,16 @@ async function openExpenses(page: Page, baseURL: string, enterSupplierInvoice = 
     localStorage.setItem("selected_tenant_id", user.tenantId); localStorage.setItem("selected_business_id", businessId);
     localStorage.setItem("auth-state", JSON.stringify({ state: { isAuthenticated: true, user }, version: 0 }));
   }, { user, businessId });
-  const state = { contextReads: 0, preview: [] as Record<string, unknown>[], confirm: [] as Record<string, unknown>[], savedRules: [] as Record<string, unknown>[], supplierSearches: [] as string[], list: 0, accountReads: 0, conflict: false, canConfirm: !behavior.incompleteTaxProfile };
+  const state = { contextReads: 0, preview: [] as Record<string, unknown>[], confirm: [] as Record<string, unknown>[], supplierSearches: [] as string[], list: 0, accountReads: 0, conflict: false, canConfirm: true };
   let releasePreview = () => {};
   const previewGate = new Promise<void>(resolve => { releasePreview = resolve; });
   await page.route("**/api/**", async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     let body: unknown = [], status = 200;
     if (path === "/api/auth/me") body = user;
+    else if (path.endsWith("/cost-centers")) body = {
+      items: [{costCenterId:businessId, tenantId, code:"PRINCIPAL", name:"Principal", isActive:true}],
+      page:1, pageSize:1, totalCount:1, totalPages:1 };
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Empresa" }];
     else if (path.endsWith("/execution-context/businesses")) { state.contextReads++; body = [{ tenantId, businessId, name: "Sede", timeZone: behavior.timeZone ?? "America/Bogota" }]; }
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, permissions: user.permissions, roles: [] };
@@ -43,12 +46,7 @@ async function openExpenses(page: Page, baseURL: string, enterSupplierInvoice = 
       { partyId: supplierId, roleId: supplierId, partySiteId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", siteName: "Sede norte", displayName: "Proveedor de prueba", identification: "900123456", isPrimary: false, supplierPurchaseEvidencePolicy: null, supplierDefaultPaymentDueDays: 30 },
     ].map(site => ({...site,supplierPurchaseEvidencePolicy:behavior.supplierPolicy??null})), page: 1, pageSize: 20, totalCount: 2, totalPages: 1 };
     }
-    else if (path.endsWith("/taxation/withholding-rules")) {
-      if (request.method() === "POST") {
-        const value = request.postDataJSON();state.savedRules.push(value);
-        body = {...value,ruleId:crypto.randomUUID(),version:1};
-      } else body = [...(behavior.rules ?? []),...state.savedRules];
-    }
+    else if (path.endsWith("/taxation/withholding-rules")) body = behavior.rules ?? [];
     else if (path.endsWith("/accounting/account-options")) { state.accountReads++; const liability = new URL(request.url()).searchParams.get("liabilityOnly") === "true"; body = { items: liability
       ? [{ accountId: "88888888-8888-8888-8888-888888888888", code: "236570", name: "Retenciones por pagar", accountType: "Liability", allowsPosting: true, isActive: true }]
       : [{ accountId: "99999999-9999-9999-9999-999999999999", code: "519596", name: "Servicios varios", accountType: "Expense", allowsPosting: true, isActive: true }], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 }; }
@@ -56,18 +54,15 @@ async function openExpenses(page: Page, baseURL: string, enterSupplierInvoice = 
       if (behavior.holdPreview) await previewGate;
       const value = request.postDataJSON(); state.preview.push(value);
       const base = value.lines.reduce((sum: number, line: { taxExclusiveAmount: number }) => sum + line.taxExclusiveAmount, 0);
-      const manual = (value.withholdingAdjustments ?? []).filter((item: {action:string}) => item.action === "Manual");
-      const manualTotal = manual.reduce((sum:number,item:{amount:number}) => sum + item.amount, 0);
-      const reviewed = (value.withholdingAdjustments ?? []).some((item: {action:string}) => item.action === "Review");
-      const canConfirm = state.canConfirm || reviewed;
-      const automatic = behavior.incompleteTaxProfile ? 0 : base * .025;
+      const manual = (value.withholdingAdjustments ?? []).map((item: { amount?: number; taxableBase?: number }) =>
+        ({ ...item, amount: item.amount ?? (item.taxableBase ?? base) * .025, ruleCode: "RF",
+          kind:"IncomeTax", name:"Retefuente servicios", taxableBase: item.taxableBase ?? base, rate: 2.5 }));
+      const manualTotal = manual.reduce((sum:number, item:{amount:number}) => sum + item.amount, 0);
+      const canConfirm = state.canConfirm;
       body = { lines: value.lines.map((line: object, index: number) => ({ ...line, expenseAccountId: accountId, lineNumber: index + 1, accountCode: "519595", accountName: "Servicios", vatAmount: 0, taxRate: 0 })),
         calculationHash: `review-${state.preview.length}`, canConfirm,
-        diagnostics: canConfirm ? [] : ["Falta el perfil tributario del proveedor."],
-        withholding: { grossAmount: base, withholdingTotal: automatic + manualTotal, netAmount: base - automatic - manualTotal,
-          reviewBasisHash: "preview-basis-from-the-server",
-          lines: [...(behavior.incompleteTaxProfile ? [] : [{ ruleId: "rule", ruleVersion: 1, ruleCode: "RF", name: "Retefuente servicios", kind:"IncomeTax", baseKind:"TaxExclusiveAmount", taxableBase: base, rate: 2.5, amount: base * .025, jurisdictionCode:null }]),
-            ...manual.map((item:object) => ({...item,ruleVersion:0,ruleCode:"MANUAL",baseKind:"TaxExclusiveAmount"}))] } };
+        diagnostics: canConfirm ? [] : ["Verifica la base del gasto."],
+        withholding: { grossAmount: base, withholdingTotal: manualTotal, netAmount: base - manualTotal, lines: manual } };
     } else if (path.endsWith("/expenses/confirm")) {
       state.confirm.push(request.postDataJSON());
       if (state.conflict) { status = 409; body = { detail: "El cálculo cambió. Recalcula las retenciones." }; }
@@ -102,6 +97,7 @@ async function openExpenses(page: Page, baseURL: string, enterSupplierInvoice = 
   await page.getByRole("option", { name: "Servicio frecuente" }).click();
   await line.getByLabel("Base antes de IVA").fill("120000");
   await line.getByLabel("Base antes de IVA").blur();
+  await expect(line.getByRole("button", { name: "Agregar a la grilla" })).toBeEnabled();
   await line.getByRole("button", { name: "Agregar a la grilla" }).click();
   await expect(line).toHaveCount(0);
   return { state, dialog, releasePreview };

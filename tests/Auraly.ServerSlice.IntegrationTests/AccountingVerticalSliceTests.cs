@@ -1386,7 +1386,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
     }
 
     [Fact]
-    public async Task Withholding_rules_reject_responsibilities_outside_the_canonical_catalog()
+    public async Task Manual_withholdings_require_at_least_one_account()
     {
         using var client = fixture.CreateAdminClient(
             TaxationPermissionCodes.ViewWithholdingRules,
@@ -1394,19 +1394,16 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         using var response = await client.PostAsJsonAsync(
             "/api/commerce/v1/taxation/withholding-rules",
             new SaveWithholdingRuleRequest(
-                fixture.BusinessId, "RF-INVALIDA", "Regla con responsabilidad inválida",
-                WithholdingKinds.IncomeTax, WithholdingDirections.Purchase,
-                WithholdingRecognitionMoments.Accrual, WithholdingBaseKinds.TaxExclusiveAmount,
-                null, null, 2.5m, 0m, ["RESPONSABILIDAD-INVENTADA"],
-                new DateOnly(2026, 1, 1), null, true));
+                fixture.BusinessId, "RF-INVALIDA", "Sin cuenta", WithholdingKinds.IncomeTax,
+                null, 2.5m, 0m, true, null, null));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("no existen o están inactivas",
+        Assert.Contains("Selecciona una cuenta",
             await response.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task Created_tax_responsibility_is_available_to_withholding_rules()
+    public async Task Creating_a_responsibility_does_not_gate_manual_withholdings()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
         var responsibilityCode = $"O-T-{suffix}";
@@ -1439,11 +1436,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             using var rule = await client.PostAsJsonAsync(
                 "/api/commerce/v1/taxation/withholding-rules",
                 new SaveWithholdingRuleRequest(
-                    fixture.BusinessId, ruleCode, "Regla con catálogo compartido",
-                    WithholdingKinds.IncomeTax, WithholdingDirections.Purchase,
-                    WithholdingRecognitionMoments.Accrual,
-                    WithholdingBaseKinds.TaxExclusiveAmount, null, null,
-                    1m, 0m, [responsibilityCode], new DateOnly(2026, 1, 1), null, true));
+                    fixture.BusinessId, ruleCode, "Catálogo manual", WithholdingKinds.IncomeTax,
+                    null, 1m, 0m, true, await fixture.WithholdingAccountAsync(), null));
             Assert.Equal(HttpStatusCode.Created, rule.StatusCode);
             ruleId = (await rule.Content.ReadFromJsonAsync<WithholdingRuleView>())!.RuleId;
         }
@@ -1960,30 +1954,27 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
 
         var withholdingRules = new[]
         {
-            new SaveWithholdingRuleRequest(
-                fixture.BusinessId, "RF-COMPRAS", "Retefuente compras", WithholdingKinds.IncomeTax,
-                WithholdingDirections.Purchase, WithholdingRecognitionMoments.Accrual, WithholdingBaseKinds.TaxExclusiveAmount,
-                "MERCANCIA", null, 2.5m, 0m, ["O-23"], new DateOnly(2026, 1, 1), null, true),
-            new SaveWithholdingRuleRequest(
-                fixture.BusinessId, "RIVA-COMPRAS", "ReteIVA compras", WithholdingKinds.Vat,
-                WithholdingDirections.Purchase, WithholdingRecognitionMoments.Accrual, WithholdingBaseKinds.VatAmount,
-                "MERCANCIA", null, 15m, 0m, ["O-23"], new DateOnly(2026, 1, 1), null, true),
-            new SaveWithholdingRuleRequest(
-                fixture.BusinessId, "RICA-BOG", "ReteICA Bogota", WithholdingKinds.IndustryCommerce,
-                WithholdingDirections.Purchase, WithholdingRecognitionMoments.Accrual, WithholdingBaseKinds.TaxExclusiveAmount,
-                "MERCANCIA", "11001", 1m, 0m, ["O-23"], new DateOnly(2026, 1, 1), null, true)
+            new SaveWithholdingRuleRequest(fixture.BusinessId, "RF-COMPRAS", "Retefuente compras",
+                WithholdingKinds.IncomeTax, null, 2.5m, 0m, true, await fixture.WithholdingAccountAsync(), null),
+            new SaveWithholdingRuleRequest(fixture.BusinessId, "RIVA-COMPRAS", "ReteIVA compras",
+                WithholdingKinds.Vat, null, 15m, 0m, true, await fixture.WithholdingAccountAsync("236701"), null),
+            new SaveWithholdingRuleRequest(fixture.BusinessId, "RICA-BOG", "ReteICA Bogotá",
+                WithholdingKinds.IndustryCommerce, "11001", 1m, 0m, true, await fixture.WithholdingAccountAsync("236805"), null)
         };
         using (var profile = await accounting.PutAsJsonAsync(
             $"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId:D}",
             new SaveCounterpartyTaxProfileRequest(
-                fixture.BusinessId, fixture.SupplierId, true, ["O-23"], "11001")))
+                fixture.BusinessId, fixture.SupplierId, ["O-23"], "11001")))
             Assert.Equal(HttpStatusCode.OK, profile.StatusCode);
+        var selectedTaxes = new List<WithholdingAdjustmentRequest>();
         foreach (var rule in withholdingRules)
         {
             using var response = await accounting.PostAsJsonAsync(
                 "/api/commerce/v1/taxation/withholding-rules", rule);
             Assert.True(response.StatusCode == HttpStatusCode.Created,
                 await response.Content.ReadAsStringAsync());
+            var created = (await response.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
+            selectedTaxes.Add(new(created.RuleId, created.Version, Guid.NewGuid()));
         }
 
         using var expenseUser = fixture.CreateAdminClient(
@@ -2019,7 +2010,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                        expenseConceptId, fixture.BusinessId, $"GASTO-{Guid.NewGuid():N}",
                        receivedAt.AddHours(3), receivedAt.AddDays(30), "COP",
                        "Servicio con retenciones y centro de costo", 100_000m,
-                       19_000m, "11001", null))
+                       19_000m, "11001", null, WithholdingAdjustments: selectedTaxes))
                })
         {
             expenseMessage.Headers.Add("Idempotency-Key", $"expense-{expenseId:N}");
@@ -2084,14 +2075,14 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                 1, fixture.ProductId, "Mercancia con retenciones", 10m,
                 10_000m, 0m, "01", 19m,
                 PurchasingTaxTreatments.DeductibleInputVat)],
-            WithholdingConceptCode: "MERCANCIA", CostCenterId: fixture.BusinessId);
+            WithholdingAdjustments: selectedTaxes, CostCenterId: fixture.BusinessId);
         using (var previewResponse = await accounting.PostAsJsonAsync(
                    "/api/commerce/v1/goods-receipts/withholding-preview",
                    new PreviewGoodsReceiptWithholdingRequest(
                        withheldReceipt.BusinessId, withheldReceipt.SupplierId,
                        withheldReceipt.SupplierInvoiceDate!.Value,
                        withheldReceipt.Lines, withheldReceipt.WithholdingConceptCode,
-                       null, withheldReceipt.PurchaseEvidenceType)))
+                       null, withheldReceipt.PurchaseEvidenceType, WithholdingAdjustments: selectedTaxes)))
         {
             previewResponse.EnsureSuccessStatusCode();
             var preview = await previewResponse.Content
@@ -2099,6 +2090,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
             Assert.Equal(6_350m, preview!.WithholdingTotal);
             Assert.Equal(112_650m, preview.NetAmount);
             Assert.Equal(3, preview.Lines.Count);
+            withheldReceipt = withheldReceipt with { WithholdingReviewHash = preview.ReviewHash };
         }
         using (var message = CreateGoodsReceiptMessage(
             withheldReceipt, $"withholding-{withheldReceipt.DocumentId:N}"))

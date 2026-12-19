@@ -44,13 +44,6 @@ public sealed partial class SqlExpenseStore
               AND (l.ConceptId IS NULL OR l.ExpenseAccountId IS NULL OR l.ExpenseAccountId=c.ExpenseAccountId)
               AND cc.CostCenterId IS NOT NULL
               AND (l.TaxProfileId IS NULL OR t.TaxProfileId IS NOT NULL)
-              AND (l.WithholdingConceptCode IS NULL OR EXISTS(
-                SELECT 1 FROM dbo.WithholdingRules r WHERE r.BusinessId=@BusinessId
-                  AND r.Direction=N'Purchase' AND r.Moment=N'Accrual' AND r.IsActive=1
-                  AND r.ConceptCode=l.WithholdingConceptCode
-                  AND NOT EXISTS(SELECT 1 FROM dbo.WithholdingRules newer WHERE newer.RuleId=r.RuleId AND newer.Version>r.Version))
-                OR EXISTS(SELECT 1 FROM dbo.ExpenseConcepts configured WHERE configured.BusinessId=@BusinessId
-                  AND configured.IsActive=1 AND configured.WithholdingConceptCode=l.WithholdingConceptCode))
             ORDER BY l.LineNumber;
             """, connection, transaction);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
@@ -88,7 +81,7 @@ public sealed partial class SqlExpenseStore
                 rate, vat, treatment, reader.IsDBNull(13) ? null : reader.GetString(13)));
         }
         if (lines.Count != request.Lines.Count)
-            throw new ExpenseValidationException("Revisa las líneas: la cuenta, plantilla, centro, impuesto o concepto tributario no existe, está inactivo o pertenece a otra empresa.");
+            throw new ExpenseValidationException("Revisa las líneas: la cuenta, plantilla, centro o impuesto no existe, está inactivo o pertenece a otra empresa.");
         return new(name, policy, lines);
     }
 }

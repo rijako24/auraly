@@ -10,7 +10,7 @@ import { useBusinessContextStore } from "@/stores/business-context-store";
 export function AccountSelect({ value, accounts, onChange, expenseOnly = false, liabilityOnly = false, paymentType, paymentBankId, disabled = false, resolveMissing = true, ariaLabel = "Seleccionar cuenta contable" }: {
   value: string;
   accounts?: Array<{ accountId: string; code: string; name: string }>;
-  onChange: (value: string, account?: Pick<AccountingAccount, "accountId" | "code" | "name">) => void;
+  onChange: (value: string, account?: AccountingAccount) => void;
   expenseOnly?: boolean;
   liabilityOnly?: boolean;
   paymentType?: string;

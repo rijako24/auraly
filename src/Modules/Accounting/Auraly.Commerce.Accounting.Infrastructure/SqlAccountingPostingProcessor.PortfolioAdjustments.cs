@@ -61,7 +61,8 @@ public sealed partial class SqlAccountingPostingProcessor
                 effect.EffectId == Guid.Empty || effect.PositionId == Guid.Empty || effect.GroupId == Guid.Empty || effect.Amount <= 0m ||
                 effect.DueDate is not null || effect.DocumentReference is not null || effect.TargetSourceLineId is not { } targetId ||
                 !claimed.Add(effect.SourceLineId) || !raw.TryGetValue(effect.SourceLineId, out var concept) ||
-                !raw.TryGetValue(targetId, out var target) || concept.FinancialConceptId is not { } conceptId || !conceptIds.Contains(conceptId) ||
+                !raw.TryGetValue(targetId, out var target) ||
+                (concept.Withholding is null && (concept.FinancialConceptId is not { } conceptId || !conceptIds.Contains(conceptId))) ||
                 concept.FinancialConceptTargetLineId != targetId || concept.ExistingPosition is not null || concept.PaymentEvidence is not null ||
                 concept.DueDate is not null || concept.FinancialDiscountEarned is not null ||
                 concept.FinancialGroupId != effect.GroupId || target.FinancialGroupId != effect.GroupId ||

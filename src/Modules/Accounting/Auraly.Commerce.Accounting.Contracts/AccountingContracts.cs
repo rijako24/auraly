@@ -441,7 +441,9 @@ public sealed record ManualVoucherLineRequest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     Guid? FinancialConceptId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    Guid? FinancialConceptTargetLineId = null);
+    Guid? FinancialConceptTargetLineId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Auraly.Commerce.Taxation.Contracts.WithholdingAdjustmentRequest? Withholding = null);
 
 public sealed record ConfirmManualAccountingVoucherRequest(
     Guid VoucherId, Guid BusinessId, DateTimeOffset OccurredAt,

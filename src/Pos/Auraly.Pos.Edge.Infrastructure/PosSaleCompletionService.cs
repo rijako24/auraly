@@ -9,6 +9,7 @@ using Auraly.Contracts.Fiscal;
 using Auraly.Contracts.Organization;
 using Auraly.Contracts.Sales;
 using Auraly.Commerce.Taxation.Contracts;
+using Auraly.Commerce.Taxation.Application;
 using Auraly.Commerce.Taxation.Domain;
 using Auraly.Fiscal.Core;
 using Microsoft.Data.Sqlite;
@@ -80,7 +81,8 @@ public sealed record CompletePosSaleCommand(
     IReadOnlySet<string>? Permissions = null,
     PosSaleCreditTerms? Credit = null,
     string SoldByName = "Usuario",
-    Guid? CostCenterId = null);
+    Guid? CostCenterId = null,
+    IReadOnlyList<WithholdingAdjustmentRequest>? WithholdingAdjustments = null);
 
 public sealed record PosSaleCreditTerms(
     Guid CustomerId,
@@ -254,7 +256,7 @@ public sealed class PosSaleCompletionService(
             command.Permissions?.Contains(CommercePermissionCodes.SalesBelowCost) != true)
             throw new UnauthorizedAccessException(
                 "No tienes permiso para vender por debajo del costo.");
-        var withholding = await CalculateWithholdingAsync(draft, command.IssuedAt, ct);
+        var withholding = await CalculateWithholdingAsync(draft, command, ct);
         if ((command.Payments.Count == 0 && command.Credit is null) ||
             command.Payments.Sum(payment => payment.CollectedAmount) +
                 (command.Credit?.Amount ?? 0m) !=
@@ -406,38 +408,31 @@ public sealed class PosSaleCompletionService(
     {
         var draft = await drafts.GetAsync(draftId, ct)
             ?? throw new KeyNotFoundException("La venta activa no existe.");
-        return await CalculateWithholdingAsync(
-            draft, timeProvider?.GetUtcNow() ?? DateTimeOffset.UtcNow, ct);
+        return new(draft.PayableAmount, 0m, draft.PayableAmount, []);
     }
 
     private async Task<WithholdingCalculationSnapshot> CalculateWithholdingAsync(
-        PosDraft draft,
-        DateTimeOffset occurredAt,
-        CancellationToken ct)
+        PosDraft draft, CompletePosSaleCommand command, CancellationToken ct)
     {
-        var calculation = catalog is null
-            ? new WithholdingCalculation(draft.PayableAmount, 0m, draft.PayableAmount, [])
-            : await catalog.CalculateSaleWithholdingAsync(
-                draft.Scope.BusinessId.Value,
-                draft.CustomerId,
-                draft.UntaxedAmount,
-                draft.TaxAmount,
-                occurredAt,
-                ct);
-        return new WithholdingCalculationSnapshot(
-            calculation.GrossAmount,
-            calculation.WithholdingTotal,
-            calculation.NetAmount,
-            calculation.Lines.Select(line => new WithholdingLineSnapshot(
-                line.RuleId,
-                line.RuleVersion,
-                line.RuleCode,
-                line.Name,
-                line.Kind.ToString(),
-                line.BaseKind.ToString(),
-                line.TaxableBase,
-                line.Rate,
-                line.Amount,
-                line.JurisdictionCode)).ToArray());
+        if (command.WithholdingAdjustments is not { Count: > 0 })
+            return new(draft.PayableAmount, 0m, draft.PayableAmount, []);
+        if (command.Permissions?.Contains(TaxationPermissionCodes.ManageWithholdingRules) != true)
+            throw new UnauthorizedAccessException("No tienes permiso para aplicar retenciones.");
+        if (draft.CustomerId is null || catalog is null)
+            throw new InvalidOperationException("Selecciona el cliente que practica la retención y verifica el catálogo.");
+        var businessId = draft.Scope.BusinessId.Value;
+        var rules = await catalog.GetSaleWithholdingsAsync(ct);
+        var plan = new WithholdingCalculationPlan(businessId, rules.ToDictionary(rule => rule.RuleId,
+            rule => WithholdingRule.Create(rule.RuleId, businessId, rule.Version, rule.Code, rule.Name,
+                Enum.Parse<WithholdingKind>(rule.Kind), rule.JurisdictionCode, rule.Rate, rule.MinimumBase,
+                true, null, rule.SaleAccountId)));
+        try
+        {
+            var result = WithholdingService.Calculate(new WithholdingEngine(), plan, WithholdingDirection.Sale,
+                draft.UntaxedAmount, draft.Lines.Where(line => line.TaxCode == "01").Sum(line => line.Tax),
+                command.WithholdingAdjustments, command.UserId.Value);
+            return result with { GrossAmount = draft.PayableAmount, NetAmount = draft.PayableAmount - result.WithholdingTotal };
+        }
+        catch (TaxationValidationException error) { throw new InvalidOperationException(error.Message, error); }
     }
 }

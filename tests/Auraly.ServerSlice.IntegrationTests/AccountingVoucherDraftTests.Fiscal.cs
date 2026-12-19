@@ -63,8 +63,7 @@ public sealed partial class AccountingVoucherDraftTests
                 invalid with { DocumentId = Guid.NewGuid() }));
         await Assert.ThrowsAsync<AccountingForbiddenException>(() => service.SaveVoucherDraftAsync(user,
             request with { DocumentId = Guid.NewGuid(), FiscalCapture = capture with {
-                WithholdingAdjustments = [new(Guid.Empty, "Manual", 100m, 1m, "Revisión", Guid.NewGuid(),
-                    "IncomeTax", "Retención", 1m, AccountId: account.AccountId)] } }));
+                WithholdingAdjustments = [new(Guid.NewGuid(), 1, Guid.NewGuid(), 100m, 1m, "Revisión")] } }));
         Assert.DoesNotContain("FiscalCapture", JsonSerializer.Serialize(request with {
             PayloadVersion = 2, VoucherTypeCode = null, FiscalCapture = null }));
 

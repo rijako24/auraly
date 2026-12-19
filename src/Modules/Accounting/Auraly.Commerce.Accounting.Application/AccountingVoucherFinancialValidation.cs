@@ -100,6 +100,18 @@ public static partial class AccountingVoucherFinancialValidation
         var positions = context.Positions.ToDictionary(item => (item.Kind, item.PositionId));
         var parties = context.Parties.ToDictionary(item => item.PartyId);
         var conceptDefinitions=(context.Concepts??[]).ToDictionary(item=>item.FinancialConceptId);
+        if (request.Lines.Any(line => line.Withholding is not null))
+        {
+            if (!user.Permissions.Contains(Auraly.Commerce.Taxation.Contracts.TaxationPermissionCodes.ManageWithholdingRules))
+                throw new AccountingForbiddenException("No tienes permiso para aplicar retenciones.");
+            if (request.VoucherTypeCode is not ("CashReceipt" or "Accounting" or "Disbursement") ||
+                request.ReversesDocumentId is not null || request.Lines.Any(line => line.Withholding is { } selection &&
+                    (line.FinancialConceptId is not null || line.ExistingPosition is not null || line.PaymentEvidence is not null ||
+                     line.LineId != selection.ManualLineId || line.BaseAmount is not > 0 ||
+                     line.PartyId is null || line.CostCenterId is null ||
+                     (request.VoucherTypeCode == "CashReceipt" ? line.Debit : line.Credit) <= 0)))
+                throw new AccountingValidationException("Revisa la partida, el tercero, el centro y la naturaleza de cada retención.");
+        }
         var selectedConcepts=new List<VoucherFinancialConcept>();
         foreach(var line in request.Lines.Where(item=>item.FinancialConceptId is not null))
         {
@@ -575,7 +587,7 @@ public static partial class AccountingVoucherFinancialValidation
         var effects = new List<VoucherFinancialPositionEffect>();
         foreach (var line in request.Lines.Where(item => item.FinancialConceptTargetLineId is not null))
         {
-            if (line.FinancialConceptId is null || line.FinancialConceptTargetLineId == Guid.Empty ||
+            if ((line.FinancialConceptId is null && line.Withholding is null) || line.FinancialConceptTargetLineId == Guid.Empty ||
                 !lines.TryGetValue(line.FinancialConceptTargetLineId!.Value, out var target) ||
                 target.ExistingPosition is not { ReversesTransactionId: null } binding ||
                 binding.SubledgerKind is not (AccountingSubledgerKinds.Payable or AccountingSubledgerKinds.Receivable) ||

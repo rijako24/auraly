@@ -466,7 +466,7 @@ test("saldos iniciales busca cualquier tercero activo sin filtrar por rol", asyn
   expect(Number(url.searchParams.get("pageSize"))).toBeLessThanOrEqual(100);
 });
 
-test("limpia el tipo de cuenta bancaria y expone la creación de reglas de retención", async ({ page }) => {
+test("limpia el tipo de cuenta bancaria y expone el catálogo de retenciones", async ({ page }) => {
   const bankTypeId = "99999999-9999-9999-9999-999999999999";
   const bankAccountId = "44444444-4444-4444-4444-444444444444";
   let savedBankAccount: Record<string, unknown> | null = null;
@@ -539,12 +539,12 @@ test("limpia el tipo de cuenta bancaria y expone la creación de reglas de reten
   await expect(page.getByRole("row").filter({hasText:"Cuenta principal E2E"})).toContainText("Ahorros · 123456789");
 
   await page.getByRole("button", { name: "Retenciones" }).click();
-  await expect(page.getByRole("heading", { name: "Reglas de retención" })).toBeVisible();
-  await expect(page.getByText("RF-COMPRA · Retefuente compras")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Retenciones", exact: true })).toBeVisible();
+  await expect(page.getByText("Retefuente compras")).toBeVisible();
   expect(ruleRequests).toBe(1);
   expect(appliedRequest).toBe("");
   await page.getByRole("tab", { name: "Retenciones aplicadas" }).click();
-  await expect(page.getByRole("heading", { name: "Retenciones practicadas" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Retenciones aplicadas" })).toBeVisible();
   await expect(page.getByText("FLETE-42")).toBeVisible();
   await expect(page.getByText("Transportes Andinos")).toBeVisible();
   await expect(page.getByText("DS-43")).toBeVisible();
@@ -552,15 +552,17 @@ test("limpia el tipo de cuenta bancaria y expone la creación de reglas de reten
   await expect(page.getByText("Factura adicional configurada")).toBeVisible();
   expect(appliedRequests).toBe(1);
   expect(new URL(appliedRequest).searchParams.get("pageSize")).toBe("25");
-  await expect(page.getByRole("heading", { name: "Reglas de retención" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Ventas y recibos" }).click();
+  await expect.poll(() => new URL(appliedRequest).searchParams.get("sales")).toBe("true");
+  await expect(page.getByRole("heading", { name: "Retenciones", exact: true })).toHaveCount(0);
   expect(ruleRequests).toBe(1);
   await page.getByRole("tab", { name: "Configuración" }).click();
-  await expect(page.getByRole("heading", { name: "Reglas de retención" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Retenciones", exact: true })).toBeVisible();
   await expect(page.getByText("FLETE-42")).toHaveCount(0);
-  expect(appliedRequests).toBe(1);
+  expect(appliedRequests).toBe(2);
   expect(ruleRequests).toBe(1);
-  await page.getByRole("button", { name: "Nueva regla" }).click();
-  await expect(page.getByRole("heading", { name: "Nueva regla de retención" })).toBeVisible();
+  await page.getByRole("button", { name: "Nueva retención" }).click();
+  await expect(page.getByRole("heading", { name: "Nueva retención" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("heading", { name: "Responsabilidades tributarias" })).toBeVisible();
   await page.getByRole("button", { name: "Nueva responsabilidad" }).click();

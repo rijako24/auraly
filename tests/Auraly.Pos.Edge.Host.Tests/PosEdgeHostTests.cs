@@ -1322,11 +1322,11 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
             $"/edge/v1/drafts/{draft.DraftId.Value:D}/settlement");
         Assert.NotNull(settlement);
         Assert.Equal(draft.PayableAmount, settlement!.GrossAmount);
-        Assert.Equal(
-            decimal.Round(draft.UntaxedAmount * 0.025m, 4, MidpointRounding.AwayFromZero),
-            settlement.WithholdingTotal);
-        Assert.Equal(settlement.GrossAmount - settlement.WithholdingTotal, settlement.NetAmount);
-        Assert.Single(settlement.Lines);
+        Assert.Empty(settlement.Lines);
+        var rules = await Client.GetFromJsonAsync<PosWithholdingRule[]>("/edge/v1/withholdings");
+        var rule = Assert.Single(rules!);
+        var expected = decimal.Round(draft.UntaxedAmount * 0.025m, 2, MidpointRounding.AwayFromZero);
+        settlement = settlement with { NetAmount = settlement.GrossAmount - expected, WithholdingTotal = expected };
         var roundingAdjustment = PosPaymentRoundingPolicy.Adjustment(settlement.NetAmount);
 
         var completedResponse = await Client.PostAsJsonAsync(
@@ -1335,7 +1335,8 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
                 null,
                 [new CompletePaymentRequest(
                     "Cash", settlement.NetAmount, null,
-                    RoundingAdjustment: roundingAdjustment)]));
+                    RoundingAdjustment: roundingAdjustment)],
+                WithholdingAdjustments: [new(rule.RuleId, rule.Version, Guid.NewGuid())]));
         completedResponse.EnsureSuccessStatusCode();
         var completed = await completedResponse.Content.ReadFromJsonAsync<CompletePosSaleResult>();
         Assert.NotNull(completed);
@@ -2207,7 +2208,7 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
                     userId,
                     "cashier",
                     "Cajera de prueba",
-                    ["sales.create", "sales.change-price", "sales.lines.cost-margin.read", "sales.reprint", "sales.void", "orders.create",
+                    ["sales.create", TaxationPermissionCodes.ManageWithholdingRules, "sales.change-price", "sales.lines.cost-margin.read", "sales.reprint", "sales.void", "orders.create",
                         "sales.returns.create", "pos.receivables.payments.create", "pos.payables.payments.create",
                         CommercePermissionCodes.SalesRemoveLine,
                         CommercePermissionCodes.SalesRestartDraft,
@@ -2305,9 +2306,7 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
             [
                 new PosWithholdingRule(
                     Guid.NewGuid(), 1, "RF-OFFLINE", "Retefuente venta offline",
-                    "IncomeTax", "Sale", "Accrual", "TaxExclusiveAmount",
-                    null, null, 2.5m, 0m, ["O-23"],
-                    new DateOnly(2026, 1, 1), null, true)
+                    "IncomeTax", null, 2.5m, 0m, Guid.NewGuid())
             ]));
     }
 

@@ -1,4 +1,8 @@
 using System.Data;
+using System.Text.Json;
+using Auraly.Commerce.Taxation.Application;
+using Auraly.Commerce.Taxation.Contracts;
+using Auraly.Commerce.Taxation.Domain;
 using Auraly.Application.Sales;
 using Auraly.BuildingBlocks.Domain.Identifiers;
 using Auraly.Contracts.Fiscal;
@@ -13,10 +17,69 @@ public sealed partial class SqlPosSaleServerStore(
     IAuralyIdGenerator idGenerator)
     : IPosSaleServerStore
 {
+    private async Task ValidateUploadedWithholdingsAsync(PosSaleUploadRequest request,
+        WithholdingCalculationSnapshot snapshot, CancellationToken token)
+    {
+        if (request.CustomerId is null || snapshot.Adjustments is not { Count: > 0 } selections ||
+            selections.Count != snapshot.Lines.Count || selections.Any(item => item is null || item.ManualLineId is null))
+            throw new PosSaleInvalidException("La retención requiere un cliente y el detalle de la selección.");
+
+        // A register can synchronize later. Verify the immutable version used at issue time,
+        // even if a subsequent version has been published since the last synchronization.
+        await using var connection = connections.Create();
+        await connection.OpenAsync(token);
+        await using var command = new SqlCommand("""
+            SELECT r.RuleId,r.BusinessId,r.Version,r.Code,r.Name,r.Kind,r.JurisdictionCode,r.Rate,r.MinimumBase,
+                   r.IsActive,r.DefaultAccountId,r.SaleAccountId,purchase.Code,purchase.Name,sale.Code,sale.Name
+            FROM OPENJSON(@Rules) WITH (RuleId uniqueidentifier, RuleVersion int) wanted
+            JOIN dbo.WithholdingRules r ON r.RuleId=wanted.RuleId AND r.Version=wanted.RuleVersion
+                AND r.BusinessId=@BusinessId AND r.AppliesAutomatically=0 AND r.IsActive=1
+            JOIN dbo.Businesses b ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
+            JOIN dbo.AccountingAccounts sale ON sale.AccountId=r.SaleAccountId AND sale.TenantId=@TenantId
+            LEFT JOIN dbo.AccountingAccounts purchase ON purchase.AccountId=r.DefaultAccountId AND purchase.TenantId=@TenantId
+            WHERE EXISTS (
+                SELECT 1 FROM dbo.UserRoles assignment
+                JOIN dbo.AppRoles role ON role.RoleId=assignment.RoleId AND role.IsActive=1
+                    AND (role.TenantId IS NULL OR role.TenantId=@TenantId)
+                JOIN dbo.RolePermissions rp ON rp.RoleId=role.RoleId
+                JOIN dbo.Permissions permission ON permission.PermissionId=rp.PermissionId
+                WHERE assignment.UserId=@UserId AND (assignment.BusinessId IS NULL OR assignment.BusinessId=@BusinessId)
+                  AND permission.Resource=@Permission)
+            """, connection);
+        command.Parameters.AddWithValue("@BusinessId", request.BusinessId);
+        command.Parameters.AddWithValue("@TenantId", request.TenantId);
+        command.Parameters.AddWithValue("@UserId", request.SoldByUserId);
+        command.Parameters.AddWithValue("@Permission", TaxationPermissionCodes.ManageWithholdingRules);
+        command.Parameters.Add("@Rules", SqlDbType.NVarChar, -1).Value =
+            JsonSerializer.Serialize(selections.Select(item => new { item.RuleId, item.RuleVersion }));
+        var catalog = new Dictionary<Guid, WithholdingRule>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            var rule = SqlWithholdingRuleStore.Read(reader);
+            if (!catalog.TryAdd(rule.RuleId, rule))
+                throw new PosSaleInvalidException("No repitas la retención en la venta.");
+        }
+        try
+        {
+            var canonical = WithholdingService.Calculate(new WithholdingEngine(),
+                new(request.BusinessId, catalog), WithholdingDirection.Sale,
+                request.CommercialSnapshot.UntaxedAmount, request.Lines.Where(line => line.TaxCode == "01").Sum(line => line.TaxAmount),
+                selections.Select(item => new WithholdingAdjustmentRequest(item.RuleId, item.RuleVersion,
+                    item.ManualLineId!.Value, item.HasExplicitBase ? item.TaxableBase : null,
+                    item.HasExplicitAmount ? item.Amount : null, item.Reason)).ToArray(), request.SoldByUserId);
+            if (!canonical.Lines.SequenceEqual(snapshot.Lines) || !canonical.Adjustments!.SequenceEqual(selections))
+                throw new PosSaleInvalidException("La retención recibida no coincide con el catálogo de la sede.");
+        }
+        catch (TaxationValidationException error) { throw new PosSaleInvalidException(error.Message); }
+    }
+
     public async Task<PosSaleContextValidation> ValidateContextAsync(
         PosSaleUploadRequest request,
         CancellationToken cancellationToken)
     {
+        if (request.CommercialSnapshot.Withholding is { Lines.Count: > 0 } snapshotWithLines)
+            await ValidateUploadedWithholdingsAsync(request, snapshotWithLines, cancellationToken);
         if (request.FiscalSnapshot is null)
             return await ValidateCommercialContextAsync(request, cancellationToken);
 

@@ -146,8 +146,6 @@ public sealed class ExpenseService(IExpenseStore store, WithholdingService withh
         var replay = await store.FindReplayAsync(user, idempotencyKey.Trim(), normalized, amounts, ct);
         if (replay is not null) return replay;
         RequireWithholdingAdjustmentPermission(user, normalized.WithholdingAdjustments);
-        if (normalized.Lines is null && normalized.WithholdingAdjustments is { Count: > 0 })
-            throw new ExpenseValidationException("Registra el gasto por líneas para ajustar retenciones manualmente.");
         if (normalized.Lines is null && normalized.PurchaseEvidenceType == PurchaseEvidenceTypes.InternalReceiptVoucher && amounts.VatAmount > 0)
             throw new ExpenseValidationException("Registra este comprobante interno por líneas y selecciona el IVA como mayor valor del gasto.");
         ExpenseResolution? resolution = null;
@@ -167,10 +165,14 @@ public sealed class ExpenseService(IExpenseStore store, WithholdingService withh
             var concept = await store.GetConceptAsync(user, request.ConceptId!.Value, ct);
             if (concept is null || !concept.IsActive)
                 throw new ExpenseValidationException("El concepto de gasto no está activo.");
-            calculation = await withholding.CalculateAsync(user.TenantId, user.BusinessId,
-                new WithholdingPreviewRequest(user.BusinessId, WithholdingDirections.Purchase,
-                    WithholdingRecognitionMoments.Accrual, request.SupplierId, concept.WithholdingConceptCode,
-                    normalized.WithholdingJurisdictionCode, amounts.TaxExclusiveAmount, amounts.VatAmount, request.IssuedAt), ct);
+            var plan = await withholding.PrepareCalculationPlanAsync(user.TenantId, user.BusinessId,
+                normalized.WithholdingAdjustments is { Count: > 0 }, ct);
+            try
+            {
+                calculation = withholding.Calculate(plan, Auraly.Commerce.Taxation.Domain.WithholdingDirection.Purchase,
+                    amounts.TaxExclusiveAmount, amounts.VatAmount, normalized.WithholdingAdjustments, user.UserId);
+            }
+            catch (TaxationValidationException error) { throw new ExpenseValidationException(error.Message); }
         }
         var accepted = await store.AcceptAsync(user, idempotencyKey.Trim(), normalized, amounts, calculation, ct, resolution);
         if (!accepted.IdempotentReplay)
@@ -201,27 +203,20 @@ public sealed class ExpenseService(IExpenseStore store, WithholdingService withh
     private async Task<ExpensePreview> CalculatePreviewAsync(ExpenseUserIdentity user,
         ConfirmExpenseRequest request, ExpenseResolution resolved, CancellationToken ct)
     {
-        var manualAccounts = request.WithholdingAdjustments?
-            .Where(item => item.Action == "Manual" && item.AccountId.HasValue)
-            .Select(item => item.AccountId!.Value).Distinct().ToArray();
         var plan = await withholding.PrepareCalculationPlanAsync(user.TenantId, user.BusinessId,
-            [request.SupplierId], ct, manualAccounts);
-        PurchaseWithholdingReview review;
+            request.WithholdingAdjustments is { Count: > 0 }, ct);
+        WithholdingCalculationSnapshot calculation;
         try
         {
-            review = withholding.ReviewPurchaseDocument(plan, request.SupplierId, resolved.Lines.Select(line =>
-                new WithholdingPreviewRequest(user.BusinessId, WithholdingDirections.Purchase,
-                    WithholdingRecognitionMoments.Accrual, request.SupplierId, line.WithholdingConceptCode,
-                    null, line.TaxExclusiveAmount, line.VatAmount, request.IssuedAt)).ToArray(),
-                request.WithholdingAdjustments, user.UserId, request.IssuedAt, allowDocumentReview: true);
+            calculation = withholding.Calculate(plan, Auraly.Commerce.Taxation.Domain.WithholdingDirection.Purchase,
+                resolved.Lines.Sum(line => line.TaxExclusiveAmount), resolved.Lines.Sum(line => line.VatAmount),
+                request.WithholdingAdjustments, user.UserId);
         }
-        catch (Auraly.Commerce.Taxation.Domain.WithholdingRuleException error)
-        { throw new ExpenseValidationException($"Revisa la configuración de retenciones: {error.Message}"); }
         catch (TaxationValidationException error) { throw new ExpenseValidationException(error.Message); }
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {
             request.BusinessId, request.SupplierId, request.IssuedAt, request.DueDate, request.PurchaseEvidenceType,
-            resolved.Lines, finalCalculation = review.Calculation, diagnostics = review.Diagnostics, hasProfile = review.HasProfile }))));
-        return new(resolved.Lines, review.Calculation, hash, review.Diagnostics, review.CanConfirm);
+            resolved.Lines, calculation }))));
+        return new(resolved.Lines, calculation, hash, [], true);
     }
 
     private static void RequireWithholdingAdjustmentPermission(ExpenseUserIdentity user,

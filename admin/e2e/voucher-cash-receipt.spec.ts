@@ -427,3 +427,45 @@ test("recibo de caja admite cualquier tercero y conserva el guardado canónico s
   expect(reads).toBe(1);
   await page.screenshot({ path: testInfo.outputPath("cash-receipt-authoritative-list.png"), fullPage: true });
 });
+
+for (const receipt of [true, false]) {
+  test(`retención manual en ${receipt ? "recibo de caja" : "comprobante"} reutiliza una partida vacía`, async ({ page, baseURL }, info) => {
+    test.setTimeout(90_000);
+    const scenario = financialVoucherScenario();
+    scenario.user.permissions.push("commerce.taxation.withholdings.manage", "commerce.taxation.withholdings.view");
+    await installFinancialVoucherContext(page, baseURL!, scenario);
+    let catalogs = 0;
+    await page.route("**/api/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/parties/role-options")) {
+        await route.fulfill({ json: { items: [{ partyId: scenario.draft.mainPartyId, roleId: scenario.draft.mainPartyId,
+          role: "Any", displayName: "Tercero de prueba", identification: "900123456" }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 } });
+      } else if (path.endsWith("/taxation/withholding-rules")) {
+        catalogs++;
+        await route.fulfill({ json: [{ ruleId: "ret", code: "RF", name: "Retefuente servicios", isActive: true,
+          version: 1, kind: "IncomeTax", rate: 2.5, minimumBase: 0,
+          purchaseAccountId: "liability", purchaseAccountCode: "2365", purchaseAccountName: "Retención por pagar",
+          saleAccountId: "asset", saleAccountCode: "1355", saleAccountName: "Retención a favor" }] });
+      } else await route.fallback();
+    });
+    await page.goto(receipt ? "/dashboard/cash-receipts?new=1" : "/dashboard/financial-traceability?new=1");
+    await page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true }).click({ timeout: 60_000 });
+    await page.getByRole("option", { name: /Tercero de prueba/ }).click();
+    expect(catalogs).toBe(0);
+    await page.getByRole("button", { name: "Agregar retención" }).click();
+    const editor = page.getByRole("dialog", { name: "Agregar retención" });
+    await editor.getByLabel("Retención", {exact: true}).click();
+    await page.getByRole("option", { name: /Retefuente servicios/ }).click();
+    await editor.getByLabel("Base de retención").fill("100000");
+    await editor.getByLabel("Base de retención").blur();
+    await expect(editor.getByLabel("Valor retenido")).toHaveValue("2 500");
+    await editor.getByRole("button", { name: "Agregar retención" }).click();
+    const first = page.getByRole("row", { name: "Partida 1", exact: true });
+    await expect(first.getByRole("textbox", { name: receipt ? "Débito de la partida" : "Crédito de la partida", exact: true })).toHaveValue("2 500");
+    await expect(first.getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true }))
+      .toContainText(receipt ? "1355" : "2365");
+    await expect(page.getByRole("row", { name: /^Partida [0-9]+$/ })).toHaveCount(2);
+    await page.screenshot({ path: info.outputPath("partida.png") });
+    expect(catalogs).toBe(1);
+  });
+}

@@ -74,7 +74,7 @@ export function VoucherFiscalDialog({ businessId, draft, lines, onApply, onClose
     {error && <p role="alert" className="rounded-xl border border-destructive p-3 text-sm text-destructive">{error}</p>}
     {profiles.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar los perfiles de IVA. <Button variant="link" disabled={busy} onClick={() => void profiles.refetch()}>Reintentar perfiles</Button></p>}
     {treatments.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar los tratamientos de IVA. <Button variant="link" disabled={busy} onClick={() => void treatments.refetch()}>Reintentar tratamientos</Button></p>}
-    {rules.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar las reglas de retención. <Button variant="link" disabled={busy} onClick={() => void rules.refetch()}>Reintentar reglas</Button></p>}
+    {rules.isError && <p role="alert" className="text-sm text-destructive">No se pudo cargar el catálogo de retenciones. <Button variant="link" disabled={busy} onClick={() => void rules.refetch()}>Reintentar</Button></p>}
     <fieldset disabled={busy} className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1 space-y-2"><Label>Partida de adquisición</Label><Select value={sourceLineId} onValueChange={setSourceLineId} disabled={busy}>
@@ -104,7 +104,6 @@ export function VoucherFiscalDialog({ businessId, draft, lines, onApply, onClose
             <SelectTrigger aria-label={`Partida de IVA ${index + 1}`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Selecciona la partida</SelectItem>
               {debitLines.filter(line => line.value.lineId !== item.sourceLineId).map(line => <SelectItem key={line.value.lineId} value={line.value.lineId!}>{lineLabel(line.value.lineId!)}</SelectItem>)}
             </SelectContent></Select></div>}
-          <div className="space-y-2"><Label htmlFor={`fiscal-concept-${index}`}>Código de concepto tributario (opcional)</Label><Input id={`fiscal-concept-${index}`} maxLength={32} value={item.withholdingConceptCode ?? ""} onChange={event => changeAcquisition(item.sourceLineId, { withholdingConceptCode: event.target.value || null })} /></div>
         </div>
       </section>)}
       {preview && <section aria-label="Revisión fiscal" className="space-y-3 rounded-xl border p-4">
@@ -123,7 +122,11 @@ export function VoucherFiscalDialog({ businessId, draft, lines, onApply, onClose
           </div>;
         })}
       </section>}
-      {canAdjust && <WithholdingAdjustmentEditor businessId={businessId} occurredAt={draft.occurredAt} calculation={preview?.withholding ?? null}
+      {canAdjust && <WithholdingAdjustmentEditor bases={{
+        subtotal: capture.acquisitions.reduce((sum, line) => sum + line.taxExclusiveAmount, 0),
+        vat: capture.acquisitions.reduce((sum, line) => sum + Math.round(line.taxExclusiveAmount *
+          (profiles.data?.find(profile => profile.taxProfileId === line.taxProfileId)?.rate ?? 0)) / 100, 0),
+      }}
         adjustments={capture.withholdingAdjustments ?? []} rules={rules.data ?? []} disabled={busy || rules.isError}
         onChange={withholdingAdjustments => change({ withholdingAdjustments })} />}
     </fieldset>

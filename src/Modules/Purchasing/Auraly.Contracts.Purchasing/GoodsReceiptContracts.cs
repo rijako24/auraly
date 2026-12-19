@@ -517,8 +517,6 @@ public sealed record GoodsReceiptWorkspaceOptions(
     IReadOnlyList<GoodsReceiptWarehouseOption> Warehouses,
     IReadOnlyList<GoodsReceiptSupplierOption> Suppliers,
     IReadOnlyList<PurchaseEvidenceTypeOption> PurchaseEvidenceTypes,
-    IReadOnlyList<GoodsReceiptTaxOption> WithholdingConcepts,
-    IReadOnlyList<GoodsReceiptTaxOption> WithholdingJurisdictions,
     IReadOnlyList<PurchaseEvidenceTypeOption> PurchaseCostEvidenceTypes,
     IReadOnlyList<PurchaseEvidenceTypeOption> PurchaseCostKinds,
     IReadOnlyList<PurchaseEvidenceTypeOption> PurchaseCostTreatments,
@@ -536,7 +534,6 @@ public sealed record GoodsReceiptSupplierOption(
     string? PurchaseEvidencePolicy,
     IReadOnlyList<string> AllowedPurchaseEvidenceTypes);
 public sealed record PurchaseEvidenceTypeOption(string Code, string Label, string? Description);
-public sealed record GoodsReceiptTaxOption(string Code, string Label);
 public sealed record GoodsReceiptTaxProfileOption(string Code, string Name, decimal Rate);
 
 public sealed record GoodsReceiptProductOption(

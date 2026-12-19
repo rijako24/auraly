@@ -36,8 +36,7 @@ public sealed record ExpenseWorkspaceOptions(IReadOnlyList<ExpenseConceptView> C
     IReadOnlyList<ExpenseSupplierOption> Suppliers, IReadOnlyList<ExpenseAccountOption> ExpenseAccounts,
     IReadOnlyList<ExpensePurchaseEvidenceOption> PurchaseEvidenceTypes,
     IReadOnlyList<ExpenseTaxOption>? Taxes = null,
-    IReadOnlyList<ExpensePurchaseEvidenceOption>? TaxTreatments = null,
-    IReadOnlyList<string>? WithholdingConceptCodes = null);
+    IReadOnlyList<ExpensePurchaseEvidenceOption>? TaxTreatments = null);
 public sealed record ExpenseTaxOption(Guid TaxProfileId, string Name, decimal Rate);
 public sealed record ExpenseSupplierOption(Guid SupplierId, string Identification, string Name);
 public sealed record ExpenseAccountOption(Guid AccountId, string Code, string Name);

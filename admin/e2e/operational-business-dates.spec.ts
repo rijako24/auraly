@@ -73,8 +73,7 @@ test("recepción: fecha del proveedor y plazo usan la sede; la recepción conser
     if(path.endsWith("/tenant-commercial/subscription")){await route.fulfill({json:null});return;}
     if(path.endsWith("/parties/site-options")){await route.fulfill({json:{items:[],page:1,pageSize:10,totalCount:0,totalPages:0}});return;}
     if(path.endsWith("/goods-receipts/options")){
-      await route.fulfill({json:{warehouses:[],suppliers:[],purchaseEvidenceTypes:[],withholdingConcepts:[],withholdingJurisdictions:[],
-        purchaseCostEvidenceTypes:[],purchaseCostKinds:[],purchaseCostTreatments:[],purchaseCostAllocationMethods:[],
+      await route.fulfill({json:{warehouses:[],suppliers:[],purchaseEvidenceTypes:[],purchaseCostEvidenceTypes:[],purchaseCostKinds:[],purchaseCostTreatments:[],purchaseCostAllocationMethods:[],
         purchaseTaxRates:[],purchaseTaxTreatments:[],purchaseCurrencies:[],exchangeRateSources:[],purchaseCostAssociationModes:[]}});return;
     }
     await route.fallback();

@@ -9,6 +9,7 @@ using Auraly.Commerce.Accounting.Application;
 using Auraly.Commerce.Accounting.Contracts;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
+using Auraly.Commerce.Taxation.Contracts;
 
 namespace Auraly.ServerSlice.IntegrationTests;
 
@@ -23,12 +24,15 @@ public sealed partial class PortfolioManualAdvanceTests
     [InlineData(true, false, 498, false)]
     [InlineData(false, false, 1, true)]
     [InlineData(true, false, 1, true)]
-    public async Task Explicit_invoice_reductions_share_reservations_atomic_posting_and_replay(bool supplier, bool adjustmentOnly, int conceptLines, bool useCredit)
+    [InlineData(false, false, 1, false, true)]
+    [InlineData(true, false, 1, false, true)]
+    public async Task Explicit_invoice_reductions_share_reservations_atomic_posting_and_replay(bool supplier, bool adjustmentOnly,
+        int conceptLines, bool useCredit, bool withholding = false)
     {
         using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
             AccountingPermissionCodes.Activate, AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend,
             AccountingPermissionCodes.Retry, CatalogPermissionCodes.Read, CatalogPermissionCodes.Update,
-            ReceivablesPermissionCodes.RegisterPayment, PayablesPermissionCodes.RegisterPayment);
+            ReceivablesPermissionCodes.RegisterPayment, PayablesPermissionCodes.RegisterPayment, TaxationPermissionCodes.ManageWithholdingRules);
         using (var defaults = await client.PutAsync("/api/commerce/v1/accounting/defaults", null)) defaults.EnsureSuccessStatusCode();
         using (var active = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
             new ActivateAccountingRequest(new(2026, 1, 1), "COP", "ZeroDeclared"))) active.EnsureSuccessStatusCode();
@@ -75,18 +79,34 @@ public sealed partial class PortfolioManualAdvanceTests
             settlement = [new(advance.AccountId, party, fixture.BusinessId, "Anticipo existente", supplier ? 0 : 90, supplier ? 90 : 0,
                 LineId: Guid.NewGuid(), FinancialGroupId: group, ExistingPosition: new(supplier ? "SupplierCredit" : "CustomerCredit", creditId.Value))];
         }
+        WithholdingAdjustmentRequest? selected = null;
+        var adjustmentAccount = general.AccountId;
+        if (withholding)
+        {
+            adjustmentAccount = await fixture.WithholdingAccountAsync(supplier ? "236570" : "135515", !supplier);
+            var definition = new SaveWithholdingRuleRequest(fixture.BusinessId, "RET" + Guid.NewGuid().ToString("N")[..8],
+                "Retención de prueba", "IncomeTax", null, 10m, 0, true, supplier ? adjustmentAccount : null,
+                supplier ? null : adjustmentAccount);
+            using var created = await client.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules", definition);
+            Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+            var rule = (await created.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
+            selected = new(rule.RuleId, rule.Version, Guid.NewGuid(), 100m, reduction);
+        }
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
             "MANUAL_VOUCHER", "Reducción y saldo realmente pagado", "RED-EXPLICITA",
             [new(control.AccountId, party, fixture.BusinessId, "Documento ajustado", supplier ? 100 : 0, supplier ? 0 : 100,
                 LineId: targetLineId, ExistingPosition: new(supplier ? "Payable" : "Receivable", obligation.PositionId), FinancialGroupId: group),
-             .. Enumerable.Range(0, conceptLines).Select(index => new VoucherDraftLine(general.AccountId, party, fixture.BusinessId, "Concepto explícito",
+             .. Enumerable.Range(0, conceptLines).Select(index => new VoucherDraftLine(adjustmentAccount, party, fixture.BusinessId, "Reducción",
                 supplier ? 0 : index == 0 ? reduction - (conceptLines - 1) * .01m : .01m,
                 supplier ? index == 0 ? reduction - (conceptLines - 1) * .01m : .01m : 0,
-                LineId: Guid.NewGuid(), FinancialGroupId: group, FinancialConceptId: concept.FinancialConceptId, FinancialConceptTargetLineId: targetLineId)),
+                LineId: selected?.ManualLineId ?? Guid.NewGuid(), FinancialGroupId: group,
+                FinancialConceptId: withholding ? null : concept.FinancialConceptId, FinancialConceptTargetLineId: targetLineId,
+                BaseAmount: selected?.TaxableBase, Withholding: selected)),
              .. settlement],
             null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: supplier ? "Disbursement" : "CashReceipt");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
         var saved = await Save(capture);
+        Assert.Equal(selected, saved.Lines[1].Value.Withholding);
         Assert.Equal(targetLineId, saved.Lines[1].Value.FinancialConceptTargetLineId);
         string? timedOutStatement = null;
         using var sqlFailures = new InventoryBalanceProcessingTests.CommandCounter(new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog,
@@ -110,6 +130,9 @@ public sealed partial class PortfolioManualAdvanceTests
         var accepted = (await client.GetFromJsonAsync<VoucherDraftView>(path))!;
         Assert.Equal(adjustmentOnly || useCredit ? "Accounting" : capture.VoucherTypeCode, accepted.VoucherTypeCode);
         Assert.Equal(conceptLines, accepted.FinancialEffects!.Positions.Count);
+        Assert.Equal(withholding ? 1 : 0, await CountAsync(
+            "SELECT COUNT(*) FROM dbo.DocumentWithholdingLines WHERE DocumentId=@Id AND Amount=10 AND TaxableBase=100",
+            capture.DocumentId));
         Assert.Equal(reduction, accepted.FinancialEffects.Positions.Sum(item => item.Amount));
         Assert.All(accepted.FinancialEffects.Positions, item => { Assert.Equal("Adjustment", item.EffectKind); Assert.Equal(targetLineId, item.TargetSourceLineId); });
         Assert.Equal(adjustmentOnly || useCredit ? 0 : 1, accepted.FinancialEffects.Payments.Count);

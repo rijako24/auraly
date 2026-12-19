@@ -40,13 +40,6 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
             SELECT Code,Label,COALESCE(Description,N'') FROM reference.Options
               WHERE CatalogCode=N'purchase-tax-treatment' AND IsActive=1
                 AND Code IN(N'DeductibleInputVat',N'CapitalizedCost') ORDER BY SortOrder,Code;
-            SELECT DISTINCT r.ConceptCode FROM dbo.WithholdingRules r
-              WHERE r.BusinessId=@BusinessId AND r.IsActive=1 AND r.Direction=N'Purchase' AND r.Moment=N'Accrual'
-                AND r.ConceptCode IS NOT NULL AND NOT EXISTS(
-                  SELECT 1 FROM dbo.WithholdingRules newer WHERE newer.RuleId=r.RuleId AND newer.Version>r.Version)
-              UNION SELECT WithholdingConceptCode FROM dbo.ExpenseConcepts
-                WHERE BusinessId=@BusinessId AND IsActive=1 AND WithholdingConceptCode IS NOT NULL
-              ORDER BY ConceptCode;
             """, connection);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@IncludeDirectories", includeDirectories);
@@ -63,9 +56,7 @@ public sealed partial class SqlExpenseStore(SqlServerConnectionFactory connectio
         while (await reader.ReadAsync(ct)) taxes.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetDecimal(2)));
         await reader.NextResultAsync(ct); var treatments = new List<ExpensePurchaseEvidenceOption>();
         while (await reader.ReadAsync(ct)) treatments.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
-        await reader.NextResultAsync(ct); var withholdingConcepts = new List<string>();
-        while (await reader.ReadAsync(ct)) withholdingConcepts.Add(reader.GetString(0));
-        return new(concepts, suppliers, accounts, evidence, taxes, treatments, withholdingConcepts);
+        return new(concepts, suppliers, accounts, evidence, taxes, treatments);
     }
 
     public async Task<IReadOnlyList<ExpenseConceptView>> ListConceptsAsync(ExpenseUserIdentity user, bool includeInactive, CancellationToken ct)

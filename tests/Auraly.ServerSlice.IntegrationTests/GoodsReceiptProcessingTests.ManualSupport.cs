@@ -65,7 +65,7 @@ public sealed partial class GoodsReceiptProcessingTests
         try
         {
             using (var profile = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, withTaxes, [], "11001")))
+                new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, [], "11001")))
                 Assert.True(profile.IsSuccessStatusCode, await profile.Content.ReadAsStringAsync());
             var documentId = Guid.NewGuid();
             var lineId = Guid.NewGuid();
@@ -103,13 +103,14 @@ public sealed partial class GoodsReceiptProcessingTests
                       AND Code=N'IVA-19';
                     """, documentId);
                 var concept = "MAN-" + Guid.NewGuid().ToString("N")[..12];
-                ruleRequest = new(fixture.BusinessId, concept, "Retención del soporte manual", "IncomeTax", "Purchase",
-                    "Accrual", "TaxExclusiveAmount", concept, null, 2.5m, 0, [], new(2026, 1, 1), null, true);
+                ruleRequest = new(fixture.BusinessId, concept, "Retención del soporte manual", "IncomeTax",
+                    null, 2.5m, 0, true, retention.AccountId, null);
                 using var ruleResponse = await client.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules", ruleRequest);
                 Assert.True(ruleResponse.IsSuccessStatusCode, await ruleResponse.Content.ReadAsStringAsync());
                 temporaryRule = (await ruleResponse.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
                 capture = new([new(lineId, 10_000m, taxId, "DeductibleInputVat", vatLineId, concept)],
-                    [new(retentionLineId, temporaryRule.RuleId)]);
+                    [new(retentionLineId, ManualLineId: retentionLineId)],
+                    [new(temporaryRule.RuleId, temporaryRule.Version, retentionLineId)]);
                 fiscalLines.Add(new(vat.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "IVA descontable", 1_900m, 0, vatLineId));
                 fiscalLines.Add(new(retention.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Retención", 0, 250m, retentionLineId));
                 net = 11_650m;
@@ -138,7 +139,7 @@ public sealed partial class GoodsReceiptProcessingTests
                         watch.Stop();
                         Assert.True(calculation.CanConfirm);
                         Assert.Equal(count, calculation.Withholding.NetAmount);
-                        Assert.Equal(4, commands.Count);
+                        Assert.Equal(2, commands.Count);
                         samples.Add(watch.Elapsed.TotalMilliseconds);
                     }
                     var p95 = samples.Order().ElementAt(18);
@@ -160,13 +161,11 @@ public sealed partial class GoodsReceiptProcessingTests
                 Assert.NotEmpty(pending.Diagnostics);
             }
             using (var unsupportedReview = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/fiscal-preview", raw with {
-                FiscalCapture = capture with { WithholdingAdjustments = [new(Guid.Empty,"Review",null,null,
-                    "Esta acción pertenece al gasto",ReviewBasisHash:"not-enabled-for-this-document")] } }))
+                FiscalCapture = capture with { WithholdingAdjustments = [new(Guid.NewGuid(),1,Guid.NewGuid())] } }))
             {
                 Assert.Equal(HttpStatusCode.BadRequest,unsupportedReview.StatusCode);
                 using var problem=JsonDocument.Parse(await unsupportedReview.Content.ReadAsStringAsync());
-                Assert.Contains("solo está habilitada para gastos",string.Join(" ",problem.RootElement.EnumerateObject()
-                    .Where(field=>field.Value.ValueKind==JsonValueKind.String).Select(field=>field.Value.GetString())));
+                Assert.Contains("retención", problem.RootElement.ToString().ToLowerInvariant());
             }
             using var previewResponse = await client.PostAsJsonAsync("/api/commerce/v1/accounting/manual/fiscal-preview", raw);
             Assert.True(previewResponse.IsSuccessStatusCode, await previewResponse.Content.ReadAsStringAsync());
@@ -444,14 +443,13 @@ public sealed partial class GoodsReceiptProcessingTests
             else
             {
                 using var restoreProfile = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-                    new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, previousProfile.AppliesWithholding,
-                        previousProfile.Responsibilities, previousProfile.JurisdictionCode));
+                    new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, previousProfile.Responsibilities, previousProfile.JurisdictionCode));
                 Assert.True(restoreProfile.IsSuccessStatusCode, await restoreProfile.Content.ReadAsStringAsync());
             }
             if (temporaryRule is not null && ruleRequest is not null)
             {
                 using var deactivate = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/withholding-rules/{temporaryRule.RuleId}",
-                    ruleRequest with { IsActive = false });
+                    ruleRequest with { IsActive = false, Version = temporaryRule.Version });
                 Assert.True(deactivate.IsSuccessStatusCode, await deactivate.Content.ReadAsStringAsync());
             }
         }

@@ -31,6 +31,6 @@ AS RETURN
       AND NOT EXISTS(SELECT 1 FROM [dbo].[SalesDocuments] WHERE [CreditAccountId]=@AccountId)
       AND NOT EXISTS(SELECT 1 FROM [dbo].[SalesPayments] WHERE [AccountId]=@AccountId)
       AND NOT EXISTS(SELECT 1 FROM [dbo].[SalesReturnCharges] WHERE [ExpenseAccountId]=@AccountId)
-      AND NOT EXISTS(SELECT 1 FROM [dbo].[WithholdingRules] WHERE [DefaultAccountId]=@AccountId)
+      AND NOT EXISTS(SELECT 1 FROM [dbo].[WithholdingRules] WHERE [DefaultAccountId]=@AccountId OR [SaleAccountId]=@AccountId)
 );
 GO

@@ -86,8 +86,8 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   function invalidate() { calculationVersion.current++; setPreview(null); setError(null); }
   function change(patch: Partial<ConfirmExpense>) {
     const next = { ...form, ...patch };
-    if ("supplierId" in patch || "partySiteId" in patch || "issuedAt" in patch || "dueDate" in patch || "purchaseEvidenceType" in patch)
-      next.withholdingAdjustments = next.withholdingAdjustments?.filter(item => item.action !== "Review");
+    if (("supplierId" in patch && patch.supplierId !== form.supplierId) ||
+        ("partySiteId" in patch && patch.partySiteId !== form.partySiteId)) next.withholdingAdjustments = [];
     setForm(next);
     if ("supplierId" in patch || "partySiteId" in patch || "issuedAt" in patch || "dueDate" in patch || "purchaseEvidenceType" in patch || "costCenterId" in patch || "withholdingAdjustments" in patch) {
       invalidate();
@@ -105,7 +105,7 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
     const nextLines = existingLine
       ? capturedLines.map(line => line.key === editingLine.key ? editingLine : line)
       : [...capturedLines, editingLine];
-    const nextForm = { ...form, withholdingAdjustments: form.withholdingAdjustments?.filter(item => item.action !== "Review") };
+    const nextForm = form;
     invalidate();
     setForm(nextForm);
     setLines(nextLines);
@@ -115,7 +115,7 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
   }
   function removeLine(key: string) {
     const remaining = capturedLines.filter(item => item.key !== key);
-    const nextForm = { ...form, withholdingAdjustments: form.withholdingAdjustments?.filter(item => item.action !== "Review") };
+    const nextForm = form;
     invalidate(); setLines(remaining); setForm(nextForm);
     const resolved = withExpenseCenter(remaining, nextForm.costCenterId);
     if (canPreview(resolved, nextForm)) void calculate(resolved, nextForm);
@@ -212,17 +212,19 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
         </div>
         <p className="text-right text-xs text-muted-foreground">{lines.length} de 100 líneas</p>
       </section>
-      <p className="text-sm text-muted-foreground">Las retenciones se calculan con las reglas de la empresa y el perfil tributario del proveedor, incluida su jurisdicción. Las bases compatibles se acumulan antes de evaluar el mínimo.</p>
     </fieldset>
     {error && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
     {lines.length > 0 && <section className="space-y-4 rounded-xl border p-4" aria-label="Cálculo del gasto">
-      <WithholdingAdjustmentEditor businessId={businessId} occurredAt={form.issuedAt} calculation={preview?.withholding ?? null} allowDocumentReview
+      <WithholdingAdjustmentEditor bases={{
+        subtotal: preview?.lines.reduce((sum, line) => sum + line.taxExclusiveAmount, 0) ?? 0,
+        vat: preview?.lines.reduce((sum, line) => sum + line.vatAmount, 0) ?? 0,
+      }}
         adjustments={form.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
-        disabled={!!phase || !canAdjustWithholdings}
+        disabled={!!phase || !canAdjustWithholdings || (!preview && !form.withholdingAdjustments?.length)}
         onChange={withholdingAdjustments => change({withholdingAdjustments})}/>
-      {phase === "calculate" && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Calculando retenciones…</p>}
+      {phase === "calculate" && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Calculando el gasto…</p>}
       {preview ? <><ExpenseBreakdown withholding={preview.withholding} hideWithholdingLines/>{preview.diagnostics.map((message, index) => <p key={index} className={`rounded-lg p-3 text-sm ${preview.canConfirm ? "bg-muted text-muted-foreground" : "bg-destructive/5 text-destructive"}`}>{message}</p>)}</> :
-        phase !== "calculate" && !error && <p className="text-sm text-muted-foreground">{!form.supplierId ? "Selecciona el proveedor para calcular las retenciones de estos gastos." : "Completa las fechas válidas para calcular las retenciones."}</p>}
+        phase !== "calculate" && !error && <p className="text-sm text-muted-foreground">{!form.supplierId ? "Selecciona el proveedor para calcular el gasto." : "Completa las fechas válidas para calcular el gasto."}</p>}
     </section>}
     <DialogFooter className="sticky bottom-0 border-t bg-background py-3">
       <Button type="submit" disabled={!!phase || !valid || preview?.canConfirm === false}>{phase === "confirm" && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}{phase === "confirm" ? "Confirmando gasto…" : "Confirmar gasto"}</Button>
@@ -245,7 +247,6 @@ export function ExpenseForm({ businessId, options, onSaved, onBusyChange, dispat
             <Field label="Base antes de IVA">{id => <FormattedNumberInput id={id} kind="currency" value={editingLine.taxExclusiveAmount} onValueChange={value => changeLine({ taxExclusiveAmount: value ?? 0 })}/>}</Field>
             <Field label="Impuesto">{id => <Select value={editingLine.taxProfileId ?? "none"} onValueChange={value => changeLine({ taxProfileId: value === "none" ? null : value })}><SelectTrigger id={id}><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">Sin IVA</SelectItem>{options.taxes?.map(tax => <SelectItem key={tax.taxProfileId} value={tax.taxProfileId}>{tax.name} · {tax.rate}%</SelectItem>)}</SelectContent></Select>}</Field>
             <Field label="Tratamiento del IVA">{id => <Select value={editingLine.taxTreatment} onValueChange={taxTreatment => changeLine({ taxTreatment })}><SelectTrigger id={id}><SelectValue placeholder="Selecciona el tratamiento"/></SelectTrigger><SelectContent>{options.taxTreatments?.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent></Select>}</Field>
-            <Field label="Concepto tributario">{id => <><Select value={editingLine.withholdingConceptCode ?? "none"} onValueChange={value => changeLine({ withholdingConceptCode: value === "none" ? null : value })}><SelectTrigger id={id}><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">Sin clasificación específica</SelectItem>{options.withholdingConceptCodes?.map(code => <SelectItem key={code} value={code}>{code}</SelectItem>)}</SelectContent></Select><p className="text-xs text-muted-foreground">Clasifica la línea para aplicar reglas de retención. Se configura en Contabilidad → Retenciones; también puede venir del gasto frecuente.</p></>}</Field>
           </div>
           <DialogFooter><Button type="button" variant="outline" onClick={() => setEditingLine(null)}>Cancelar</Button><Button type="submit" disabled={!validLine(editingLine)}>{existingLine ? "Guardar cambios" : "Agregar a la grilla"}</Button></DialogFooter>
         </form>}

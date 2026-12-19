@@ -62,8 +62,7 @@ test("recepción totaliza documentos asociados y conserva costo total separado e
     else if (path.endsWith(`/accounting/entries/by-document/${documentId}`)) { entryReads += 1; body = null; }
     else if (path.endsWith("/goods-receipts")) body = { items: [detail], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 };
     else if (path.endsWith("/goods-receipts/options")) body = {
-      warehouses: [], suppliers: [], purchaseEvidenceTypes: [], withholdingConcepts: [], withholdingJurisdictions: [],
-      purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [], purchaseCostAllocationMethods: [],
+      warehouses: [], suppliers: [], purchaseEvidenceTypes: [], purchaseCostEvidenceTypes: [], purchaseCostKinds: [], purchaseCostTreatments: [], purchaseCostAllocationMethods: [],
       purchaseTaxRates: [], purchaseTaxTreatments: [], purchaseCurrencies: [], exchangeRateSources: [],
     } satisfies GoodsReceiptOptions;
     else if (path.endsWith("/purchase-orders")) body = { items: [], page: 1, pageSize: 100, totalCount: 0, totalPages: 0 };

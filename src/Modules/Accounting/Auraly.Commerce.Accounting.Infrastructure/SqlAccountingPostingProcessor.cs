@@ -835,21 +835,21 @@ public sealed partial class SqlAccountingPostingProcessor(
                 paymentSources.Add((reader.GetString(0),
                     reader.IsDBNull(1) ? null : reader.GetGuid(1), reader.GetDecimal(2), reader.GetDecimal(3),reader.IsDBNull(4)?null:reader.GetGuid(4)));
         }
-        var withholdingSources = new List<(string Kind, decimal Amount)>();
+        var withholdingSources = new List<(string Kind, decimal Amount, Guid? AccountId)>();
         await using (var command = new SqlCommand("""
-            SELECT Kind,SUM(Amount) FROM dbo.DocumentWithholdingLines
+            SELECT Kind,SUM(Amount),AccountId FROM dbo.DocumentWithholdingLines
             WHERE DocumentId=@DocumentId AND DocumentType=@DocumentType
-            GROUP BY Kind ORDER BY Kind;
+            GROUP BY Kind,AccountId ORDER BY Kind,AccountId;
             """, connection, transaction))
         {
             command.Parameters.AddWithValue("@DocumentId", source.DocumentId);
             command.Parameters.AddWithValue("@DocumentType", source.DocumentType);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-                withholdingSources.Add((reader.GetString(0), reader.GetDecimal(1)));
+                withholdingSources.Add((reader.GetString(0), reader.GetDecimal(1), reader.IsDBNull(2) ? null : reader.GetGuid(2)));
         }
         var sourceKeys = paymentSources.Select(payment => new { SourceType = "PosPaymentMethod", SourceCode = payment.MethodCode })
-            .Concat(withholdingSources.Select(item => new { SourceType = "SaleWithholdingKind", SourceCode = item.Kind })).Distinct().ToArray();
+            .Concat(withholdingSources.Where(item => item.AccountId is null).Select(item => new { SourceType = "SaleWithholdingKind", SourceCode = item.Kind })).Distinct().ToArray();
         var categories = new Dictionary<(string Type, string Code), string>();
         await using (var mapping = new SqlCommand("""
             SELECT m.SourceType,m.SourceCode,m.Category FROM dbo.AccountingConfigurationProfiles p
@@ -875,7 +875,12 @@ public sealed partial class SqlAccountingPostingProcessor(
                 : Category("PosPaymentMethod", payment.MethodCode),
                 payment.AppliedAmount + payment.RoundingAdjustment));
         foreach (var withholding in withholdingSources)
-            payments.Add((Category("SaleWithholdingKind", withholding.Kind), withholding.Amount));
+        {
+            if (withholding.AccountId is Guid accountId)
+                directPaymentLines.Add(new(accountId, withholding.Amount, 0, partyId, null, $"Retención {number}"));
+            else
+                payments.Add((Category("SaleWithholdingKind", withholding.Kind), withholding.Amount));
+        }
         var applied = paymentSources.Sum(payment =>
                 payment.AppliedAmount + payment.RoundingAdjustment) +
             withholdingSources.Sum(item => item.Amount);

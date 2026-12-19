@@ -112,7 +112,6 @@ async function mockApi(page: Page, settings: { conflictOnFirstReceiptSave?: bool
         { code: "InternalReceiptVoucher", label: "Comprobante interno" },
         { code: "ForeignCommercialInvoice", label: "Factura comercial extranjera" },
       ],
-      withholdingConcepts: [], withholdingJurisdictions: [],
       purchaseCostEvidenceTypes: [
         { code: "SupplierElectronicInvoice", label: "Factura electrónica" },
         { code: "ImportDeclaration", label: "Declaración de importación" },
@@ -176,7 +175,11 @@ async function mockApi(page: Page, settings: { conflictOnFirstReceiptSave?: bool
       items: [{ accountId: "99999999-9999-9999-9999-999999999999", code: "236540", name: "Retenciones por pagar", accountType: "Liability", allowsPosting: true, isActive: true }],
       page: 1, pageSize: 10, totalCount: 1, totalPages: 1,
     });
-    if (path.endsWith("/taxation/withholding-rules")) return json(route, []);
+    if (path.endsWith("/taxation/withholding-rules")) return json(route, [{
+      ruleId: "47b07969-185b-4db4-a087-856dbd44ab4a", businessId, version: 1, code: "RET", name: "Retefuente",
+      kind: "IncomeTax", rate: 2.5, minimumBase: 15000, isActive: true,
+      purchaseAccountId: "bdc4e326-798b-4b93-8178-298cf9c8c200", purchaseAccountCode: "236540",
+    }]);
     if (path.includes("/goods-receipts/drafts/") && route.request().method() === "GET") return json(route, {
       draftId: path.split("/").at(-1), concurrencyToken: "server-current-token",
     });
@@ -477,20 +480,17 @@ test("recepción permite aplicar una retención puntual y descartar en móvil si
   await page.getByRole("option", { name: /Arroz premium/ }).click();
   await expect(receipt.getByRole("button", { name: "Agregar retención" })).toBeEnabled();
   await receipt.getByRole("button", { name: "Agregar retención" }).click();
-  const manual = page.getByRole("dialog", { name: "Agregar retención manual" });
-  await manual.getByRole("combobox", { name: "Tipo de retención" }).click();
-  await page.getByRole("option", { name: "Retefuente" }).click();
-  await manual.getByLabel("Concepto o nombre").fill("Retención de prueba");
+  const manual = page.getByRole("dialog", { name: "Agregar retención", exact: true });
+  await manual.getByLabel("Retención", { exact:true }).click();
+  await page.getByRole("option", { name: /Retefuente/ }).click();
   await manual.getByLabel("Base de retención").fill("20000");
-  await expect(manual.getByText("La base no puede superar el total del documento en COP.")).toBeVisible();
-  await manual.getByLabel("Base de retención").fill("10000");
-  await manual.getByLabel("Tarifa %").fill("2.5");
-  await manual.getByRole("combobox", { name: "Seleccionar cuenta contable" }).click();
-  await page.getByRole("option", { name: /236540/ }).click();
-  await expect(manual.getByText("Indica el motivo de la retención.")).toBeVisible();
-  await manual.getByLabel("Motivo").fill("Aplicación puntual");
-  await expect(manual.getByRole("button", { name: "Aplicar retención" })).toBeEnabled();
-  await manual.getByRole("button", { name: "Aplicar retención" }).click();
+  await expect(manual.getByText(/La base supera/)).toBeVisible();
+  await manual.getByLabel("Base de retención").fill("1000");
+  await expect(manual.getByLabel("Valor retenido")).toHaveValue("25");
+  const add = manual.getByRole("button", { name: "Agregar retención" });
+  await expect(add).toBeDisabled();
+  await manual.getByLabel("Motivo del ajuste").fill("Aplicación puntual");
+  await add.click();
   await expect(manual).toBeHidden();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

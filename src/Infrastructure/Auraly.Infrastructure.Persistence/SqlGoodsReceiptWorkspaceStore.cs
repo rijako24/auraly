@@ -56,24 +56,6 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             FROM reference.Options
             WHERE CatalogCode=N'purchase-evidence-type' AND IsActive=1
             ORDER BY SortOrder,Label;
-            WITH latest AS (
-              SELECT source.*,ROW_NUMBER() OVER(PARTITION BY source.RuleId ORDER BY source.Version DESC) AS rn
-              FROM dbo.WithholdingRules source
-              WHERE source.BusinessId=@BusinessId AND source.Direction=N'Purchase'
-            )
-            SELECT ConceptCode AS Code,CONCAT(ConceptCode,N' · ',MIN(Name)) AS Label
-            FROM latest
-            WHERE rn=1 AND IsActive=1 AND ConceptCode IS NOT NULL
-            GROUP BY ConceptCode
-            ORDER BY ConceptCode;
-            SELECT city.Code,CONCAT(city.Name,N' · ',division.Name) AS Label
-            FROM dbo.Cities city
-            JOIN dbo.AdministrativeDivisions division
-              ON division.AdministrativeDivisionId=city.AdministrativeDivisionId
-            JOIN dbo.Countries country ON country.CountryId=division.CountryId
-            WHERE country.Code=N'CO' AND country.IsActive=1
-              AND division.IsActive=1 AND city.IsActive=1
-            ORDER BY city.Name,division.Name,city.Code;
             SELECT CatalogCode,Code,Label,Description
             FROM reference.Options
             WHERE CatalogCode IN(N'purchase-cost-evidence-type',N'purchase-cost-kind',
@@ -106,14 +88,6 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             evidenceTypes.Add(new(reader.GetString(0), reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2)));
         await reader.NextResultAsync(cancellationToken);
-        var concepts = new List<GoodsReceiptTaxOption>();
-        while (await reader.ReadAsync(cancellationToken))
-            concepts.Add(new(reader.GetString(0), reader.GetString(1)));
-        await reader.NextResultAsync(cancellationToken);
-        var jurisdictions = new List<GoodsReceiptTaxOption>();
-        while (await reader.ReadAsync(cancellationToken))
-            jurisdictions.Add(new(reader.GetString(0), reader.GetString(1)));
-        await reader.NextResultAsync(cancellationToken);
         var references = new Dictionary<string, List<PurchaseEvidenceTypeOption>>(StringComparer.Ordinal);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -129,7 +103,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         var purchaseTaxProfiles = new List<GoodsReceiptTaxProfileOption>();
         while (await reader.ReadAsync(cancellationToken))
             purchaseTaxProfiles.Add(new(reader.GetString(0), reader.GetString(1), reader.GetDecimal(2)));
-        return new(warehouses, suppliers, evidenceTypes, concepts, jurisdictions,
+        return new(warehouses, suppliers, evidenceTypes,
             Options("purchase-cost-evidence-type"), Options("purchase-cost-kind"),
             Options("purchase-cost-treatment"), Options("purchase-cost-allocation-method"),
             Options("purchase-tax-rate"), Options("purchase-tax-treatment"),

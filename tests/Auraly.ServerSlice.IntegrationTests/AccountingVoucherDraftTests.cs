@@ -636,7 +636,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         var profilePath = $"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}";
         using var priorResponse = await client.GetAsync(profilePath);
         var prior = priorResponse.StatusCode == HttpStatusCode.NotFound ? null : await priorResponse.Content.ReadFromJsonAsync<CounterpartyTaxProfileView>();
-        using (var profile = await client.PutAsJsonAsync(profilePath, new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, false, [], null)))
+        using (var profile = await client.PutAsJsonAsync(profilePath, new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, [], null)))
             profile.EnsureSuccessStatusCode();
         try
         {
@@ -812,7 +812,7 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
         {
             if (prior is not null)
             {
-                using var restore = await client.PutAsJsonAsync(profilePath, new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, prior.AppliesWithholding, prior.Responsibilities, prior.JurisdictionCode));
+                using var restore = await client.PutAsJsonAsync(profilePath, new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, prior.Responsibilities, prior.JurisdictionCode));
                 restore.EnsureSuccessStatusCode();
             }
             else

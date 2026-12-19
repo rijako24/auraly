@@ -808,6 +808,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
         var userId = await CreateUserAsync("sale-withholding");
         var (customerId, partySiteId) = await CreateCustomerAsync(
             userId, false, "Cliente con retefuente");
+        WithholdingRuleView savedRule;
         using (var taxation = fixture.CreateAdminClient(
                    TaxationPermissionCodes.ViewWithholdingRules,
                    TaxationPermissionCodes.ManageWithholdingRules))
@@ -815,21 +816,19 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             using var profile = await taxation.PutAsJsonAsync(
                 $"/api/commerce/v1/taxation/counterparty-profiles/{customerId:D}",
                 new SaveCounterpartyTaxProfileRequest(
-                    fixture.BusinessId, customerId, true, ["O-23"], null));
+                    fixture.BusinessId, customerId, ["O-23"], null));
             Assert.Equal(HttpStatusCode.OK, profile.StatusCode);
             using var rule = await taxation.PostAsJsonAsync(
                 "/api/commerce/v1/taxation/withholding-rules",
                 new SaveWithholdingRuleRequest(
-                    fixture.BusinessId, ($"RF-VTA-{Guid.NewGuid():N}")[..15],
-                    "Retefuente venta", WithholdingKinds.IncomeTax,
-                    WithholdingDirections.Sale, WithholdingRecognitionMoments.Accrual,
-                    WithholdingBaseKinds.TaxExclusiveAmount, null, null,
-                    2.5m, 0m, ["O-23"], new DateOnly(2026, 1, 1), null, true));
+                    fixture.BusinessId, ($"RF-VTA-{Guid.NewGuid():N}")[..15], "Retefuente venta", WithholdingKinds.IncomeTax,
+                    null, 2.5m, 0m, true, null, await fixture.WithholdingAccountAsync("135515", true)));
+            savedRule = (await rule.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
             Assert.Equal(HttpStatusCode.Created, rule.StatusCode);
         }
 
         using var client = fixture.CreateUserClient(
-            userId, CommercePermissionCodes.SalesCreate);
+            userId, CommercePermissionCodes.SalesCreate, TaxationPermissionCodes.ManageWithholdingRules);
         var draft = await OpenAsync(client);
         using (var select = new HttpRequestMessage(
                    HttpMethod.Put, $"/api/commerce/v1/pos/drafts/{draft.DraftId:D}/customer")
@@ -849,9 +848,10 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
             $"/api/commerce/v1/pos/drafts/{captured.DraftId:D}/settlement");
         Assert.NotNull(settlement);
         Assert.Equal(captured.PayableAmount, settlement.GrossAmount);
-        Assert.Equal(captured.UntaxedAmount * 0.025m, settlement.WithholdingTotal);
-        Assert.Equal(settlement.GrossAmount - settlement.WithholdingTotal, settlement.NetAmount);
-        Assert.Single(settlement.Lines);
+        Assert.Empty(settlement.Lines);
+        Assert.Equal(0, settlement.WithholdingTotal);
+        var expected = decimal.Round(captured.UntaxedAmount * 0.025m, 2, MidpointRounding.AwayFromZero);
+        settlement = settlement with { NetAmount = settlement.GrossAmount - expected, WithholdingTotal = expected };
 
         var completed = await CompleteAsync(
             client, captured.DraftId,
@@ -862,7 +862,7 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
                     settlement.NetAmount,
                     null,
                     RoundingAdjustment:
-                        PosPaymentRoundingPolicy.Adjustment(settlement.NetAmount))], CostCenterId: fixture.BusinessId),
+                        PosPaymentRoundingPolicy.Adjustment(settlement.NetAmount))], CostCenterId: fixture.BusinessId, WithholdingAdjustments: [new(savedRule.RuleId, savedRule.Version, Guid.NewGuid())]),
             $"sale-withholding-{Guid.NewGuid():N}");
 
         Assert.Equal(PosSaleRemoteStatuses.FiscalVerified, completed.Receipt.FiscalStatus);

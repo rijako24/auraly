@@ -12,7 +12,7 @@ const json = (route: Route, body: unknown) => route.fulfill({ status: 200, conte
 const receiptOptions: GoodsReceiptOptions = {
   warehouses: [{ warehouseId: "55555555-5555-5555-5555-555555555555", code: "PPL", name: "Principal" }],
   suppliers: [], purchaseEvidenceTypes: [{ code: "InternalReceiptVoucher", label: "Comprobante interno", description: null }],
-  withholdingConcepts: [], withholdingJurisdictions: [], purchaseCostEvidenceTypes: [], purchaseCostKinds: [],
+  purchaseCostEvidenceTypes: [], purchaseCostKinds: [],
   purchaseCostTreatments: [], purchaseCostAllocationMethods: [], purchaseTaxRates: [], purchaseTaxTreatments: [],
   purchaseCurrencies: [{ code: "COP", label: "Peso colombiano", description: null }],
   exchangeRateSources: [{ code: "FunctionalCurrency", label: "Moneda funcional", description: null }],

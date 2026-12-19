@@ -5,6 +5,7 @@ using Auraly.BuildingBlocks.Domain.Identifiers;
 using Auraly.Contracts.Authorization;
 using Auraly.Contracts.Organization;
 using Auraly.Contracts.Sales;
+using Auraly.Commerce.Taxation.Contracts;
 using Auraly.Domain.Authorization;
 using Auraly.Fiscal.Core;
 using Auraly.Pos.Edge.Infrastructure;
@@ -40,7 +41,8 @@ public sealed record CompleteDraftRequest(
     IReadOnlyCollection<CompletePaymentRequest> Payments,
     PosSaleUblSnapshotContract? UblSnapshot = null,
     string DocumentType = PosSaleDocumentTypes.Invoice,
-    CompleteCreditRequest? Credit = null);
+    CompleteCreditRequest? Credit = null,
+    IReadOnlyList<WithholdingAdjustmentRequest>? WithholdingAdjustments = null);
 
 internal sealed record PosFiscalHostSettings(
     string SupplierTaxId,
@@ -157,6 +159,14 @@ internal static class PosSaleHostModule
                     settings.DeviceId, DateTimeOffset.Now, ct)
                 : null;
             return Results.Ok(new { document, fiscal });
+        });
+
+        edge.MapGet("/withholdings", async (PosLocalSessionAccessor sessions, PosCatalogStore catalog, CancellationToken ct) =>
+        {
+            var session = sessions.Required();
+            if (!session.Permissions.Contains(TaxationPermissionCodes.ManageWithholdingRules))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return Results.Ok(await catalog.GetSaleWithholdingsAsync(ct));
         });
 
         edge.MapGet("/drafts/{draftId:guid}/settlement", async (
@@ -285,7 +295,8 @@ internal static class PosSaleHostModule
                                 .Append(CommercePermissionCodes.SalesBelowCost)
                                 .ToHashSet(StringComparer.Ordinal),
                         credit,
-                        session.DisplayName, CostCenterId: runtime.CostCenter.CostCenterId),
+                        session.DisplayName, CostCenterId: runtime.CostCenter.CostCenterId,
+                        WithholdingAdjustments: request.WithholdingAdjustments),
                     ct, async (draft, documentId, token) =>
                         await ordersServer.PrepareRecoveredCheckoutAsync(draft, documentId.Value, session, token));
                 if (authorization is not null)

@@ -259,7 +259,7 @@ export interface VoucherAppliedPaymentMethod { sourceLineId:string;paymentMethod
 export interface VoucherDraftLine { accountId:string|null;partyId:string|null;costCenterId:string|null;description:string;debit:number;credit:number;reference?:string|null;lineId?:string|null;baseAmount?:number|null;
   existingPosition?:{subledgerKind:"Payable"|"Receivable"|"SupplierCredit"|"CustomerCredit";subledgerId:string;reversesTransactionId?:string|null}|null;
   financialGroupId?:string|null;dueDate?:string|null;partySiteId?:string|null;paymentEvidence?:VoucherPaymentEvidence|null;
-  financialDiscountEarned?:boolean|null;financialConceptId?:string|null;financialConceptTargetLineId?:string|null; }
+  financialDiscountEarned?:boolean|null;financialConceptId?:string|null;financialConceptTargetLineId?:string|null; withholding?:WithholdingAdjustment|null; }
 export interface VoucherDraftAdjustment { subledgerKind:"Receivable"|"Payable";subledgerId:string;direction:"Increase"|"Decrease";amount:number;counterpartAccountId:string|null;costCenterId:string|null; }
 export interface VoucherFiscalAcquisition {
   sourceLineId:string;taxExclusiveAmount:number;taxProfileId:string|null;

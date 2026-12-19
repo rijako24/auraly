@@ -86,6 +86,8 @@ public sealed partial class SqlAccountingStore(
             {
                 if (accepted.PayloadVersion == 4)
                 {
+                    if (accepted.Lines.Any(line => line.Withholding is not null))
+                        await fiscalParticipant.PersistWithholdingsAsync(connection, transaction, user, accepted, token);
                     await AcceptVoucherPaymentGroupsAsync(connection, transaction, user, accepted, cancellationToken);
                     if (preparedFiscal is not null)
                         await fiscalParticipant.PersistAsync(connection, transaction, user, accepted, preparedFiscal, token);
@@ -148,7 +150,7 @@ public sealed partial class SqlAccountingStore(
     private static VoucherDraftLine ToCapturedVoucherLine(ManualVoucherLineRequest line) => new(
         line.AccountId, line.PartyId, line.CostCenterId, line.Description, line.Debit, line.Credit,
         line.Reference, line.LineId, line.BaseAmount, line.ExistingPosition, line.FinancialGroupId, line.DueDate,
-        line.PartySiteId, line.PaymentEvidence, line.FinancialDiscountEarned, line.FinancialConceptId, line.FinancialConceptTargetLineId);
+        line.PartySiteId, line.PaymentEvidence, line.FinancialDiscountEarned, line.FinancialConceptId, line.FinancialConceptTargetLineId, line.Withholding);
 
     private async Task<AccountingManualDocumentAcceptance> AcceptManualDocumentAsync<T>(
         AccountingUserIdentity user, Guid documentId, string documentType,

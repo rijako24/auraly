@@ -116,15 +116,6 @@ public sealed class OrderBatchService(
             }
         }
 
-        var settlementWarmup = checkout.WarmSettlementBatchAsync(
-            identity,
-            actor.BusinessId,
-            batchOrders.Values
-                .Where(order => order.CustomerId.HasValue)
-                .Select(order => order.CustomerId!.Value)
-                .Distinct()
-                .ToArray(),
-            cancellationToken);
         var preparedOrders = new Dictionary<Guid, OrderDetail>();
         var preparationFailures = new Dictionary<Guid, string>();
         foreach (var orderId in normalizedOrders)
@@ -146,7 +137,6 @@ public sealed class OrderBatchService(
                 preparationFailures.Add(orderId, exception.Message);
             }
         }
-        await settlementWarmup;
 
         var results = new List<InvoiceOrderResult>(normalizedOrders.Length);
         var completed = 0;

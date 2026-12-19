@@ -302,11 +302,7 @@ Purchasing es el propietario de la orden y su cumplimiento. Inventario sólo cam
 
 La fecha física de recepción la registra el sistema al guardar o confirmar y no se edita en la interfaz. El usuario sí informa la fecha de emisión del documento de compra. Esa fecha gobierna la causación contable, las retenciones y el inicio de la cuenta por pagar. `Suppliers.DefaultPaymentDueDays` es la condición comercial canónica del proveedor y propone el vencimiento como fecha de emisión más ese plazo. El usuario puede ajustarlo para reflejar la condición pactada en el documento concreto; el servidor exige que no sea anterior a la emisión.
 
-La retención se calcula exclusivamente en `WithholdingEngine` por medio de
-`WithholdingService` al confirmar. El documento transporta ese resultado y el
-procesador lo persiste como snapshot inmutable. El detalle de la recepción lee
-ese snapshot para mostrar reglas, tarifas, deducciones y neto por pagar; no
-recalcula valores históricos en Purchasing ni en la interfaz.
+Cada factura y su costo adicional conservan selecciones independientes del [catálogo manual](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo). El motor tributario valida las bases y los ajustes en COP, y la confirmación conserva el cálculo autorizado. La ausencia de perfil tributario permite continuar. El documento histórico conserva la evidencia aceptada.
 
 Las tablas de órdenes pertenecen al esquema `purchasing`. Las consultas y mutaciones nuevas se versionan en el proyecto de base de datos mediante procedimientos de los esquemas `purchasing` y `reporting`; los stores y handlers de C# sólo hacen invocaciones parametrizadas y no contienen SQL embebido.
 

@@ -38,36 +38,23 @@ public sealed record TaxationUserIdentity(
 
 public sealed record WithholdingRuleView(
     Guid RuleId, Guid BusinessId, int Version, string Code, string Name,
-    string Kind, string Direction, string Moment, string BaseKind, string? ConceptCode,
-    string? JurisdictionCode, decimal Rate, decimal MinimumBase,
-    IReadOnlyList<string> RequiredResponsibilities, DateOnly EffectiveFrom,
-    DateOnly? EffectiveTo, bool IsActive, bool AppliesAutomatically = true,
-    Guid? DefaultAccountId = null);
+    string Kind, string BaseKind, string? JurisdictionCode, decimal Rate, decimal MinimumBase,
+    bool IsActive, Guid? PurchaseAccountId, Guid? SaleAccountId,
+    string? PurchaseAccountCode, string? PurchaseAccountName, string? SaleAccountCode, string? SaleAccountName);
 
 public sealed record SaveWithholdingRuleRequest(
-    Guid BusinessId, string Code, string Name, string Kind, string Direction,
-    string Moment, string BaseKind, string? ConceptCode, string? JurisdictionCode,
-    decimal Rate, decimal MinimumBase, IReadOnlyCollection<string> RequiredResponsibilities,
-    DateOnly EffectiveFrom, DateOnly? EffectiveTo, bool IsActive, bool AppliesAutomatically = true,
-    Guid? DefaultAccountId = null);
+    Guid BusinessId, string Code, string Name, string Kind, string? JurisdictionCode,
+    decimal Rate, decimal MinimumBase, bool IsActive, Guid? PurchaseAccountId, Guid? SaleAccountId,
+    int? Version = null);
 
 public sealed record CounterpartyTaxProfileView(
     Guid BusinessId, Guid CounterpartyId,
-    bool AppliesWithholding,
     IReadOnlyList<string> Responsibilities, string? JurisdictionCode,
     DateTimeOffset UpdatedAt);
 
 public sealed record SaveCounterpartyTaxProfileRequest(
     Guid BusinessId, Guid CounterpartyId,
-    bool AppliesWithholding,
     IReadOnlyCollection<string> Responsibilities, string? JurisdictionCode);
-
-public sealed record WithholdingPreviewRequest(
-    Guid BusinessId, string Direction, string Moment, Guid CounterpartyId,
-    string? ConceptCode, string? JurisdictionCode, decimal TaxExclusiveAmount,
-    decimal VatAmount, DateTimeOffset OccurredAt,
-    IReadOnlyCollection<string>? CounterpartyResponsibilities = null,
-    IReadOnlyCollection<Guid>? PreviouslyRecognizedRuleIds = null);
 
 public sealed record WithholdingLineSnapshot(
     Guid RuleId, int RuleVersion, string RuleCode, string Name, string Kind,
@@ -75,16 +62,16 @@ public sealed record WithholdingLineSnapshot(
     string? JurisdictionCode, Guid? AccountId = null, Guid? ManualLineId = null);
 
 public sealed record WithholdingAdjustmentRequest(
-    Guid RuleId, string Action, decimal? TaxableBase, decimal? Amount, string Reason,
-    Guid? ManualLineId = null, string? Kind = null, string? Name = null,
-    decimal? Rate = null, string? JurisdictionCode = null, Guid? AccountId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? ReviewBasisHash = null);
+    Guid RuleId, int RuleVersion, Guid ManualLineId, decimal? TaxableBase = null,
+    decimal? Amount = null, string? Reason = null);
 
 public sealed record WithholdingAdjustmentSnapshot(
     Guid RuleId, int RuleVersion, string Action, decimal? AutomaticTaxableBase,
     decimal? AutomaticAmount, decimal? TaxableBase, decimal? Amount,
-    string Reason, Guid AdjustedByUserId, Guid? ManualLineId = null, Guid? AccountId = null);
+    string Reason, Guid AdjustedByUserId, Guid? ManualLineId = null, Guid? AccountId = null,
+    decimal? MinimumBase = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HasExplicitBase = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HasExplicitAmount = false);
 
 public sealed record WithholdingCalculationSnapshot(
     decimal GrossAmount, decimal WithholdingTotal, decimal NetAmount,

@@ -1,3 +1,5 @@
+import type { WithholdingAdjustment } from "@/services/api/taxation";
+import type { ManualRule } from "@/lib/manual-withholdings";
 import { toast } from "sonner";
 import type { OrderInvoicePaymentDetails } from "@/services/orders/commerce-orders-client";
 import type { PaymentMethod, PaymentMethodCatalogSnapshot, PaymentMethodPage, PaymentMethodQuery } from "@/services/api/payment-methods";
@@ -807,6 +809,7 @@ export interface PosClient {
   deleteTemporary(draftId: string, authorization?: PosSensitiveAuthorization): Promise<void>;
   recoverTemporary(draftId: string): Promise<PosDraft>;
   validateDraftInventory(draftId: string): Promise<PosInventoryValidation>;
+  listSaleWithholdings(): Promise<ManualRule[]>;
   previewSettlement(draftId: string): Promise<PosSaleSettlement>;
   printerConfigurationForSale(): Promise<{ configuration: PosPrinterConfiguration; direct: boolean }>;
   completeSale(
@@ -817,6 +820,7 @@ export interface PosClient {
     credit?: PosCreditTerms | null,
     authorization?: PosSensitiveAuthorization,
     printChoice?: PosPrintTemplateFormat | "none" | null,
+    withholdingAdjustments?: WithholdingAdjustment[],
   ): Promise<PosCompleteSaleResult>;
   searchIssuedSales(search?: string, skip?: number, take?: number): Promise<PosIssuedSaleSearchPage>;
   searchServerIssuedSales(
@@ -1788,13 +1792,14 @@ export class PosEdgeClient implements PosClient {
     credit: PosCreditTerms | null = null,
     authorization?: PosSensitiveAuthorization,
     printChoice: PosPrintTemplateFormat | "none" | null = null,
+    withholdingAdjustments?: WithholdingAdjustment[],
   ) {
     const result = await this.request<PosEdgeCompleteSaleResult>(
       `/edge/v1/drafts/${draftId}/complete`,
       {
         method: "POST",
         headers: sensitiveHeaders(authorization),
-        body: JSON.stringify({ customerIdentification, payments, documentType, credit }),
+        body: JSON.stringify({ customerIdentification, payments, documentType, credit, withholdingAdjustments }),
       },
     );
     const receipt: PosPrintableReceipt = {
@@ -1963,6 +1968,10 @@ export class PosEdgeClient implements PosClient {
     return this.request<PosInventoryValidation>(
       `/edge/v1/drafts/${draftId}/inventory-validation`,
     );
+  }
+
+  listSaleWithholdings() {
+    return this.request<ManualRule[]>("/edge/v1/withholdings");
   }
 
   previewSettlement(draftId: string) {

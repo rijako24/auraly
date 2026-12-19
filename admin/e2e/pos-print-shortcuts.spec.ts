@@ -2,9 +2,9 @@ import { expect, test, type Route } from "@playwright/test";
 import { login } from "./support/auth";
 
 for (const mode of ["browser", "installed-online", "prepared"] as const) {
-  for (const catalogState of ["ready", "credit", "credit-multiple", "credit-missing", "cards", "missing", "previous", "rejected"] as const) {
+  for (const catalogState of ["ready", "retention", "credit", "credit-multiple", "credit-missing", "cards", "missing", "previous", "rejected"] as const) {
   const configuredCredit = catalogState === "credit" || catalogState === "credit-multiple";
-  test(`${catalogState === "rejected" ? "rejected confirmation shows its error inside checkout without printing" : catalogState === "cards" ? "native card capture opens only after selecting a form and preserves approval" : catalogState === "missing" || catalogState === "previous" ? `unavailable ${catalogState} catalog blocks new capture without legacy fallback` : catalogState === "credit-missing" ? "credit without a configured form cannot be selected by button or shortcut" : configuredCredit ? `configured money and ${catalogState} form keep the existing checkout` : "printing letters preserve amounts and a failed logo never blocks sales"} (${mode})`, async ({ page, baseURL }) => {
+  test(`${catalogState === "retention" ? "retención manual al cobrar" : catalogState === "rejected" ? "rejected confirmation shows its error inside checkout without printing" : catalogState === "cards" ? "native card capture opens only after selecting a form and preserves approval" : catalogState === "missing" || catalogState === "previous" ? `unavailable ${catalogState} catalog blocks new capture without legacy fallback` : catalogState === "credit-missing" ? "credit without a configured form cannot be selected by button or shortcut" : configuredCredit ? `configured money and ${catalogState} form keep the existing checkout` : "printing letters preserve amounts and a failed logo never blocks sales"} (${mode})`, async ({ page, baseURL }) => {
     test.setTimeout(150_000);
     if (process.env.AURALY_E2E_TENANT_KEY) await login(page, undefined, 90_000);
     else await page.context().addCookies([{ name: "auth_token", value: "printing-test", url: baseURL!, httpOnly: true }]);
@@ -12,7 +12,7 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
     const businessId = "22222222-2222-2222-2222-222222222222";
     const warehouseId = "33333333-3333-3333-3333-333333333333";
     const user = { userId: "44444444-4444-4444-4444-444444444444", tenantId, tenantKey: "TEST",
-      username: "test", firstName: "Prueba", lastName: "Impresión", roles: [], permissions: ["pos.sales.create"] };
+      username: "test", firstName: "Prueba", lastName: "Impresión", roles: [], permissions: ["pos.sales.create", ...(catalogState === "retention" ? ["commerce.taxation.withholdings.manage","commerce.taxation.withholdings.view"] : [])] };
     const workspace = { businessId, warehouseId, businessName: "Empresa Prueba", warehouseName: "Principal",
       warehouseCode: "B01", warehouseAllowsNegativeStockSales: true, hasActiveEdgeEnrollment: false,
       fiscalReadyForOnlineSales: true, hasDianDocumentQuota: true, fiscalWarningMessages: [], workSessionId: "session" };
@@ -21,7 +21,7 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
       currencyCode: "COP", priceSource: "Public", discount: 0, documentUnitCost: 500,
       net: 1000, tax: 0, total: 1000 };
     const draft = { draftId: "draft", ...workspace, userId: user.userId, status: "Active", version: 1,
-      customerId: configuredCredit || catalogState === "credit-missing" ? "customer" : null, lines: [line], untaxedAmount: 1000, taxAmount: 0, payableAmount: 1000 };
+      customerId: catalogState === "retention" || configuredCredit || catalogState === "credit-missing" ? "customer" : null, lines: [line], untaxedAmount: 1000, taxAmount: 0, payableAmount: 1000 };
     const nextDraft = { ...draft, draftId: "next", lines: [], untaxedAmount: 0, payableAmount: 0 };
     const toEdge = (value: typeof draft | typeof nextDraft) => ({ ...value, draftId: { value: value.draftId },
       lines: value.lines.map(item => ({ ...item, productId: { value: item.productId } })) });
@@ -85,6 +85,10 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
         requiresElectronicInvoice: false, isCreditEnabled: true, availableCredit: 10000,
       };
       else if (path.endsWith("/inventory-validation")) body = { isValid: true, wasValidated: true, issues: [] };
+      else if (path.endsWith("/withholding-rules") || path.endsWith("/withholdings")) body = [{
+        ruleId: "retention", version: 1, businessId, isActive: true, code: "RET", name: "Retención prueba",
+        kind: "IncomeTax", rate: 10, minimumBase: 0, saleAccountId: "cuenta",
+      }];
       else if (path.endsWith("/settlement")) body = { grossAmount: 1000, withholdingTotal: 0, netAmount: 1000, lines: [] };
       else if (path.endsWith("/settlement-configuration")) body = { isAccountingEnabled: false, bankAccounts: [],
         ...(catalogState === "missing" ? {} : { paymentMethods: { contractVersion: catalogState === "previous" ? 1 : 2, forms } }) };
@@ -116,6 +120,25 @@ for (const mode of ["browser", "installed-online", "prepared"] as const) {
     await page.route("**/api/**", handle);
     await page.route("**/edge/v1/**", handle);
 
+    if (catalogState === "retention") {
+      test.setTimeout(75_000);
+      await page.goto("/pos");
+      await expect(page.locator("#pos-scanner")).toBeEnabled({ timeout: 60000 });
+      const add = page.getByRole("button", { name: "Agregar retención" });
+      await expect(page.getByText("Retenciones", { exact: true })).toHaveCount(0);
+      await add.click();
+      const editor = page.getByRole("dialog", { name: "Agregar retención" });
+      await editor.getByLabel("Retención", { exact: true }).click();
+      await page.getByRole("option", { name: /Retención prueba/ }).click();
+      await expect(editor.getByLabel("Valor retenido")).toHaveValue("100");
+      await editor.getByRole("button", { name: "Agregar retención" }).click();
+      await expect(page.getByText("Retenciones", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: /^Cobrar/ }).click();
+      const payment = page.getByRole("dialog", { name: "Finalizar venta" });
+      await expect(payment.getByText("Retenciones", { exact: true })).toBeVisible();
+      await expect(payment.getByText(/\$\s*900/).first()).toBeVisible();
+      return;
+    }
     if (catalogState === "rejected") {
       await page.goto("/pos");
       await expect(page.locator("#pos-scanner")).toBeEnabled();

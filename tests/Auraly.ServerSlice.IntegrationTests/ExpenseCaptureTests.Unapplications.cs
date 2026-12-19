@@ -30,7 +30,7 @@ public sealed partial class ExpenseCaptureTests
         using (var activate = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
             new ActivateAccountingRequest(new(2026, 1, 1), "COP", "ZeroDeclared"))) activate.EnsureSuccessStatusCode();
         using (var profile = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, false, [], "11001"))) profile.EnsureSuccessStatusCode();
+            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, [], "11001"))) profile.EnsureSuccessStatusCode();
         var account = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             "5196", "Expense", "General", "Debit");
         var at = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
@@ -178,7 +178,7 @@ public sealed partial class ExpenseCaptureTests
         using (var activate = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
             new ActivateAccountingRequest(new(2026, 1, 1), "COP", "ZeroDeclared"))) activate.EnsureSuccessStatusCode();
         using (var profile = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, false, [], "11001"))) profile.EnsureSuccessStatusCode();
+            new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, [], "11001"))) profile.EnsureSuccessStatusCode();
         var account = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             "5196", "Expense", "General", "Debit");
         var advance = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,

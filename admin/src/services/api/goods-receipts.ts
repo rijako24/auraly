@@ -192,8 +192,9 @@ export interface GoodsReceiptDetail {
       accountId?: string | null; manualLineId?: string | null;
     }>;
     adjustments?: Array<{
-      ruleId: string; action: WithholdingAdjustment["action"];
+      ruleId: string; ruleVersion: number; action: string;
       taxableBase: number | null; amount: number | null; reason: string;
+      hasExplicitBase?: boolean; hasExplicitAmount?: boolean;
       manualLineId?: string | null; accountId?: string | null;
     }> | null;
   } | null;
@@ -276,8 +277,6 @@ export interface GoodsReceiptOptions {
     allowedPurchaseEvidenceTypes: PurchaseEvidenceType[];
   }>;
   purchaseEvidenceTypes: Array<{ code: PurchaseEvidenceType; label: string; description: string | null }>;
-  withholdingConcepts: Array<{ code: string; label: string }>;
-  withholdingJurisdictions: Array<{ code: string; label: string }>;
   purchaseCostEvidenceTypes: Array<{ code: PurchaseEvidenceType; label: string; description: string | null }>;
   purchaseCostKinds: Array<{ code: PurchaseCostKind; label: string; description: string | null }>;
   purchaseCostTreatments: Array<{ code: PurchaseCostTreatment; label: string; description: string | null }>;

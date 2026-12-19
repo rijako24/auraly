@@ -370,7 +370,7 @@ public sealed partial class AccountingService(
         if (request.PayloadVersion != 4 && (request.VoucherTypeCode is not null || request.WorkSessionId is not null ||
             request.CurrencyCode is not null || request.FinancialEffects is not null || request.FiscalCapture is not null ||
             request.Lines?.Any(line => line is not null && (line.ExistingPosition is not null || line.FinancialGroupId is not null ||
-                line.DueDate is not null || line.PartySiteId is not null || line.PaymentEvidence is not null || line.Reference is not null || line.FinancialConceptId is not null || line.FinancialConceptTargetLineId is not null)) == true))
+                line.DueDate is not null || line.PartySiteId is not null || line.PaymentEvidence is not null || line.Reference is not null || line.FinancialConceptId is not null || line.FinancialConceptTargetLineId is not null || line.Withholding is not null)) == true))
             throw new AccountingValidationException("Los vínculos y efectos financieros requieren la versión financiera del comprobante.");
         if (request.VoucherId == Guid.Empty || request.BusinessId != user.BusinessId || request.MainPartyId == Guid.Empty ||
             request.Lines is null || request.Lines.Count is < 2 or > 500)
@@ -383,7 +383,7 @@ public sealed partial class AccountingService(
             if (line is null)
                 throw new AccountingValidationException("El comprobante contiene una partida vacía.");
             if(line.FinancialConceptId==Guid.Empty || line.FinancialConceptTargetLineId == Guid.Empty ||
-                line.FinancialConceptTargetLineId is not null && line.FinancialConceptId is null)
+                line.FinancialConceptTargetLineId is not null && line.FinancialConceptId is null && line.Withholding is null)
                 throw new AccountingValidationException("La identidad del concepto financiero no es válida.");
             ValidateText(line.Description, 500, "Descripción de la partida");
         }

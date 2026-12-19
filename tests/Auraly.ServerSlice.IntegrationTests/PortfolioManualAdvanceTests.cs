@@ -223,7 +223,7 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
             if (supplier)
             {
                 using (var profile = await client.PutAsJsonAsync($"/api/commerce/v1/taxation/counterparty-profiles/{fixture.SupplierId}",
-                    new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, false, [], "11001")))
+                    new SaveCounterpartyTaxProfileRequest(fixture.BusinessId, fixture.SupplierId, [], "11001")))
                     profile.EnsureSuccessStatusCode();
                 var conceptId = Guid.NewGuid();
                 using (var expenseScope = fixture.CreateScope())

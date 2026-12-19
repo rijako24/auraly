@@ -292,71 +292,14 @@ public sealed partial class GoodsReceiptWorkspaceTests(
     }
 
     [Fact]
-    public async Task Workspace_options_expose_purchase_concepts_and_colombian_municipalities()
+    public async Task Goods_receipt_options_do_not_load_tax_matching_catalogs()
     {
-        var ruleId = Guid.NewGuid();
-        var suffix = ruleId.ToString("N")[..8];
-        var conceptCode = $"SERV-{suffix}";
-        string cityCode;
-        string cityName;
-
-        await using (var connection = new SqlConnection(fixture.ConnectionString))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                INSERT dbo.WithholdingRules
-                  (RuleId,Version,BusinessId,Code,Name,Kind,Direction,Moment,BaseKind,
-                   ConceptCode,JurisdictionCode,Rate,MinimumBase,RequiredResponsibilities,
-                   EffectiveFrom,EffectiveTo,IsActive,CreatedAt,CreatedByUserId)
-                VALUES
-                  (@RuleId,1,@BusinessId,@Code,N'Servicios de prueba',N'IncomeTax',N'Purchase',
-                   N'Accrual',N'TaxExclusiveAmount',@ConceptCode,NULL,2.5,0,N'[]',
-                   CAST(SYSDATETIMEOFFSET() AS date),NULL,1,SYSDATETIMEOFFSET(),@UserId);
-
-                SELECT TOP (1) city.Code,city.Name
-                FROM dbo.Cities city
-                JOIN dbo.AdministrativeDivisions division
-                  ON division.AdministrativeDivisionId=city.AdministrativeDivisionId
-                JOIN dbo.Countries country ON country.CountryId=division.CountryId
-                WHERE country.Code=N'CO' AND country.IsActive=1
-                  AND division.IsActive=1 AND city.IsActive=1
-                ORDER BY city.Name,city.Code;
-                """;
-            command.Parameters.AddWithValue("@RuleId", ruleId);
-            command.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
-            command.Parameters.AddWithValue("@Code", $"WR-{suffix}");
-            command.Parameters.AddWithValue("@ConceptCode", conceptCode);
-            command.Parameters.AddWithValue("@UserId", fixture.UserId);
-            await using var reader = await command.ExecuteReaderAsync();
-            Assert.True(await reader.ReadAsync());
-            cityCode = reader.GetString(0);
-            cityName = reader.GetString(1);
-        }
-
-        try
-        {
-            using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts);
-            using var response = await client.GetAsync("/api/commerce/v1/goods-receipts/options");
-            var responseBody = await response.Content.ReadAsStringAsync();
-            Assert.True(response.IsSuccessStatusCode, responseBody);
-            var options = await response.Content.ReadFromJsonAsync<GoodsReceiptWorkspaceOptions>();
-
-            Assert.NotNull(options);
-            Assert.Contains(options.WithholdingConcepts,
-                item => item.Code == conceptCode && item.Label.Contains("Servicios de prueba"));
-            Assert.Contains(options.WithholdingJurisdictions,
-                item => item.Code == cityCode && item.Label.Contains(cityName));
-        }
-        finally
-        {
-            await using var connection = new SqlConnection(fixture.ConnectionString);
-            await connection.OpenAsync();
-            await using var delete = new SqlCommand(
-                "DELETE dbo.WithholdingRules WHERE RuleId=@RuleId;", connection);
-            delete.Parameters.AddWithValue("@RuleId", ruleId);
-            await delete.ExecuteNonQueryAsync();
-        }
+        using var client = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadGoodsReceipts);
+        using var response = await client.GetAsync("/api/commerce/v1/goods-receipts/options");
+        response.EnsureSuccessStatusCode();
+        using var body = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.False(body.RootElement.TryGetProperty("withholdingConcepts", out _));
+        Assert.False(body.RootElement.TryGetProperty("withholdingJurisdictions", out _));
     }
 
     [Fact]
@@ -548,14 +491,12 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         var request = CreateDraft();
         var concept = "MAN-" + Guid.NewGuid().ToString("N")[..12];
         var rule = new SaveWithholdingRuleRequest(fixture.BusinessId, concept,
-            "Retención adicional de compra", "IncomeTax", "Purchase", "Accrual",
-            "TaxExclusiveAmount", concept, null, 2.5m, 0m, [],
-            new DateOnly(2026, 1, 1), null, true);
+            "Retención de compra", "IncomeTax", null, 2.5m, 0m, true, await fixture.WithholdingAccountAsync(), null);
         using var createdRule = await client.PostAsJsonAsync(
             "/api/commerce/v1/taxation/withholding-rules", rule);
         createdRule.EnsureSuccessStatusCode();
         var savedRule = (await createdRule.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
-        var adjustment = new WithholdingAdjustmentRequest(savedRule.RuleId, "Add", 10m, 0.25m,
+        var adjustment = new WithholdingAdjustmentRequest(savedRule.RuleId, savedRule.Version, Guid.NewGuid(), 10m, 0.25m,
             "Retención revisada para esta factura");
         var costAdjustment = adjustment with { TaxableBase = 5m, Amount = 0.10m,
             Reason = "Retención revisada para el flete" };
@@ -672,13 +613,13 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         {
             using var disabled = await client.PutAsJsonAsync(
                 $"/api/commerce/v1/taxation/withholding-rules/{savedRule.RuleId}",
-                rule with { IsActive = false });
+                rule with { IsActive = false, Version = savedRule.Version });
             disabled.EnsureSuccessStatusCode();
         }
     }
 
     [Fact]
-    public async Task One_off_withholding_without_a_rule_is_reviewed_on_purchase_invoice()
+    public async Task Manual_reteica_is_reviewed_on_purchase_invoice_and_additional_cost()
     {
         using var client = fixture.CreateAdminClient(
             PurchasingPermissionCodes.CreateGoodsReceipts,
@@ -699,9 +640,12 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         }
         var request = CreateDraft();
         var lineId = Guid.NewGuid();
-        var manual = new WithholdingAdjustmentRequest(Guid.Empty, "Manual", 10m, 0.10m,
-            "Retención puntual de la factura", lineId, WithholdingKinds.IndustryCommerce,
-            "ReteICA puntual", 1m, "11001", accountId);
+        using var created = await client.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules",
+            new SaveWithholdingRuleRequest(fixture.BusinessId, "ICA-" + Guid.NewGuid().ToString("N")[..12],
+                "ReteICA puntual", WithholdingKinds.IndustryCommerce, "11001", 1m, 0m, true, accountId, null));
+        created.EnsureSuccessStatusCode();
+        var rule = (await created.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
+        var manual = new WithholdingAdjustmentRequest(rule.RuleId, rule.Version, lineId, 10m, 0.10m, "Retención puntual de la factura");
         using var previewResponse = await client.PostAsJsonAsync(
             "/api/commerce/v1/goods-receipts/withholding-preview",
             new PreviewGoodsReceiptWithholdingRequest(fixture.BusinessId, fixture.SupplierId,
@@ -748,7 +692,7 @@ public sealed partial class GoodsReceiptWorkspaceTests(
         await persisted.OpenAsync();
         await using var evidence = new SqlCommand("""
             SELECT COUNT(*) FROM dbo.DocumentWithholdingLines
-            WHERE AccountId=@AccountId AND RuleId IS NULL
+            WHERE AccountId=@AccountId AND RuleId IS NOT NULL
               AND ManualLineId IN (@MainLineId,@CostLineId);
             """, persisted);
         evidence.Parameters.AddWithValue("@AccountId", accountId);

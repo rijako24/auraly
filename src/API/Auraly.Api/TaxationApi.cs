@@ -14,10 +14,10 @@ public static class TaxationApi
             HttpContext context, bool includeInactive, WithholdingService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.ListAsync(context.User.ToTaxationIdentity(), includeInactive, ct), Results.Ok));
         group.MapGet("/withholdings/applied", async (
-            HttpContext context, DateOnly from, DateOnly to, int page, int pageSize,
+            HttpContext context, DateOnly from, DateOnly to, int page, int pageSize, bool? sales,
             WithholdingService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.ListAppliedAsync(
-                context.User.ToTaxationIdentity(), from, to, page, pageSize, ct), Results.Ok));
+                context.User.ToTaxationIdentity(), from, to, page, pageSize, ct, sales ?? false), Results.Ok));
         group.MapPost("/withholding-rules", async (
             HttpContext context, SaveWithholdingRuleRequest request, WithholdingService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.SaveAsync(context.User.ToTaxationIdentity(), null, request, ct),
@@ -35,9 +35,6 @@ public static class TaxationApi
             WithholdingService service, CancellationToken ct) =>
             await ExecuteAsync(() => service.SaveProfileAsync(context.User.ToTaxationIdentity(),
                 request with { CounterpartyId = counterpartyId }, ct), Results.Ok));
-        group.MapPost("/withholdings/preview", async (
-            HttpContext context, WithholdingPreviewRequest request, WithholdingService service, CancellationToken ct) =>
-            await ExecuteAsync(() => service.PreviewAsync(context.User.ToTaxationIdentity(), request, ct), Results.Ok));
         return endpoints;
     }
 

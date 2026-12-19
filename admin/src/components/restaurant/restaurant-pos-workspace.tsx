@@ -131,7 +131,7 @@ export function RestaurantPosWorkspace({ option }: {
   const [cancelExplanation, setCancelExplanation] = useState("");
   const [cancelRequestId, setCancelRequestId] = useState<string | null>(null);
   const [checkoutPreview, setCheckoutPreview] = useState<{
-    grossAmount: number; withholdingTotal: number; netAmount: number;
+    grossAmount: number; withholdingTotal: number; netAmount: number; subtotal: number; vat: number;
   } | null>(null);
   const [checkoutKey, setCheckoutKey] = useState<string | null>(null);
   const [collectionSummary, setCollectionSummary] =
@@ -768,6 +768,7 @@ export function RestaurantPosWorkspace({ option }: {
     payments: PosPaymentInput[],
     version: number,
     printChoice: PosPrintTemplateFormat | "none",
+    withholdingAdjustments?: import("@/services/api/taxation").WithholdingAdjustment[],
   ) {
     if (!draft || !option.workSessionId || !checkoutKey || !paymentClient || busy)
       throw new Error("Vuelve a abrir el cobro para emitir el documento guardado.");
@@ -777,7 +778,7 @@ export function RestaurantPosWorkspace({ option }: {
     try {
       const result = await restaurantAccountApi.complete(
         draft.account.accountId, option.workSessionId,
-        { expectedVersion: version, payments,
+        { expectedVersion: version, payments, withholdingAdjustments,
           documentType: checkoutDocumentType, ...(option.costCenterId ? { costCenterId: option.costCenterId } : {}) }, checkoutKey);
       setCheckoutPreview(null);
       setCheckoutKey(null);
@@ -972,7 +973,8 @@ export function RestaurantPosWorkspace({ option }: {
         {cancellingAddition && <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Solicitar cancelación"><div className="w-full max-w-lg rounded-[2rem] border bg-card p-6 shadow-2xl"><p className="text-xs font-bold uppercase tracking-widest text-red-700 dark:text-red-300">Corrección de comanda</p><h2 className="mt-1 text-xl font-bold">{cancellingAddition.description}</h2><p className="mt-1 text-sm text-muted-foreground">Cocina o barra confirmará si ya se preparó. Hasta resolverlo, no se puede cobrar esta mesa.</p><label className="mt-5 block text-sm font-semibold">Cantidad a retirar<Input className="mt-2 h-12" type="number" min="1" max={cancellingAddition.quantity} step={cancellingAddition.allowsFractionalSale ? "0.0001" : "1"} value={cancelQuantity} onChange={(event) => { setCancelQuantity(Number(event.target.value)); setCancelRequestId(null); }}/></label><div className="mt-4"><p id="restaurant-cancellation-reason-label" className="text-sm font-semibold">Motivo</p><Select value={cancelReasonCode || undefined} onValueChange={(value) => { setCancelReasonCode(value); setCancelRequestId(null); }}><SelectTrigger aria-labelledby="restaurant-cancellation-reason-label" className="mt-2 h-14 rounded-2xl bg-background px-4 text-base"><SelectValue placeholder="Selecciona un motivo"/></SelectTrigger><SelectContent className="z-[60] rounded-2xl">{cancellationReasons.data?.filter((reason) => reason.isActive).map((reason) => <SelectItem className="min-h-12 text-base" key={reason.code} value={reason.code}>{reason.name}</SelectItem>)}</SelectContent></Select></div>{cancellationReasons.isError && <p role="alert" className="mt-2 text-sm text-destructive">No se pudieron cargar los motivos.</p>}<label className="mt-4 block text-sm font-semibold">¿Qué pasó?<textarea className="mt-2 min-h-24 w-full resize-y rounded-xl border bg-background p-3" maxLength={500} value={cancelExplanation} onChange={(event) => { setCancelExplanation(event.target.value); setCancelRequestId(null); }} placeholder="Explica la corrección para la estación y el supervisor"/></label><div className="mt-5 flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => { setCancelAdditionId(null); setCancelRequestId(null); }}>Volver</Button><Button disabled={busy || !cancelReasonCode || !cancelExplanation.trim() || cancelQuantity <= 0 || cancelQuantity > cancellingAddition.quantity || !cancellingAddition.allowsFractionalSale && !Number.isInteger(cancelQuantity)} onClick={() => void requestCancellation()}>{busy ? "Enviando…" : "Solicitar cancelación"}</Button></div></div></div>}
     {checkoutPreview && collectionSummary && paymentClient && draft &&
       option.workSessionId && <RestaurantPaymentDialog
-      draft={draft} summary={collectionSummary} client={paymentClient}
+      draft={draft} summary={collectionSummary} client={paymentClient} bases={checkoutPreview}
+      canWithhold={permissions.includes("commerce.taxation.withholdings.manage")}
       workSessionId={option.workSessionId}
       busy={busy} documentType={checkoutDocumentType}
       documentTypeBlockReason={documentTypeBlockReason}

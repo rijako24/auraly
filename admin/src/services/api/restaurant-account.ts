@@ -231,6 +231,7 @@ export type RestaurantCommandBoardPage = {
 };
 
 export type RestaurantSettlementPreview = {
+  subtotal: number; vat: number;
   grossAmount: number;
   withholdingTotal: number;
   netAmount: number;
@@ -407,7 +408,7 @@ export const restaurantAccountApi = {
     `/commerce/v1/restaurant/accounts/${accountId}/collections/${collectionId}/reverse`,
     { expectedAccountVersion }),
   complete: (accountId: string, workSessionId: string,
-    checkout: { expectedVersion: number; payments: PosPaymentInput[];
+    checkout: { expectedVersion: number; payments: PosPaymentInput[]; withholdingAdjustments?: import("./taxation").WithholdingAdjustment[];
       documentType: PosSaleDocumentType; costCenterId?:string|null }, idempotencyKey: string) =>
     apiClient.post<RestaurantCheckoutResponse>(
       `/commerce/v1/restaurant/accounts/${accountId}/complete`,
