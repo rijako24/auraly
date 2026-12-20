@@ -15,8 +15,6 @@ import type { PaymentMethodCatalogSnapshot } from "@/services/api/payment-method
 import { CardPaymentDetailsDialog, TransferPaymentDetailsDialog } from "@/components/payments/payment-details-dialogs";
 import { PaymentTypeButtons } from "@/components/payments/payment-type-buttons";
 import { focusPaymentEvidence } from "@/components/payments/use-payment-evidence-focus";
-import { DatePicker } from "@/components/ui/date-picker";
-import { Label } from "@/components/ui/label";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { PosPaymentInput, type PosClient, type PosCustomer, type PosSaleDocumentType, type PosPrintTemplateFormat } from "@/services/pos/pos-edge-client";
@@ -67,9 +65,7 @@ export function PosPaymentDialog({
   onCancel,
   onConfirm,
   portfolioDirection,
-  portfolioPaymentDate,
-  onBack,
-  embedded = false,
+  enablePosShortcuts = false,
   maxPaymentMethods,
   submissionError,
 }: {
@@ -92,12 +88,12 @@ export function PosPaymentDialog({
     methodLabels: Readonly<Record<string, string>>,
   ) => Promise<void>;
   portfolioDirection?: "receivable" | "payable";
-  portfolioPaymentDate?: { value: string; today?: string; onChange: (value: string) => void };
-  onBack?: () => void;
-  embedded?: boolean;
+  enablePosShortcuts?: boolean;
   maxPaymentMethods?: number;
   submissionError?: { title: string; message: string } | null;
 }) {
+  const embedded = Boolean(portfolioDirection);
+  const posShortcuts = !embedded || enablePosShortcuts;
   useBodyScrollLock(!embedded);
   const paymentMethods = usePosReferenceOptions(client, "payment-method");
   const cardFranchises = usePosReferenceOptions(client, "card-franchise");
@@ -159,10 +155,11 @@ export function PosPaymentDialog({
 
   useEffect(() => {
     const defaultMethod = methods.find((method) => method.code === "Cash");
-    if ((!defaultMethod && !embedded) || payments.length > 0) return;
-    setPayments([{ id: crypto.randomUUID(), methodCode: embedded ? "" : defaultMethod!.code,
+    if (payments.length > 0 || (!embedded && !defaultMethod) ||
+      (enablePosShortcuts && paymentMethods.isPending)) return;
+    setPayments([{ id: crypto.randomUUID(), methodCode: posShortcuts ? defaultMethod?.code ?? "" : "",
       amount: portfolioDirection ? total : paymentTotalForCollection(total), reference: null }]);
-  }, [methods, payments.length, total, portfolioDirection, embedded]);
+  }, [methods, payments.length, total, portfolioDirection, embedded, enablePosShortcuts, paymentMethods.isPending, posShortcuts]);
 
   // Invoice edits change a single tender. A split stays explicit until the amounts balance.
   const previousTotal = useRef(total);
@@ -316,7 +313,6 @@ export function PosPaymentDialog({
   }, [focusAmount, pendingFocusId, payments]);
 
   const canSubmit = (!embedded || total > 0 && payments.length <= (effectiveMaximum ?? 1)) && settlement.isValid && !busy && documentTypeReady && settlementConfigurationLoaded && catalogReady &&
-    (!portfolioDirection || !portfolioPaymentDate || Boolean(portfolioPaymentDate.value)) &&
     payments.every(payment=>
       forms.some(form=>form.paymentMethodId===payment.paymentMethodId && form.version===payment.paymentMethodVersion && form.methodCode===payment.methodCode)) &&
     !payments.some(payment => requiresCardCapture(payment.methodCode) && (!payment.cardFranchiseCode || !payment.approvalNumber?.trim())) &&
@@ -352,7 +348,7 @@ export function PosPaymentDialog({
   }, [canSubmit, printConfiguration]);
 
   useEffect(() => {
-    if (embedded) return;
+    if (!posShortcuts) return;
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (cardCapture || transferCapture) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
@@ -383,7 +379,7 @@ export function PosPaymentDialog({
     };
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [embedded, activePaymentId, addPayment, cardCapture, choosePrint, documentTypeLocked, methods, onChangeDocumentType, payments.length, portfolioDirection, removePayment, transferCapture]);
+  }, [posShortcuts, activePaymentId, addPayment, cardCapture, choosePrint, documentTypeLocked, methods, onChangeDocumentType, payments.length, portfolioDirection, removePayment, transferCapture]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -483,10 +479,10 @@ export function PosPaymentDialog({
           <div>
             <h2 id="pos-payment-title" className="flex items-center gap-2 text-xl font-semibold">
               <CreditCard className="h-5 w-5 text-teal-700" />
-              {portfolioDirection === "receivable" ? "Abono a cartera" : portfolioDirection === "payable" ? "Pago a proveedores" : "Finalizar venta"}
+              Finalizar venta
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Escribe el valor recibido. ↑/↓ recorre los valores; {methods.length ? `F1-F${shortcutCount}` : "las teclas F"} seleccionan el medio{portfolioDirection ? "." : " y F6 cambia el documento."}
+              Escribe el valor recibido. ↑/↓ recorre los valores; {methods.length ? `F1-F${shortcutCount}` : "las teclas F"} seleccionan el medio y F6 cambia el documento.
             </p>
           </div>
           <p className="text-right">
@@ -499,17 +495,14 @@ export function PosPaymentDialog({
         <div className={embedded ? "pb-3" : "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-5"}>
 
         {!embedded && <><section className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
-          {portfolioDirection ? <div><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Documento de pago</p><p className="mt-1 flex items-center gap-2 font-semibold text-slate-950"><Receipt className="h-4 w-4 text-teal-700"/>{portfolioDirection === "receivable" ? "Recibo de abono a cartera" : "Comprobante de pago a proveedor"}</p><p className="mt-1 text-xs text-slate-500">Se genera al confirmar el pago.</p></div> : <>
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Documento de venta</p><p className="mt-1 flex items-center gap-2 font-semibold text-slate-950">{documentType==="SalesInvoice"?<FileText className="h-4 w-4 text-teal-700"/>:<Receipt className="h-4 w-4 text-teal-700"/>}{documentType==="SalesInvoice"?"Factura electrónica":"Comprobante de venta"}</p><p className="mt-1 text-xs text-slate-500">{documentTypeLocked?"Este cliente requiere factura electrónica; la selección está protegida.":"Puedes elegir el documento antes de confirmar el pago."}</p></div>
             <button type="button" onClick={onChangeDocumentType} disabled={busy||(documentTypeLocked&&documentTypeReady)} className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:border-teal-500 disabled:cursor-not-allowed disabled:opacity-50">{documentTypeLocked?(documentTypeReady?"Factura obligatoria":"Configurar factura"):<>Cambiar documento <span className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-xs">F6</span></>}</button>
           </div>
-          {!documentTypeReady&&<p className="mt-3 rounded-lg bg-amber-100 px-3 py-2 text-sm text-amber-900">Completa la configuración de factura electrónica para poder emitir esta venta.</p>}</>}
+          {!documentTypeReady&&<p className="mt-3 rounded-lg bg-amber-100 px-3 py-2 text-sm text-amber-900">Completa la configuración de factura electrónica para poder emitir esta venta.</p>}
         </section>
-        {effectiveMaximum === 1 && <p className="mt-3 text-sm text-slate-500">Para varias facturas se usa un solo medio de pago.</p>}
-
         <PaymentTypeButtons
-          className={`mt-5 ${portfolioDirection ? "sm:grid-cols-4" : "md:grid-cols-3 xl:grid-cols-5"}`}
+          className="mt-5 md:grid-cols-3 xl:grid-cols-5"
           methods={methods.map(method => ({ ...method, disabled: busy || !catalogReady || !settlementConfigurationLoaded || !forms.some(form => form.methodCode === method.code) }))}
           onSelect={addPayment}
         /></>}
@@ -577,6 +570,7 @@ export function PosPaymentDialog({
                     else amountRefs.current.delete(payment.id);
                   }}
                   autoFocus={!embedded && index === 0}
+                  disabled={busy}
                   type="text"
                   inputMode="decimal"
                   data-payment-amount="true"
@@ -633,25 +627,19 @@ export function PosPaymentDialog({
             onClick={() => setPayments(current => [...current, { id: crypto.randomUUID(), methodCode: "", amount: settlement.missing, reference: null }])}>
             + Agregar medio por {money.format(settlement.missing)}
           </button>}
-        {!embedded && <div className={`mt-4 grid grid-cols-1 gap-3 ${withholdingTotal > 0 ? "sm:grid-cols-4" : portfolioDirection && !portfolioPaymentDate ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
+        {!embedded && <div className={`mt-4 grid grid-cols-1 gap-3 ${withholdingTotal > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
           <PaymentMetric label={withholdingTotal > 0 ? "Total venta" : "Total a pagar"} value={withholdingTotal > 0 ? grossTotal : settlement.paymentTotal} />
           {withholdingTotal > 0 && <PaymentMetric label="Retenciones" value={-withholdingTotal} />}
-          <PaymentMetric label={portfolioDirection==="payable"?"Valor pagado":"Valor recibido"} value={settlement.received} />
-          {portfolioDirection && portfolioPaymentDate && <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <Label htmlFor="portfolio-payment-date" className="text-xs font-medium uppercase tracking-wide text-slate-500">Fecha del pago</Label>
-            <DatePicker id="portfolio-payment-date" today={portfolioPaymentDate.today}
-              value={portfolioPaymentDate.value} onChange={portfolioPaymentDate.onChange}
-              disabled={busy} className="mt-1 border-slate-200 bg-white" />
-          </div>}
-          {!portfolioDirection && <PaymentMetric
+          <PaymentMetric label="Valor recibido" value={settlement.received} />
+          <PaymentMetric
             label="Cambio a entregar"
             value={settlement.change}
             highlight={settlement.change > 0}
-          />}
+          />
         </div>}
 
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-          {!embedded && <p className="text-xs text-slate-500">
+          {posShortcuts && <p className="text-xs text-slate-500">
             {methods.length ? `F1-F${shortcutCount}` : "Las teclas F"} cambian el medio enfocado; Enter confirma únicamente cuando el pago está completo y E elimina la fila activa.
           </p>}
           {portfolioDirection && settlement.received>settlement.paymentTotal ? <p role="alert" className="text-sm font-semibold text-red-700">La diferencia requiere un concepto o corregir los importes.</p> : <PaymentStatus settlement={settlement} embedded={embedded} />}
@@ -676,26 +664,25 @@ export function PosPaymentDialog({
 
         {submissionError && <div role="alert" className="shrink-0 border-t border-red-200 bg-red-50 px-5 py-3 text-sm text-red-900"><p className="font-semibold">{submissionError.title}</p><p className="mt-1">{submissionError.message}</p></div>}
         {printError && <p role="alert" className="shrink-0 border-t border-amber-200 bg-amber-50 px-5 py-2 text-sm text-amber-900">{printError}</p>}
-        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] gap-2 border-t border-slate-200 bg-white px-4 pt-3 [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] sm:flex sm:items-center sm:justify-between sm:px-5 sm:pb-4 sm:pt-4">
+        <div className={`shrink-0 gap-2 border-t border-slate-200 bg-white px-4 pt-3 [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-4 sm:pt-4 ${embedded ? "flex flex-col lg:flex-row lg:items-center lg:justify-between" : "grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] sm:flex sm:items-center sm:justify-between"}`}>
           <div className="col-span-2 flex flex-wrap items-center gap-1.5 text-sm text-slate-600 sm:col-auto" aria-label="Opciones de impresión">
             {PAYMENT_PRINT_SHORTCUTS.map(({ key, label, choice }) =>
               <button key={key} type="button" aria-keyshortcuts={key} aria-label={label} disabled={!canSubmit} onClick={() => choosePrint(choice)} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 font-medium transition-colors hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-50"><span className="font-bold text-teal-700 underline decoration-teal-500/60 decoration-2 underline-offset-4">{key}</span>{label.slice(1)}</button>)}
           </div>
           <div className="col-span-2 flex justify-end gap-2 sm:col-auto">
-          {portfolioDirection && onBack && <button type="button" onClick={onBack} disabled={busy} className="h-11 rounded-lg border border-slate-300 px-3 font-medium sm:px-5">Atrás</button>}
           <button
             type="button"
             onClick={onCancel}
             disabled={busy}
             aria-label={embedded ? "Cancelar" : undefined}
-            className="h-11 min-w-0 rounded-lg border border-slate-300 px-3 font-medium focus:outline-none focus:ring-2 focus:ring-slate-400 sm:px-5"
+            className="h-11 min-w-0 whitespace-nowrap rounded-lg border border-slate-300 px-3 font-medium focus:outline-none focus:ring-2 focus:ring-slate-400 sm:px-5"
           >
             {portfolioDirection ? "Cancelar" : "Cerrar"} <span className="ml-1 hidden text-xs text-slate-500 sm:inline">Esc</span>
           </button>
           <button
             type="submit"
             disabled={!canSubmit}
-            className="flex h-11 min-w-0 items-center justify-center gap-2 rounded-lg bg-teal-700 px-3 font-semibold text-white focus:outline-none focus:ring-4 focus:ring-teal-600/20 disabled:opacity-45 sm:min-w-48 sm:px-5"
+            className="flex h-11 min-w-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-teal-700 px-3 font-semibold text-white focus:outline-none focus:ring-4 focus:ring-teal-600/20 disabled:opacity-45 sm:min-w-48 sm:px-5"
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
             <span className="sm:hidden">{portfolioDirection ? "Confirmar pago" : "Emitir"}</span>
