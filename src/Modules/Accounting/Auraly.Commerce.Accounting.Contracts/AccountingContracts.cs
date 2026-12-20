@@ -489,7 +489,8 @@ public sealed record ReceiptAllocationCorrectionRequest(Guid CorrectionId, DateT
 public sealed record ReceiptCorrectionAllocation(Guid LineId, Guid ReceivableId, Guid AccountId, decimal Amount);
 
 public sealed record ReceiptCorrectionCapture(Guid PartyId, string PartyName, string DocumentNumber, decimal Amount,
-    IReadOnlyList<ReceiptOriginalApplication> Applications);
+    IReadOnlyList<ReceiptOriginalApplication> Applications, DateTimeOffset PaidAt, Guid CostCenterId,
+    string? CostCenterName, Guid OriginDocumentId, VoucherDraftPreparation Preparation);
 
 public sealed record ReceiptOriginalApplication(Guid ReceivableId, string DocumentNumber, decimal Amount);
 

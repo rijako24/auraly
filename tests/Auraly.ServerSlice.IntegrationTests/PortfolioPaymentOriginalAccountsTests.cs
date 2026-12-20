@@ -113,6 +113,12 @@ public sealed partial class ReceivablesVerticalSliceTests
         var capture = (await client.GetFromJsonAsync<ReceiptCorrectionCapture>(path))!;
         Assert.Equal(700m, capture.Amount);
         Assert.Equal(original, Assert.Single(capture.Applications).ReceivableId);
+        Assert.Equal(fixture.BusinessId, capture.CostCenterId);
+        Assert.Equal(payment.PaymentId, capture.OriginDocumentId);
+        Assert.Equal(payment.PaidAt, capture.PaidAt);
+        Assert.Equal(700m, capture.Preparation.Lines.Sum(line => line.Value.Debit));
+        Assert.Equal(700m, capture.Preparation.Lines.Sum(line => line.Value.Credit));
+        Assert.All(capture.Preparation.Lines, line => Assert.Equal(capture.CostCenterId, line.Value.CostCenterId));
         var item = new ReceiptCorrectionAllocation(Guid.NewGuid(), destination, accountId, 700m);
         var destinationEntry = (await client.GetFromJsonAsync<AccountingEntryView>(
             $"{api}/accounting/entries/by-document/{destination:D}"))!;

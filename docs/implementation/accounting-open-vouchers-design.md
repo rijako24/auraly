@@ -6236,11 +6236,19 @@ reaplicar conservan el centro de costo de las aplicaciones originales. Los recau
 conciliados, las aplicaciones previamente corregidas y los recibos que contienen
 anticipos requieren su flujo de corrección correspondiente.
 
-Editar comprobante habilita el formulario de captura original. En Recibos de
-caja, Editar recibo abre la edición de aplicaciones dentro del mismo documento.
-El historial de recaudos usa el mismo editor para los abonos generados desde
-cartera. Al volver a abrir un recibo de caja con un recaudo, la consulta del
-documento recupera el asiento vinculado por la identidad de ese pago.
+Editar comprobante y Editar recibo usan el formulario habitual del documento.
+Recibos de caja carga los abonos de Cartera en ese mismo formulario. La sección
+Ver documentos incorpora los abonos de destino en la grilla de partidas. El
+importe, los medios, el tercero y el centro de costo original del recibo quedan
+protegidos. El centro se obtiene por conjunto del asiento de origen. Cuando hay
+varios centros se conserva la validación de corrección por separado.
+
+El documento conserva su consecutivo. La vista de impresión corregida muestra
+las partidas sustitutas del ajuste de comprobante. Para un recibo muestra los
+débitos originales y las aplicaciones de destino del ajuste. Identifica el
+asiento vinculado y comprueba el equilibrio antes de imprimir. Abre el original
+y el ajuste por sus identidades y reutiliza la caché del visor. Los libros y su
+vista de auditoría conservan las partidas persistidas de ambos asientos.
 
 El historial resuelve las aplicaciones vigentes en un conjunto. Si los filtros
 o el total de la sede requieren leer aplicaciones, se consultan sobre los
@@ -6260,7 +6268,7 @@ La acción «Agregar retención» usa el [catálogo tributario](expenses-account
 
 ### Edición y estado del comprobante, 19 de diciembre de 2026
 
-El recibo con origen en comprobante se edita en el editor original. El recaudo sin comprobante conserva la reasignación del mismo importe y tercero dentro de su vista. El asistente de balance calcula la diferencia entre débitos y créditos de todas las demás líneas y reemplaza el valor de la línea actual. Una descripción vacía de partida manual adopta la observación general. Mientras se consulta si hay un único centro activo para completar las partidas, el editor espera el resultado antes de habilitar el guardado. El documento soporte conserva sus validaciones.
+Los recibos de caja y los recaudos que se originan en Cartera comparten el editor del recibo. El asistente de balance calcula la diferencia entre débitos y créditos de todas las demás líneas y reemplaza el valor de la línea actual. Una descripción vacía de partida manual adopta la observación general. Mientras se consulta si hay un único centro activo para completar las partidas, el editor espera el resultado antes de habilitar el guardado. El documento soporte conserva sus validaciones.
 
 Al aceptar el envío, Recibos de caja y Trazabilidad financiera vuelven a la primera página de su listado. Guardar un borrador o recibir un rechazo conserva la captura. El propietario del listado vuelve a leer una sola página porque la respuesta del comando no incluye el orden ni el total filtrado. La fecha contable se ordena de forma descendente antes de paginar. Para la misma fecha se ordena por momento de registro descendente y, en caso de empate exacto, por identidad de origen. La fecha del listado usa el calendario de la sede en la versión 2 y conserva el del documento en la versión 1. La consulta de zona ya existente proporciona los intervalos necesarios, sin viajes adicionales. El procesamiento posterior y los reintentos no mueven el comprobante.
 

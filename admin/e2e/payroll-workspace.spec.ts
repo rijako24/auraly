@@ -425,6 +425,63 @@ test("configuración permite crear conceptos y perfiles y enlaza centros de cost
   await page.screenshot({ path: "test-results/payroll-configuration.png", fullPage: true });
 });
 
+test("el perfil guarda el porcentaje junto a sus auxiliares de nómina y conserva la naturaleza", async ({ page, baseURL }, info) => {
+  const state = await setup(page, baseURL!);
+  const basic = state.options.concepts[0];
+  state.options.concepts.push(
+    { ...basic, conceptId: "provision", code: "PRIMA", name: "Prima de servicios", natureCode: "Provision", systemRoleCode: "ServiceBonusProvision", accountingCategoryCode: "BenefitsPayable" },
+    { ...basic, conceptId: "employee-health", code: "SALUD", name: "Salud trabajador", natureCode: "Deduction", systemRoleCode: "EmployeeHealth", accountingCategoryCode: "EmployeeHealthPayable" },
+    { ...basic, conceptId: "arl", code: "ARL", name: "Riesgos laborales", natureCode: "EmployerContribution", systemRoleCode: "OccupationalRisk", accountingCategoryCode: "ArlPayable" },
+  );
+  state.options.catalogs["payroll-rule-parameter"].push(
+    {optionId:"bonus",catalogCode:"payroll-rule-parameter",code:"ServiceBonusRate",label:"Prima de servicios",description:null,metadataCode:"Rate",dianCode:null,isActive:true,sortOrder:20},
+    {optionId:"health",catalogCode:"payroll-rule-parameter",code:"EmployeeHealthRate",label:"Salud del trabajador",description:null,metadataCode:"Rate",dianCode:null,isActive:true,sortOrder:30});
+  const accountQueries: string[] = [];
+  await page.route("**/accounting/account-options?**", route => {
+    const category = new URL(route.request().url()).searchParams.get("category")!;
+    accountQueries.push(category);
+    return route.fulfill({ json: { items: [{accountId:category,code:"520501",name:"Auxiliar " + category,allowsPosting:true,isActive:true}],
+      totalCount:1,totalPages:1,page:1,pageSize:10 } });
+  });
+  await page.goto("/dashboard/payroll?section=configuration");
+  await page.getByRole("button", {name:"Nuevo perfil", exact:true}).click();
+  const modal = page.getByRole("dialog", {name:"Nuevo perfil de nómina", exact:true});
+  await modal.getByLabel("Nombre", {exact:true}).fill("Operaciones con aportes");
+  await modal.getByLabel("Fuente normativa", {exact:true}).fill("Configuración de prueba");
+  await modal.getByLabel("Días del mes · Valor", {exact:true}).fill("30");
+  const bonus = modal.getByRole("region", {name:"Prima de servicios", exact:true});
+  const health = modal.getByRole("region", {name:"Salud trabajador", exact:true});
+  const risk = modal.getByRole("region", {name:"Riesgos laborales", exact:true});
+  await bonus.getByLabel("Prima de servicios · %", {exact:true}).fill("8.33");
+  await health.getByLabel("Salud del trabajador · %", {exact:true}).fill("4");
+  await expect(health.getByRole("combobox", {name:/Débito/})).toHaveCount(0);
+  await expect(risk.getByText("Tarifa según el riesgo del contrato.")).toBeVisible();
+  await expect(risk.getByRole("combobox", {name:/Débito/})).toHaveCount(1);
+  expect(accountQueries).toEqual([]);
+  for (const [row, label, category] of [[bonus,"Débito de Prima de servicios","BenefitsExpense"],
+    [bonus,"Crédito de Prima de servicios","BenefitsPayable"],[health,"Crédito de Salud trabajador","EmployeeHealthPayable"]] as const) {
+    await row.getByRole("combobox", {name:label,exact:true}).click();
+    await page.getByRole("option", {name:"520501 · Auxiliar " + category,exact:true}).click();
+  }
+  expect(accountQueries).toEqual(["BenefitsExpense","BenefitsPayable","EmployeeHealthPayable"]);
+  for (const width of [390,820,1440]) {
+    await page.setViewportSize({width,height:844});
+    await bonus.scrollIntoViewIfNeeded();
+    await expect(bonus.getByRole("combobox",{name:"Crédito de Prima de servicios",exact:true})).toBeInViewport();
+    expect(await modal.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await page.screenshot({path:info.outputPath("perfil-porcentaje-cuentas-" + width + ".png")});
+  }
+  await modal.getByRole("button",{name:"Guardar perfil",exact:true}).click();
+  await expect(modal).toBeHidden();
+  const command=state.writes.find(write=>write.path.includes("/payroll/profiles/"))!.body;
+  expect(command.configuration).toMatchObject({parameters:expect.arrayContaining([{code:"ServiceBonusRate",numericValue:0.0833,unitCode:"Rate",description:null},
+    {code:"EmployeeHealthRate",numericValue:0.04,unitCode:"Rate",description:null}])});
+  expect(command.mappings).toEqual(expect.arrayContaining([
+    expect.objectContaining({conceptId:"provision",debitAccountId:"BenefitsExpense",creditAccountId:"BenefitsPayable"}),
+    expect.objectContaining({conceptId:"employee-health",debitAccountId:null,creditAccountId:"EmployeeHealthPayable"}),
+  ]));
+});
+
 test("los errores no aparentan una nómina vacía y permiten reintentar", async ({ page, baseURL }) => {
   const state = await setup(page, baseURL!); state.failures.options = true;
   await page.goto("/dashboard/payroll");

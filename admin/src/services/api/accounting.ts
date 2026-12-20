@@ -42,6 +42,8 @@ export interface AccountingOpenPositionPage { items: AccountingOpenPosition[]; p
 export interface ReceiptCorrectionCapture {
   partyId: string; partyName: string; documentNumber: string; amount: number;
   applications: { receivableId: string; documentNumber: string; amount: number }[];
+  paidAt: string; costCenterId: string; costCenterName: string | null; originDocumentId: string;
+  preparation: VoucherDraftPreparation;
 }
 export interface AccountingCostCenter {
   costCenterId: string; tenantId: string; code: string; name: string;

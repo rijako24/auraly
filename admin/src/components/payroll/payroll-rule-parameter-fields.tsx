@@ -20,15 +20,19 @@ export function PayrollRuleParameterFields({definitions,values,onChange,disabled
   definitions:PayrollCatalogOption[];values:Record<string,string>;
   onChange:(code:string,value:string)=>void;disabled?:boolean;
 }){
-  return <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">{definitions.map(item=>{
+  return <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">{definitions.map(item =>
+    <PayrollRuleParameterField key={item.optionId} item={item} value={values[item.code]} onChange={value=>onChange(item.code,value)} disabled={disabled} />)}</div>;
+}
+
+export function PayrollRuleParameterField({item,value,onChange,disabled=false}:{
+  item:PayrollCatalogOption; value?:string; onChange:(value:string)=>void; disabled?:boolean;
+}) {
     const rate=item.metadataCode==="Rate",currency=item.metadataCode==="COP";
     const unit=rate?"%":currency?"COP":item.metadataCode==="Days"?"Días":item.metadataCode==="Multiple"?"Veces":"Valor";
-    const value=values[item.code];
-    return <label key={item.optionId} className="min-w-0 space-y-2"><span className="block text-sm font-medium">{item.label} · {unit}</span>
+    return <label className="block min-w-0 space-y-2"><span className="block text-sm font-medium">{item.label} · {unit}</span>
       {rate?<Input type="number" step="0.000001" disabled={disabled} value={value===undefined||value===""?"":Number((Number(value)*100).toFixed(6))}
-        onChange={event=>onChange(item.code,percentageRate(event.target.value))}/>:
+        onChange={event=>onChange(percentageRate(event.target.value))}/>:
       <FormattedNumberInput ariaLabel={`${item.label} · ${unit}`} value={value??""} disabled={disabled} kind={currency?"currency":"number"}
-        onValueChange={amount=>onChange(item.code,amount===null?"":String(amount))}/>}
+        onValueChange={amount=>onChange(amount===null?"":String(amount))}/>}
     </label>;
-  })}</div>;
 }

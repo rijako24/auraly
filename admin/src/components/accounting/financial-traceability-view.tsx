@@ -2,7 +2,7 @@
 
 import { Suspense, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileSearch, FilePlus2, RefreshCw, Eye, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { FileSearch, FilePlus2, RefreshCw, Eye, SlidersHorizontal, ChevronDown, Pencil } from "lucide-react";
 import { PartySelect } from "@/components/parties/party-role-select";
 import { accountingApi, type AccountingDocumentPage, type VoucherDraft, type VoucherDraftPreparation } from "@/services/api/accounting";
 import { createVoucherPositionLine } from "@/lib/voucher-payment-preparation";
@@ -51,9 +51,10 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const queryClient = useQueryClient();
   const permissions = useAuthStore(state => state.user?.permissions ?? noPermissions);
   const draftId = params.get("document");
+  const receiptPaymentId = scope && !draftId ? params.get("receiptPayment") : null;
   const creating = params.get("new") === "1";
   const payableId = !scope && creating && !draftId ? params.get("payable") : null;
-  const editing = creating || !!draftId;
+  const editing = creating || !!draftId || !!receiptPaymentId;
   const statuses = useReferenceOptions("accounting-document-status",!editing);
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const { today, timeZone } = useBusinessDates(businessId);
@@ -69,7 +70,9 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const [page, setPage] = useState(1);
   const [filtersOpen,setFiltersOpen]=useState(false);
   const filterCount=[from!==`${year}-01-01`,to!==`${year}-12-31`,status!=="all",documentType!=="all",voucherTypeCode!==(scope??"all"),!!partyId,!!conceptFilter].filter(Boolean).length;
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<AccountingDocumentPage["items"][number]>();
+  const canEditDirectReceipt = scope === "CashReceipt" && ["accounting.read", "accounting.manual.correct-journal",
+    "accounting.manual.send", "receivables.payments.create"].every(permission => permissions.includes(permission));
   const [sendingId, setSendingId] = useState<string | null>(null);
   const sendingRef = useRef(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -77,6 +80,9 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const voucherTypes=useReferenceOptions("accounting-voucher-type",!editing && Boolean(tenantId && businessId));
   const draftKey = ["voucher-draft", tenantId, businessId, draftId];
   const draft = useQuery({ queryKey: draftKey, queryFn: () => accountingApi.voucherDraft(draftId!), enabled: !!draftId && !!tenantId && !!businessId, staleTime: Infinity, retry: false });
+  const receipt = useQuery({ queryKey: ["receipt-allocation-correction", tenantId, businessId, receiptPaymentId],
+    queryFn: () => accountingApi.receiptAllocationCapture(receiptPaymentId!), enabled: !!receiptPaymentId,
+    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const canPreparePayment = permissions.includes("accounting.read") && permissions.includes("accounting.manual.create");
   const paymentPreparation = useQuery<VoucherDraftPreparation>({
     queryKey: ["voucher-payable-preparation", tenantId, businessId, payableId, localToday],
@@ -109,7 +115,7 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   });
 
   function openDocument(row: AccountingDocumentPage["items"][number]) {
-    if (!row.hasManualDraft) return setSelected(row.sourceDocumentId);
+    if (!row.hasManualDraft) return setSelected(row);
     const key = ["voucher-draft", tenantId, businessId, row.sourceDocumentId];
     const cached = queryClient.getQueryData<VoucherDraft>(key);
     if (cached && (cached.status !== row.status || (cached.reversalStatus ?? null) !== (row.reversalStatus ?? null) ||
@@ -163,6 +169,15 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
     }
   }
   if (editing) {
+    if (receiptPaymentId) {
+      if (receipt.isError) return <div role="alert">{receipt.error.message} <Button onClick={() => router.replace(basePath)}>Volver a recibos de caja</Button></div>;
+      if (!receipt.data) return <p role="status">Cargando recibo de caja…</p>;
+      return <VoucherDraftEditor key={receiptPaymentId} businessId={businessId} voucherTypeScope="CashReceipt"
+        directReceipt={{ paymentId: receiptPaymentId, capture: receipt.data }} onClose={() => router.replace(basePath)}
+        onReceiptCorrected={() => {
+          void queryClient.invalidateQueries({ queryKey: ["financial-traceability", contextKey], refetchType: "none" });
+        }} />;
+    }
     if (payableId && !canPreparePayment) return <div role="alert">No tienes permiso para preparar este egreso.<Button variant="outline" onClick={() => router.replace(basePath)}>Volver</Button></div>;
     if (payableId && paymentPreparation.isError) return <div role="alert">{paymentPreparation.error.message}<Button onClick={() => void paymentPreparation.refetch()}>Reintentar</Button><Button variant="outline" onClick={() => router.replace(basePath)}>Volver</Button></div>;
     if (payableId && !paymentPreparation.data) return <p>Cargando obligación para el egreso…</p>;
@@ -203,9 +218,17 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
       onClick={event => { event.stopPropagation(); openDocument(row); }}>
       <Eye aria-hidden />Ver
     </Button>
+    {canEditDirectReceipt && !row.hasManualDraft && row.sourceDocumentType === "ReceivablePayment" &&
+      row.status === "Posted" && !row.reversalDocumentId &&
+      <Button variant="ghost" size="sm" className="shrink-0 gap-1.5" aria-label="Editar recibo"
+        onClick={event => { event.stopPropagation(); router.push(`${basePath}?receiptPayment=${row.sourceDocumentId}`); }}>
+        <Pencil aria-hidden />Editar
+      </Button>}
   </div>
 </td></tr>)}</tbody></table>{query.isLoading && <p className="p-8 text-center text-sm text-muted-foreground">Cargando documentos…</p>}{!query.isError && !query.isLoading && !query.data?.items.length && <p className="p-8 text-center text-sm text-muted-foreground">No hay documentos para estos filtros.</p>}</div><div className="flex flex-wrap items-center justify-between gap-2 border-t p-4 text-sm"><span>{query.data?.totalCount === 1 ? "1 documento" : `${query.data?.totalCount ?? 0} documentos`}</span><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(value => value - 1)}>Anterior</Button><span className="px-2 py-2">Página {page} de {Math.max(1, query.data?.totalPages ?? 1)}</span><Button size="sm" variant="outline" disabled={page >= (query.data?.totalPages ?? 0)} onClick={() => setPage(value => value + 1)}>Siguiente</Button></div></div></CardContent></Card>
-    <AccountingDocumentDialog documentId={selected} hasFiscalDocument={scope ? false : undefined} onClose={() => setSelected(undefined)} onCloned={value => { setSelected(undefined); savedDraft(value, true); }} />
+    <AccountingDocumentDialog documentId={selected?.sourceDocumentId} hasFiscalDocument={scope ? false : undefined}
+      effectiveCorrection={selected?.sourceDocumentType === "ReceivablePayment" && selected.reversalIsCorrection && selected.reversalDocumentId
+        ? { documentId: selected.reversalDocumentId, kind: "Receipt", documentNumber: selected.sourceDocumentNumber ?? undefined } : undefined} onClose={() => setSelected(undefined)} onCloned={value => { setSelected(undefined); savedDraft(value, true); }} />
   </div>;
 }
 

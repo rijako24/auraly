@@ -1,12 +1,11 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, FileText, RefreshCw, Wallet } from "lucide-react";
 import { AccountingDocumentDialog } from "@/components/accounting/accounting-document-dialog";
 import { PortfolioPaymentCorrectionDialog, type PaymentCorrectionTarget } from "@/components/payments/portfolio-payment-correction-dialog";
 import { useRouter } from "next/navigation";
-import { ReceiptAllocationEditor } from "@/components/payments/receipt-allocation-editor";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -72,7 +71,6 @@ export function PortfolioLedgerTabs({
 }) {
   const { formatDate, timeZone } = useBusinessDates();
   const router = useRouter();
-  const queryClient=useQueryClient();
   const businessId=useBusinessContextStore(state=>state.selectedBusinessId);
   const canViewVoucher=useAuthStore(state=>state.user?.permissions.includes("accounting.read")??false);
   const canCorrect=useAuthStore(state=>{
@@ -87,9 +85,12 @@ export function PortfolioLedgerTabs({
   });
   const paymentMethods=usePosReferenceOptions(onlineCatalogClient,"payment-method",value==="payments");
   const paymentLabels=new Map((paymentMethods.data??[]).map(method=>[method.code,method.label]));
-  const [selectedPaymentId,setSelectedPaymentId]=useState<string>();
+  const [selectedPayment,setSelectedPayment]=useState<{ documentId: string; correctionId?: string; number?: string }>();
+  const openPayment = (item: PaymentRow) => setSelectedPayment({
+    documentId: item.sourceDocumentId ?? item.paymentId,
+    correctionId: item.allocationCorrectionId ?? undefined, number: item.documentNumber,
+  });
   const [correction,setCorrection]=useState<PaymentCorrectionTarget>();
-  const [reallocation,setReallocation]=useState<PaymentRow>();
   const [partySort,setPartySort]=useState<LedgerSort>({by:"name",direction:"asc"});
   const [paymentSort,setPaymentSort]=useState<LedgerSort>({by:"paidAt",direction:"desc"});
   const toggleSort=(current:LedgerSort,setSort:(next:LedgerSort)=>void,by:string)=>
@@ -143,20 +144,6 @@ export function PortfolioLedgerTabs({
   const loading = value === "parties" ? parties.isLoading : payments.isLoading;
   const failed = value === "parties" ? parties.isError : payments.isError;
 
-  if (reallocation && businessId) return <ReceiptAllocationEditor businessId={businessId}
-      paymentId={reallocation.paymentId} documentNumber={reallocation.documentNumber}
-      onClose={()=>setReallocation(undefined)} onCorrected={documentId=>{
-        queryClient.setQueryData<Page<PaymentRow>>(paymentsKey, current => current && {
-          ...current,
-          items: current.items.map(item => item.paymentId === reallocation.paymentId
-            ? { ...item, allocationCorrectionId: documentId } : item),
-        });
-
-        for (const key of ["receivables", "receivable-customers", "receivable"]) {
-          void queryClient.invalidateQueries({queryKey:[key,businessId],refetchType:"none"});
-        }
-      }}/>;
-
   return <Tabs value={value} onValueChange={next => onValueChange(next as PortfolioLedgerTab)} className="space-y-4">
     {value !== "payments" && <section className={`grid gap-3 ${direction === "payable" && value === "parties" ? "md:grid-cols-4" : "md:grid-cols-3"}`} aria-label="Resumen de cartera" aria-busy={value === "invoices" ? invoiceLoading : parties.isLoading}>
       <Card><CardContent className="p-5"><p className="text-xs font-medium uppercase text-muted-foreground">Saldo pendiente</p>{currencyTotals?.length?currencyTotals.map(item=><p key={item.currencyCode} className="mt-1 text-xl font-semibold">{item.currencyCode} {formatCurrency(item.outstandingAmount,item.currencyCode,4)}</p>):<p className="mt-1 text-2xl font-semibold">{summary?.totalOutstanding == null ? "—" : formatCurrency(summary.totalOutstanding,"COP",4)}</p>}</CardContent></Card>
@@ -188,17 +175,15 @@ export function PortfolioLedgerTabs({
         <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground"><tr>
           {[["paidAt","Fecha"],["partyName",direction === "receivable" ? "Cliente" : "Proveedor"],["documentNumber","Comprobante"]].map(([by,label])=><SortableLedgerHeader key={by} by={by} label={label} sort={paymentSort} onClick={()=>toggleSort(paymentSort,setPaymentSort,by)}/>)}
           <th>Facturas</th><th>Medios</th><th>Estado del pago</th><SortableLedgerHeader by="totalAmount" label="Total" sort={paymentSort} onClick={()=>toggleSort(paymentSort,setPaymentSort,"totalAmount")}/>{(canCorrect||canReallocate)&&<th>Corrección</th>}</tr></thead>
-        <tbody>{paymentItems.map(item => <tr key={item.paymentId} className="border-t"><td className="p-3">{formatDate(item.paidAt)}</td><td>{item.partyName ?? "—"}</td><td className="py-2"><span className="block font-mono text-xs">{item.documentNumber}</span>{canViewVoucher&&<Button type="button" variant="ghost" size="sm" className="mt-1 -ml-2" onClick={()=>setSelectedPaymentId(item.sourceDocumentId??item.paymentId)}><FileText className="mr-1 h-4 w-4"/>Ver e imprimir</Button>}</td><td><details><summary className="cursor-pointer">{item.appliedDocumentCount} factura{item.appliedDocumentCount===1?"":"s"}</summary><div className="mt-2 space-y-1">{item.applications.map(application=><div key={application.invoiceId} className="flex items-center justify-between gap-3"><button type="button" className="text-primary underline-offset-4 hover:underline" onClick={()=>onInvoiceClick(application.invoiceId)}><DocumentNumbers internalNumber={application.internalDocumentNumber??application.documentNumber} fiscalNumber={application.fiscalNumber}/>{application.internalDocumentNumber&&application.internalDocumentNumber!==application.documentNumber&&<span className="mt-1 block text-xs text-muted-foreground">Referencia: {application.documentNumber}</span>}</button><span>{formatCurrency(application.amount,item.currencyCode,4)}</span></div>)}</div></details></td><td>{item.payments.map(payment => paymentLabels.get(payment.methodCode)??payment.methodCode).join(" + ")}</td><td className="px-3 py-2">{item.status==="Processed"?paymentGrossApplied(item)>0&&item.netAppliedAmount===0?<span className="font-medium text-amber-800">Aplicación revertida</span>:item.netAppliedAmount!=null&&item.netAppliedAmount<paymentGrossApplied(item)?<span className="font-medium text-amber-800">Aplicación corregida parcialmente</span>:<span className="font-medium text-emerald-700">Aplicado</span>:item.status==="Accepted"?<span className="font-medium text-amber-800">Pendiente de aplicar · abono no aplicado</span>:<span>Estado sin confirmar</span>}</td><td className="pr-3 text-right font-semibold">{formatCurrency(item.totalAmount, item.currencyCode,4)}</td>{(canCorrect||canReallocate)&&<td className="min-w-40 p-2">
+        <tbody>{paymentItems.map(item => <tr key={item.paymentId} className="border-t"><td className="p-3">{formatDate(item.paidAt)}</td><td>{item.partyName ?? "—"}</td><td className="py-2"><span className="block font-mono text-xs">{item.documentNumber}</span>{canViewVoucher&&<Button type="button" variant="ghost" size="sm" className="mt-1 -ml-2" onClick={()=>openPayment(item)}><FileText className="mr-1 h-4 w-4"/>Ver e imprimir</Button>}</td><td><details><summary className="cursor-pointer">{item.appliedDocumentCount} factura{item.appliedDocumentCount===1?"":"s"}</summary><div className="mt-2 space-y-1">{item.applications.map(application=><div key={application.invoiceId} className="flex items-center justify-between gap-3"><button type="button" className="text-primary underline-offset-4 hover:underline" onClick={()=>onInvoiceClick(application.invoiceId)}><DocumentNumbers internalNumber={application.internalDocumentNumber??application.documentNumber} fiscalNumber={application.fiscalNumber}/>{application.internalDocumentNumber&&application.internalDocumentNumber!==application.documentNumber&&<span className="mt-1 block text-xs text-muted-foreground">Referencia: {application.documentNumber}</span>}</button><span>{formatCurrency(application.amount,item.currencyCode,4)}</span></div>)}</div></details></td><td>{item.payments.map(payment => paymentLabels.get(payment.methodCode)??payment.methodCode).join(" + ")}</td><td className="px-3 py-2">{item.status==="Processed"?paymentGrossApplied(item)>0&&item.netAppliedAmount===0?<span className="font-medium text-amber-800">Aplicación revertida</span>:item.netAppliedAmount!=null&&item.netAppliedAmount<paymentGrossApplied(item)?<span className="font-medium text-amber-800">Aplicación corregida parcialmente</span>:<span className="font-medium text-emerald-700">Aplicado</span>:item.status==="Accepted"?<span className="font-medium text-amber-800">Pendiente de aplicar · abono no aplicado</span>:<span>Estado sin confirmar</span>}</td><td className="pr-3 text-right font-semibold">{formatCurrency(item.totalAmount, item.currencyCode,4)}</td>{(canCorrect||canReallocate)&&<td className="min-w-40 p-2">
           {item.allocationCorrectionId ? <Button type="button" variant="ghost" size="sm"
-            onClick={()=>setSelectedPaymentId(item.allocationCorrectionId ?? undefined)}>Ver corrección</Button> :
+            onClick={()=>setSelectedPayment({documentId:item.allocationCorrectionId!})}>Ver corrección</Button> :
             item.status==="Processed"&&paymentGrossApplied(item)>0&&item.netAppliedAmount===paymentGrossApplied(item)&&
             <div className="flex flex-col items-start gap-1">
               {canReallocate&&<Button type="button" variant="outline" size="sm"
-                onClick={() => {
-                  if (item.sourceDocumentType === "ManualAccountingVoucher" && item.sourceDocumentId) {
-                    router.push(`/dashboard/cash-receipts?document=${encodeURIComponent(item.sourceDocumentId)}&editReceipt=1`);
-                  } else setReallocation(item);
-                }}>Editar recibo</Button>}
+                onClick={() => router.push(item.sourceDocumentType === "ManualAccountingVoucher" && item.sourceDocumentId
+                  ? `/dashboard/cash-receipts?document=${encodeURIComponent(item.sourceDocumentId)}&editReceipt=1`
+                  : `/dashboard/cash-receipts?receiptPayment=${encodeURIComponent(item.paymentId)}`)}>Editar recibo</Button>}
               {canCorrect&&<Button type="button" variant="outline" size="sm"
                 onClick={()=>setCorrection({paymentId:item.paymentId,documentNumber:item.documentNumber,direction})}>
                 {direction==="receivable"?"Anular recaudo":"Anular pago"}
@@ -208,9 +193,10 @@ export function PortfolioLedgerTabs({
       </LedgerTable>
       <Pager page={current?.page ?? page} pages={current?.totalPages ?? 0} total={current?.totalCount ?? 0} onPage={setPage}/>
     </TabsContent>
-    {selectedPaymentId&&<AccountingDocumentDialog documentId={selectedPaymentId} hasFiscalDocument={false}
+    {selectedPayment&&<AccountingDocumentDialog documentId={selectedPayment.documentId} hasFiscalDocument={false}
+      effectiveCorrection={selectedPayment.correctionId ? { documentId: selectedPayment.correctionId, kind: "Receipt", documentNumber: selectedPayment.number } : undefined}
       sourceLabel={direction==="receivable"?"Recaudo de cartera":"Pago a proveedor"}
-      onClose={()=>setSelectedPaymentId(undefined)}/>}
+      onClose={()=>setSelectedPayment(undefined)}/>}
     {correction&&businessId&&<PortfolioPaymentCorrectionDialog businessId={businessId} target={correction}
       onClose={()=>setCorrection(undefined)} onCorrected={()=>void payments.refetch()}/>}
   </Tabs>;

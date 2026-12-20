@@ -83,6 +83,7 @@ export function PosOnlineSetup({ options, loading, error, notice, tenantName, us
   const currentCenter = center?.key === workspaceKey ? center : null;
   const centers = useSingleActiveCostCenter(tenantId, !!currentCenter && !configurationOffline && !currentCenter.id, loadCostCenterPage);
   const confirmedCenter = currentCenter?.id ?? centers.sole?.costCenterId ?? null;
+  const resolvingCenter = !configurationOffline && !!selected && (!currentCenter || (!currentCenter.id && (!tenantId || centers.isFetching)));
   const centerLabel = currentCenter?.id ? currentCenter.name : centers.sole ? centers.sole.code + " · " + centers.sole.name : null;
   const offlineAllowed = (selected?.pointOfSaleMode ?? "DirectSale") === "DirectSale";
 
@@ -184,7 +185,7 @@ export function PosOnlineSetup({ options, loading, error, notice, tenantName, us
           <Checkbox className="mt-0.5 border-teal-200 data-[state=checked]:bg-teal-300 data-[state=checked]:text-[#071a1d]" checked={prepareInstalled} disabled={configurationOffline || !canEnrollOffline || busy} onCheckedChange={(checked) => setPrepareInstalled(checked === true)} />
           <span><strong className="block text-white">Preparar este equipo para trabajar sin conexión</strong><span className="mt-1 block leading-5 text-slate-300">Descarga usuarios, permisos, productos, clientes y precios. Después del enrolamiento la caja usa siempre el motor local sincronizado.</span>{enrollmentCapacity && <span className="mt-2 block text-xs text-teal-100">Cajas enroladas: {enrollmentCapacity.active} de {enrollmentCapacity.maximum}</span>}{canEnrollOffline && enrollmentCapacity && enrollmentCapacity.active >= enrollmentCapacity.maximum && <span className="mt-1 block text-xs text-teal-100">Esta instalación conserva numeración local para recuperar su caja. Una caja nueva requiere cupo disponible.</span>}{!canEnrollOffline && <span role="alert" className="mt-2 block font-semibold text-amber-100">{enrollmentUnavailableReason ?? "No es posible enrolar otra caja. Comunícate con el administrador."}</span>}</span>
         </label>}
-        <button onClick={() => void choose(edgeCapable && offlineAllowed && prepareInstalled ? "enroll" : "online")} disabled={(!selected && !configurationOffline) || (configurationOffline && !onCancel) || busy} className="h-12 w-full rounded-xl bg-teal-300 font-bold text-[#071a1d] disabled:opacity-35">{busy ? (offlineAllowed && prepareInstalled ? "Preparando equipo…" : "Entrando…") : "Continuar a ventas"}</button>
+        <button onClick={() => void choose(edgeCapable && offlineAllowed && prepareInstalled ? "enroll" : "online")} disabled={(!selected && !configurationOffline) || (configurationOffline && !onCancel) || busy || resolvingCenter} className="h-12 w-full rounded-xl bg-teal-300 font-bold text-[#071a1d] disabled:opacity-35">{busy ? (offlineAllowed && prepareInstalled ? "Preparando equipo…" : "Entrando…") : "Continuar a ventas"}</button>
       </div>}</div>
     </section></div>
   </main>;

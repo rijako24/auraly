@@ -28,7 +28,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
   linked: LinkedPosition[]; remainingLineCapacity: number;
   crossTargets: ReadonlyArray<VoucherCreditTarget>;
   onCross: (position: AccountingOpenPosition, targetLineId: string, amount: number) => void;
-  onAdd: (lines: VoucherDraftLineView[]) => void; onOpenOrigin: (id: string) => void;
+  onAdd: (lines: VoucherDraftLineView[], position: AccountingOpenPosition) => void; onOpenOrigin: (id: string) => void;
   addBlockReason?: string;
 }) {
   const money = useMemo(() => new Intl.NumberFormat("es-CO", {
@@ -77,7 +77,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
 
   function add() {
     if (!canAdd || addBlockReason || amount === null) return;
-    onAdd(createVoucherPositionLines(position, amount, decision));
+    onAdd(createVoucherPositionLines(position, amount, decision), position);
   }
 
   return <><tr className={`border-t align-top text-sm ${details ? "" : "grid grid-cols-2 items-end sm:table-row"}`} aria-label={`Documento ${documentLabel}`}>
@@ -139,13 +139,14 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
 }
 
 export function VoucherPendingDocuments({ businessId, documentId, occurredAt, voucherTypeCode, partyId,
-  remainingLineCapacity, linkedPositions, crossTargets, onCross, onAdd, receivableSelectionLimit }: {
+  remainingLineCapacity, linkedPositions, crossTargets, onCross, onAdd, receivableSelectionLimit, receiptOriginalDocuments }: {
   businessId: string; documentId: string; occurredAt: string; voucherTypeCode?: string | null; partyId: string;
   remainingLineCapacity: number; linkedPositions: ReadonlyArray<LinkedPosition>;
   crossTargets: ReadonlyArray<VoucherCreditTarget>;
   onCross: (position: AccountingOpenPosition, targetLineId: string, amount: number) => void;
-  onAdd: (lines: VoucherDraftLineView[]) => void;
+  onAdd: (lines: VoucherDraftLineView[], position: AccountingOpenPosition) => void;
   receivableSelectionLimit?: number;
+  receiptOriginalDocuments?: readonly string[];
 }) {
   const [details, setDetails] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -155,7 +156,7 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
   const disbursement = voucherTypeCode === "Disbursement";
   const eligibleKind = (code: string) => (!cashReceipt || code === "Receivable" || code === "CustomerCredit") &&
     (!disbursement || code === "Payable" || code === "SupplierCredit");
-  const effectiveKind = kind !== "All" && !eligibleKind(kind) ? "All" : kind;
+  const effectiveKind = receiptOriginalDocuments ? "Receivable" : kind !== "All" && !eligibleKind(kind) ? "All" : kind;
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -178,11 +179,11 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
     <div className="flex items-start justify-between gap-2">
     <details className="min-w-0 flex-1 text-sm" onToggle={event => setFiltersOpen(event.currentTarget.open)}><summary className="cursor-pointer font-medium">Filtros</summary>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1"><Label>Tipo de saldo</Label><div className="flex gap-1"><Select value={effectiveKind === "All" ? "" : effectiveKind} onValueChange={value => { if (supportedKind(value)) { setKind(value); setPage(1); } }}>
+        {!receiptOriginalDocuments && <div className="space-y-1"><Label>Tipo de saldo</Label><div className="flex gap-1"><Select value={effectiveKind === "All" ? "" : effectiveKind} onValueChange={value => { if (supportedKind(value)) { setKind(value); setPage(1); } }}>
           <SelectTrigger aria-label="Tipo de saldo pendiente"><SelectValue placeholder="Todos los saldos" /></SelectTrigger>
           <SelectContent>{kinds.data?.filter(item => supportedKind(item.code) && eligibleKind(item.code)).map(item =>
             <SelectItem key={item.id} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
-        </Select>{kind !== "All" && <Button type="button" variant="ghost" size="icon" aria-label="Limpiar tipo de saldo" onClick={() => { setKind("All"); setPage(1); }}><X className="h-4 w-4" /></Button>}</div></div>
+        </Select>{kind !== "All" && <Button type="button" variant="ghost" size="icon" aria-label="Limpiar tipo de saldo" onClick={() => { setKind("All"); setPage(1); }}><X className="h-4 w-4" /></Button>}</div></div>}
         <div className="space-y-1"><Label htmlFor="pending-document-search">Buscar documento</Label>
           <Input id="pending-document-search" value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="Número o referencia" /></div>
         <div className="space-y-1"><Label>Cuenta (opcional)</Label><AccountSelect value={accountId} onChange={value => { setAccountId(value); setPage(1); }} /></div>
@@ -205,7 +206,8 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
         <th className="p-2">Valor a aplicar</th><th className="p-2">Acción</th></tr></thead><tbody className={details ? undefined : "block sm:table-row-group"}>
         {positions.data.items.map(position => <PendingDocumentRow key={`${position.subledgerKind}:${position.subledgerId}`} position={position} details={details} kind={position.subledgerKind}
           voucherTypeCode={voucherTypeCode} remainingLineCapacity={remainingLineCapacity}
-          addBlockReason={position.subledgerKind === "Receivable" && receivableSelectionLimit !== undefined &&
+          addBlockReason={receiptOriginalDocuments?.includes(position.subledgerId) ? "El recibo ya se aplicó a este documento." :
+            position.subledgerKind === "Receivable" && receivableSelectionLimit !== undefined &&
             !selectedReceivables.has(position.subledgerId) && selectedReceivables.size >= receivableSelectionLimit
             ? "El recibo tiene varias formas de pago. Retira las formas adicionales para agregar otra factura." : undefined}
           crossTargets={crossTargets} onCross={onCross}

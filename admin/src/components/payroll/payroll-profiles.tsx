@@ -13,10 +13,26 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { payrollApi, type PayrollOptions, type PayrollProfileMapping, type PayrollProfilePage, type PayrollRuleSet, type SavePayrollProfile } from "@/services/api/payroll";
-import { PayrollRuleParameterFields } from "@/components/payroll/payroll-rule-parameter-fields";
+import { payrollApi, type PayrollConcept, type PayrollOptions, type PayrollProfileMapping, type PayrollProfilePage, type PayrollRuleSet, type SavePayrollProfile } from "@/services/api/payroll";
+import { PayrollRuleParameterField, PayrollRuleParameterFields } from "@/components/payroll/payroll-rule-parameter-fields";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { useBusinessDates } from "@/hooks/use-business-dates";
+
+// These relationships place the existing parameters beside their accounting concepts.
+const contributionParameters: ReadonlyArray<{ role: string; parameter?: string }> = [
+  { role: "ServiceBonusProvision", parameter: "ServiceBonusRate" },
+  { role: "VacationProvision", parameter: "VacationRate" },
+  { role: "SeveranceProvision", parameter: "SeveranceRate" },
+  { role: "SeveranceInterestProvision", parameter: "SeveranceInterestRate" },
+  { role: "EmployerHealth", parameter: "EmployerHealthRate" },
+  { role: "EmployeeHealth", parameter: "EmployeeHealthRate" },
+  { role: "EmployerPension", parameter: "EmployerPensionRate" },
+  { role: "EmployeePension", parameter: "EmployeePensionRate" },
+  { role: "CompensationFund", parameter: "CompensationFundRate" },
+  { role: "OccupationalRisk" },
+  { role: "Sena", parameter: "SenaRate" },
+  { role: "Icbf", parameter: "IcbfRate" },
+];
 
 export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
   options:PayrollOptions;canConfigure:boolean;canReadAccounting:boolean;
@@ -24,7 +40,8 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
   const tenant=useTenantContextStore(state=>state.selectedTenantId),client=useQueryClient();
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-  const today=useBusinessDates().today();
+  const dates=useBusinessDates();
+  const today=dates.today();
   const [form,setForm]=useState<SavePayrollProfile|null>(null),[operation,setOperation]=useState<"read"|"save"|"refresh"|null>(null);
   const [page,setPage]=useState(1),[search,setSearch]=useState(""),[draftSearch,setDraftSearch]=useState("");
   const [active,setActive]=useState("all");
@@ -38,6 +55,20 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
   const initialComplete=definitions.length>0&&source.trim().length>0&&effectiveFrom&&definitions.every(item=>parameters[item.code]!==undefined&&parameters[item.code]!==""&&Number.isFinite(Number(parameters[item.code])));
   const [sort,setSort]=useState<{by:"name"|"status";direction:"asc"|"desc"}>({by:"name",direction:"asc"});
   const busy=operation!==null;
+  const conceptsById = new Map(options.concepts.map(concept => [concept.conceptId, concept]));
+  const conceptsByRole = new Map(options.concepts.filter(concept => concept.systemRoleCode && concept.isActive)
+    .map(concept => [concept.systemRoleCode, concept]));
+  const definitionByCode = new Map(definitions.map(item => [item.code, item]));
+  const grouped = contributionParameters.flatMap(({ role, parameter }) => {
+    const concept = conceptsByRole.get(role);
+    return concept ? [{ concept, definition: parameter ? definitionByCode.get(parameter) : undefined }] : [];
+  });
+  const groupedConceptIds = new Set(grouped.map(({concept}) => concept.conceptId));
+  const groupedParameters = new Set(grouped.map(({definition}) => definition?.code));
+  const otherParameters = definitions.filter(item => !groupedParameters.has(item.code));
+  const otherConcepts = options.concepts.filter(concept => !groupedConceptIds.has(concept.conceptId));
+  const disabled = busy || !canConfigure;
+  const canAddMapping = !!form && form.mappings.length < 500;
   const key=["payroll-profiles",tenant];
   const list=useQuery({queryKey:["payroll-profile-page",tenant,page,search,active,sort],
     queryFn:()=>payrollApi.profiles({page,pageSize:20,search:search||undefined,isActive:active==="all"?undefined:active==="active",sortBy:sort.by,sortDirection:sort.direction}),
@@ -83,6 +114,60 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
   function mapping(id:string,patch:Partial<PayrollProfileMapping>) {
     setForm(current=>current?{...current,mappings:current.mappings.map(row=>row.mappingId===id?{...row,...patch}:row)}:current);
   }
+  function changeParameter(code: string, value: string) {
+    setParameters(current => ({...current, [code]: value}));
+    setConfigurationChanged(true);
+  }
+  function addMapping(conceptId: string | null, patch?: Partial<PayrollProfileMapping>) {
+    const newId = crypto.randomUUID();
+    setForm(current => current && current.mappings.length < 500 ? {...current, mappings: [...current.mappings, {
+      mappingId: newId, conceptId, debitAccountId: null, creditAccountId: null,
+      effectiveFrom: !current.rowVersion || configurationChanged ? effectiveFrom : today, effectiveTo: null, ...patch,
+    }]} : current);
+  }
+  function accountFields(row: PayrollProfileMapping | undefined, concept?: PayrollConcept, inline = false) {
+    const sides = !concept || concept.natureCode === "Deduction" ? ["Credit"] as const
+      : concept.natureCode === "Earning" ? ["Debit"] as const : ["Debit", "Credit"] as const;
+    const update = (patch: Partial<PayrollProfileMapping>) => row ? mapping(row.mappingId, patch) : addMapping(concept!.conceptId, patch);
+    const validity = row && <>
+      <label className="min-w-0 space-y-2"><span className="text-sm">Desde</span><DatePicker today={today} value={row.effectiveFrom} onChange={value=>update({effectiveFrom:value})}/></label>
+      <label className="min-w-0 space-y-2"><span className="text-sm">Hasta (opcional)</span><DatePicker today={today} value={row.effectiveTo??""} onChange={value=>update({effectiveTo:value||null})}/></label>
+      {canConfigure && <Button type="button" variant="ghost" size="icon" aria-label="Retirar cuenta del perfil"
+        onClick={()=>setForm(current=>current && {...current,mappings:current.mappings.filter(item=>item.mappingId!==row.mappingId)})}><Trash2 className="size-4"/></Button>}
+    </>;
+    return <>
+      {sides.map(side => {
+        const debit = side === "Debit";
+        const idKey = debit ? "debitAccountId" : "creditAccountId";
+        const labelKey = debit ? "debitAccountLabel" : "creditAccountLabel";
+        const id = row?.[idKey], label = row?.[labelKey];
+        const sideLabel = debit ? "Débito" : "Crédito";
+        const category = !debit ? concept?.accountingCategoryCode ?? "NetPayrollPayable"
+          : concept?.natureCode === "EmployerContribution" ? "EmployerContributionsExpense"
+          : concept?.natureCode === "Provision" ? "BenefitsExpense" : concept?.accountingCategoryCode;
+        return <div key={side} className="min-w-0 space-y-2">
+          <p className="text-sm">{sideLabel}</p>
+          <AccountSelect value={id ?? ""} resolveMissing={false} clearable disabled={disabled || !canReadAccounting || (!row && !canAddMapping)}
+            ariaLabel={inline ? sideLabel + " de " + concept?.name : "Seleccionar cuenta contable"} category={category}
+            accounts={id ? [{accountId:id, code:"", name:label ?? "Cuenta seleccionada"}] : []}
+            onChange={(accountId, account) => update({
+              [idKey]: accountId || null, [labelKey]: account ? account.code + " · " + account.name : null,
+            })} />
+        </div>;
+      })}
+      {(concept?.systemRoleCode === "Sena" || concept?.systemRoleCode === "Icbf") && <label className="min-w-0 space-y-2">
+        <span className="text-sm">Entidad beneficiaria</span><PartySelect partyType="Organization" ariaLabel="Entidad beneficiaria del aporte"
+          disabled={disabled || (!row && !canAddMapping)} value={row?.beneficiaryPartyId ?? ""}
+          selectedOption={row?.beneficiaryPartyId ? {value:row.beneficiaryPartyId, label:row.beneficiaryName ?? "Entidad seleccionada"} : null}
+          onChange={(id, party) => update({beneficiaryPartyId: id || null, beneficiaryName: party?.displayName ?? null})} />
+      </label>}
+      {inline && row ? <details className="md:col-span-2">
+        <summary className="cursor-pointer text-sm text-muted-foreground">Vigencia contable · {row.effectiveFrom ? dates.formatDate(row.effectiveFrom) : "Selecciona fecha"}
+          {row.effectiveTo ? " a " + dates.formatDate(row.effectiveTo) : ""}</summary>
+        <div className="mt-3 grid min-w-0 gap-3 md:grid-cols-2">{validity}</div>
+      </details> : validity}
+    </>;
+  }
   const heading=(by:typeof sort.by,label:string)=><th aria-sort={sort.by===by?(sort.direction==="asc"?"ascending":"descending"):undefined} className="text-left"><Button variant="ghost" size="sm" disabled={busy||list.isFetching} onClick={()=>{setPage(1);setSort({by,direction:sort.by===by&&sort.direction==="asc"?"desc":"asc"});}}>{label}{sort.by===by?(sort.direction==="asc"?" ↑":" ↓"):""}</Button></th>;
   return <Card role="region" aria-label="Perfiles de nómina" className="min-w-0 rounded-3xl lg:col-span-2"><CardHeader><CardTitle>Perfiles de nómina</CardTitle>
     <CardDescription>Cuentas y porcentajes por perfil, con sus vigencias. Cada contrato conserva su perfil al liquidar.</CardDescription>
@@ -113,32 +198,55 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
         {baseConfiguration?.status==="Retired"&&<p role="status" className="text-sm text-amber-800">Configuración retirada. Para volver a aplicarla, cambia la vigencia o los valores y guarda el perfil.</p>}
         <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2"><label className="min-w-0 space-y-2"><span className="text-sm">Vigente desde</span><DatePicker today={today} value={effectiveFrom} onChange={value=>{setEffectiveFrom(value);setConfigurationChanged(true);}}/></label>
           <label className="min-w-0 space-y-2"><span className="text-sm">Fuente normativa</span><Input maxLength={500} value={source} onChange={event=>{setSource(event.target.value);setConfigurationChanged(true);}}/></label></div>
-        <PayrollRuleParameterFields definitions={definitions} values={parameters} onChange={(key,value)=>{setParameters(current=>({...current,[key]:value}));setConfigurationChanged(true);}} disabled={busy||!canConfigure}/>
+        {grouped.length > 0 && <div className="space-y-3">
+          <h4 className="font-medium">Provisiones y aportes</h4>
+          {grouped.map(({concept, definition}) => {
+            const mappings = form.mappings.filter(row => row.conceptId === concept.conceptId);
+            return <section key={concept.conceptId} aria-label={concept.name}
+              className="grid min-w-0 gap-3 rounded-xl border p-3 md:grid-cols-[minmax(9rem,.8fr)_minmax(0,2fr)]">
+              <div className="min-w-0">
+                {definition ? <PayrollRuleParameterField item={definition} value={parameters[definition.code]}
+                  onChange={value=>changeParameter(definition.code,value)} disabled={disabled} /> : <>
+                  <p className="text-sm font-medium">{concept.name}</p>
+                  {concept.systemRoleCode === "OccupationalRisk" && <p className="text-sm text-muted-foreground">Tarifa según el riesgo del contrato.</p>}
+                </>}
+              </div>
+              <div className="min-w-0 space-y-3">
+                {mappings.length ? mappings.map(row => <div key={row.mappingId}
+                  className="grid min-w-0 gap-3 border-b pb-3 last:border-0 last:pb-0 md:grid-cols-2">{accountFields(row, concept, true)}</div>)
+                  : <div className="grid min-w-0 gap-3 md:grid-cols-2">{accountFields(undefined, concept, true)}</div>}
+                {mappings.length > 0 && canConfigure && <Button type="button" variant="outline" size="sm" disabled={disabled || !canAddMapping}
+                  onClick={()=>addMapping(concept.conceptId)}>Agregar vigencia contable</Button>}
+              </div>
+            </section>;
+          })}
+        </div>}
+        {otherParameters.length > 0 && <div className="space-y-3">
+          {grouped.length > 0 && <h4 className="font-medium">Otros parámetros de liquidación</h4>}
+          <PayrollRuleParameterFields definitions={otherParameters} values={parameters} onChange={changeParameter} disabled={disabled}/>
+        </div>}
       </section>
       <p className="text-sm text-muted-foreground">Las cuentas se aplican por vigencia al contabilizar. Un lado sin cuenta conserva la asignación general de ese concepto.</p>
-      {form.mappings.map(row=>{
-        const concept=options.concepts.find(item=>item.conceptId===row.conceptId),net=row.conceptId===null;
-        const sides=net||concept?.natureCode==="Deduction"?["credit"] as const:concept?.natureCode==="Earning"?["debit"] as const:["debit","credit"] as const;
-        return <div key={row.mappingId} className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border p-3 md:grid-cols-2">
-          <label className="min-w-0 space-y-2"><span className="text-sm">Concepto</span><Select disabled={busy||!canConfigure} value={row.conceptId??"_net"} onValueChange={id=>mapping(row.mappingId,{conceptId:id==="_net"?null:id,debitAccountId:null,creditAccountId:null,debitAccountLabel:null,creditAccountLabel:null,beneficiaryPartyId:null,beneficiaryName:null})}>
-            <SelectTrigger aria-label="Concepto del perfil"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="_net">Neto por pagar</SelectItem>{options.concepts.map(item=><SelectItem key={item.conceptId} value={item.conceptId}>{item.code} · {item.name}</SelectItem>)}</SelectContent></Select></label>
-          {sides.map(side=>{
-            const id=row[`${side}AccountId`],label=row[`${side}AccountLabel`];
-            return <label key={side} className="min-w-0 space-y-2"><span className="text-sm">{side==="debit"?"Débito":"Crédito"}</span><div className="flex gap-2"><div className="min-w-0 flex-1"><AccountSelect value={id??""} resolveMissing={false} disabled={busy||!canConfigure||!canReadAccounting}
-              accounts={id?[{accountId:id,code:"",name:label??"Cuenta seleccionada"}]:[]}
-              onChange={(accountId,account)=>mapping(row.mappingId,{[`${side}AccountId`]:accountId||null,[`${side}AccountLabel`]:account?`${account.code} · ${account.name}`:null})}/></div>
-              {id&&<Button type="button" variant="ghost" aria-label={`Quitar cuenta de ${side==="debit"?"débito":"crédito"}`} onClick={()=>mapping(row.mappingId,{[`${side}AccountId`]:null,[`${side}AccountLabel`]:null})}>×</Button>}</div></label>;
-          })}
-          {(concept?.systemRoleCode==="Sena"||concept?.systemRoleCode==="Icbf")&&<label className="min-w-0 space-y-2"><span className="text-sm">Entidad beneficiaria</span><PartySelect partyType="Organization" ariaLabel="Entidad beneficiaria del aporte" disabled={busy||!canConfigure}
-            value={row.beneficiaryPartyId??""} selectedOption={row.beneficiaryPartyId?{value:row.beneficiaryPartyId,label:row.beneficiaryName??"Entidad seleccionada"}:null}
-            onChange={(id,party)=>mapping(row.mappingId,{beneficiaryPartyId:id||null,beneficiaryName:party?.displayName??null})}/></label>}
-          <label className="min-w-0 space-y-2"><span className="text-sm">Desde</span><DatePicker today={today} value={row.effectiveFrom} onChange={value=>mapping(row.mappingId,{effectiveFrom:value})}/></label>
-          <label className="min-w-0 space-y-2"><span className="text-sm">Hasta (opcional)</span><DatePicker today={today} value={row.effectiveTo??""} onChange={value=>mapping(row.mappingId,{effectiveTo:value||null})}/></label>
-          {canConfigure&&<Button type="button" variant="ghost" size="icon" aria-label="Retirar cuenta del perfil" onClick={()=>setForm({...form,mappings:form.mappings.filter(item=>item.mappingId!==row.mappingId)})}><Trash2 className="size-4"/></Button>}
-        </div>;
-      })}
-      {!canReadAccounting&&<p className="text-sm text-muted-foreground">Se necesita permiso de consulta contable para seleccionar cuentas.</p>}
-      {canConfigure&&<Button type="button" variant="outline" disabled={busy||form.mappings.length>=500} onClick={()=>setForm({...form,mappings:[...form.mappings,{mappingId:crypto.randomUUID(),conceptId:null,debitAccountId:null,creditAccountId:null,effectiveFrom:today,effectiveTo:null}]})}>Agregar cuenta por concepto</Button>}
+      <section className="space-y-3">
+        <h3 className="font-semibold">Otros conceptos contables</h3>
+        {form.mappings.filter(row => !row.conceptId || !groupedConceptIds.has(row.conceptId)).map(row => {
+          const concept = row.conceptId ? conceptsById.get(row.conceptId) : undefined;
+          return <div key={row.mappingId} className="grid min-w-0 gap-3 rounded-xl border p-3 md:grid-cols-2">
+            <label className="min-w-0 space-y-2"><span className="text-sm">Concepto</span>
+              <Select disabled={disabled} value={row.conceptId??"_net"} onValueChange={id=>mapping(row.mappingId,
+                {conceptId:id==="_net"?null:id,debitAccountId:null,creditAccountId:null,debitAccountLabel:null,creditAccountLabel:null,beneficiaryPartyId:null,beneficiaryName:null})}>
+                <SelectTrigger aria-label="Concepto del perfil"><SelectValue/></SelectTrigger><SelectContent>
+                  <SelectItem value="_net">Neto por pagar</SelectItem>
+                  {otherConcepts.map(item=><SelectItem key={item.conceptId} value={item.conceptId}>{item.code} · {item.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </label>
+            {accountFields(row, concept)}
+          </div>;
+        })}
+        {!canReadAccounting&&<p className="text-sm text-muted-foreground">Se necesita permiso de consulta contable para seleccionar cuentas.</p>}
+        {canConfigure && <Button type="button" variant="outline" disabled={disabled || !canAddMapping} onClick={()=>addMapping(null)}>Agregar cuenta por concepto</Button>}
+      </section>
     </fieldset>}
     {form?.rowVersion&&<details className="rounded-xl border p-3"><summary className="cursor-pointer font-medium">Historial del perfil</summary>{versions.isPending?<p role="status">Cargando vigencias…</p>:versions.isError?<div role="alert"><p>No fue posible consultar las vigencias del perfil.</p><Button variant="outline" onClick={()=>void versions.refetch()}>Reintentar vigencias</Button></div>:<>
       {versions.data.items.map(item=><div key={item.ruleSetId} className="border-b py-3 text-sm"><b>{item.name}</b><p>{item.isGlobal?"Base general":"Empresa"} · Desde {item.effectiveFrom} · {item.parameters.length} parámetros</p></div>)}

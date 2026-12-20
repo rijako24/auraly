@@ -591,6 +591,13 @@ Nueva vigencia reutiliza
 el formulario y la aprobación existentes, con nueva identidad y fecha efectiva.
 No hay selector de reglas al crear cada liquidación.
 
+El editor presenta cada tasa de aportes y provisiones con los auxiliares de su
+concepto y las vigencias contables. Las deducciones del trabajador muestran el
+crédito. ARL presenta los auxiliares y el origen de la tarifa en el contrato.
+Los conceptos sin tasa se editan en la misma ficha. El guardado conserva el
+comando del perfil y sus catálogos. El selector de auxiliares consulta por página
+con la categoría del concepto y la validación contable vigente.
+
 `payroll.ProfileRuleConfiguration` es el único resolvedor de vigencias usado al
 cargar, guardar y aprobar. Elige la última versión publicada efectiva al inicio
 del período y exige que esté aprobada y cubra todo el período. Un borrador no

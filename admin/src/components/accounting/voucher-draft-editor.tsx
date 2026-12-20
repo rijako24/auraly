@@ -4,7 +4,7 @@ import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowLeftRight, ClipboardPaste, Copy, FileText, Plus, RotateCcw, Save, Send, Trash2 } from "lucide-react";
-import { accountingApi, type AccountingOpenPosition, type SaveVoucherDraft, type VoucherDraft, type VoucherDraftAdjustment, type VoucherDraftLineView, type VoucherDraftPreparation } from "@/services/api/accounting";
+import { accountingApi, type AccountingOpenPosition, type ReceiptCorrectionCapture, type SaveVoucherDraft, type VoucherDraft, type VoucherDraftAdjustment, type VoucherDraftLineView, type VoucherDraftPreparation } from "@/services/api/accounting";
 import { fiscalDocumentsApi } from "@/services/api/fiscal-documents";
 import { type PaymentMethod } from "@/services/api/payment-methods";
 import { VoucherPaymentForms } from "./voucher-payment-forms";
@@ -17,7 +17,6 @@ import { AccountingDocumentDialog } from "./accounting-document-dialog";
 import { CloneVoucherButton } from "./clone-voucher-button";
 import { VoucherPositionDialog } from "./voucher-position-dialog";
 import { VoucherPendingDocuments } from "./voucher-pending-documents";
-import { ReceiptAllocationEditor } from "@/components/payments/receipt-allocation-editor";
 import { createVoucherPositionLine } from "@/lib/voucher-payment-preparation";
 import { ManualWithholdingDialog } from "@/components/taxation/manual-withholding-dialog";
 import { taxationApi } from "@/services/api/taxation";
@@ -47,7 +46,7 @@ const bindDocumentLines=(lines:VoucherDraftLineView[],documentId:string)=>lines.
 const editablePayloadVersion = (draft: VoucherDraft) => draft.documentType === "ManualAccountingVoucher"
   ? draft.payloadVersion === 4 ? 4 : 2 : null;
 
-export function VoucherDraftEditor({ businessId, initial, adjustment, preparation, onSaved, onSubmitted, onDiscarded, onCloned, onClose, onBusyChange, modal = false, closeLabel = "Volver a trazabilidad", voucherTypeScope, editReceipt = false }: {
+export function VoucherDraftEditor({ businessId, initial, adjustment, preparation: initialPreparation, onSaved, onSubmitted, onDiscarded, onCloned, onClose, onBusyChange, modal = false, closeLabel = "Volver a trazabilidad", voucherTypeScope, editReceipt = false, directReceipt, onReceiptCorrected }: {
   businessId: string; initial?: VoucherDraft; adjustment?: VoucherDraftAdjustment; preparation?: VoucherDraftPreparation;
   onSubmitted?: (value: VoucherDraft) => void;
   onSaved?: (value: VoucherDraft) => void; onDiscarded?: (documentId: string) => void;
@@ -55,8 +54,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   onCloned?: (value: VoucherDraft) => void;
   modal?: boolean; closeLabel?: string;
   editReceipt?: boolean;
+  directReceipt?: { paymentId: string; capture: ReceiptCorrectionCapture };
+  onReceiptCorrected?: () => void;
   voucherTypeScope?: "CashReceipt" | "Disbursement";
 }) {
+  const preparation = directReceipt?.capture.preparation ?? initialPreparation;
   const permissions = useAuthStore(state => state.user?.permissions ?? noPermissions);
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const timeZone = useBusinessContextStore(state => state.businesses.find(business => business.businessId === businessId)?.timeZone);
@@ -65,8 +67,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const [form, setForm] = useState<SaveVoucherDraft>(() => initial ? { ...initial,
     workSessionId: initial.sentAt ? initial.workSessionId : null,
     payloadVersion: editablePayloadVersion(initial), lines: initial.lines.map(line => line.value) } : {
-    documentId: crypto.randomUUID(), documentType: adjustment ? "AccountAdjustment" : "ManualAccountingVoucher",
-    occurredAt: proposedAccountingDate(timeZone),
+    documentId: directReceipt?.paymentId ?? crypto.randomUUID(), documentType: adjustment ? "AccountAdjustment" : "ManualAccountingVoucher",
+    occurredAt: directReceipt?.capture.paidAt ?? proposedAccountingDate(timeZone),
     conceptCode: adjustment ? "ACCOUNT_ADJUSTMENT" : "MANUAL_VOUCHER", description: preparation?.description ?? "", reference: preparation?.reference ?? null,
     mainPartyId: preparation?.mainPartyId ?? null, voucherTypeCode: adjustment ? null : voucherTypeScope ?? "Accounting",
     lines: [], adjustment: adjustment ?? null, rowVersion: null, payloadVersion: adjustment ? null : 4,
@@ -74,8 +76,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   });
   const [lines, setLines] = useState<VoucherDraftLineView[]>(() => initial ? identifyLines(initial.lines) : preparation ? bindDocumentLines(identifyLines(preparation.lines), form.documentId) : (adjustment ? [] : [newLine(), newLine()]));
   const [scrollTop, setScrollTop] = useState(0);
-  const [dirty, setDirty] = useState(!initial || !initial.sentAt && initial.documentType === "ManualAccountingVoucher" &&
-    (initial.payloadVersion !== editablePayloadVersion(initial) || !!initial.workSessionId));
+  const [dirty, setDirty] = useState(!directReceipt && (!initial || !initial.sentAt && initial.documentType === "ManualAccountingVoucher" &&
+    (initial.payloadVersion !== editablePayloadVersion(initial) || !!initial.workSessionId)));
   const [phase, setPhase] = useState<"save" | "send" | "fiscal" | "refresh" | "retry" | "discard" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [entryOpen, setEntryOpen] = useState(false);
@@ -84,16 +86,17 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [journalCorrection, setJournalCorrection] = useState<{ id: string; reason: string } | null>(null);
-  const [editingReceipt, setReceiptCorrectionOpen] = useState(editReceipt);
-  const [receiptEditBusy, setReceiptEditBusy] = useState(false);
-  const [acceptedReceiptCorrectionId, setReceiptCorrectionId] = useState<string>();
+  const [editingReceipt, setReceiptCorrectionOpen] = useState(editReceipt || !!directReceipt);
+  const [receiptCorrection, setReceiptCorrection] = useState<{ id: string; reason: string }>(() => ({id: crypto.randomUUID(), reason: ""}));
+  const [receiptDestinations, setReceiptDestinations] = useState<Array<{ line: VoucherDraftLineView; available: number }>>([]);
+  const [acceptedReceiptCorrection, setAcceptedReceiptCorrection] = useState<{documentId: string; status: string}>();
   const [receiptCorrectionEntryOpen, setReceiptCorrectionEntryOpen] = useState(false);
   const receiptAction = useRef<HTMLButtonElement>(null);
   const [reversalOpen, setReversalOpen] = useState(false);
   const cancellationId = useRef(crypto.randomUUID());
   const confirmUnsavedChanges = !modal || Boolean(preparation);
   const [positionOpen, setPositionOpen] = useState(false);
-  const [showPendingDocuments, setShowPendingDocuments] = useState(false);
+  const [showPendingDocuments, setShowPendingDocuments] = useState(editReceipt || !!directReceipt);
   const [withholdingTarget, setWithholdingTarget] = useState<string | null>(null);
   const [fiscalOpen, setFiscalOpen] = useState(false);
   const [fiscalBusy, setFiscalBusy] = useState(false);
@@ -106,7 +109,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const voucherTypes = useReferenceOptions("accounting-voucher-type", form.payloadVersion === 4 && !voucherTypeScope && !form.adjustment);
   const cashReceipt = form.payloadVersion === 4 && form.voucherTypeCode === "CashReceipt";
   const requiresLineDescription = cashReceipt || !!form.adjustment || !!form.fiscalCapture;
-  const receiptCorrectionId = acceptedReceiptCorrectionId ?? (cashReceipt ? saved?.reversalDocumentId : undefined);
+  const receiptCorrectionId = acceptedReceiptCorrection?.documentId ??
+    (cashReceipt && saved?.row.reversalIsCorrection ? saved.reversalDocumentId : undefined);
   const inlinePaymentVoucher = form.payloadVersion === 4 && cashReceipt;
   // The editor pre-fills the main party and group even on untouched lines.
   const reusable = ({ value }: VoucherDraftLineView) =>
@@ -135,21 +139,43 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const obligationIdentification = obligation.data?.partyIdentification;
   const selectedObligation = obligation.data && { value: obligationId, label: obligation.data.documentNumber,
     description: `${obligationPartyName} · Disponible ${money.format(obligation.data.availableAmount)}` };
-  const readOnly = !journalCorrection && (!!saved?.sentAt || !permissions.includes("accounting.manual.create"));
+  const readOnly = !!directReceipt || !journalCorrection && (!!saved?.sentAt || !permissions.includes("accounting.manual.create"));
   const postingQueued = !!saved?.row.accountingRetryQueued;
   const canRefreshStatus = saved?.sentAt && !dirty && (saved.status !== "Posted" ||
     (saved.reversalDocumentId && saved.reversalStatus !== "Posted") || !!saved.row.fiscalDocumentType);
   const effects = saved?.financialEffects;
   const receiptPayment = cashReceipt && saved?.status === "Posted" && effects?.payments.length === 1
+    && (!saved.reversalDocumentId || saved.row.reversalIsCorrection)
     && effects.payments[0].allocations.length > 0 && effects.payments[0].advanceAmount === 0
     && ["accounting.read", "accounting.manual.correct-journal", "accounting.manual.send", "receivables.payments.create"]
       .every(permission => permissions.includes(permission)) ? effects.payments[0] : null;
-  const receiptCorrectionOpen = editingReceipt && !!receiptPayment && !saved?.reversalDocumentId;
+  const receiptPaymentId = directReceipt?.paymentId ?? receiptPayment?.paymentId;
+  const receiptCorrectionOpen = editingReceipt && !!receiptPaymentId && !receiptCorrectionId;
+  const receiptCapture = useQuery({
+    queryKey: ["receipt-allocation-correction", tenantId, businessId, receiptPaymentId],
+    queryFn: () => accountingApi.receiptAllocationCapture(receiptPaymentId!),
+    enabled: receiptCorrectionOpen && !directReceipt,
+    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+  const receipt = directReceipt?.capture ?? receiptCapture.data;
+  const originalReceiptDocuments = receipt?.applications.map(item => item.receivableId);
+  const receiptTenders = receiptCorrectionOpen ? lines.filter(line => line.value.debit > 0) : [];
+  const displayedLines = receiptCorrectionOpen && receipt
+    ? [...receiptTenders, ...receiptDestinations.map(item => item.line)] : lines;
+  const receiptReady = receiptCorrectionOpen && !!receipt;
+  const receiptAmount = Math.round(receiptDestinations.reduce((total, item) => total + item.line.value.credit, 0) * 10_000) / 10_000;
+  const canSaveReceipt = receiptReady && !!receiptCorrection.reason.trim() && receiptAmount === receipt?.amount &&
+    receiptDestinations.length > 0 && receiptDestinations.every(item => item.line.value.credit > 0 && item.line.value.credit <= item.available);
   const statusLabel = journalCorrection || (receiptCorrectionOpen && !receiptCorrectionId) ? "En edición"
     : accountingReversalStatusLabel(saved?.reversalDocumentId, saved?.reversalStatus, saved?.row.reversalIsCorrection)
-      ?? (postingQueued ? "Reintento en cola" : saved ? statuses.data?.find(item => item.code === saved.status)?.label ?? accountingStatusLabel(saved.status) : "Nueva captura");
-  const postedEntryButton = saved?.row.entryId && <Button variant="secondary" onClick={() => setEntryOpen(true)}><FileText className="mr-2 h-4 w-4" />Ver comprobante contabilizado</Button>;
-  const busy = phase !== null || fiscalBusy || receiptEditBusy;
+      ?? (directReceipt ? (acceptedReceiptCorrection?.status === "Accepted" ? "Corrección en proceso" : "Contabilizado") : postingQueued ? "Reintento en cola" : saved ? statuses.data?.find(item => item.code === saved.status)?.label ?? accountingStatusLabel(saved.status) : "Nueva captura");
+  const reportDocumentId = directReceipt?.capture.originDocumentId ?? (saved?.row.entryId ? saved.documentId : undefined);
+  const effectiveCorrection = cashReceipt && receiptCorrectionId
+    ? {documentId: receiptCorrectionId, kind: "Receipt" as const, documentNumber: directReceipt?.capture.documentNumber ?? saved?.row.sourceDocumentNumber ?? undefined}
+    : saved?.reversalDocumentId && saved.row.reversalIsCorrection
+      ? {documentId: saved.reversalDocumentId, kind: "Journal" as const} : undefined;
+  const postedEntryButton = reportDocumentId && <Button variant="secondary" onClick={() => setEntryOpen(true)}><FileText className="mr-2 h-4 w-4" />Ver comprobante contabilizado</Button>;
+  const busy = phase !== null || fiscalBusy;
   const detailIndex = lines.findIndex(line => line.value.lineId === detailLineId);
   const detailLine = detailIndex < 0 ? null : lines[detailIndex];
   const paymentDetails = !inlinePaymentVoucher && !!detailLine && !detailLine.value.existingPosition &&
@@ -232,13 +258,13 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const target = invoices.find(({ value }) => value.lineId === withholdingTarget);
   const journalLineLimit = journalCorrection && saved ? 500 - saved.lines.length : 500;
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
-  const debit = lines.reduce((sum, line) => sum + line.value.debit, 0);
-  const credit = lines.reduce((sum, line) => sum + line.value.credit, 0);
+  const debit = displayedLines.reduce((sum, line) => sum + line.value.debit, 0);
+  const credit = displayedLines.reduce((sum, line) => sum + line.value.credit, 0);
   const difference = debit-credit;
   const differencePending = Math.abs(difference)>0.00001;
   const rowHeight = 80;
-  const start = lines.length >= 100 ? Math.max(0, Math.floor(scrollTop / rowHeight) - 4) : 0;
-  const end = lines.length >= 100 ? Math.min(lines.length, start + 24) : lines.length;
+  const start = displayedLines.length >= 100 ? Math.max(0, Math.floor(scrollTop / rowHeight) - 4) : 0;
+  const end = displayedLines.length >= 100 ? Math.min(displayedLines.length, start + 24) : displayedLines.length;
   const hasLineValidation = lines.some(line => line.validationError);
   const needsAccountReview = lines.some(line => line.requiresAccountFunctionReview);
 
@@ -470,9 +496,54 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     else onClose();
   }
   function closeReceiptEditor() {
+    if (directReceipt) { onClose(); return; }
     setReceiptCorrectionOpen(false);
+    setShowPendingDocuments(false);
+    setReceiptDestinations([]);
+    setReceiptCorrection({ id: crypto.randomUUID(), reason: "" });
+    setError(null);
     requestAnimationFrame(() => receiptAction.current?.focus());
   }
+  function addReceiptDestination(added: VoucherDraftLineView[], position: AccountingOpenPosition) {
+    if (!receipt || originalReceiptDocuments?.includes(position.subledgerId)) return;
+    const line = added[0];
+    const target = { ...line, value: { ...line.value, costCenterId: receipt.costCenterId }, costCenterName: receipt.costCenterName };
+    setReceiptDestinations(current => {
+      const index = current.findIndex(item => item.line.value.existingPosition?.subledgerId === position.subledgerId);
+      const destination = { line: index < 0 ? target : { ...target, value: { ...target.value, lineId: current[index].line.value.lineId } }, available: position.availableAmount };
+      return index < 0 ? [...current, destination] : current.map((item, i) => i === index ? destination : item);
+    });
+    setError(null);
+  }
+
+  async function correctReceipt() {
+    if (busy || !receipt || !receiptPaymentId || !canSaveReceipt) return;
+    setPhase("send");
+    setError(null);
+    try {
+      const reason = receiptCorrection.reason.trim();
+      const today = proposedAccountingDate(timeZone);
+      const occurredAt = new Date(today) < new Date(receipt.paidAt) ? receipt.paidAt : today;
+      const result = await accountingApi.correctReceiptAllocation(receiptPaymentId, {
+        correctionId: receiptCorrection.id, occurredAt, reason, costCenterId: receipt.costCenterId,
+        allocations: receiptDestinations.map(({line: {value}}) => ({
+          lineId: value.lineId!, receivableId: value.existingPosition!.subledgerId,
+          accountId: value.accountId!, amount: value.credit,
+        })),
+      });
+      setAcceptedReceiptCorrection(result);
+      onReceiptCorrected?.();
+      setReceiptCorrectionOpen(false);
+      if (saved) accept({ ...saved, reversalDocumentId: result.documentId, reversalStatus: result.status,
+        reversalCorrectionReason: reason, row: { ...saved.row, reversalDocumentId: result.documentId,
+          reversalStatus: result.status, reversalIsCorrection: true } });
+      for (const key of ["receivables", "receivable-customers", "receivable", "receivable-payments"])
+        void queryClient.invalidateQueries({ queryKey: [key, businessId], refetchType: "none" });
+    } catch (value) {
+      setError(value instanceof Error ? value.message : "No se pudo corregir el recibo.");
+    } finally { setPhase(null); }
+  }
+
   function updateEvidence(patch: Partial<NonNullable<VoucherDraftLineView["value"]["paymentEvidence"]>>) {
     if (!detailLine) return;
     const evidence = { ...detailLine.value.paymentEvidence, ...patch };
@@ -621,11 +692,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     {form.adjustment && directions.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar las direcciones del ajuste. <Button variant="link" onClick={() => void directions.refetch()}>Reintentar direcciones</Button></p>}
     {centers.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar los centros de costo. <Button variant="link" onClick={() => void centers.refetch()}>Reintentar centros de costo</Button></p>}
     {saved?.row.errorMessage && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4">{saved.row.errorMessage}</div>}
-    {receiptCorrectionOpen && receiptPayment && <ReceiptAllocationEditor businessId={businessId}
-      paymentId={receiptPayment.paymentId} documentNumber={saved?.row.sourceDocumentNumber ?? saved?.row.entryNumber ?? "Recibo de caja"}
-      onClose={closeReceiptEditor} onCorrected={setReceiptCorrectionId} onBusyChange={setReceiptEditBusy} />}
     {saved?.reversalDocumentId && !cashReceipt && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">{saved.reversalCorrectionReason ?? (saved.reversalStatus === "Posted" ? "Comprobante anulado mediante asiento inverso." : `${statusLabel}. El asiento original sigue visible.`)} <Button variant="link" onClick={() => setReversalOpen(true)}>{saved.reversalCorrectionReason ? "Ver asiento de corrección" : "Ver asiento de anulación"}</Button></div>}
     {form.clonedFromDocumentId && <p className="rounded-xl border bg-muted/30 p-4 text-sm">Copia nueva. Revisa la fecha, los valores y la referencia de la nueva operación antes de contabilizar.</p>}
+    {receiptCorrectionOpen && !receipt && (receiptCapture.isError
+      ? <p role="alert" className="text-sm text-destructive">{receiptCapture.error.message}</p>
+      : <p role="status">Cargando aplicaciones del recibo…</p>)}
     {hasLineValidation && <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">{needsAccountReview
       ? "Cambió la función contable de una cuenta. Revisa las partidas marcadas y guarda el borrador antes de contabilizar."
       : "Revisa las partidas marcadas. Algunas cuentas o dimensiones dejaron de estar disponibles."}</p>}
@@ -659,7 +730,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       </div>}
       {!obligationId && <p className="text-sm text-muted-foreground">Selecciona un tercero y luego su factura para habilitar el ajuste.</p>}
     </section>}
-    <fieldset disabled={busy || readOnly || !!form.adjustment && !obligation.data} className="min-w-0 space-y-3 disabled:opacity-80">
+    <fieldset disabled={busy || (readOnly && !receiptReady) || !!form.adjustment && !obligation.data} className="min-w-0 space-y-3 disabled:opacity-80">
       <section className={`grid min-w-0 items-start gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2 ${!voucherTypeScope && !form.adjustment && form.payloadVersion === 4 ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
         {!voucherTypeScope && !form.adjustment && form.payloadVersion === 4 && <div className="space-y-2"><Label>Tipo de comprobante</Label><Select value={form.voucherTypeCode ?? ""} disabled={busy || readOnly || !!journalCorrection} onValueChange={voucherTypeCode => { change({ voucherTypeCode }); setShowPendingDocuments(false); }}>
           <SelectTrigger aria-label="Tipo de comprobante"><SelectValue /></SelectTrigger><SelectContent>{voucherTypes.data?.map(item => <SelectItem key={item.id} value={item.code}
@@ -677,12 +748,19 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
           }}/>
           {!form.mainPartyId && form.payloadVersion === 4 && !readOnly && <p className="text-xs text-muted-foreground">Obligatorio para contabilizar.</p>}
           {!readOnly && !supportCancellation && <Button type="button" size="sm" variant="ghost" disabled={!form.mainPartyId || busy} onClick={copyMainPartyToLines}>Copiar tercero a partidas sin vínculo</Button>}</div>}
-        <div className="space-y-2"><Label htmlFor="voucher-occurred-at">{form.voucherTypeCode === "CashReceipt" || form.voucherTypeCode === "Disbursement" ? "Fecha de pago" : "Fecha contable"}</Label><DatePicker id="voucher-occurred-at" disabled={!!journalCorrection} value={form.occurredAt.slice(0, 10)} onChange={date => {
+        <div className="space-y-2"><Label htmlFor="voucher-occurred-at">{form.voucherTypeCode === "CashReceipt" || form.voucherTypeCode === "Disbursement" ? "Fecha de pago" : "Fecha contable"}</Label><DatePicker id="voucher-occurred-at" disabled={readOnly || !!journalCorrection} value={form.occurredAt.slice(0, 10)} onChange={date => {
           try { change({ occurredAt: date ? accountingDateAtNoon(date, timeZone) : "" }); }
           catch (value) { setError(value instanceof Error ? value.message : "No se pudo cambiar la fecha del pago."); }
         }} /></div>
-        <div className="min-w-0 space-y-2"><Label htmlFor="voucher-description">Descripción</Label><Input id="voucher-description" maxLength={500} value={form.description} onChange={event => change({ description: event.target.value })} placeholder="Motivo del comprobante" />
+        <div className="min-w-0 space-y-2"><Label htmlFor="voucher-description">Descripción</Label><Input id="voucher-description" disabled={readOnly} maxLength={500} value={form.description} onChange={event => change({ description: event.target.value })} placeholder="Motivo del comprobante" />
           {!form.adjustment && !readOnly && !supportCancellation && <Button type="button" size="sm" variant="ghost" disabled={!form.description.trim() || busy} onClick={replicateDescription}>Replicar descripción en todas las partidas</Button>}</div>
+        {receiptReady && <div className="col-span-full space-y-2">
+          <Label htmlFor="receipt-correction-reason">Motivo de la corrección</Label>
+          <Input id="receipt-correction-reason" maxLength={500} value={receiptCorrection.reason}
+            onChange={event => setReceiptCorrection({ ...receiptCorrection, reason: event.target.value })} />
+          <p className="text-sm text-muted-foreground">Selecciona los documentos de destino. El recibo {receipt?.documentNumber} conserva su tercero, centro, valor y medios de pago.</p>
+          <p className="text-sm">Aplicaciones originales: {receipt?.applications.map(item => item.documentNumber + " · " + money.format(item.amount)).join(", ")}</p>
+        </div>}
         {journalCorrection && <div className="col-span-full space-y-2">
           <Label htmlFor="journal-correction-reason">Motivo de la corrección</Label>
           <Input id="journal-correction-reason" maxLength={500} value={journalCorrection.reason}
@@ -716,17 +794,19 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       {!form.adjustment && form.payloadVersion === 4 && !fiscalDocument && !journalCorrection && <section className="min-w-0 rounded-xl border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
           <h2 className="font-semibold">Documentos del tercero</h2>
-          <Button type="button" variant="outline" size="sm" disabled={!form.mainPartyId}
-            aria-expanded={!!form.mainPartyId && showPendingDocuments && !readOnly}
-            aria-controls={form.mainPartyId && showPendingDocuments && !readOnly ? "voucher-pending-documents" : undefined}
+          <Button type="button" variant="outline" size="sm" disabled={!form.mainPartyId || (readOnly && !receiptReady)}
+            aria-expanded={!!form.mainPartyId && showPendingDocuments && (!readOnly || receiptReady)}
+            aria-controls={form.mainPartyId && showPendingDocuments && (!readOnly || receiptReady) ? "voucher-pending-documents" : undefined}
             onClick={() => setShowPendingDocuments(current => !current)}>{showPendingDocuments ? "Ocultar documentos" : "Ver documentos"}</Button>
         </div>
-        {form.mainPartyId && showPendingDocuments && !readOnly && <VoucherPendingDocuments key={form.mainPartyId}
-            businessId={businessId} documentId={form.documentId} occurredAt={form.occurredAt}
+        {form.mainPartyId && showPendingDocuments && (!readOnly || receiptReady) && <VoucherPendingDocuments key={form.mainPartyId}
+            businessId={businessId} documentId={form.documentId} occurredAt={receiptReady ? proposedAccountingDate(timeZone) : form.occurredAt}
             voucherTypeCode={form.voucherTypeCode} partyId={form.mainPartyId}
-            remainingLineCapacity={remainingLineCapacity} linkedPositions={linkedPositions} crossTargets={crossTargets}
-            receivableSelectionLimit={inlinePaymentVoucher && paymentLines.length > 1 ? 1 : undefined}
-            onCross={crossCredit} onAdd={addPositionLines} />}
+            remainingLineCapacity={receiptReady ? 100 - receiptDestinations.length : remainingLineCapacity}
+            linkedPositions={receiptReady ? receiptDestinations.map(({line}) => ({...line.value.existingPosition!, amount:line.value.credit})) : linkedPositions}
+            crossTargets={receiptReady ? [] : crossTargets} receiptOriginalDocuments={receiptReady ? originalReceiptDocuments : undefined}
+            receivableSelectionLimit={!receiptReady && inlinePaymentVoucher && paymentLines.length > 1 ? 1 : undefined}
+            onCross={crossCredit} onAdd={receiptReady ? addReceiptDestination : addPositionLines} />}
       </section>}
       {needsCenter && centerOptions.isError && <Button type="button" variant="link" onClick={() => void centerOptions.refetch()}>Reintentar centros</Button>}
       {needsCenter && centerOptions.data?.totalCount === 0 && <p role="alert">Activa un centro de costo para poder guardar.</p>}
@@ -747,7 +827,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
               if (!invoices.length && !form.mainPartyId) { setError("Selecciona el tercero antes de agregar una retención."); return; }
               setWithholdingTarget(invoices.length === 1 ? invoices[0].value.lineId! : "");
             }}><Plus className="mr-2 size-4" />Agregar retención</Button>}
-          <Button variant="outline" disabled={lines.length >= journalLineLimit} onClick={() => { setLines(current => { const line = newLine(); return [...current, {...line,value:{...line.value,partyId:form.mainPartyId??null,financialGroupId:form.documentId},partyName:mainParty.name,partyIdentification:mainParty.identification}]; }); markChanged(); }}><Plus className="mr-2 h-4 w-4" />Agregar partida</Button></div></div>
+          {!readOnly && <Button variant="outline" disabled={lines.length >= journalLineLimit} onClick={() => { setLines(current => { const line = newLine(); return [...current, {...line,value:{...line.value,partyId:form.mainPartyId??null,financialGroupId:form.documentId},partyName:mainParty.name,partyIdentification:mainParty.identification}]; }); markChanged(); }}><Plus className="mr-2 h-4 w-4" />Agregar partida</Button>}</div></div>
         {!!saved?.appliedPaymentMethods?.length && <section aria-label="Formas de pago utilizadas" className="space-y-1 border-b p-4 text-sm">
           <p className="font-medium">Formas y cuentas utilizadas al contabilizar</p>
           {saved.appliedPaymentMethods.map(method => <p key={method.sourceLineId}>{method.name} · {method.accountCode} · {method.accountName}</p>)}
@@ -781,8 +861,10 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
             <th className="p-2 text-right">Débito</th><th className="p-2 text-right">Crédito</th><th className="p-2 text-right">Acciones</th>
           </tr></thead><tbody>
           {start > 0 && <tr aria-hidden><td colSpan={9} style={{ height: start * rowHeight }} /></tr>}
-          {lines.slice(start, end).map((item, offset) => {
+          {displayedLines.slice(start, end).map((item, offset) => {
             const index = start + offset;
+            const destinationIndex = receiptReady ? index - receiptTenders.length : -1;
+            const destination = destinationIndex >= 0 ? receiptDestinations[destinationIndex] : undefined;
             const remaining = Number((difference - item.value.debit + item.value.credit).toFixed(4));
             const canFill = !readOnly && !fiscalDocument && !supportCancellation && !item.value.withholding;
             const canBalance = !readOnly && !fiscalDocument && !item.value.withholding &&
@@ -798,14 +880,14 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
             }
             return <tr key={item.value.lineId ?? index} aria-label={`Partida ${index + 1}`} title={item.validationError ?? undefined} style={{ height: rowHeight }} className={`border-t align-middle hover:bg-muted/30 ${item.validationError ? "bg-amber-100" : ""}`}>
               <td className="px-2 text-center"><span title={kind === "D" ? "Débito" : kind === "C" ? "Crédito" : undefined} className="inline-flex min-w-7 justify-center rounded-md bg-muted px-1 py-1 font-bold">{kind}</span></td>
-              <td className="p-1">{appliedPayments.has(item.value.lineId!) ? <p title={`Cuenta utilizada al contabilizar: ${appliedPayments.get(item.value.lineId!)!.accountCode} · ${appliedPayments.get(item.value.lineId!)!.accountName}`} className="truncate px-2 text-xs">{appliedPayments.get(item.value.lineId!)!.accountCode} · {appliedPayments.get(item.value.lineId!)!.accountName}</p> : <AccountSelect value={item.value.accountId ?? ""} resolveMissing={false} disabled={!!item.value.withholding || form.payloadVersion === 4 && !form.occurredAt || !!item.value.existingPosition || !!item.value.paymentEvidence?.paymentMethodId || !!item.value.financialConceptId} accounts={item.value.accountId && item.accountCode ? [{ accountId: item.value.accountId, code: item.accountCode, name: item.accountName ?? "" }] : []} onChange={(accountId, account) => updateLine(index, { value: { ...item.value, accountId },
+              <td className="p-1">{appliedPayments.has(item.value.lineId!) ? <p title={`Cuenta utilizada al contabilizar: ${appliedPayments.get(item.value.lineId!)!.accountCode} · ${appliedPayments.get(item.value.lineId!)!.accountName}`} className="truncate px-2 text-xs">{appliedPayments.get(item.value.lineId!)!.accountCode} · {appliedPayments.get(item.value.lineId!)!.accountName}</p> : <AccountSelect value={item.value.accountId ?? ""} resolveMissing={false} disabled={receiptReady || !!item.value.withholding || form.payloadVersion === 4 && !form.occurredAt || !!item.value.existingPosition || !!item.value.paymentEvidence?.paymentMethodId || !!item.value.financialConceptId} accounts={item.value.accountId && item.accountCode ? [{ accountId: item.value.accountId, code: item.accountCode, name: item.accountName ?? "" }] : []} onChange={(accountId, account) => updateLine(index, { value: { ...item.value, accountId },
                   accountCode: account?.code ?? null, accountName: account?.name ?? null,
                   accountFunction: account?.semantics?.financialFunction })} />}
                 {effect && <p className="truncate px-2 text-xs text-muted-foreground" title={effect}>{effect}</p>}
                 {item.value.paymentEvidence?.paymentMethodName && <p title={appliedPayments.get(item.value.lineId!)?.name ?? item.value.paymentEvidence.paymentMethodName} className="truncate px-2 text-xs text-muted-foreground">{appliedPayments.get(item.value.lineId!)?.name ?? item.value.paymentEvidence.paymentMethodName}</p>}
                 {item.value.financialConceptId&&<p title={`${item.financialConceptCode} · ${item.financialConceptName}`} className="truncate px-2 text-xs text-muted-foreground">{item.financialConceptCode} · {item.financialConceptName}</p>}
               </td>
-              <td className="p-1"><div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><PartySelect value={item.value.partyId ?? ""} disabled={!!item.value.existingPosition || !!item.value.withholding} selectedOption={item.value.partyId && item.partyName ? { value: item.value.partyId, label: item.partyName, description: item.partyIdentification ?? undefined } : null} onChange={(partyId, party) => updateLine(index, { value: { ...item.value, partyId: partyId || null }, partyName: party?.displayName ?? null, partyIdentification: party?.identification ?? null })} /></div>
+              <td className="p-1"><div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><PartySelect value={item.value.partyId ?? ""} disabled={receiptReady || !!item.value.existingPosition || !!item.value.withholding} selectedOption={item.value.partyId && item.partyName ? { value: item.value.partyId, label: item.partyName, description: item.partyIdentification ?? undefined } : null} onChange={(partyId, party) => updateLine(index, { value: { ...item.value, partyId: partyId || null }, partyName: party?.displayName ?? null, partyIdentification: party?.identification ?? null })} /></div>
                 {canFill && !item.value.existingPosition && !item.value.partyId && form.mainPartyId &&
                   quickFill(`Copiar tercero principal a la partida ${index + 1}`, () => updateLine(index, {
                     value: { ...item.value, partyId: form.mainPartyId ?? null, partySiteId: null },
@@ -816,11 +898,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
                 {canFill && !item.value.costCenterId && !soleCenter && sharedCenter &&
                   quickFill(`Copiar centro de costo de los documentos a la partida ${index + 1}`, () => updateValue(index, { costCenterId: sharedCenter }))}
               </div></td>
-              <td className="p-1"><div className="flex min-w-0 items-center"><Input required={requiresLineDescription} maxLength={500} aria-label="Descripción de la partida" placeholder={requiresLineDescription ? "Descripción u observación" : "Descripción general si se deja vacía"} value={item.value.description} onChange={event => updateValue(index, { description: event.target.value })} className="h-9 min-w-0" />
+              <td className="p-1"><div className="flex min-w-0 items-center"><Input required={requiresLineDescription} disabled={receiptReady} maxLength={500} aria-label="Descripción de la partida" placeholder={requiresLineDescription ? "Descripción u observación" : "Descripción general si se deja vacía"} value={item.value.description} onChange={event => updateValue(index, { description: event.target.value })} className="h-9 min-w-0" />
                 {canFill && !item.value.description.trim() && form.description.trim() &&
                   quickFill(`Copiar descripción a la partida ${index + 1}`, () => updateValue(index, { description: form.description.trim() }))}
               </div></td>
-              <td className="p-1"><FormattedNumberInput kind="currency" allowNegative disabled={!!item.value.withholding} ariaLabel="Base de la partida" placeholder="Sin registrar" className="text-right tabular-nums" value={item.value.baseAmount ?? ""} onValueChange={baseAmount => updateValue(index, { baseAmount })} /></td>
+              <td className="p-1"><FormattedNumberInput kind="currency" allowNegative disabled={receiptReady || !!item.value.withholding} ariaLabel="Base de la partida" placeholder="Sin registrar" className="text-right tabular-nums" value={item.value.baseAmount ?? ""} onValueChange={baseAmount => updateValue(index, { baseAmount })} /></td>
               {(["debit", "credit"] as const).map(side => {
                 const isDebit = side === "debit";
                 const label = isDebit ? "Débito" : "Crédito";
@@ -830,32 +912,39 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
                 const pasteLabel = canPasteAmount ? `Cuadrar ${money.format(balanceAmount)} en ${label.toLowerCase()}` : undefined;
                 return <td key={side} className="p-1"><div className="relative">
                   <FormattedNumberInput kind="currency" ariaLabel={`${label} de la partida`}
-                    disabled={!!item.value.withholding || !!item.value.financialConceptId && item.financialConceptSideCode !== (isDebit ? "Debit" : "Credit")}
+                    disabled={receiptReady ? !destination || isDebit : !!item.value.withholding || !!item.value.financialConceptId && item.financialConceptSideCode !== (isDebit ? "Debit" : "Credit")}
                     className={canPasteAmount ? "pr-9 text-right tabular-nums" : "text-right tabular-nums"}
-                    value={item.value[side]} onValueChange={amount => updateValue(index, { [side]: amount ?? 0 })} />
+                    invalid={!!destination && !isDebit && item.value.credit > destination.available}
+                    value={item.value[side]} onValueChange={amount => {
+                      if (!receiptReady) updateValue(index, { [side]: amount ?? 0 });
+                      else if (destination && !isDebit) setReceiptDestinations(current => current.map((row, i) => i !== destinationIndex
+                        ? row : { ...row, line: { ...row.line, value: { ...row.line.value, credit: amount ?? 0 } } }));
+                    }} />
                   {pasteLabel && <div className="absolute right-0.5 top-1/2 -translate-y-1/2">
                     {quickFill(pasteLabel, () => updateValue(index, { [side]: balanceAmount }))}
                   </div>}
                 </div></td>;
               })}
-              <td className="p-1 text-right">{form.payloadVersion === 4 && !item.value.withholding && !item.value.existingPosition &&
+              <td className="p-1 text-right">{receiptReady ? destination && <Button variant="ghost" size="icon"
+                aria-label={"Quitar aplicación " + item.value.reference} onClick={() => setReceiptDestinations(current =>
+                  current.filter((_, i) => i !== destinationIndex))}><Trash2 className="h-4 w-4" /></Button> : !readOnly && <>{form.payloadVersion === 4 && !item.value.withholding && !item.value.existingPosition &&
                 (item.value.financialConceptId || (form.voucherTypeCode === "Accounting" && !!item.value.paymentEvidence) ||
                   (!inlinePaymentVoucher && !item.value.paymentEvidence?.paymentMethodId &&
                   !(item.accountFunction === "Payable" && form.voucherTypeCode === "Accounting") &&
                   !["Cash", "CardClearing", "CreditCardLiability"].includes(item.accountFunction ?? "") &&
-                  !(item.accountFunction === "Bank" && form.voucherTypeCode === "Disbursement"))) && <Button variant="ghost" size="icon" title="Detalles de la partida" aria-label={`Detalles de la partida ${index + 1}`} onClick={() => setDetailLineId(item.value.lineId!)}><FileText className="h-4 w-4" /></Button>}<Button variant="ghost" size="icon" title="Intercambiar débito y crédito" disabled={!!item.value.financialConceptId || !!item.value.withholding} aria-label={`Intercambiar débito y crédito de la partida ${index + 1}`} onClick={() => updateValue(index, {debit:item.value.credit,credit:item.value.debit})}><ArrowLeftRight className="h-4 w-4" /></Button><Button variant="ghost" size="icon" title="Duplicar partida" aria-label={`Duplicar partida ${index + 1}`} disabled={!!item.value.withholding || lines.length >= journalLineLimit} onClick={() => { setLines(current => [...current.slice(0, index + 1), { ...item, value: { ...item.value, lineId: crypto.randomUUID() } }, ...current.slice(index + 1)]); markChanged(); }}><Copy className="h-4 w-4" /></Button><Button variant="ghost" size="icon" title="Eliminar partida" aria-label={`Eliminar partida ${index + 1}`} disabled={lines.some(line=>line.value.financialConceptTargetLineId===item.value.lineId)} onClick={() => { setLines(current => current.filter((_, position) => position !== index)); markChanged(new Set(lines.filter((_, position) => position !== index).map(line => line.value.lineId!))); }}><Trash2 className="h-4 w-4" /></Button></td>
+                  !(item.accountFunction === "Bank" && form.voucherTypeCode === "Disbursement"))) && <Button variant="ghost" size="icon" title="Detalles de la partida" aria-label={`Detalles de la partida ${index + 1}`} onClick={() => setDetailLineId(item.value.lineId!)}><FileText className="h-4 w-4" /></Button>}<Button variant="ghost" size="icon" title="Intercambiar débito y crédito" disabled={!!item.value.financialConceptId || !!item.value.withholding} aria-label={`Intercambiar débito y crédito de la partida ${index + 1}`} onClick={() => updateValue(index, {debit:item.value.credit,credit:item.value.debit})}><ArrowLeftRight className="h-4 w-4" /></Button><Button variant="ghost" size="icon" title="Duplicar partida" aria-label={`Duplicar partida ${index + 1}`} disabled={!!item.value.withholding || lines.length >= journalLineLimit} onClick={() => { setLines(current => [...current.slice(0, index + 1), { ...item, value: { ...item.value, lineId: crypto.randomUUID() } }, ...current.slice(index + 1)]); markChanged(); }}><Copy className="h-4 w-4" /></Button><Button variant="ghost" size="icon" title="Eliminar partida" aria-label={`Eliminar partida ${index + 1}`} disabled={lines.some(line=>line.value.financialConceptTargetLineId===item.value.lineId)} onClick={() => { setLines(current => current.filter((_, position) => position !== index)); markChanged(new Set(lines.filter((_, position) => position !== index).map(line => line.value.lineId!))); }}><Trash2 className="h-4 w-4" /></Button></>}</td>
             </tr>;
           })}
-          {end < lines.length && <tr aria-hidden><td colSpan={9} style={{ height: (lines.length - end) * rowHeight }} /></tr>}
+          {end < displayedLines.length && <tr aria-hidden><td colSpan={9} style={{ height: (displayedLines.length - end) * rowHeight }} /></tr>}
         </tbody></table></div>
       </fieldset>}
     </fieldset>
     <footer aria-label="Totales y acciones del comprobante" className="relative z-20 space-y-3 rounded-2xl border bg-background p-4 shadow-lg sm:sticky sm:bottom-0">
-      <div className="min-w-0 text-sm">{!form.adjustment && <div className="flex flex-wrap gap-x-4 gap-y-1"><b>Débito {money.format(debit)}</b><span>Crédito {money.format(credit)}</span><span className={differencePending ? "text-destructive" : "text-muted-foreground"}>Diferencia {money.format(difference)} · {lines.length} partidas</span></div>}
-        {!journalCorrection && !receiptCorrectionOpen && <p className="text-muted-foreground">{saved?.status === "Posted" ? "Comprobante contabilizado." : saved?.sentAt ? "Comprobante aceptado. Esperando confirmación contable." : "Guarda un borrador para seguir editando, o guarda el comprobante definitivo para contabilizarlo."}</p>}</div>
+      <div className="min-w-0 text-sm">{!form.adjustment && <div className="flex flex-wrap gap-x-4 gap-y-1"><b>Débito {money.format(debit)}</b><span>Crédito {money.format(credit)}</span><span className={differencePending ? "text-destructive" : "text-muted-foreground"}>Diferencia {money.format(difference)} · {displayedLines.length} partidas</span></div>}
+        {!journalCorrection && !receiptCorrectionOpen && <p className="text-muted-foreground">{directReceipt || saved?.status === "Posted" ? "Comprobante contabilizado." : saved?.sentAt ? "Comprobante aceptado. Esperando confirmación contable." : "Guarda un borrador para seguir editando, o guarda el comprobante definitivo para contabilizarlo."}</p>}</div>
       <div className="flex flex-wrap items-center justify-end gap-2">
       <Button variant="outline" disabled={busy} onClick={close}>{modal ? closeLabel : "Volver"}</Button>
-      {canRefreshStatus && <Button variant="outline" disabled={busy} onClick={() => void refresh()}>{phase === "refresh" ? "Consultando estado…" : "Actualizar estado"}</Button>}
+      {canRefreshStatus && !receiptCorrectionOpen && !journalCorrection && <Button variant="outline" disabled={busy} onClick={() => void refresh()}>{phase === "refresh" ? "Consultando estado…" : "Actualizar estado"}</Button>}
       {saved?.sentAt && !postingQueued && canRetryAccountingPosting(saved.status, saved.row.errorCode) &&
         permissions.includes("accounting.postings.retry") && <Button disabled={busy} onClick={() => void retry()}>{phase === "retry" ? "Solicitando reintento…" : "Reintentar contabilización"}</Button>}
       {saved?.status === "Posted" && saved.row.fiscalStatus === "AwaitingManualSubmission" && permissions.includes("fiscal.manual-support.send") &&
@@ -863,8 +952,12 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       {canCancelPlainJournal && <Button variant="destructive" disabled={busy} onClick={() => setCancelOpen(true)}><RotateCcw className="mr-2 h-4 w-4" />Anular comprobante</Button>}
       {canCorrectJournal && <Button variant="outline" disabled={busy} onClick={startJournalCorrection}>Editar comprobante</Button>}
       {receiptPayment && !receiptCorrectionId && !receiptCorrectionOpen && <Button ref={receiptAction} variant="outline" disabled={busy}
-        onClick={() => setReceiptCorrectionOpen(true)}>Editar recibo</Button>}
+        onClick={() => { setReceiptCorrectionOpen(true); setShowPendingDocuments(true); }}>Editar recibo</Button>}
       {receiptCorrectionId && <Button ref={receiptAction} variant="outline" onClick={() => setReceiptCorrectionEntryOpen(true)}>Ver corrección</Button>}
+      {receiptCorrectionOpen && <>
+        <Button variant="outline" disabled={busy} onClick={closeReceiptEditor}>Descartar cambios</Button>
+        <Button disabled={busy || !canSaveReceipt} onClick={() => void correctReceipt()}>{busy ? "Guardando…" : "Guardar cambios"}</Button>
+      </>}
       {journalCorrection && <>
         <Button variant="outline" disabled={busy} onClick={discardJournalCorrection}>Descartar cambios</Button>
         <Button disabled={busy || resolvingCenter || !journalCorrection.reason.trim()} onClick={() => void correctJournal()}>
@@ -876,7 +969,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       {!readOnly && !journalCorrection && permissions.includes("accounting.manual.send") && <Button disabled={busy || resolvingCenter || receiptAttributionConflict || fiscalDocument && !form.fiscalCapture?.calculationHash} onClick={() => void saveAndPost()}><Send className="mr-2 h-4 w-4" />{phase === "send" ? "Contabilizando…" : "Guardar comprobante"}</Button>}
       </div>
     </footer>
-    {entryOpen && <AccountingDocumentDialog documentId={saved?.documentId} hasFiscalDocument={!!saved?.row.fiscalDocumentType} onClose={() => setEntryOpen(false)} />}
+    {entryOpen && <AccountingDocumentDialog documentId={reportDocumentId} effectiveCorrection={effectiveCorrection} hasFiscalDocument={!!saved?.row.fiscalDocumentType} onClose={() => setEntryOpen(false)} />}
     {reversalOpen && saved?.reversalDocumentId && <AccountingDocumentDialog documentId={saved.reversalDocumentId} onClose={() => setReversalOpen(false)} />}
     {receiptCorrectionEntryOpen && receiptCorrectionId && <AccountingDocumentDialog documentId={receiptCorrectionId}
       onClose={() => setReceiptCorrectionEntryOpen(false)} />}
@@ -914,7 +1007,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       }} />}
     {fiscalOpen && <VoucherFiscalDialog businessId={businessId} draft={form} lines={lines} onBusyChange={setFiscalBusy}
       onApply={fiscalCapture => { change({ fiscalCapture }); setFiscalOpen(false); }} onClose={() => setFiscalOpen(false)} />}
-    {positionOpen && <VoucherPositionDialog businessId={businessId} documentId={form.documentId} occurredAt={form.occurredAt}
+    {positionOpen && <VoucherPositionDialog businessId={businessId} documentId={form.documentId} occurredAt={receiptReady ? proposedAccountingDate(timeZone) : form.occurredAt}
       mainPartyId={form.mainPartyId} mainPartyName={mainParty.name} mainPartyIdentification={mainParty.identification}
       onPrepared={prepared => {
         setLines(identifyLines(prepared.lines));
