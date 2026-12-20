@@ -41,6 +41,9 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
         var advance = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
             supplier ? "1396" : "2396", supplier ? "Asset" : "Liability", supplier ? "SupplierAdvance" : "CustomerAdvance",
             supplier ? "Debit" : "Credit");
+        var automaticAccounts = await client.GetFromJsonAsync<AccountingMappingView[]>("/api/commerce/v1/accounting/account-mappings");
+        Assert.NotEmpty(automaticAccounts!);
+        Assert.DoesNotContain(automaticAccounts!, mapping => mapping.AccountId == advance.AccountId || mapping.AccountId == cash.AccountId);
         var at = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
         var lines = new List<VoucherDraftLine>();
         Guid? obligationId = null;
@@ -50,6 +53,7 @@ public sealed partial class PortfolioManualAdvanceTests(ServerSliceFixture fixtu
         {
             control = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
                 supplier ? "2296" : "1395", supplier ? "Liability" : "Asset", supplier ? "Payable" : "Receivable", supplier ? "Credit" : "Debit");
+            Assert.DoesNotContain(automaticAccounts!, mapping => mapping.AccountId == control.AccountId);
             var counterpart = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
                 supplier ? "5196" : "4196", supplier ? "Expense" : "Revenue", "General", supplier ? "Debit" : "Credit");
             var obligation = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
