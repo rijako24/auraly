@@ -239,6 +239,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const rowHeight = 80;
   const start = lines.length >= 100 ? Math.max(0, Math.floor(scrollTop / rowHeight) - 4) : 0;
   const end = lines.length >= 100 ? Math.min(lines.length, start + 24) : lines.length;
+  const hasLineValidation = lines.some(line => line.validationError);
+  const needsAccountReview = lines.some(line => line.requiresAccountFunctionReview);
 
   function markChanged(remainingLineIds?: Set<string>) {
     if (journalCorrection) setError(null);
@@ -345,7 +347,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         : `El comprobante tiene una diferencia de ${money.format(Math.abs(difference))}. Revisa los importes o agrega la partida con su cuenta y valor antes de guardar el comprobante definitivo.`);
       return;
     }
-    if (lines.some(line => line.validationError)) {
+    if (hasLineValidation) {
       setError("Revisa las partidas señaladas y guarda el borrador antes de contabilizar.");
       return;
     }
@@ -624,7 +626,9 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
       onClose={closeReceiptEditor} onCorrected={setReceiptCorrectionId} onBusyChange={setReceiptEditBusy} />}
     {saved?.reversalDocumentId && !cashReceipt && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">{saved.reversalCorrectionReason ?? (saved.reversalStatus === "Posted" ? "Comprobante anulado mediante asiento inverso." : `${statusLabel}. El asiento original sigue visible.`)} <Button variant="link" onClick={() => setReversalOpen(true)}>{saved.reversalCorrectionReason ? "Ver asiento de corrección" : "Ver asiento de anulación"}</Button></div>}
     {form.clonedFromDocumentId && <p className="rounded-xl border bg-muted/30 p-4 text-sm">Copia nueva. Revisa la fecha, los valores y la referencia de la nueva operación antes de contabilizar.</p>}
-    {lines.some(line => line.validationError) && <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">Revisa las partidas marcadas: algunas cuentas o dimensiones dejaron de estar disponibles.</p>}
+    {hasLineValidation && <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">{needsAccountReview
+      ? "Cambió la función contable de una cuenta. Revisa las partidas marcadas y guarda el borrador antes de contabilizar."
+      : "Revisa las partidas marcadas. Algunas cuentas o dimensiones dejaron de estar disponibles."}</p>}
     {form.adjustment && <section className="space-y-4 rounded-2xl border bg-card p-5" aria-label="Obligación a ajustar">
       <h2 className="font-semibold">{adjustmentKind === "Payable" ? "Cuenta por pagar" : "Cuenta por cobrar"}</h2>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -868,7 +872,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         </Button>
       </>}
       {saved && !saved.sentAt && !readOnly && <Button variant="destructive" disabled={busy} onClick={() => setDeleteOpen(true)}>{phase === "discard" ? "Descartando…" : "Descartar borrador"}</Button>}
-      {!readOnly && !journalCorrection && <Button variant="outline" disabled={busy || resolvingCenter || !dirty} onClick={() => void save()}><Save className="mr-2 h-4 w-4" />{phase === "save" ? "Guardando…" : "Guardar borrador"}</Button>}
+      {!readOnly && !journalCorrection && <Button variant="outline" disabled={busy || resolvingCenter || (!dirty && !needsAccountReview)} onClick={() => void save()}><Save className="mr-2 h-4 w-4" />{phase === "save" ? "Guardando…" : "Guardar borrador"}</Button>}
       {!readOnly && !journalCorrection && permissions.includes("accounting.manual.send") && <Button disabled={busy || resolvingCenter || receiptAttributionConflict || fiscalDocument && !form.fiscalCapture?.calculationHash} onClick={() => void saveAndPost()}><Send className="mr-2 h-4 w-4" />{phase === "send" ? "Contabilizando…" : "Guardar comprobante"}</Button>}
       </div>
     </footer>

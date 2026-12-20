@@ -255,14 +255,13 @@ public sealed partial class SqlAccountingStore
               a.Code,a.Name,COALESCE(p.DisplayName,p.LegalName,p.Identification),p.Identification,c.Name,
               CASE WHEN l.AccountId IS NOT NULL AND (a.AccountId IS NULL OR a.IsActive=0 OR a.AllowsPosting=0)
                 THEN N'La cuenta ya no está activa o no admite movimientos.'
-                WHEN d.SentAt IS NULL AND l.AccountFunctionAtSave IS NOT NULL AND
-                  l.AccountFunctionAtSave<>COALESCE(a.FinancialFunction,N'General')
+                WHEN review.Required=1
                 THEN N'Cambió la función de esta cuenta. Revisa la partida y guarda el borrador antes de contabilizar.'
                 WHEN l.PartyId IS NOT NULL AND (p.PartyId IS NULL OR p.IsActive=0) THEN N'El tercero de la partida no está activo.'
                 WHEN l.CostCenterId IS NOT NULL AND (c.CostCenterId IS NULL OR c.IsActive=0) THEN N'El centro de costo no está activo.' END,l.LineId,l.BaseAmount,l.TargetSubledgerKind,l.TargetSubledgerId,l.FinancialGroupId,l.DueDate,l.PartySiteId,
               l.CardFranchiseCode,l.ApprovalNumber,l.TenderedAmount,l.PaymentNotes,l.ReversesTransactionId,l.FinancialDiscountEarned,
               l.PaymentMethodId,l.PaymentMethodTypeCode,l.PaymentMethodVersion,l.PaymentMethodCode,l.PaymentMethodName,
-              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId,l.WithholdingJson,a.FinancialFunction
+              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId,l.WithholdingJson,a.FinancialFunction,review.Required
             FROM accounting.VoucherDraftLines l
             JOIN accounting.VoucherDrafts d ON d.DocumentId=l.DocumentId
             LEFT JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=d.TenantId
@@ -270,6 +269,8 @@ public sealed partial class SqlAccountingStore
             LEFT JOIN dbo.AccountingCostCenters c ON c.CostCenterId=l.CostCenterId AND c.TenantId=d.TenantId
             LEFT JOIN reference.FinancialConcepts concept ON concept.FinancialConceptId=l.FinancialConceptId AND concept.TenantId=d.TenantId AND d.SentAt IS NULL
             LEFT JOIN reference.Options conceptSide ON conceptSide.OptionId=concept.SideOptionId AND conceptSide.CatalogCode=N'accounting-balance-side'
+            CROSS APPLY (SELECT CONVERT(bit,CASE WHEN d.SentAt IS NULL AND a.IsActive=1 AND a.AllowsPosting=1 AND
+                l.AccountFunctionAtSave<>COALESCE(a.FinancialFunction,N'General') THEN 1 ELSE 0 END) Required) review
             WHERE d.DocumentId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId ORDER BY l.LineNumber;
             """, connection, transaction);
         AddDraftScope(command, user, documentId);
@@ -351,7 +352,7 @@ public sealed partial class SqlAccountingStore
                 reader.IsDBNull(36) ? null : JsonSerializer.Deserialize<Auraly.Commerce.Taxation.Contracts.WithholdingAdjustmentRequest>(reader.GetString(36))), NullableText(reader, 7),
                 NullableText(reader, 8), NullableText(reader, 9), NullableText(reader, 10), NullableText(reader, 11), NullableText(reader, 12),
                 conceptCode,conceptName,conceptId is null?null:sent is null?NullableText(reader,34):reader.GetDecimal(4)>0?"Debit":"Credit",
-                NullableText(reader,37)));
+                NullableText(reader,37),reader.GetBoolean(38)));
         }
         if (sent is null) row = row with { DebitTotal = adjustment?.Amount ?? lines.Sum(line => line.Value.Debit), CreditTotal = adjustment?.Amount ?? lines.Sum(line => line.Value.Credit) };
         return new(documentId, type, date, concept, description, reference, currency, lines, adjustment, version, sent, status,

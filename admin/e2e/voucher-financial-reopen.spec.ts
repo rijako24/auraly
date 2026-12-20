@@ -69,6 +69,33 @@ test("las cuentas no disponibles de una captura no disparan consultas por partid
   expect(writes).toBe(1); expect(lookups).toBe(0);
 });
 
+test("un borrador revisado se puede guardar sin cambiar sus partidas", async ({ page, baseURL }) => {
+  const scenario = financialVoucherScenario();
+  const { documentId } = scenario;
+  let draft = { ...scenario.draft, canSend: false, lines: scenario.draft.lines.map((line, index) => index === 0
+    ? { ...line, requiresAccountFunctionReview: true, validationError: "Cambió la función de esta cuenta." }
+    : line) };
+  let writes = 0;
+  await installFinancialVoucherContext(page, baseURL!, scenario);
+  await page.route(`**/accounting/manual/drafts/${documentId}`, async route => {
+    if (route.request().method() === "PUT") {
+      writes++;
+      const value = route.request().postDataJSON() as SaveVoucherDraft;
+      expect(value.lines.map(line => line.lineId)).toEqual(scenario.draft.lines.map(line => line.value.lineId));
+      draft = { ...scenario.draft, rowVersion: "AAAAAAAAAAI=" };
+    }
+    await route.fulfill({ json: draft });
+  });
+  await page.goto(`/dashboard/financial-traceability?document=${documentId}`);
+  await expect(page.getByRole("alert").filter({ hasText: "Cambió la función contable" })).toBeVisible();
+  const save = page.getByRole("button", { name: "Guardar borrador", exact: true });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(page.getByRole("alert").filter({ hasText: "Cambió la función contable" })).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
 test("el egreso prepara la partida del descuento financiero con la cuenta configurada sin releer el documento", async ({ page, baseURL }) => {
   const scenario = financialVoucherScenario();
   const draft = { ...scenario.draft, lines: [{ ...scenario.draft.lines[1],
