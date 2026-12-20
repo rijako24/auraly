@@ -182,12 +182,12 @@ function RuleDialog({ businessId, source, onClose }: { businessId: string; sourc
               </SelectContent></Select></Field>
           </>}
           <Field label="Cuenta de compras · Pasivo">
-            <AccountSelect ariaLabel="Cuenta de compras" clearable liabilityOnly value={purchase} onChange={setPurchase}
+            <AccountSelect ariaLabel="Cuenta de compras" clearable liabilityOnly financialFunction="General" value={purchase} onChange={setPurchase}
               accounts={source?.purchaseAccountId && source.purchaseAccountCode ? [{ accountId: source.purchaseAccountId,
                 code: source.purchaseAccountCode, name: source.purchaseAccountName ?? "" }] : []}/>
           </Field>
           <Field label="Cuenta de ventas · Activo">
-            <AccountSelect ariaLabel="Cuenta de ventas" clearable assetOnly value={sale} onChange={setSale}
+            <AccountSelect ariaLabel="Cuenta de ventas" clearable assetOnly financialFunction="General" value={sale} onChange={setSale}
               accounts={source?.saleAccountId && source.saleAccountCode ? [{ accountId: source.saleAccountId,
                 code: source.saleAccountCode, name: source.saleAccountName ?? "" }] : []}/>
           </Field>

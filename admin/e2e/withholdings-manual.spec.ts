@@ -21,6 +21,7 @@ for (const width of [390, 820, 1440]) {
       }
       if (path.endsWith("/accounting/account-options")) {
         const params = new URL(request.url()).searchParams;
+        expect(params.get("financialFunction")).toBe("General");
         const asset = params.get("assetOnly") === "true";
         expect(params.get("liabilityOnly") === "true").toBe(!asset);
         const account = asset ? {accountId:"asset", code:"135515", name:"Retención a favor", accountType:"Asset"}

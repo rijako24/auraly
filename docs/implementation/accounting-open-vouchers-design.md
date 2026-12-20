@@ -6289,7 +6289,9 @@ pendientes lo permiten. Se registran el valor anterior y el nuevo con control
 de versión. Las funciones especializadas se conservan después del primer uso.
 
 Las asignaciones automáticas y formas de pago seleccionan auxiliares compatibles
-y validan su compatibilidad dentro de su transacción. Las asignaciones respetan
+y validan su compatibilidad dentro de su transacción. El catálogo de retenciones
+filtra auxiliares de función General según la dirección de compra o venta.
+Las fichas de cliente y proveedor conservan la regla y el modo elegido. Las asignaciones respetan
 el alcance y vigencia existentes. El catálogo filtrado aplica búsqueda, categoría
 y paginación en el servidor. Reutiliza la selección existente sin consultas
 por control cerrado. El comprobante resuelve la función de las cuentas
