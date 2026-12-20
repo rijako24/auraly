@@ -195,6 +195,10 @@ test("renumerar conserva la identidad y solo recarga la página reordenada", asy
 
 test("el PUC abre la cuenta desde la fila, guarda y reabre sin volver a consultar la lista", async ({ page, baseURL }, info) => {
   const state = await openPuc(page, baseURL!);
+  await page.getByRole("combobox", { name: "Filtrar por función financiera" }).click();
+  await page.getByRole("option", { name: "General", exact: true }).click();
+  await expect.poll(() => state.pages.at(-1)?.searchParams.get("financialFunction")).toBe("General");
+  await expect(page.getByRole("cell", { name: initial.name, exact: true })).toBeVisible();
   const count = state.pages.length;
   await page.getByRole("cell", { name: initial.name, exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Editar cuenta PUC" })).toBeVisible();

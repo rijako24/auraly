@@ -41,8 +41,11 @@ export function AccountsSection({ tenantId }: { tenantId: string }) {
     await client.invalidateQueries({ queryKey: ["accounting", tenantId], refetchType: "none" });
     setEditing(undefined);
     toast.success(created ? "Cuenta creada" : "Cuenta actualizada");
-    // A creation, code change or rename under search can change membership/count and requires one bounded page read.
-    if (created || search || financialFunction !== "all" || editing?.code !== account.code) await list.refetch();
+    // Only changes affecting membership or order require another page read.
+    const previousFunction = editing?.semantics?.financialFunction ?? "General";
+    const currentFunction = account.semantics?.financialFunction ?? "General";
+    if (created || editing?.code !== account.code || (search && editing?.name !== account.name) ||
+      (financialFunction !== "all" && previousFunction !== currentFunction)) await list.refetch();
   };
   const columns: ColumnDef<AccountingAccount>[] = [
     { accessorKey: "code", header: "Código", cell: ({ row }) => <span className="font-mono font-semibold">{row.original.code}</span> },
