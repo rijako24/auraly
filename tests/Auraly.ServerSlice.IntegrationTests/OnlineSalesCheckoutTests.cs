@@ -4,6 +4,7 @@ using System.Text;
 using System.Xml.Linq;
 using Auraly.Application.Fiscal;
 using Auraly.Application.Sales;
+using Auraly.BuildingBlocks.Domain.Time;
 using Auraly.Commerce.Taxation.Application;
 using Auraly.Commerce.Taxation.Domain;
 using Auraly.Contracts.Authorization;
@@ -878,11 +879,15 @@ public sealed partial class OnlineSalesCheckoutTests(ServerSliceFixture fixture)
         Assert.Equal(settlement.GrossAmount, persisted.Gross);
         Assert.Equal(settlement.WithholdingTotal, persisted.Withholding);
         Assert.Equal(settlement.NetAmount, persisted.Net);
-        var day = completed.Receipt.IssuedAt.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        // The report groups the instant by Colombian calendar day, including sales after 19:00 local.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/Bogota");
+        var issuedDay = BusinessCalendar.DateAt(completed.Receipt.IssuedAt, zone);
+        var day = issuedDay.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         using var reporting = fixture.CreateAdminClient(TaxationPermissionCodes.ViewWithholdingRules);
         var report = await reporting.GetFromJsonAsync<AppliedWithholdingReportView>(
             $"/api/commerce/v1/taxation/withholdings/applied?from={day}&to={day}&page=1&pageSize=100&sales=true");
         var row = Assert.Single(report!.Items, item => item.DocumentId == completed.Receipt.DocumentId);
+        Assert.Equal(issuedDay, BusinessCalendar.DateAt(row.RecognizedAt, zone));
         Assert.Equal(expected, row.Amount);
     }
 
