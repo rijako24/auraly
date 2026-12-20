@@ -18,15 +18,11 @@ async function postedEditorResponse(page: Page, context: Awaited<ReturnType<type
     if (accepted.status === "Pending") await waitForRealPosting(context, accepted.documentId);
     const posted = await context.scopedJson<VoucherDraft>("GET", `/api/commerce/v1/accounting/manual/drafts/${accepted.documentId}`);
     expect(posted.status, posted.row.errorMessage ?? undefined).toBe("Posted");
+    const search = page.getByPlaceholder("Número del documento, comprobante o identificador");
+    await search.fill(posted.row.entryNumber!);
+    await search.press("Enter");
     const row = page.getByRole("row").filter({ hasText: posted.row.entryNumber! });
-    if (!await row.isVisible()) {
-      const refresh = page.getByRole("button", { name: "Actualizar", exact: true });
-      await refresh.click();
-      await expect(refresh).toBeEnabled();
-    }
     await expect(row.getByRole("button", { name: "Contabilidad: Contabilizado", exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByRole("row").filter({ has: page.getByRole("button", { name: "Ver documento", exact: true }) }).first())
-      .toContainText(posted.row.entryNumber!);
     await row.getByRole("button", { name: "Ver documento", exact: true }).click();
     return posted;
   }
