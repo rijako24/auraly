@@ -350,18 +350,30 @@ public sealed partial class PayrollVerticalSliceTests
         using(var invalid=await client.PutAsJsonAsync($"/api/commerce/v1/payroll/employments/{employmentId}",
             employmentRequest with{Configuration=configuration with{Details=configuration.Details! with{SupervisorPartyId=Guid.NewGuid()}}}))
             Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
-        var employment=await PutAsync<PayrollEmploymentView>(client,$"/api/commerce/v1/payroll/employments/{employmentId}",employmentRequest);
+        var employmentPath=$"/api/commerce/v1/payroll/employments/{employmentId}";
+        using (var invalidDate = await client.PutAsJsonAsync(employmentPath, employmentRequest with{
+            Configuration=configuration with{Details=configuration.Details! with{TrialReviewDate=new(2025,12,31)}}}))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest,invalidDate.StatusCode);
+            var problem = await invalidDate.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ProblemDetails>();
+            Assert.Contains("período de prueba", problem?.Detail ?? "");
+        }
+        var created = await PutAsync<PayrollEmploymentView>(client,employmentPath,employmentRequest with{
+            Configuration=configuration with{Details=configuration.Details! with{VacationCutoffDate=null,VacationDaysUsed=0m}}});
+        Assert.Null(created.Configuration!.Values.Details!.VacationDaysUsed);
+        var employment=await PutAsync<PayrollEmploymentView>(client,employmentPath,employmentRequest with{RowVersion=created.RowVersion});
         Assert.Equal(configuration,employment.Configuration!.Values);Assert.Equal("EPS de prueba",employment.Configuration.HealthName);
         Assert.False(string.IsNullOrWhiteSpace(employment.Configuration.SupervisorName));
         var healthCatalog = "/api/commerce/v1/payroll/institutions/Health";
+        var healthSearch = $"{healthCatalog}?pageSize=1&search={configuration.HealthPartyId:D}&isActive=true";
         var health = Assert.Single((await GetAsync<PayrollHistoryPage<PayrollInstitution>>(client,
-            healthCatalog+"?pageSize=1&search=EPS%20de%20prueba&isActive=true")).Items);
+            healthSearch)).Items);
         Assert.Equal(configuration.HealthPartyId, health.PartyId);
         var hiddenHealth = await PutAsync<PayrollInstitution>(client, $"{healthCatalog}/{health.PartyId:D}",
             new SavePayrollInstitutionRequest(false, health.RowVersion));
         Assert.False(hiddenHealth.IsActive);
         Assert.Empty((await GetAsync<PayrollHistoryPage<PayrollInstitution>>(client,
-            healthCatalog+"?pageSize=1&search=EPS%20de%20prueba&isActive=true")).Items);
+            healthSearch)).Items);
         var preserved=await PutAsync<PayrollEmploymentView>(client,$"/api/commerce/v1/payroll/employments/{employmentId}",
             employmentRequest with{RowVersion=employment.RowVersion,Configuration=configuration with{Details=null}});
         Assert.Equal(configuration.Details,preserved.Configuration!.Values.Details);employment=preserved;
@@ -388,7 +400,7 @@ public sealed partial class PayrollVerticalSliceTests
             using var organizations=await payrollOnly.GetAsync("/api/commerce/v1/parties/role-options?role=Any&partyType=Organization&pageSize=1");
             Assert.Equal(HttpStatusCode.Forbidden, organizations.StatusCode);
             var institutions=await GetAsync<PayrollHistoryPage<PayrollInstitution>>(payrollOnly,
-                healthCatalog+"?pageSize=1&search=EPS%20de%20prueba&isActive=true");
+                healthSearch);
             Assert.Equal(configuration.HealthPartyId,Assert.Single(institutions.Items).PartyId);
             using var denied=await payrollOnly.PutAsJsonAsync($"{healthCatalog}/{health.PartyId:D}",
                 new SavePayrollInstitutionRequest(false, restoredHealth.RowVersion));

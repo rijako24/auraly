@@ -175,19 +175,28 @@ public sealed class PayrollService(
     {
         Demand(user, PayrollPermissionCodes.Manage);
         if (request.EmploymentId == Guid.Empty || request.PartyId == Guid.Empty ||
-            request.BusinessId != user.BusinessId || request.MonthlySalary <= 0 ||
-            request.EndDate < request.StartDate)
+            request.BusinessId != user.BusinessId || request.MonthlySalary <= 0)
             throw new PayrollValidationException("Los datos de la relación laboral no son válidos.");
+        if (request.StartDate == default)
+            throw new PayrollValidationException("Selecciona la fecha de inicio del contrato.");
+        if (request.EndDate < request.StartDate)
+            throw new PayrollValidationException("La fecha de retiro debe ser igual o posterior al inicio del contrato.");
         var configuration=request.Configuration;
         if(configuration?.Details is { } details)
         {
-            if(details.PlannedEndDate<request.StartDate || details.TrialReviewDate<request.StartDate ||
-                details.SupervisorPartyId==Guid.Empty || details.SupervisorPartyId==request.PartyId ||
-                details.VacationDaysUsed<0 || details.VacationDaysUsed>99999.9999m ||
-                details.VacationDaysUsed is { } days && (decimal.Round(days,4)!=days || details.VacationCutoffDate is null))
-                throw new PayrollValidationException("Revisa las fechas del contrato, el jefe y los días de vacaciones con su fecha de corte.");
+            if (details.PlannedEndDate < request.StartDate)
+                throw new PayrollValidationException("La terminación prevista debe ser igual o posterior al inicio del contrato.");
+            if (details.TrialReviewDate < request.StartDate)
+                throw new PayrollValidationException("La evaluación del período de prueba debe ser igual o posterior al inicio del contrato.");
+            if (details.SupervisorPartyId == Guid.Empty || details.SupervisorPartyId == request.PartyId)
+                throw new PayrollValidationException("Selecciona un jefe inmediato distinto del trabajador.");
+            var vacationDays = details.VacationDaysUsed == 0 && details.VacationCutoffDate is null ? null : details.VacationDaysUsed;
+            if (vacationDays is { } days && (days < 0 || days > 99999.9999m || decimal.Round(days, 4) != days))
+                throw new PayrollValidationException("Los días de vacaciones usados deben ser positivos o cero y admitir hasta cuatro decimales.");
+            if (vacationDays > 0 && details.VacationCutoffDate is null)
+                throw new PayrollValidationException("Indica la fecha de corte de los días de vacaciones usados.");
             configuration=configuration with{Details=details with{
-                JobTitle=Optional(details.JobTitle,160),WorkSite=Optional(details.WorkSite,160),
+                JobTitle=Optional(details.JobTitle,160),WorkSite=Optional(details.WorkSite,160),VacationDaysUsed=vacationDays,
                 WithdrawalReason=Optional(details.WithdrawalReason,250),ArlPilaCode=Optional(details.ArlPilaCode,32)}};
         }
         return store.SaveEmploymentAsync(user, request with

@@ -591,9 +591,14 @@ Nueva vigencia reutiliza
 el formulario y la aprobación existentes, con nueva identidad y fecha efectiva.
 No hay selector de reglas al crear cada liquidación.
 
-El editor presenta cada tasa de aportes y provisiones junto a sus auxiliares.
-Las fechas aparecen al abrir la configuración de fechas del perfil. Las deducciones del trabajador muestran el
-crédito. ARL presenta los auxiliares y el origen de la tarifa en el contrato.
+El editor presenta cada tasa de aportes y provisiones junto a sus auxiliares de
+débito y crédito. En devengados y deducciones se muestra como contrapartida
+el auxiliar del neto del perfil, que se aplica consolidado al contabilizar.
+El débito de una deducción reduce el neto del trabajador y el crédito conserva
+la entidad beneficiaria. ARL presenta ambos auxiliares y el origen de la tarifa
+en el contrato. Las fechas se administran internamente por el perfil. Una
+configuración nueva comienza el primer día del mes de la sede para cubrir su
+liquidación vigente. Una revisión conserva la fecha de la configuración previa.
 Los conceptos sin tasa se editan en la misma ficha. El guardado conserva el
 comando del perfil y sus catálogos. El selector de auxiliares consulta por página
 con la categoría del concepto y la validación contable vigente.
@@ -1679,9 +1684,8 @@ no declara implementado ni probado lo que sigue pendiente.
   resuelven la última revisión aplicable. Editar un perfil que partía de una
   base compartida crea su serie propia, sin cambiar otros perfiles ni perder
   la base explícita para períodos anteriores a esa nueva vigencia.
-  Las vigencias se consultan por página sólo al abrir el perfil y su historial
-  es de consulta. El usuario confirmó que esta configuración aún no está en uso
-  productivo y no requiere preservar la interfaz anterior.
+  Al abrir la ficha se consulta la configuración publicada. La fecha efectiva
+  y las versiones se resuelven internamente.
 - Novedades abre con la grilla vacía y exige elegir una liquidación, incluidos
   borradores, antes de consultar trabajadores. Conserva los filtros por estado,
   trabajador y fecha programada de pago en el selector paginado, que consulta

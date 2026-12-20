@@ -110,7 +110,15 @@ async function setup(page: Page, baseURL: string, granted = permissions) {
       else if (path.endsWith("/approve")) { if (path.includes("/rule-sets/")) {options.ruleSets.at(-1)!.status = "Approved"; body=options.ruleSets.at(-1)!;} else { runs[0].status = "Approved"; runs[0].payableEmployees = [{ payrollRunEmployeeId: "run-employee",
         paymentMethodOptionId: "payroll-payment-method-Cash", paymentMethodName: "Efectivo", amount: 920000, bankDestinationComplete: true, employeeName: "Elena Prueba" }]; } }
       else if (path.endsWith("/payroll/payments")) { body = { ...data, status: "Confirmed", employeeCount: 1, totalAmount: 920000, paymentMethodName: "Caja nómina", accountingStatus: "Pending", isPaid: false, remainingEmployees: [], rowVersion: version }; runs[0].payableEmployees = []; options.paymentBatches.push(body as PayrollPaymentBatch); }
-      else if (path.includes("/employments/")) { body = { ...data as SaveEmployment, employeeName: "Elena Prueba", rowVersion: version }; const old = employees.findIndex(item => item.employmentId === data.employmentId); if (old >= 0) employees[old] = body as typeof employees[number]; else employees.push(body as typeof employees[number]); }
+      else if (path.includes("/employments/")) {
+        const form = data as SaveEmployment;
+        const saved = {...form,employeeName:"Elena Prueba",rowVersion:version,
+          configuration:form.configuration && {values:form.configuration,profileName:null,healthName:null,pensionName:null,
+            severanceName:null,riskName:null,compensationName:null,costCenterName:"Centro de prueba"}} as PayrollEmployment;
+        const old=employees.findIndex(item=>item.employmentId===saved.employmentId);
+        if(old>=0)employees[old]=saved;else employees.push(saved);
+        body=saved;
+      }
       else if (path.includes("/deduction-agreements/")) { body = { ...data, employeeName: "Elena Prueba", conceptName: "Préstamo empleado", authorityName: "Autorización escrita", deductedToDate: 0, rowVersion: version }; const old = options.deductionAgreements.findIndex(item => item.deductionAgreementId === data.deductionAgreementId); if (old >= 0) options.deductionAgreements[old] = body as typeof options.deductionAgreements[number]; else options.deductionAgreements.push(body as typeof options.deductionAgreements[number]); }
       else if (path.endsWith("/novelties")) {
         const novelty={...data,employeeName:"Elena Prueba",conceptName:"Préstamo empleado",noveltyTypeName:"Valor",status:"Approved",rowVersion:version};
@@ -144,6 +152,11 @@ async function setup(page: Page, baseURL: string, granted = permissions) {
       else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede principal", timeZone: "America/Bogota" }, { tenantId, businessId: secondBusinessId, name: "Sede norte", timeZone: "Asia/Tokyo" }];
       else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId: business, roles: user.roles, permissions: granted };
       else if (path.endsWith("/payroll/options")) body = {catalogs:options.catalogs,concepts:options.concepts,settings:options.settings,electronicConfiguration:options.electronicConfiguration,fiscalIssuers:options.fiscalIssuers};
+      else if (/\/payroll\/institutions\/[^/]+$/.test(path)) {
+        const kind=path.split("/").at(-1);
+        body={items:[{partyId:`${kind}-qa`,kind,name:"Entidad de prueba "+kind,identification:"900001",isActive:true,rowVersion:version}],
+          page:1,pageSize:10,totalCount:1,totalPages:1};
+      }
       else if (path.endsWith("/payroll/profiles")) body = {items:profiles,page:1,pageSize:20,totalCount:profiles.length,totalPages:1};
       else if (path.includes("/payroll/profiles/")&&path.endsWith("/rule-sets")) body={items:options.ruleSets,page:1,pageSize:20,totalCount:options.ruleSets.length};
       else if (path.includes("/payroll/profiles/")) body=profiles.find(item=>path.endsWith(item.profileId));
@@ -344,10 +357,10 @@ test("crear y reabrir contrato, descuento y novedad conserva sus datos", async (
   await expect.poll(()=>state.options.deductionAgreements.length).toBe(1);
   const acceptedBeneficiary=state.options.deductionAgreements[0].beneficiaryPartyId;
   await expect(page.getByRole("combobox",{name:"Acuerdo de descuento (si aplica)",exact:true})).toContainText("AUT-01");
-  expect(centerReads).toBe(0);
+  expect(centerReads).toBe(1);
   await page.getByRole("combobox",{name:"Centro de costo de la novedad",exact:true}).click();
   await page.getByRole("option",{name:"CC · Centro de prueba",exact:true}).click();
-  expect(centerReads).toBe(1);
+  expect(centerReads).toBe(2);
   await page.getByLabel("Valor total", { exact: true }).fill("50000");
   await expect(page.getByLabel("Cantidad",{exact:true})).toHaveValue("0");
   await expect(page.getByLabel("Cantidad",{exact:true})).toHaveAttribute("min","0");
@@ -426,6 +439,7 @@ test("configuración permite crear conceptos y perfiles y enlaza centros de cost
 });
 
 test("el perfil guarda el porcentaje junto a sus auxiliares de nómina y conserva la naturaleza", async ({ page, baseURL }, info) => {
+  await page.clock.install({time:new Date("2026-12-20T16:00:00Z")});
   const state = await setup(page, baseURL!);
   const basic = state.options.concepts[0];
   state.options.concepts.push(
@@ -454,7 +468,7 @@ test("el perfil guarda el porcentaje junto a sus auxiliares de nómina y conserv
   const risk = modal.getByRole("region", {name:"Riesgos laborales", exact:true});
   await bonus.getByLabel("Prima de servicios · %", {exact:true}).fill("8.33");
   await health.getByLabel("Salud del trabajador · %", {exact:true}).fill("4");
-  await expect(health.getByRole("combobox", {name:/Débito/})).toHaveCount(0);
+  await expect(health.getByRole("group",{name:"Débito de Salud trabajador",exact:true})).toContainText("Neto por pagar");
   await expect(risk.getByText("Tarifa según el riesgo del contrato.")).toBeVisible();
   await expect(risk.getByRole("combobox", {name:/Débito/})).toHaveCount(1);
   expect(accountQueries).toEqual([]);
@@ -464,23 +478,28 @@ test("el perfil guarda el porcentaje junto a sus auxiliares de nómina y conserv
     await page.getByRole("option", {name:"520501 · Auxiliar " + category,exact:true}).click();
   }
   expect(accountQueries).toEqual(["BenefitsExpense","BenefitsPayable","EmployeeHealthPayable"]);
+  await modal.getByRole("button",{name:"Agregar cuenta por concepto",exact:true}).click();
+  await modal.getByRole("combobox",{name:"Seleccionar cuenta contable",exact:true}).click();
+  await page.getByRole("option",{name:"520501 · Auxiliar NetPayrollPayable",exact:true}).click();
+  await expect(health.getByRole("group",{name:"Débito de Salud trabajador",exact:true})).toContainText("520501 · Auxiliar NetPayrollPayable");
   for (const width of [390,820,1440]) {
     await page.setViewportSize({width,height:844});
     await bonus.scrollIntoViewIfNeeded();
     await expect(bonus.getByRole("combobox",{name:"Crédito de Prima de servicios",exact:true})).toBeInViewport();
     await expect(modal.getByText("Vigente desde",{exact:true})).toHaveCount(0);
-    await expect(modal.getByRole("button",{name:"Agregar vigencia contable"})).toHaveCount(0);
+    await expect(modal.getByRole("button",{name:/Configurar fechas|Agregar vigencia contable/})).toHaveCount(0);
     expect(await modal.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await page.screenshot({path:info.outputPath("perfil-porcentaje-cuentas-" + width + ".png")});
   }
   await modal.getByRole("button",{name:"Guardar perfil",exact:true}).click();
   await expect(modal).toBeHidden();
   const command=state.writes.find(write=>write.path.includes("/payroll/profiles/"))!.body;
-  expect(command.configuration).toMatchObject({parameters:expect.arrayContaining([{code:"ServiceBonusRate",numericValue:0.0833,unitCode:"Rate",description:null},
+  expect(command.configuration).toMatchObject({effectiveFrom:"2026-12-01",parameters:expect.arrayContaining([{code:"ServiceBonusRate",numericValue:0.0833,unitCode:"Rate",description:null},
     {code:"EmployeeHealthRate",numericValue:0.04,unitCode:"Rate",description:null}])});
   expect(command.mappings).toEqual(expect.arrayContaining([
     expect.objectContaining({conceptId:"provision",debitAccountId:"BenefitsExpense",creditAccountId:"BenefitsPayable"}),
     expect.objectContaining({conceptId:"employee-health",debitAccountId:null,creditAccountId:"EmployeeHealthPayable"}),
+    expect.objectContaining({conceptId:null,debitAccountId:null,creditAccountId:"NetPayrollPayable"}),
   ]));
 });
 
@@ -872,8 +891,12 @@ test("contrato conserva perfil y afiliaciones al editar sin lecturas por cada en
     institutions.push(route.request().url());
     await route.fulfill({json:{items:[{partyId:"eps-new",kind:"Health",name:"Nueva EPS de prueba",identification:"900001",isActive:true,rowVersion:version}],page:1,pageSize:10,totalCount:1,totalPages:1}});
   });
+  let attempts=0;
   await page.route("**/payroll/employments/contract",async route=>{
     const body=route.request().postDataJSON();
+    if(++attempts===1){
+      await route.fulfill({status:400,json:{detail:"La terminación prevista debe ser igual o posterior al inicio del contrato."}});return;
+    }
     const result={...state.employees[0],...body,configuration:{values:body.configuration,...metadata,healthName:"Nueva EPS de prueba"}};
     state.employees[0]=result;
     await route.fulfill({json:result});
@@ -892,6 +915,9 @@ test("contrato conserva perfil y afiliaciones al editar sin lecturas por cada en
   expect(new URL(institutions[0]).searchParams.get("isActive")).toBe("true");
   expect(directoryReads).toHaveLength(0);
   const before=state.reads.length;
+  await page.getByRole("button",{name:"Guardar contrato",exact:true}).click();
+  await expect(page.getByRole("alert").filter({hasText:"La terminación prevista debe ser igual o posterior al inicio del contrato."})).toBeVisible();
+  await expect(page.getByRole("combobox",{name:"EPS",exact:true})).toContainText("Nueva EPS de prueba");
   await page.getByRole("button",{name:"Guardar contrato",exact:true}).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(state.reads.length).toBe(before);
