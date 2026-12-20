@@ -189,15 +189,16 @@ public static partial class AccountingVoucherFinancialValidation
                 if (payable && roleId is null || roleId is not null && siteId is null ||
                     !payable && party.CustomerIsActive == false || roleId is null && line.PartySiteId is not null)
                     throw new AccountingValidationException("La obligación requiere su rol activo y sede; un tercero sin rol de cliente se registra sin sede comercial.");
-                var days = supplierTerms ? party.SupplierTermDays : null;
-                if (supplierTerms && days is not (>= 0 and <= 3650))
+                var reference = line.Reference ?? request.Reference;
+                var completeFromSupplier = supplierTerms && (line.DueDate is null || reference is null);
+                var days = completeFromSupplier ? party.SupplierTermDays : null;
+                if (completeFromSupplier && days is not (>= 0 and <= 3650))
                     throw new AccountingValidationException("Revisa el plazo de pago del proveedor de la partida.");
                 var maturity = line.DueDate ?? (days is { } term ? request.OccurredAt.AddDays(term) : (DateTimeOffset?)null);
                 if (maturity is not { } dueDate || dueDate == default)
                     throw new AccountingValidationException("La nueva obligación requiere su fecha real de vencimiento.");
-                var reference = line.Reference ?? request.Reference;
                 var referenceLimit = payable ? 80 : 64;
-                if ((!supplierTerms || reference is not null) && (string.IsNullOrWhiteSpace(reference) || reference.Length > referenceLimit))
+                if ((!completeFromSupplier || reference is not null) && (string.IsNullOrWhiteSpace(reference) || reference.Length > referenceLimit))
                     throw new AccountingValidationException($"La nueva obligación requiere una referencia documental de hasta {referenceLimit} caracteres.");
                 openings.Add(new(ids.NewId(), line.FinancialGroupId ?? line.LineId!.Value, "Open",
                     payable ? AccountingSubledgerKinds.Payable : AccountingSubledgerKinds.Receivable,
