@@ -40,8 +40,8 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
   const tenant=useTenantContextStore(state=>state.selectedTenantId),client=useQueryClient();
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-  const dates=useBusinessDates();
-  const today=dates.today();
+  const today=useBusinessDates().today();
+  const [showDates,setShowDates]=useState(false);
   const [form,setForm]=useState<SavePayrollProfile|null>(null),[operation,setOperation]=useState<"read"|"save"|"refresh"|null>(null);
   const [page,setPage]=useState(1),[search,setSearch]=useState(""),[draftSearch,setDraftSearch]=useState("");
   const [active,setActive]=useState("all");
@@ -83,7 +83,7 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
       const configuration=data.items.find(item=>item.status==="Approved"||item.status==="Retired");
       if(!configuration)throw new Error("El perfil no tiene una configuración publicada disponible.");
       if(currentTenant()){
-        setVersionPage(1);setBaseConfiguration(configuration);setConfigurationChanged(false);
+        setVersionPage(1);setShowDates(false);setBaseConfiguration(configuration);setConfigurationChanged(false);
         setParameters(Object.fromEntries(configuration.parameters.map(item=>[item.code,String(item.numericValue)])));
         setSource(configuration.sourceReference);setEffectiveFrom(configuration.effectiveFrom);setForm(result);
       }
@@ -129,7 +129,7 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
     const sides = !concept || concept.natureCode === "Deduction" ? ["Credit"] as const
       : concept.natureCode === "Earning" ? ["Debit"] as const : ["Debit", "Credit"] as const;
     const update = (patch: Partial<PayrollProfileMapping>) => row ? mapping(row.mappingId, patch) : addMapping(concept!.conceptId, patch);
-    const validity = row && <>
+    const validity = row && showDates && <>
       <label className="min-w-0 space-y-2"><span className="text-sm">Desde</span><DatePicker today={today} value={row.effectiveFrom} onChange={value=>update({effectiveFrom:value})}/></label>
       <label className="min-w-0 space-y-2"><span className="text-sm">Hasta (opcional)</span><DatePicker today={today} value={row.effectiveTo??""} onChange={value=>update({effectiveTo:value||null})}/></label>
       {canConfigure && <Button type="button" variant="ghost" size="icon" aria-label="Retirar cuenta del perfil"
@@ -161,22 +161,18 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
           selectedOption={row?.beneficiaryPartyId ? {value:row.beneficiaryPartyId, label:row.beneficiaryName ?? "Entidad seleccionada"} : null}
           onChange={(id, party) => update({beneficiaryPartyId: id || null, beneficiaryName: party?.displayName ?? null})} />
       </label>}
-      {inline && row ? <details className="md:col-span-2">
-        <summary className="cursor-pointer text-sm text-muted-foreground">Vigencia contable · {row.effectiveFrom ? dates.formatDate(row.effectiveFrom) : "Selecciona fecha"}
-          {row.effectiveTo ? " a " + dates.formatDate(row.effectiveTo) : ""}</summary>
-        <div className="mt-3 grid min-w-0 gap-3 md:grid-cols-2">{validity}</div>
-      </details> : validity}
+      {validity}
     </>;
   }
   const heading=(by:typeof sort.by,label:string)=><th aria-sort={sort.by===by?(sort.direction==="asc"?"ascending":"descending"):undefined} className="text-left"><Button variant="ghost" size="sm" disabled={busy||list.isFetching} onClick={()=>{setPage(1);setSort({by,direction:sort.by===by&&sort.direction==="asc"?"desc":"asc"});}}>{label}{sort.by===by?(sort.direction==="asc"?" ↑":" ↓"):""}</Button></th>;
   return <Card role="region" aria-label="Perfiles de nómina" className="min-w-0 rounded-3xl lg:col-span-2"><CardHeader><CardTitle>Perfiles de nómina</CardTitle>
-    <CardDescription>Cuentas y porcentajes por perfil, con sus vigencias. Cada contrato conserva su perfil al liquidar.</CardDescription>
+    <CardDescription>Cuentas y porcentajes por perfil. Cada contrato conserva su perfil al liquidar.</CardDescription>
   </CardHeader><CardContent className="space-y-4">
     <div className="flex flex-wrap items-center gap-3"><form className="flex w-full min-w-0 gap-2 sm:w-auto sm:flex-1" onSubmit={event=>{event.preventDefault();setSearch(draftSearch.trim());setPage(1);}}>
       <Input className="min-w-0 flex-1" aria-label="Buscar perfil de nómina" maxLength={160} placeholder="Nombre del perfil" value={draftSearch} disabled={busy} onChange={event=>setDraftSearch(event.target.value)}/>
       <Button type="submit" variant="outline" disabled={busy||list.isFetching}>Buscar</Button></form>
       <Select value={active} disabled={busy} onValueChange={value=>{setActive(value);setPage(1);}}><SelectTrigger aria-label="Estado del perfil" className="w-40"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="all">Todos</SelectItem><SelectItem value="active">Activos</SelectItem><SelectItem value="inactive">Inactivos</SelectItem></SelectContent></Select>
-      {canConfigure&&<Button type="button" variant="outline" disabled={busy} onClick={()=>{setBaseConfiguration(null);setConfigurationChanged(false);setParameters({});setSource("");setEffectiveFrom(today);setForm({profileId:crypto.randomUUID(),code:"",name:"",ruleSetId:crypto.randomUUID(),isActive:true,rowVersion:null,mappings:[]});}}><Plus className="mr-2 size-4"/>Nuevo perfil</Button>}
+      {canConfigure&&<Button type="button" variant="outline" disabled={busy} onClick={()=>{setShowDates(false);setBaseConfiguration(null);setConfigurationChanged(false);setParameters({});setSource("");setEffectiveFrom(today);setForm({profileId:crypto.randomUUID(),code:"",name:"",ruleSetId:crypto.randomUUID(),isActive:true,rowVersion:null,mappings:[]});}}><Plus className="mr-2 size-4"/>Nuevo perfil</Button>}
     </div>
     {list.isPending?<p role="status">Cargando perfiles…</p>:list.isError?<div role="alert"><p>No fue posible consultar los perfiles.</p><Button variant="outline" onClick={()=>void list.refetch()}>Reintentar perfiles</Button></div>:<>
       <div className="max-w-full overflow-x-auto"><table className="w-full text-sm"><thead><tr>{heading("name","Nombre")}{heading("status","Estado")}<th><span className="sr-only">Abrir perfil</span></th></tr></thead><tbody>{list.data?.items.map(row=><tr key={row.profileId} className="border-t"><td className="break-words p-2">{row.name}</td><td className="p-2">{row.isActive?"Activo":"Inactivo"}</td><td className="p-2"><Button variant="ghost" size="icon" aria-label={`Abrir perfil ${row.name}`} disabled={busy} onClick={()=>void select(row.profileId)}><Pencil className="size-4"/></Button></td></tr>)}</tbody></table></div>
@@ -187,7 +183,7 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
     {operation==="refresh"&&<p role="status" className="text-sm text-muted-foreground">Actualizando lista de perfiles…</p>}
     <Dialog open={form!==null} onOpenChange={open=>{if(!open&&!busy)setForm(null);}}>
     <DialogContent showClose={!busy} className="flex h-[min(92dvh,52rem)] max-h-[92dvh] w-[calc(100%_-_1rem)] max-w-4xl flex-col gap-0 overflow-visible p-0">
-      <DialogHeader className="shrink-0 border-b p-5 text-left"><DialogTitle>{form?.rowVersion?"Editar perfil de nómina":"Nuevo perfil de nómina"}</DialogTitle><DialogDescription>Configura las cuentas por concepto y los porcentajes con sus vigencias.</DialogDescription></DialogHeader>
+      <DialogHeader className="shrink-0 border-b p-5 text-left"><DialogTitle>{form?.rowVersion?"Editar perfil de nómina":"Nuevo perfil de nómina"}</DialogTitle><DialogDescription>Configura los porcentajes y las cuentas por concepto.</DialogDescription></DialogHeader>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
     {form&&<fieldset disabled={busy||!canConfigure} className="min-w-0 space-y-4">
       <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
@@ -196,12 +192,21 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
       </div>
       <section className="space-y-4 rounded-xl border p-4"><h3 className="font-semibold">Configuración del perfil</h3>
         {baseConfiguration?.status==="Retired"&&<p role="status" className="text-sm text-amber-800">Configuración retirada. Para volver a aplicarla, cambia la vigencia o los valores y guarda el perfil.</p>}
-        <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2"><label className="min-w-0 space-y-2"><span className="text-sm">Vigente desde</span><DatePicker today={today} value={effectiveFrom} onChange={value=>{setEffectiveFrom(value);setConfigurationChanged(true);}}/></label>
-          <label className="min-w-0 space-y-2"><span className="text-sm">Fuente normativa</span><Input maxLength={500} value={source} onChange={event=>{setSource(event.target.value);setConfigurationChanged(true);}}/></label></div>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="min-w-0 flex-1 space-y-2"><span className="text-sm">Fuente normativa</span><Input maxLength={500} value={source} onChange={event=>{setSource(event.target.value);setConfigurationChanged(true);}}/></label>
+          <Button type="button" size="sm" variant="ghost" aria-expanded={showDates} onClick={()=>setShowDates(value=>!value)}>
+            {showDates?"Ocultar fechas":"Configurar fechas"}
+          </Button>
+        </div>
+        {showDates && <label className="block max-w-xs space-y-2"><span className="text-sm">Vigente desde</span>
+          <DatePicker today={today} value={effectiveFrom} onChange={value=>{setEffectiveFrom(value);setConfigurationChanged(true);}}/></label>}
         {grouped.length > 0 && <div className="space-y-3">
           <h4 className="font-medium">Provisiones y aportes</h4>
           {grouped.map(({concept, definition}) => {
             const mappings = form.mappings.filter(row => row.conceptId === concept.conceptId);
+            const date = !form.rowVersion || configurationChanged ? effectiveFrom : today;
+            const current = mappings.find(row => row.effectiveFrom<=date && (!row.effectiveTo || date<=row.effectiveTo));
+            const visible = showDates ? mappings : current ? [current] : [];
             return <section key={concept.conceptId} aria-label={concept.name}
               className="grid min-w-0 gap-3 rounded-xl border p-3 md:grid-cols-[minmax(9rem,.8fr)_minmax(0,2fr)]">
               <div className="min-w-0">
@@ -212,10 +217,10 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
                 </>}
               </div>
               <div className="min-w-0 space-y-3">
-                {mappings.length ? mappings.map(row => <div key={row.mappingId}
+                {visible.length ? visible.map(row => <div key={row.mappingId}
                   className="grid min-w-0 gap-3 border-b pb-3 last:border-0 last:pb-0 md:grid-cols-2">{accountFields(row, concept, true)}</div>)
                   : <div className="grid min-w-0 gap-3 md:grid-cols-2">{accountFields(undefined, concept, true)}</div>}
-                {mappings.length > 0 && canConfigure && <Button type="button" variant="outline" size="sm" disabled={disabled || !canAddMapping}
+                {showDates && mappings.length > 0 && canConfigure && <Button type="button" variant="outline" size="sm" disabled={disabled || !canAddMapping}
                   onClick={()=>addMapping(concept.conceptId)}>Agregar vigencia contable</Button>}
               </div>
             </section>;
@@ -226,7 +231,7 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
           <PayrollRuleParameterFields definitions={otherParameters} values={parameters} onChange={changeParameter} disabled={disabled}/>
         </div>}
       </section>
-      <p className="text-sm text-muted-foreground">Las cuentas se aplican por vigencia al contabilizar. Un lado sin cuenta conserva la asignación general de ese concepto.</p>
+      <p className="text-sm text-muted-foreground">Un lado sin cuenta conserva la asignación general del concepto.</p>
       <section className="space-y-3">
         <h3 className="font-semibold">Otros conceptos contables</h3>
         {form.mappings.filter(row => !row.conceptId || !groupedConceptIds.has(row.conceptId)).map(row => {

@@ -27,6 +27,10 @@ public interface IPayrollStore
     Task<PayrollProfilePage> PageProfilesAsync(PayrollUserIdentity user,int page,int pageSize,string? search,bool? isActive,string sortBy,bool descending,CancellationToken ct);
     Task<PayrollProfileView> GetProfileAsync(PayrollUserIdentity user,Guid id,CancellationToken ct);
     Task<PayrollProfileView> SaveProfileAsync(PayrollUserIdentity user,SavePayrollProfileRequest request,CancellationToken ct);
+    Task<PayrollHistoryPage<PayrollInstitution>> PageInstitutionsAsync(PayrollUserIdentity user,
+        string kind, int page, int pageSize, string? search, bool? isActive, CancellationToken ct);
+    Task<PayrollInstitution> SaveInstitutionAsync(PayrollUserIdentity user, string kind, Guid partyId,
+        SavePayrollInstitutionRequest request, CancellationToken ct);
     Task<PayrollWorkspaceOptions> GetOptionsAsync(PayrollUserIdentity user, CancellationToken ct);
     Task<PayrollEmploymentPage> PageEmploymentsAsync(PayrollUserIdentity user, int page,
         int pageSize, string? search, bool? isActive, Guid? employmentId, CancellationToken ct,Guid? partyId=null);
@@ -85,6 +89,28 @@ public sealed class PayrollService(
     AccountingProcessingCoordinator accounting,
     FiscalProcessingCoordinator fiscalProcessing)
 {
+    private static bool IsInstitutionKind(string kind) => kind is "Health" or "Pension" or "Severance" or "Risk" or "Compensation";
+
+    public Task<PayrollHistoryPage<PayrollInstitution>> PageInstitutionsAsync(PayrollUserIdentity user,
+        string kind, int page, int pageSize, string? search, bool? isActive, CancellationToken ct)
+    {
+        Demand(user, PayrollPermissionCodes.Read);
+        if (!IsInstitutionKind(kind) || page < 1 || pageSize is < 1 or > 50 ||
+            ((long)page - 1) * pageSize > int.MaxValue || search?.Length > 160)
+            throw new PayrollValidationException("Revisa el tipo de afiliación, la búsqueda y la página.");
+        return store.PageInstitutionsAsync(user, kind, page, pageSize,
+            string.IsNullOrWhiteSpace(search) ? null : search.Trim(), isActive, ct);
+    }
+
+    public Task<PayrollInstitution> SaveInstitutionAsync(PayrollUserIdentity user, string kind, Guid partyId,
+        SavePayrollInstitutionRequest request, CancellationToken ct)
+    {
+        Demand(user, PayrollPermissionCodes.Configure);
+        if (!IsInstitutionKind(kind) || partyId == Guid.Empty || request.RowVersion is { Length: not 8 })
+            throw new PayrollValidationException("Selecciona un tipo de afiliación y una entidad válidos.");
+        return store.SaveInstitutionAsync(user, kind, partyId, request, ct);
+    }
+
     public Task<PayrollCalculatedEmployeePage> PageCalculatedEmployeesAsync(PayrollUserIdentity user,int page,int pageSize,
         DateOnly from,DateOnly to,string? search,CancellationToken ct=default,Guid? runId=null)
     {

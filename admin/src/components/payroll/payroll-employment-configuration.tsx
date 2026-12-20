@@ -2,14 +2,14 @@
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { PartySelect, PartyRoleSelect } from "@/components/parties/party-role-select";
+import { PartyRoleSelect } from "@/components/parties/party-role-select";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
 import { useBusinessDates } from "@/hooks/use-business-dates";
 import { PagedEntitySelect } from "@/components/forms/paged-entity-select";
 import { CostCenterSelect } from "@/components/accounting/cost-center-select";
 import { type AccountingCostCenter } from "@/services/api/accounting";
-import { payrollApi, type PayrollEmploymentConfiguration, type PayrollEmploymentConfigurationView, type PayrollEmploymentDetails, type PayrollProfile } from "@/services/api/payroll";
+import { payrollApi, payrollInstitutionFields, type PayrollInstitution, type PayrollEmploymentConfiguration, type PayrollEmploymentConfigurationView, type PayrollEmploymentDetails, type PayrollProfile } from "@/services/api/payroll";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 
 export const emptyPayrollConfiguration: PayrollEmploymentConfiguration = {
@@ -55,8 +55,6 @@ export function PayrollEmploymentConfigurationFields({ value, initial, onChange,
     healthPartyId:initial?.healthName,pensionPartyId:initial?.pensionName,
     severancePartyId:initial?.severanceName,riskPartyId:initial?.riskName,compensationPartyId:initial?.compensationName,
   });
-  const institutions=[['healthPartyId','EPS'],['pensionPartyId','Fondo de pensiones'],
-    ['severancePartyId','Fondo de cesantías'],['riskPartyId','ARL'],['compensationPartyId','Caja de compensación']] as const;
   return <fieldset disabled={disabled} className="grid gap-4 rounded-2xl border p-4 sm:col-span-2 sm:grid-cols-2">
     <legend className="px-2 font-medium">Afiliaciones y configuración contable</legend>
     <label className="space-y-2"><span className="text-sm">Perfil de nómina</span>
@@ -71,10 +69,15 @@ export function PayrollEmploymentConfigurationFields({ value, initial, onChange,
       <CostCenterSelect value={value.costCenterId} selectedName={labels.costCenterId} ariaLabel="Centro de costo contractual" disabled={disabled}
         onChange={id=>{onChange({...value,costCenterId:id});setLabels(current=>({...current,costCenterId:id?client.getQueryData<AccountingCostCenter>(["accounting-cost-center",tenant,id])?.name:null}));}}/>
     </label>
-    {institutions.map(([key,label])=><label key={key} className="space-y-2"><span className="text-sm">{label}{value.accountingProfileId?" *":""}</span>
-      <PartySelect partyType="Organization" value={value[key]??""} disabled={disabled} ariaLabel={label}
-        selectedOption={value[key]?{value:value[key]!,label:labels[key]??"Entidad seleccionada"}:null}
-        onChange={(id,party)=>{onChange({...value,[key]:id||null});setLabels(current=>({...current,[key]:party?.displayName}));}}/>
+    {payrollInstitutionFields.map(({field,kind,label})=><label key={kind} className="space-y-2"><span className="text-sm">{label}{value.accountingProfileId?" *":""}</span>
+      <PagedEntitySelect<PayrollInstitution> queryKey={["payroll-institutions",tenant,kind,"active"]} value={value[field]??""}
+        disabled={disabled} ariaLabel={label} placeholder={`Seleccionar ${label}`}
+        emptyMessage="No hay entidades activas. Agrégalas en Configuración de nómina."
+        selectedOption={value[field]?{value:value[field]!,label:labels[field]??"Entidad seleccionada"}:null}
+        loadPage={(search,page,pageSize)=>payrollApi.institutions(kind,{search,page,pageSize,isActive:true})}
+        getOption={item=>({value:item.partyId,label:item.name,description:item.identification??undefined})}
+        onChange={(id,option)=>{onChange({...value,[field]:id});setLabels(current=>({...current,[field]:option.label}));}}
+        onClear={()=>onChange({...value,[field]:null})}/>
     </label>)}
     <p className="text-xs text-muted-foreground sm:col-span-2">El perfil reúne los porcentajes vigentes y las cuentas por concepto. Se aplica al liquidar sin volver a elegir reglas. Si asignas un perfil, completa las cinco afiliaciones con las entidades del contrato.</p>
   </fieldset>;

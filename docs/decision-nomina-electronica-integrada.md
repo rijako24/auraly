@@ -591,8 +591,8 @@ Nueva vigencia reutiliza
 el formulario y la aprobación existentes, con nueva identidad y fecha efectiva.
 No hay selector de reglas al crear cada liquidación.
 
-El editor presenta cada tasa de aportes y provisiones con los auxiliares de su
-concepto y las vigencias contables. Las deducciones del trabajador muestran el
+El editor presenta cada tasa de aportes y provisiones junto a sus auxiliares.
+Las fechas aparecen al abrir la configuración de fechas del perfil. Las deducciones del trabajador muestran el
 crédito. ARL presenta los auxiliares y el origen de la tarifa en el contrato.
 Los conceptos sin tasa se editan en la misma ficha. El guardado conserva el
 comando del perfil y sus catálogos. El selector de auxiliares consulta por página
@@ -609,8 +609,14 @@ no invalida un cálculo anterior. Un cambio efectivo dentro del período sí exi
 recalcular antes de aprobar. Los resultados aprobados no se recalculan.
 
 El contrato conserva perfil, EPS, pensiones, cesantías, ARL, caja y centro
-opcional. Las afiliaciones requieren terceros jurídicos activos del tenant y
-quedan en el snapshot por trabajador. SENA e ICBF permiten beneficiario explícito
+opcional. Cada selector consulta por tipo el maestro de entidades de nómina
+`payroll.Institutions`. La afiliación conserva el `PartyId` de la organización
+jurídica del tenant para identificar al beneficiario en los snapshots. El maestro
+administra los roles y su estado, reutilizando la identidad de Parties. Las
+altas y cambios de afiliación requieren un rol activo del tipo correspondiente.
+Una afiliación histórica desactivada se muestra y puede conservarse en el
+contrato, y queda fuera de las opciones para nuevos contratos. La migración
+incorpora los beneficiarios de contratos existentes con el rol ya utilizado. SENA e ICBF permiten beneficiario explícito
 en el mapping de su concepto del perfil; no se atribuye su obligación al empleado
 ni se inventan terceros. Los acuerdos conservan su beneficiario propio.
 

@@ -340,6 +340,21 @@ public sealed partial class SqlPayrollStore(
                         WHERE party.PartyId=TRY_CONVERT(uniqueidentifier,value.value) AND party.TenantId=@TenantId
                           AND party.PartyType=N'Organization' AND party.IsActive=1))
                     THROW 51704,N'Las entidades de afiliación deben ser terceros jurídicos activos de esta empresa.',1;
+                  IF EXISTS(
+                    SELECT 1
+                    FROM (VALUES(N'Health',N'healthPartyId'),(N'Pension',N'pensionPartyId'),
+                      (N'Severance',N'severancePartyId'),(N'Risk',N'riskPartyId'),(N'Compensation',N'compensationPartyId')) kind(Kind,Field)
+                    JOIN OPENJSON(@Configuration) value ON value.[key]=kind.Field AND value.[type]<>0
+                    WHERE NOT EXISTS(SELECT 1 FROM payroll.Institutions institution WITH(HOLDLOCK)
+                        WHERE institution.TenantId=@TenantId AND institution.Kind=kind.Kind
+                          AND institution.PartyId=TRY_CONVERT(uniqueidentifier,value.value) AND institution.IsActive=1)
+                      AND NOT EXISTS(SELECT 1 FROM payroll.Employments previous
+                        WHERE previous.TenantId=@TenantId AND previous.EmploymentId=@Id
+                          AND TRY_CONVERT(uniqueidentifier,value.value)=CASE kind.Kind
+                            WHEN N'Health' THEN previous.HealthPartyId WHEN N'Pension' THEN previous.PensionPartyId
+                            WHEN N'Severance' THEN previous.SeverancePartyId WHEN N'Risk' THEN previous.RiskPartyId
+                            WHEN N'Compensation' THEN previous.CompensationPartyId END))
+                    THROW 51704,N'Selecciona cada afiliación del catálogo de entidades de nómina correspondiente.',1;
                   IF JSON_VALUE(@Configuration,'$.accountingProfileId') IS NOT NULL AND NOT EXISTS(
                     SELECT 1 FROM payroll.AccountingProfiles WHERE ProfileId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@Configuration,'$.accountingProfileId'))
                       AND TenantId=@TenantId AND IsActive=1)

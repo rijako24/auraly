@@ -14,6 +14,19 @@ WHERE NOT EXISTS (
     WHERE existing.CatalogCode=N'counterparty-withholding-mode' AND existing.Code=source.Code
 );
 
+-- Publish payroll affiliations already recorded by each tenant, without changing contracts.
+DECLARE @PayrollCatalogLoadedAt datetimeoffset(7)=SYSUTCDATETIME();
+INSERT payroll.Institutions(TenantId,Kind,PartyId,IsActive,UpdatedAt)
+SELECT DISTINCT employment.TenantId, affiliation.Kind, affiliation.PartyId, 1, @PayrollCatalogLoadedAt
+FROM payroll.Employments employment
+CROSS APPLY(VALUES(N'Health',employment.HealthPartyId),(N'Pension',employment.PensionPartyId),
+    (N'Severance',employment.SeverancePartyId),(N'Risk',employment.RiskPartyId),
+    (N'Compensation',employment.CompensationPartyId)) affiliation(Kind,PartyId)
+JOIN dbo.Parties party ON party.TenantId=employment.TenantId AND party.PartyId=affiliation.PartyId
+WHERE party.PartyType=N'Organization' AND NOT EXISTS(
+    SELECT 1 FROM payroll.Institutions existing WITH(UPDLOCK,HOLDLOCK)
+    WHERE existing.TenantId=employment.TenantId AND existing.Kind=affiliation.Kind AND existing.PartyId=affiliation.PartyId);
+
 -- Transfer legacy financial controls to the PUC before publishing the new writers.
 -- The release runner owns the transaction. Rows with an ambiguous purpose abort it.
 DECLARE @Required TABLE (TenantId uniqueidentifier NOT NULL, AccountId uniqueidentifier NOT NULL,

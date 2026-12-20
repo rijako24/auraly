@@ -27,6 +27,7 @@ import { PayrollEmploymentConfigurationFields, PayrollEmploymentDetailsFields, e
 import { AccountSelect } from "@/components/accounting/account-select";
 import { CostCenterSelect } from "@/components/accounting/cost-center-select";
 import { PayrollProfiles } from "@/components/payroll/payroll-profiles";
+import { PayrollInstitutions } from "@/components/payroll/payroll-institutions";
 import { PayrollRunSelect } from "@/components/payroll/payroll-run-select";
 import { PayrollRunSelection } from "@/components/payroll/payroll-run-selection";
 import { PayrollEmploymentSelect } from "@/components/payroll/payroll-employment-select";
@@ -500,6 +501,7 @@ function ConfigurationSection({ options, canConfigure, canReadAccounting, canCon
         toast.error(message(error, "No fue posible actualizar la configuración."));
     } }
     return <div className="grid gap-5 lg:grid-cols-2">
+    <PayrollInstitutions canConfigure={canConfigure}/>
     {options&&<PayrollProfiles options={options} canConfigure={canConfigure} canReadAccounting={canReadAccounting}/> }
     <Card className="rounded-3xl"><CardHeader><span className="flex items-center justify-between gap-3"><span><CardTitle>Conceptos</CardTitle><CardDescription>Devengados, descuentos, aportes y provisiones.</CardDescription></span>{canConfigure && <Button size="sm" onClick={onConcept}><Settings2 className="mr-2 h-4 w-4"/>Agregar</Button>}</span></CardHeader><CardContent className="space-y-2">{options?.concepts.map(item => <div key={item.conceptId} className="rounded-xl border p-3 text-sm"><b>{item.code} · {item.name}</b><span className="block text-muted-foreground">{catalogLabel(options, "payroll-concept-nature", item.natureCode)} · {catalogLabel(options, "payroll-accounting-category", item.accountingCategoryCode)} · {item.isActive ? "Activo" : "Inactivo"}</span>{canConfigure && <div className="mt-2 flex gap-2"><Button size="sm" variant="ghost" onClick={() => onEditConcept(item)}><Pencil className="mr-2 h-4 w-4"/>Editar</Button>{item.isActive && <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void deactivateConcept(item)}><Trash2 className="mr-2 h-4 w-4"/>Desactivar</Button>}</div>}</div>)}{!options?.concepts.length && <Empty text="Configura los conceptos requeridos por el calculador."/>}</CardContent></Card>
 

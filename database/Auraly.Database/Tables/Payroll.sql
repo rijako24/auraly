@@ -20,6 +20,23 @@ CREATE INDEX [IX_PayrollCatalogOptions_Catalog_Active_Order]
     ON [payroll].[CatalogOptions]([CatalogCode],[IsActive],[SortOrder]) INCLUDE ([Code],[Label]);
 GO
 
+CREATE TABLE [payroll].[Institutions]
+(
+    [TenantId] UNIQUEIDENTIFIER NOT NULL,
+    [Kind] NVARCHAR(16) NOT NULL,
+    [PartyId] UNIQUEIDENTIFIER NOT NULL,
+    [IsActive] BIT NOT NULL,
+    [UpdatedBy] UNIQUEIDENTIFIER NULL,
+    [UpdatedAt] DATETIMEOFFSET(7) NOT NULL,
+    [RowVersion] ROWVERSION NOT NULL,
+    CONSTRAINT [PK_PayrollInstitutions] PRIMARY KEY ([TenantId],[Kind],[PartyId]),
+    CONSTRAINT [FK_PayrollInstitutions_Party] FOREIGN KEY ([TenantId],[PartyId]) REFERENCES [dbo].[Parties]([TenantId],[PartyId]),
+    CONSTRAINT [CK_PayrollInstitutions_Kind] CHECK ([Kind] IN (N'Health',N'Pension',N'Severance',N'Risk',N'Compensation'))
+);
+GO
+CREATE INDEX [IX_PayrollInstitutions_Active] ON [payroll].[Institutions]([TenantId],[Kind],[IsActive],[PartyId]);
+GO
+
 CREATE TABLE [payroll].[RuleSets]
 (
     [RuleSetId] UNIQUEIDENTIFIER NOT NULL,

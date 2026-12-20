@@ -468,6 +468,8 @@ test("el perfil guarda el porcentaje junto a sus auxiliares de nómina y conserv
     await page.setViewportSize({width,height:844});
     await bonus.scrollIntoViewIfNeeded();
     await expect(bonus.getByRole("combobox",{name:"Crédito de Prima de servicios",exact:true})).toBeInViewport();
+    await expect(modal.getByText("Vigente desde",{exact:true})).toHaveCount(0);
+    await expect(modal.getByRole("button",{name:"Agregar vigencia contable"})).toHaveCount(0);
     expect(await modal.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await page.screenshot({path:info.outputPath("perfil-porcentaje-cuentas-" + width + ".png")});
   }
@@ -852,19 +854,23 @@ test("acciones por trabajador abren solo su desprendible en un modal móvil",asy
 
 test("contrato conserva perfil y afiliaciones al editar sin lecturas por cada entidad",async({page,baseURL})=>{
   const state=await setup(page,baseURL!);
-  const config={accountingProfileId:"oper",healthPartyId:"eps",pensionPartyId:"afp",severancePartyId:"severance",riskPartyId:"arl",compensationPartyId:"ccf",costCenterId:null};
-  const metadata={profileName:"Operativo",healthName:"EPS de prueba",pensionName:"Pensión de prueba",severanceName:"Cesantías de prueba",riskName:"ARL de prueba",compensationName:"Caja de prueba",costCenterName:null};
+  const config={accountingProfileId:"oper",healthPartyId:"eps",pensionPartyId:"afp",severancePartyId:"severance",riskPartyId:"arl",compensationPartyId:"ccf",costCenterId:"principal"};
+  const metadata={profileName:"Operativo",healthName:"EPS de prueba",pensionName:"Pensión de prueba",severanceName:"Cesantías de prueba",riskName:"ARL de prueba",compensationName:"Caja de prueba",costCenterName:"Principal"};
   state.employees.push({employmentId:"contract",partyId:"party",businessId,employeeId:"employee",employeeName:"Elena Prueba",contractTypeOptionId:"payroll-contract-type-Indefinite",
     salaryTypeOptionId:"payroll-salary-type-Ordinary",payFrequencyOptionId:"payroll-pay-frequency-Monthly",riskClassOptionId:"payroll-risk-class-I",workerTypeOptionId:"payroll-worker-type-01",workerSubtypeOptionId:"payroll-worker-subtype-00",
     paymentMethodOptionId:"payroll-payment-method-Cash",contractNumber:"PROFILE-01",startDate:"2026-01-01",endDate:null,monthlySalary:1000000,integralSalaryPercentage:null,bankAccountReference:null,bankOptionId:null,bankAccountTypeOptionId:null,bankAccountNumber:null,isActive:true,appliesTransportAllowance:true,rowVersion:version,configuration:{values:config,...metadata}});
-  const institutions:string[]=[];const profiles:string[]=[];
+  const institutions:string[]=[];const directoryReads:string[]=[];const profiles:string[]=[];
   await page.route("**/payroll/profiles**",async route=>{
     profiles.push(route.request().url());
     await route.fulfill({json:{items:[{profileId:"oper",code:"OPER",name:"Operativo",ruleSetId:"rules",isActive:true,rowVersion:version,mappings:[]}],page:1,pageSize:10,totalCount:1,totalPages:1}});
   });
   await page.route("**/parties/role-options**",async route=>{
+    directoryReads.push(route.request().url());
+    await route.fallback();
+  });
+  await page.route("**/payroll/institutions/Health?*",async route=>{
     institutions.push(route.request().url());
-    await route.fulfill({json:{items:[{partyId:"eps-new",roleId:"eps-new",role:"Any",displayName:"Nueva EPS de prueba",identification:"900001"}],page:1,pageSize:10,totalCount:1,totalPages:1}});
+    await route.fulfill({json:{items:[{partyId:"eps-new",kind:"Health",name:"Nueva EPS de prueba",identification:"900001",isActive:true,rowVersion:version}],page:1,pageSize:10,totalCount:1,totalPages:1}});
   });
   await page.route("**/payroll/employments/contract",async route=>{
     const body=route.request().postDataJSON();
@@ -883,7 +889,8 @@ test("contrato conserva perfil y afiliaciones al editar sin lecturas por cada en
   await page.getByRole("combobox",{name:"EPS",exact:true}).click();
   await page.getByRole("option",{name:/Nueva EPS de prueba/}).click();
   expect(institutions).toHaveLength(1);
-  expect(new URL(institutions[0]).searchParams.get("partyType")).toBe("Organization");
+  expect(new URL(institutions[0]).searchParams.get("isActive")).toBe("true");
+  expect(directoryReads).toHaveLength(0);
   const before=state.reads.length;
   await page.getByRole("button",{name:"Guardar contrato",exact:true}).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -1108,4 +1115,47 @@ test("autorizaciones tiene lista propia y abre evidencia sin consultas por fila"
   await page.context().route("https://evidence.example.test/**",route=>route.fulfill({body:"Soporte de prueba"}));
   const popupPromise=page.waitForEvent("popup");await link.click();const popup=await popupPromise;await popup.waitForLoadState();expect(popup.url()).toBe("https://evidence.example.test/soporte");await popup.close();
   expect(state.reads.filter(read=>read.path.endsWith("/deduction-agreements"))).toHaveLength(1);
+});
+
+
+test("el maestro de nómina incorpora y desactiva una EPS por tipo", async ({page,baseURL},info)=>{
+  await setup(page,baseURL!);
+  const capture={partyId:"health-qa",kind:"Health",name:"EPS del maestro",identification:"900001",isActive:true,rowVersion:version};
+  let registered=false;
+  let active=true;
+  const reads:string[]=[];
+  await page.route("**/payroll/institutions/Health?*",route=>{
+    reads.push(route.request().url());
+    return route.fulfill({json:{items:registered?[{...capture,isActive:active}]:[],page:1,pageSize:20,totalCount:registered?1:0,totalPages:registered?1:0}});
+  });
+  await page.route("**/payroll/institutions/Health/health-qa",route=>{
+    const command=route.request().postDataJSON();
+    expect(command).toMatchObject({rowVersion:registered?version:null,isActive:!registered});
+    registered=true;
+    active=command.isActive;
+    return route.fulfill({json:{...capture,isActive:active}});
+  });
+  await page.route("**/parties/role-options?*",route=>{
+    expect(new URL(route.request().url()).searchParams.get("partyType")).toBe("Organization");
+    return route.fulfill({json:{items:[{partyId:"health-qa",roleId:"health-qa",role:"Any",displayName:"EPS del maestro",identification:"900001"}],page:1,pageSize:10,totalCount:1,totalPages:1}});
+  });
+  await page.goto("/dashboard/payroll?section=configuration");
+  await expect(page.getByRole("button",{name:"Abrir catálogo",exact:true})).toBeVisible();
+  expect(reads).toHaveLength(0);
+  await page.getByRole("button",{name:"Abrir catálogo",exact:true}).click();
+  const master=page.getByRole("dialog",{name:"Catálogo de entidades de afiliación"});
+  await expect(master.getByText("Todavía no hay entidades",{exact:false})).toBeVisible();
+  await master.getByRole("combobox",{name:"Entidad jurídica para incorporar"}).click();
+  await page.getByRole("option",{name:/EPS del maestro/}).click();
+  await master.getByRole("button",{name:"Agregar entidad",exact:true}).click();
+  await expect(master.getByRole("button",{name:"Desactivar",exact:true})).toBeVisible();
+  for(const width of [390,820,1440]){
+    await page.setViewportSize({width,height:844});
+    await expect(master.getByRole("button",{name:"Desactivar",exact:true})).toBeInViewport();
+    expect(await master.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+    await page.screenshot({path:info.outputPath(`entidades-nomina-${width}.png`)});
+  }
+  await master.getByRole("button",{name:"Desactivar",exact:true}).click();
+  await expect(master.getByRole("button",{name:"Activar",exact:true})).toBeVisible();
+  expect(reads).toHaveLength(2);
 });

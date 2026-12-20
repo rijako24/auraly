@@ -23,6 +23,10 @@ public sealed partial class PayrollVerticalSliceTests
                 FROM (VALUES(@Health,N'EPS de prueba'),(@Pension,N'Pensión de prueba'),(@Severance,N'Cesantías de prueba'),
                   (@Risk,N'ARL de prueba'),(@Compensation,N'Caja de prueba'),(@Sena,N'SENA de prueba'),(@Icbf,N'ICBF de prueba')) source(Id,Name)
                 CROSS JOIN dbo.Countries country WHERE country.Code=N'CO';
+                INSERT payroll.Institutions(TenantId,Kind,PartyId,IsActive,UpdatedBy,UpdatedAt)
+                SELECT @Tenant,kind.Kind,kind.PartyId,1,@Actor,SYSUTCDATETIME()
+                FROM (VALUES(N'Health',@Health),(N'Pension',@Pension),(N'Severance',@Severance),
+                    (N'Risk',@Risk),(N'Compensation',@Compensation)) kind(Kind,PartyId);
                 SELECT c.ConceptId,role.Code FROM payroll.Concepts c JOIN payroll.CatalogOptions role ON role.OptionId=c.SystemRoleOptionId
                 WHERE c.TenantId=@Tenant AND role.Code IN(N'Sena',N'Icbf');
                 """,connection);
