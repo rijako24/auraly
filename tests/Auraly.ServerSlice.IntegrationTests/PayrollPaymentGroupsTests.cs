@@ -168,7 +168,7 @@ public sealed class PayrollPaymentGroupsTests(ServerSliceFixture fixture)
             using(var semanticEdit=await client.PutAsJsonAsync($"/api/commerce/v1/payment-methods/{form!.PaymentMethodId}",
                 configuration! with {PaymentTypeId=cashTypeId,IsActive=false,RowVersion=form.RowVersion}))
                 Assert.Equal(HttpStatusCode.Conflict,semanticEdit.StatusCode);
-            var changedPayable=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2597","Liability","Payable","Credit");
+            var changedPayable=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2597","Liability","General","Credit");
             using(var changed=await client.PutAsJsonAsync("/api/commerce/v1/accounting/account-mappings",new SetAccountMappingRequest(
                 fixture.TenantId,fixture.BusinessId,PayrollAccountingCategories.NetPayable,changedPayable.AccountId,new(2026,1,1),null)))
                 Assert.True(changed.IsSuccessStatusCode,await changed.Content.ReadAsStringAsync());

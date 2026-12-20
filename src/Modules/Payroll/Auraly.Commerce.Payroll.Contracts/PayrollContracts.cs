@@ -59,6 +59,11 @@ public static class PayrollSystemConceptRoleCodes
     public const string LaborWithholding = "LaborWithholding";
 }
 
+public sealed record PayrollInstitution(Guid PartyId, string Kind, string Name, string? Identification,
+    bool IsActive, byte[] RowVersion);
+
+public sealed record SavePayrollInstitutionRequest(bool IsActive, byte[]? RowVersion);
+
 public sealed record PayrollUserIdentity(
     Guid UserId,
     Guid TenantId,

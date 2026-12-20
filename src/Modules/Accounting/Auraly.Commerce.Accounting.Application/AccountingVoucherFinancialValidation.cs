@@ -8,7 +8,7 @@ using Auraly.Contracts.WorkSessions;
 namespace Auraly.Commerce.Accounting.Application;
 
 public sealed record VoucherFinancialAccount(Guid AccountId, string Function, string? MethodCode, Guid? BankAccountId,
-    string? AccountType = null, string? AccountCode = null, bool OpensSupplierPayable = false);
+    string? AccountType = null, string? AccountCode = null);
 
 public sealed record VoucherFinancialPosition(string Kind, Guid PositionId, Guid? AccountId, Guid PartyId,
     Guid? RoleId, Guid? PartySiteId, string? CurrencyCode, DateTimeOffset OccurredAt, string? OpeningIssue,
@@ -107,6 +107,7 @@ public static partial class AccountingVoucherFinancialValidation
             if (request.VoucherTypeCode is not ("CashReceipt" or "Accounting" or "Disbursement") ||
                 request.ReversesDocumentId is not null || request.Lines.Any(line => line.Withholding is { } selection &&
                     (line.FinancialConceptId is not null || line.ExistingPosition is not null || line.PaymentEvidence is not null ||
+                     !accounts.TryGetValue(line.AccountId, out var taxAccount) || taxAccount.Function != "General" ||
                      line.LineId != selection.ManualLineId || line.BaseAmount is not > 0 ||
                      line.PartyId is null || line.CostCenterId is null ||
                      (request.VoucherTypeCode == "CashReceipt" ? line.Debit : line.Credit) <= 0)))
@@ -140,8 +141,7 @@ public static partial class AccountingVoucherFinancialValidation
                 throw new AccountingValidationException("Una partida no tiene un auxiliar disponible para esta sede.");
             // A manual payable is an explicit company decision, never inferred from a debit expense.
             // Keep settlement, withholding and reversal lines under their own existing controls.
-            var supplierTerms = account.OpensSupplierPayable && request.VoucherTypeCode == "Accounting"
-                && account.Function is "General" or "Payable" && line.Withholding is null
+            var supplierTerms = account.Function == "Payable" && request.VoucherTypeCode == "Accounting" && line.Withholding is null
                 && line.PaymentEvidence is null && line.FinancialConceptId is null && line.ExistingPosition is null;
             if (line.PaymentEvidence is not null && !IsTreasury(account.Function))
                 throw new AccountingValidationException("La evidencia de pago corresponde a las partidas de tesorería.");
@@ -177,10 +177,10 @@ public static partial class AccountingVoucherFinancialValidation
                         !(reversalGroups.Contains(line.FinancialGroupId) && line.Credit > 0 && line.Debit == 0))
                     throw new AccountingValidationException("El abono debe reducir la cuenta de la obligación seleccionada.");
             }
-            else if ((account.Function == "Payable" || supplierTerms) && line.Credit > 0 && line.Debit == 0 ||
+            else if (account.Function == "Payable" && line.Credit > 0 && line.Debit == 0 ||
                 account.Function == "Receivable" && line.Debit > 0 && line.Credit == 0)
             {
-                var payable = supplierTerms || account.Function == "Payable";
+                var payable = account.Function == "Payable";
                 if (request.VoucherTypeCode is not ("Accounting" or "CashReceipt" or "SupportDocument") || line.PartyId is not { } partyId ||
                     !parties.TryGetValue(partyId, out var party))
                     throw new AccountingValidationException("Para registrar la obligación selecciona un tercero activo en un comprobante contable.");
@@ -189,15 +189,16 @@ public static partial class AccountingVoucherFinancialValidation
                 if (payable && roleId is null || roleId is not null && siteId is null ||
                     !payable && party.CustomerIsActive == false || roleId is null && line.PartySiteId is not null)
                     throw new AccountingValidationException("La obligación requiere su rol activo y sede; un tercero sin rol de cliente se registra sin sede comercial.");
-                var days = supplierTerms ? party.SupplierTermDays : null;
-                if (supplierTerms && days is not (>= 0 and <= 3650))
+                var reference = line.Reference ?? request.Reference;
+                var completeFromSupplier = supplierTerms && (line.DueDate is null || reference is null);
+                var days = completeFromSupplier ? party.SupplierTermDays : null;
+                if (completeFromSupplier && days is not (>= 0 and <= 3650))
                     throw new AccountingValidationException("Revisa el plazo de pago del proveedor de la partida.");
                 var maturity = line.DueDate ?? (days is { } term ? request.OccurredAt.AddDays(term) : (DateTimeOffset?)null);
                 if (maturity is not { } dueDate || dueDate == default)
                     throw new AccountingValidationException("La nueva obligación requiere su fecha real de vencimiento.");
-                var reference = line.Reference ?? request.Reference;
                 var referenceLimit = payable ? 80 : 64;
-                if ((!supplierTerms || reference is not null) && (string.IsNullOrWhiteSpace(reference) || reference.Length > referenceLimit))
+                if ((!completeFromSupplier || reference is not null) && (string.IsNullOrWhiteSpace(reference) || reference.Length > referenceLimit))
                     throw new AccountingValidationException($"La nueva obligación requiere una referencia documental de hasta {referenceLimit} caracteres.");
                 openings.Add(new(ids.NewId(), line.FinancialGroupId ?? line.LineId!.Value, "Open",
                     payable ? AccountingSubledgerKinds.Payable : AccountingSubledgerKinds.Receivable,

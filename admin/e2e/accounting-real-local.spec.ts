@@ -259,13 +259,7 @@ test(`tesorería directa ${method} se contabiliza desde la vista sin factura fic
     await row.getByLabel("Descripción de la partida", { exact: true }).fill(index === 0 ? "Gasto directo" : "Efectivo entregado");
     await row.getByLabel(index === 0 ? "Débito de la partida" : "Crédito de la partida", { exact: true }).fill("500");
   }
-  const transferReference = `BANCO-${randomUUID()}`;
-  if (method === "Transfer") {
-    await page.getByRole("button", { name: "Detalles de la partida 2", exact: true }).click();
-    const details = page.getByRole("dialog", { name: "Detalles de la partida 2", exact: true });
-    await details.getByLabel("Referencia del documento", { exact: true }).fill(transferReference);
-    await details.getByRole("button", { name: "Cerrar detalles", exact: true }).click();
-  }
+  await expect(page.getByRole("button", { name: "Detalles de la partida 2", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Vincular sesión|Retomar sesión|Quitar sesión/ })).toHaveCount(0);
   await selectMissingCenters(page);
   const saving = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/accounting/manual/drafts/"));

@@ -124,6 +124,20 @@ public sealed partial class SqlAccountingStore
             LEFT JOIN dbo.AccountingAccounts account ON account.AccountId=tender.AccountId AND account.TenantId=@TenantId
             WHERE @Kind=N'Receivable' AND tender.PaymentId=@PaymentId
             ORDER BY LineNumber;
+
+            IF @Kind=N'Receivable'
+              SELECT payment.PaidAt, center.CostCenterId, center.Name, origin.SourceDocumentId
+              FROM dbo.CustomerPayments payment
+              JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
+                AND origin.TenantId=@TenantId AND origin.BusinessId=@BusinessId AND origin.SubledgerKind=N'Receivable'
+              JOIN dbo.AccountingEntries entry ON entry.TenantId=origin.TenantId AND entry.BusinessId=origin.BusinessId
+                AND entry.SourceDocumentId=origin.SourceDocumentId AND entry.SourceDocumentType=origin.SourceDocumentType
+              CROSS APPLY (SELECT MIN(CONVERT(char(36),line.CostCenterId)) CenterKey
+                FROM dbo.AccountingEntryLines line WHERE line.EntryId=entry.EntryId AND line.Credit>0
+                HAVING COUNT(*)=COUNT(line.CostCenterId) AND COUNT(DISTINCT line.CostCenterId)=1) original
+              JOIN dbo.AccountingCostCenters center ON center.TenantId=@TenantId
+                AND center.CostCenterId=CONVERT(uniqueidentifier,original.CenterKey)
+              WHERE payment.PaymentId=@PaymentId AND payment.BusinessId=@BusinessId AND payment.Status=N'Processed';
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
@@ -149,6 +163,9 @@ public sealed partial class SqlAccountingStore
         while (await reader.ReadAsync(cancellationToken))
             tenders.Add(new(NullableId(reader, 0), NullableText(reader, 1), NullableText(reader, 2),
                 reader.GetString(3), reader.GetDecimal(4)));
+        if (await reader.NextResultAsync(cancellationToken) && await reader.ReadAsync(cancellationToken))
+            return applications.Count == 0 ? null : new(paymentId, documentNumber!, originalTotal, applications, tenders,
+                reader.GetDateTimeOffset(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3));
         return applications.Count == 0 ? null : new(paymentId, documentNumber!, originalTotal, applications, tenders);
     }
 

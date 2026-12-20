@@ -4,6 +4,28 @@ namespace Auraly.Foundation.Tests;
 
 public sealed class PucAuxiliaryDefinitionTests
 {
+    [Theory]
+    [InlineData("General", "Expense", "Debit", false, false, null)]
+    [InlineData("Receivable", "Asset", "Debit", true, false, null)]
+    [InlineData("Payable", "Liability", "Credit", true, false, null)]
+    [InlineData("SupplierAdvance", "Asset", "Debit", true, false, null)]
+    [InlineData("CustomerAdvance", "Liability", "Credit", true, false, null)]
+    [InlineData("Cash", "Asset", "Debit", false, false, "Cash")]
+    [InlineData("Bank", "Asset", "Debit", false, true, "Transfer")]
+    [InlineData("CardClearing", "Asset", "Debit", false, false, "DebitCard")]
+    [InlineData("CreditCardLiability", "Liability", "Credit", false, true, "CreditCard")]
+    [InlineData("UnallocatedPurchaseCost", "Asset", "Debit", false, false, null)]
+    public void The_function_validates_its_dimensions_independently_of_a_posting_mapping(
+        string function, string type, string balance, bool party, bool bank, string? method)
+    {
+        Assert.Null(PucAuxiliaryDefinition.Validate(function, type, balance, true, party, bank, method));
+        if (function == "General") return;
+        Assert.NotNull(PucAuxiliaryDefinition.Validate(function, type, balance, false, party, bank, method));
+        var oppositeBalance = balance == "Debit" ? "Credit" : "Debit";
+        Assert.NotNull(PucAuxiliaryDefinition.Validate(function, type, oppositeBalance, true, party, bank, method));
+        if (party) Assert.NotNull(PucAuxiliaryDefinition.Validate(function, type, balance, true, false, bank, method));
+    }
+
     [Fact]
     public void Bank_auxiliary_can_take_its_bank_from_the_transfer_form_while_credit_card_liability_requires_its_issuer()
     {

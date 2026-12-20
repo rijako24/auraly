@@ -14,6 +14,14 @@ public static class PayrollApi
         group.MapGet("/options", (HttpContext context, PayrollService service,
             CancellationToken ct) => Execute(() => service.GetOptionsAsync(context.User.Identity(), ct)));
 
+        group.MapGet("/institutions/{kind}", (HttpContext context, string kind, int? page, int? pageSize,
+            string? search, bool? isActive, PayrollService service, CancellationToken ct) =>
+            Execute(() => service.PageInstitutionsAsync(context.User.Identity(), kind, page ?? 1, pageSize ?? 20, search, isActive, ct)));
+
+        group.MapPut("/institutions/{kind}/{partyId:guid}", (HttpContext context, string kind, Guid partyId,
+            SavePayrollInstitutionRequest request, PayrollService service, CancellationToken ct) =>
+            Execute(() => service.SaveInstitutionAsync(context.User.Identity(), kind, partyId, request, ct)));
+
         group.MapGet("/profiles",(HttpContext context,int? page,int? pageSize,string? search,bool? isActive,string? sortBy,string? sortDirection,PayrollService service,CancellationToken ct)=>
             Execute(()=>service.PageProfilesAsync(context.User.Identity(),page??1,pageSize??20,search,isActive,ct,sortBy,sortDirection)));
         group.MapGet("/profiles/{id:guid}",(HttpContext context,Guid id,PayrollService service,CancellationToken ct)=>

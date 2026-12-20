@@ -1,5 +1,17 @@
 import { apiClient } from "@/services/api/client";
 
+export const payrollInstitutionFields = [
+  { kind: "Health", field: "healthPartyId", label: "EPS" },
+  { kind: "Pension", field: "pensionPartyId", label: "Fondo de pensiones" },
+  { kind: "Severance", field: "severancePartyId", label: "Fondo de cesantías" },
+  { kind: "Risk", field: "riskPartyId", label: "ARL" },
+  { kind: "Compensation", field: "compensationPartyId", label: "Caja de compensación" },
+] as const;
+export type PayrollInstitutionKind = typeof payrollInstitutionFields[number]["kind"];
+export interface PayrollInstitution {
+  partyId: string; kind: PayrollInstitutionKind; name: string; identification: string | null; isActive: boolean; rowVersion: string;
+}
+
 export interface PayrollEmploymentDetails {jobTitle:string|null;workSite:string|null;plannedEndDate:string|null;withdrawalReason:string|null;trialReviewDate:string|null;arlPilaCode:string|null;supervisorPartyId:string|null;vacationCutoffDate:string|null;vacationDaysUsed:number|null}
 export interface PayrollEmploymentConfiguration { details?:PayrollEmploymentDetails|null; accountingProfileId:string|null;healthPartyId:string|null;pensionPartyId:string|null;severancePartyId:string|null;riskPartyId:string|null;compensationPartyId:string|null;costCenterId:string|null }
 export interface PayrollEmploymentConfigurationView { supervisorName?:string|null; values:PayrollEmploymentConfiguration;profileName:string|null;costCenterName:string|null;healthName:string|null;pensionName:string|null;severanceName:string|null;riskName:string|null;compensationName:string|null }
@@ -54,6 +66,10 @@ export interface PayrollRunEmploymentPage { items:PayrollRunEmploymentCandidate[
 export interface CalculatePayrollRun { recalculateEmploymentIds?:string[]; rowVersion?:string;selectAll?:boolean;selectionChanges?:Array<{employmentId:string;isSelected:boolean}>;workedDaysChanges?:Array<{employmentId:string;workedDays:number;conceptId?:string}> }
 
 export const payrollApi = {
+  institutions: (kind: PayrollInstitutionKind, params: {page:number;pageSize:number;search?:string;isActive?:boolean}) =>
+    apiClient.get<PayrollHistoryPage<PayrollInstitution>>(`/commerce/v1/payroll/institutions/${kind}`, params),
+  saveInstitution: (kind: PayrollInstitutionKind, partyId: string, request: {isActive:boolean;rowVersion:string|null}) =>
+    apiClient.put<PayrollInstitution>(`/commerce/v1/payroll/institutions/${kind}/${partyId}`, request),
   profileRuleSets:(id:string,page:number,pageSize=20)=>apiClient.get<{items:PayrollRuleSet[];page:number;pageSize:number;totalCount:number}>(`/commerce/v1/payroll/profiles/${id}/rule-sets`,{page,pageSize}),
   profiles: (params:{page:number;pageSize:number;search?:string;isActive?:boolean;sortBy?:"code"|"name"|"status";sortDirection?:"asc"|"desc"}) => apiClient.get<PayrollProfilePage>("/commerce/v1/payroll/profiles",params),
   profile: (id:string) => apiClient.get<PayrollProfile>(`/commerce/v1/payroll/profiles/${id}`),

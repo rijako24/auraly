@@ -113,6 +113,12 @@ public sealed partial class ReceivablesVerticalSliceTests
         var capture = (await client.GetFromJsonAsync<ReceiptCorrectionCapture>(path))!;
         Assert.Equal(700m, capture.Amount);
         Assert.Equal(original, Assert.Single(capture.Applications).ReceivableId);
+        Assert.Equal(fixture.BusinessId, capture.CostCenterId);
+        Assert.Equal(payment.PaymentId, capture.OriginDocumentId);
+        Assert.Equal(payment.PaidAt, capture.PaidAt);
+        Assert.Equal(700m, capture.Preparation.Lines.Sum(line => line.Value.Debit));
+        Assert.Equal(700m, capture.Preparation.Lines.Sum(line => line.Value.Credit));
+        Assert.All(capture.Preparation.Lines, line => Assert.Equal(capture.CostCenterId, line.Value.CostCenterId));
         var item = new ReceiptCorrectionAllocation(Guid.NewGuid(), destination, accountId, 700m);
         var destinationEntry = (await client.GetFromJsonAsync<AccountingEntryView>(
             $"{api}/accounting/entries/by-document/{destination:D}"))!;
@@ -518,7 +524,8 @@ internal static class PortfolioOriginalAccountScenario
         }
         using var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
             new CreateAccountingAccountRequest(accountId, fixture.TenantId, code, "Otro auxiliar de la obligación",
-                receivable ? "Asset" : "Liability", true, true));
+                receivable ? "Asset" : "Liability", true, true,
+                new(receivable ? "Receivable" : "Payable", receivable ? "Debit" : "Credit", null, null, null)));
         Assert.True(account.IsSuccessStatusCode, await account.Content.ReadAsStringAsync());
         using var mapping = await client.PutAsJsonAsync("/api/commerce/v1/accounting/account-mappings",
             new SetAccountMappingRequest(fixture.TenantId, fixture.BusinessId,

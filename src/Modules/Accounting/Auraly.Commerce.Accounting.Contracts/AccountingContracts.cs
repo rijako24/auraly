@@ -94,7 +94,7 @@ public sealed record CreateAccountingAccountRequest(
     string AccountType,
     bool AllowsPosting,
     bool RequiresParty,
-    AccountingAccountSemantics? Semantics = null, bool OpensSupplierPayable = false);
+    AccountingAccountSemantics? Semantics = null);
 
 public sealed record AccountingAccountView(
     Guid AccountId,
@@ -107,10 +107,10 @@ public sealed record AccountingAccountView(
     string Level,
     string? RowVersion = null,
     AccountingAccountSemantics? Semantics = null,
-    bool ConfigurationLocked = false, bool OpensSupplierPayable = false);
+    bool ConfigurationLocked = false);
 
 public sealed record UpdateAccountingAccountRequest(string Name, bool RequiresParty, string RowVersion,
-    AccountingAccountSemantics? Semantics = null, string? Code = null, bool? OpensSupplierPayable = null);
+    AccountingAccountSemantics? Semantics = null, string? Code = null);
 
 public sealed record SaveBankAccountRequest(
     Guid BankAccountId,
@@ -489,7 +489,8 @@ public sealed record ReceiptAllocationCorrectionRequest(Guid CorrectionId, DateT
 public sealed record ReceiptCorrectionAllocation(Guid LineId, Guid ReceivableId, Guid AccountId, decimal Amount);
 
 public sealed record ReceiptCorrectionCapture(Guid PartyId, string PartyName, string DocumentNumber, decimal Amount,
-    IReadOnlyList<ReceiptOriginalApplication> Applications);
+    IReadOnlyList<ReceiptOriginalApplication> Applications, DateTimeOffset PaidAt, Guid CostCenterId,
+    string? CostCenterName, Guid OriginDocumentId, VoucherDraftPreparation Preparation);
 
 public sealed record ReceiptOriginalApplication(Guid ReceivableId, string DocumentNumber, decimal Amount);
 
@@ -645,7 +646,8 @@ public sealed record AccountingPostingView(
 
 public sealed record AccountingAccountOptionQuery(int Page, int PageSize, string? Search, bool ExpenseOnly = false, Guid? AccountId = null,
     bool IncludeStructural = false, bool IncludeInactive = false, bool LiabilityOnly = false,
-    string? PaymentType = null, Guid? PaymentBankId = null, bool AssetOnly = false);
+    string? PaymentType = null, Guid? PaymentBankId = null, bool AssetOnly = false,
+    string? Category = null, string? FinancialFunction = null);
 public sealed record AccountingAccountOptionPage(IReadOnlyList<AccountingAccountView> Items, int Page, int PageSize, int TotalCount)
 {
     public int TotalPages => (int)Math.Ceiling(TotalCount / (decimal)PageSize);

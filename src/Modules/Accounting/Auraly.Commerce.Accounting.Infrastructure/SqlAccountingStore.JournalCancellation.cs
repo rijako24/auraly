@@ -12,12 +12,15 @@ public sealed partial class SqlAccountingStore
         CancellationToken token)
     {
         var (inverseCount, originalOpenings) = await ValidateJournalCancellationAsync(connection, transaction, user, request, token);
+        await ValidateVoucherDimensionsAsync(connection, transaction, user,
+            request.Lines.Take(inverseCount).Select(ToCapturedVoucherLine).ToArray(),
+            request.OccurredAt, request.ConceptCode, final: true, token, historicalReversal: true);
+        var replacement = request with { Lines = request.Lines.Skip(inverseCount).ToArray() };
         var context = await ValidateVoucherDimensionsAsync(connection, transaction, user,
-            request.Lines.Select(ToCapturedVoucherLine).ToArray(), request.OccurredAt, request.ConceptCode,
+            replacement.Lines.Select(ToCapturedVoucherLine).ToArray(), request.OccurredAt, request.ConceptCode,
             final: true, token, mainPartyId: request.MainPartyId, financialCapture: true, voucherTypeCode: "Accounting");
         if (context!.Accounts.Any(account => account.Function is not ("General" or "Payable" or "Receivable")))
             throw new AccountingConflictException("La corrección de la obligación admite auxiliares de diario y cartera.");
-        var replacement = request with { Lines = request.Lines.Skip(inverseCount).ToArray() };
         var effects = AccountingVoucherFinancialValidation.Normalize(user, replacement, context, ids);
         if (effects.Payments.Count > 0 || effects.CreditApplications.Count > 0 || effects.DirectMovements.Count > 0 ||
             effects.Unapplications?.Count > 0 || effects.Positions.Any(item => item.EffectKind != "Open" ||

@@ -48,7 +48,8 @@ public sealed class BankReconciliationPagingTests(ServerSliceFixture fixture, IT
             AccountingPermissionCodes.BankReconciliationRead, AccountingPermissionCodes.BankReconciliationManage);
         var accountId = Guid.NewGuid();
         using (var created = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
-            new CreateAccountingAccountRequest(accountId, fixture.TenantId, "111999991", "Banco paginado", "Asset", true, false)))
+            new CreateAccountingAccountRequest(accountId, fixture.TenantId, "111999991", "Banco paginado", "Asset", true, false,
+                new("Bank", "Debit", null, null, null))))
             created.EnsureSuccessStatusCode();
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();

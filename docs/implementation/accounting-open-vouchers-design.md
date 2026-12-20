@@ -5878,8 +5878,9 @@ PUC, nombres de clientes ni otra tabla de configuración:
 
 | Propósito nativo | Función explícita compatible |
 | --- | --- |
-| AccountsReceivable, EmployeeLoansReceivable, EmployeeShortagesReceivable | Receivable |
-| AccountsPayable, NetPayrollPayable | Payable |
+| AccountsReceivable, EmployeeShortagesReceivable | Receivable |
+| AccountsPayable | Payable |
+| NetPayrollPayable, EmployeeLoansReceivable | General |
 | SupplierCreditsReceivable | SupplierAdvance |
 | CustomerCreditsPayable | CustomerAdvance |
 | Cash | Cash |
@@ -5897,7 +5898,9 @@ manual, `PortfolioControl` identifica las asignaciones vigentes de cuentas por
 cobrar, por pagar y anticipos de clientes y proveedores. Las formas activas
 aportan el uso de sus auxiliares conforme a su configuración. Los valores
 predeterminados de compensación de tarjetas y las asignaciones de nómina
-no generan recaudos ni obligaciones en las partidas libres. Se conserva
+no generan recaudos ni obligaciones en las partidas libres. En RC108, la
+clasificación del auxiliar es la autoridad y el comprobante utiliza la función
+registrada en el PUC. Se conserva
 la validación de la fuente original para reversiones.
 
 La regresión existente de costos descubrió un caso válido que el primer
@@ -6236,11 +6239,19 @@ reaplicar conservan el centro de costo de las aplicaciones originales. Los recau
 conciliados, las aplicaciones previamente corregidas y los recibos que contienen
 anticipos requieren su flujo de corrección correspondiente.
 
-Editar comprobante habilita el formulario de captura original. En Recibos de
-caja, Editar recibo abre la edición de aplicaciones dentro del mismo documento.
-El historial de recaudos usa el mismo editor para los abonos generados desde
-cartera. Al volver a abrir un recibo de caja con un recaudo, la consulta del
-documento recupera el asiento vinculado por la identidad de ese pago.
+Editar comprobante y Editar recibo usan el formulario habitual del documento.
+Recibos de caja carga los abonos de Cartera en ese mismo formulario. La sección
+Ver documentos incorpora los abonos de destino en la grilla de partidas. El
+importe, los medios, el tercero y el centro de costo original del recibo quedan
+protegidos. El centro se obtiene por conjunto del asiento de origen. Cuando hay
+varios centros se conserva la validación de corrección por separado.
+
+El documento conserva su consecutivo. La vista de impresión corregida muestra
+las partidas sustitutas del ajuste de comprobante. Para un recibo muestra los
+débitos originales y las aplicaciones de destino del ajuste. Identifica el
+asiento vinculado y comprueba el equilibrio antes de imprimir. Abre el original
+y el ajuste por sus identidades y reutiliza la caché del visor. Los libros y su
+vista de auditoría conservan las partidas persistidas de ambos asientos.
 
 El historial resuelve las aplicaciones vigentes en un conjunto. Si los filtros
 o el total de la sede requieren leer aplicaciones, se consultan sobre los
@@ -6260,7 +6271,7 @@ La acción «Agregar retención» usa el [catálogo tributario](expenses-account
 
 ### Edición y estado del comprobante, 19 de diciembre de 2026
 
-El recibo con origen en comprobante se edita en el editor original. El recaudo sin comprobante conserva la reasignación del mismo importe y tercero dentro de su vista. El asistente de balance calcula la diferencia entre débitos y créditos de todas las demás líneas y reemplaza el valor de la línea actual. Una descripción vacía de partida manual adopta la observación general. Mientras se consulta si hay un único centro activo para completar las partidas, el editor espera el resultado antes de habilitar el guardado. El documento soporte conserva sus validaciones.
+Los recibos de caja y los recaudos que se originan en Cartera comparten el editor del recibo. El asistente de balance calcula la diferencia entre débitos y créditos de todas las demás líneas y reemplaza el valor de la línea actual. Una descripción vacía de partida manual adopta la observación general. Mientras se consulta si hay un único centro activo para completar las partidas, el editor espera el resultado antes de habilitar el guardado. El documento soporte conserva sus validaciones.
 
 Al aceptar el envío, Recibos de caja y Trazabilidad financiera vuelven a la primera página de su listado. Guardar un borrador o recibir un rechazo conserva la captura. El propietario del listado vuelve a leer una sola página porque la respuesta del comando no incluye el orden ni el total filtrado. La fecha contable se ordena de forma descendente antes de paginar. Para la misma fecha se ordena por momento de registro descendente y, en caso de empate exacto, por identidad de origen. La fecha del listado usa el calendario de la sede en la versión 2 y conserva el del documento en la versión 1. La consulta de zona ya existente proporciona los intervalos necesarios, sin viajes adicionales. El procesamiento posterior y los reintentos no mueven el comprobante.
 
@@ -6275,3 +6286,47 @@ En el PUC, «Genera cuenta por pagar al proveedor» se configura expresamente en
 En cartera y cuentas por pagar, el registro directo incluye la selección de la forma de pago. El recibo o comprobante de egreso tiene una acción independiente en la lista. La selección de obligaciones y «Ver documentos» conservan el centro por documento y muestran la observación de origen cuando existe. Las ayudas de captura completan datos vacíos sin sustituir los centros de otras facturas.
 
 La actualización directa de RC105 a RC107 incluye el mismo script de catálogo de RC106. Solo inserta los modos de retención ausentes y respeta las etiquetas existentes. La columna de apertura de cuentas por pagar queda desmarcada en auxiliares existentes. La migración conserva los comprobantes históricos.
+
+
+### Función financiera del auxiliar y selección automática
+
+La función financiera pertenece al auxiliar en el PUC. El selector usa el
+catálogo existente y el dominio valida tipo, naturaleza, tercero y dimensiones
+de tesorería. La clasificación comercial es explícita por auxiliar. Las cuentas
+de nómina conservan su tipo y naturaleza y el origen de nómina conserva sus
+efectos. El faltante a cargo del trabajador abre un saldo real en cartera. Su
+auxiliar utiliza la función Cuenta por cobrar y conserva la partida de apertura. Una cuenta general puede habilitarse para futuras operaciones de
+cartera o anticipos si su uso histórico, sus vínculos y los comprobantes
+pendientes lo permiten. Se registran el valor anterior y el nuevo con control
+de versión. Las funciones especializadas se conservan después del primer uso.
+
+Las asignaciones automáticas y formas de pago seleccionan auxiliares compatibles
+y validan su compatibilidad dentro de su transacción. El catálogo de retenciones
+filtra auxiliares de función General según la dirección de compra o venta.
+Las fichas de cliente y proveedor conservan la regla y el modo elegido. Las asignaciones respetan
+el alcance y vigencia existentes. El catálogo filtrado aplica búsqueda, categoría
+y paginación en el servidor. Reutiliza la selección existente sin consultas
+por control cerrado. El comprobante resuelve la función de las cuentas
+seleccionadas en el lote de dimensiones. La regla desactivada de promoción
+implícita y sus objetos SQL se retiran con el corte.
+
+Una apertura manual de proveedor conserva plazo, referencia opcional y número
+del asiento como soporte. Las compras, ventas, nómina, saldos iniciales y demás
+orígenes generan sus propios efectos en el motor existente. Los anticipos
+requieren selección explícita para aplicarlos. La obligación o el anticipo
+conserva el auxiliar de su apertura al pagar, aplicar, corregir o anular.
+La reversión de diario valida las líneas originales antes de aplicar las
+reglas actuales a sus partidas de reemplazo.
+
+El borrador guarda la función que vio al guardar sus partidas. Si cambia, se
+muestra el aviso y se solicita guardar el borrador revisado. La aceptación
+verifica la función en su transacción y preserva los efectos ya aceptados
+durante el procesamiento y los reintentos. Los documentos automáticos que
+siguen pendientes resuelven las asignaciones vigentes de la fuente contable
+según la fecha del documento.
+
+El script de RC108 migra la marca anterior, consolida las funciones implícitas
+con evidencia compatible y valida conflictos de naturaleza y vínculos. Conserva
+identificadores, asientos y saldos. La columna de RC107 se mantiene durante la
+transición como entrada de migración. El corte coordinado usa los mismos
+motores y transacciones y valida el salto con la infraestructura de release.

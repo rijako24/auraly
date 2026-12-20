@@ -308,7 +308,8 @@ consulta el resultado, pero no duplica ni suplanta ese pipeline.
   funciones CalculationContextVersions/CalculationNoveltyVersions comparten las
   fuentes vigentes para cálculo y aceptación (13.13, en validación).
 - La configuración del contrato referencia `payroll.AccountingProfiles` del tenant
-  y las afiliaciones canónicas de Parties. El perfil enlaza las reglas versionadas
+  y las afiliaciones del maestro de nómina, que identifica a cada entidad con
+  el PartyId canónico de su tenant. El perfil enlaza las reglas versionadas
   existentes; `payroll.ProfileRuleConfiguration` resuelve una única vigencia por
   período al cargar, guardar y aprobar. El calculador no pide una regla por lote.
   Porcentajes usados e identidad efectiva quedan por trabajador; el motor contable

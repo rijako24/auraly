@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { realAccountingWorkspace, realPartyRequest, waitForRealPosting } from "./support/real-accounting-workspace";
 import type { PayrollEmployment, PayrollEmploymentPage, PayrollOptions, PayrollProfile, PayrollRun, PayrollRunPage, PayrollProfilePage, PayrollRuleSet, PayrollNovelty } from "../src/services/api/payroll";
+import { payrollInstitutionFields } from "../src/services/api/payroll";
 import type { AccountingEntry } from "../src/services/api/accounting";
 
 test.use({ actionTimeout: 30_000 });
@@ -80,6 +81,9 @@ test("nómina real: perfil contractual, selección, días por concepto y causaci
       party: { ...prototype.party, identification: String(800000000 + Math.floor(Math.random() * 100000000)), displayName: name, legalName: name },
     });
     institutions.push(created.partyId);
+  }
+  for (const [index, {kind}] of payrollInstitutionFields.entries()) {
+    await scopedJson("PUT", `${path}/institutions/${kind}/${institutions[index]}`, {isActive:true,rowVersion:null});
   }
   profile = await scopedJson<PayrollProfile>("PUT", `${path}/profiles/${profile.profileId}`, {
     ...profile, mappings: ["Sena", "Icbf"].map((role, index) => {

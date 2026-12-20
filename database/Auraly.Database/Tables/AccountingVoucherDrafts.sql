@@ -95,6 +95,7 @@ CREATE TABLE [accounting].[VoucherDraftLines]
     [ApprovalNumber] NVARCHAR(100) NULL,
     [TenderedAmount] DECIMAL(19,4) NULL,
     [PaymentNotes] NVARCHAR(500) NULL,
+    [AccountFunctionAtSave] NVARCHAR(64) NULL,
     [PaymentMethodId] UNIQUEIDENTIFIER NULL REFERENCES [reference].[PaymentMethods]([PaymentMethodId]),
     [PaymentMethodTypeCode] NVARCHAR(32) NULL,
     [PaymentMethodVersion] INT NULL,

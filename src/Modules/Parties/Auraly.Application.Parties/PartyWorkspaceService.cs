@@ -76,7 +76,7 @@ public sealed class PartyWorkspaceService(
         var dispatchFilter = query.Role?.Trim() is "Seller" or "Customer" && actor.Permissions.Contains("dispatches.attach-documents");
         var accountingParty = query.Role?.Trim() == "Any" && actor.Permissions.Contains("accounting.read");
         var payrollParty = query.Role?.Trim() == "Any" && query.PartyType=="Organization" &&
-            (actor.Permissions.Contains("payroll.manage") || actor.Permissions.Contains("payroll.configure"))
+            actor.Permissions.Contains("payroll.configure")
             || query.Role?.Trim()=="Employee" && actor.Permissions.Contains("payroll.manage");
         if (!accountingParty && !payrollParty && !returnCustomer && !dispatchCarrier && !dispatchFilter && !salesSeller && !invoiceFilter && !chargeHistoryFilter && (query.Role?.Trim() != "Supplier" ||
             (!actor.Permissions.Contains(ExpensePermissionCodes.Create) &&

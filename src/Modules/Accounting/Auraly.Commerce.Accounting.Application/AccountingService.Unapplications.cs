@@ -18,7 +18,8 @@ public sealed record PaymentCorrectionApplication(Guid PositionId, Guid Transact
 
 public sealed record PaymentCorrectionCandidate(Guid PaymentId, string DocumentNumber, decimal TotalAmount,
     IReadOnlyList<PaymentCorrectionApplication> Applications,
-    IReadOnlyList<PaymentCorrectionTender> Tenders);
+    IReadOnlyList<PaymentCorrectionTender> Tenders, DateTimeOffset? PaidAt = null,
+    Guid? CostCenterId = null, string? CostCenterName = null, Guid? OriginDocumentId = null);
 
 public sealed partial class AccountingService
 {
@@ -32,8 +33,20 @@ public sealed partial class AccountingService
         foreach (var application in payment.Applications) ValidateUnapplicationCandidate(application.Original);
         if (payment.Applications.Any(item => item.Original.AvailableAmount != item.Amount))
             throw new AccountingConflictException("El recibo tiene aplicaciones previamente corregidas.");
+        if (payment.CostCenterId is not { } centerId || payment.PaidAt is not { } paidAt || payment.OriginDocumentId is not { } originId)
+            throw new AccountingConflictException("El recibo requiere un centro de costo único en sus aplicaciones originales.");
+        var tenders = payment.Tenders.Select(tender => new VoucherDraftLineView(
+            new(tender.AccountId, party.PartyId, centerId, tender.MethodCode, tender.Amount, 0m),
+            tender.AccountCode, tender.AccountName, party.PartyName, party.PartyIdentification, payment.CostCenterName));
+        var originalLines = payment.Applications.Select(item => new VoucherDraftLineView(
+            new(item.Original.AccountId, party.PartyId, centerId, item.Original.DocumentNumber, 0m, item.Amount,
+                item.Original.DocumentNumber, LineId: item.TransactionId, ExistingPosition: new("Receivable", item.PositionId)),
+            item.Original.AccountCode, item.Original.AccountName, party.PartyName, party.PartyIdentification, payment.CostCenterName));
         return new(party.PartyId, party.PartyName, payment.DocumentNumber, payment.TotalAmount,
-            payment.Applications.Select(item => new ReceiptOriginalApplication(item.PositionId, item.Original.DocumentNumber, item.Amount)).ToArray());
+            payment.Applications.Select(item => new ReceiptOriginalApplication(item.PositionId, item.Original.DocumentNumber, item.Amount)).ToArray(),
+            paidAt, centerId, payment.CostCenterName, originId,
+            new($"Recibo de caja {payment.DocumentNumber}", payment.DocumentNumber, party.PartyId,
+                party.PartyName, party.PartyIdentification, [.. tenders, .. originalLines]));
     }
 
     public async Task<AccountingManualDocumentAcceptance> ReallocateReceiptAsync(AccountingUserIdentity user,

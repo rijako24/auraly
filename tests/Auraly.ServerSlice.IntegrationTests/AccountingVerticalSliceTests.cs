@@ -3273,7 +3273,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var bankLedgerId = Guid.NewGuid();
         using (var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                    new CreateAccountingAccountRequest(bankLedgerId, fixture.TenantId,
-                       $"1119{suffix}", $"Banco conciliación {suffix}", "Asset", true, false)))
+                       $"1119{suffix}", $"Banco conciliación {suffix}", "Asset", true, false,
+                       new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         Guid bankTypeId;
         await using (var connection = new SqlConnection(fixture.ConnectionString))
@@ -3460,7 +3461,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var bankLedgerId = Guid.NewGuid();
         using (var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                    new CreateAccountingAccountRequest(bankLedgerId, fixture.TenantId,
-                       $"1120{suffix}", $"Banco multisedes {suffix}", "Asset", true, false)))
+                       $"1120{suffix}", $"Banco multisedes {suffix}", "Asset", true, false,
+                       new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         var accounts = (await client.GetFromJsonAsync<AccountingAccountView[]>(
             "/api/commerce/v1/accounting/accounts"))!;
@@ -3613,11 +3615,21 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         foreach (var item in accounts)
         {
             var id = Guid.NewGuid(); ids[item.Key] = id;
+            var function = item.Key switch
+            {
+                AccountingCategories.Cash => "Cash",
+                AccountingCategories.Bank => "Bank",
+                AccountingCategories.DebitCardClearing or AccountingCategories.CreditCardClearing => "CardClearing",
+                AccountingCategories.AccountsPayable => "Payable",
+                AccountingCategories.AccountsReceivable => "Receivable",
+                AccountingCategories.CustomerCreditsPayable => "CustomerAdvance",
+                AccountingCategories.SupplierCreditsReceivable => "SupplierAdvance",
+                _ => "General"
+            };
             using var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                 new CreateAccountingAccountRequest(id, fixture.TenantId, item.Value.Code, item.Value.Name, item.Value.Type, true,
-                    item.Key is AccountingCategories.AccountsReceivable
-                        or AccountingCategories.AccountsPayable
-                        or AccountingCategories.CustomerCreditsPayable));
+                    function is "Payable" or "Receivable" or "CustomerAdvance" or "SupplierAdvance",
+                    new(function, item.Value.Type == "Liability" ? "Credit" : "Debit", null, null, null)));
             Assert.True(response.StatusCode == HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
         }
         var center = Guid.NewGuid();
@@ -4225,7 +4237,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var accountCode = "111" + BitConverter.ToUInt64(accountId.ToByteArray()).ToString("D20", System.Globalization.CultureInfo.InvariantCulture);
         using (var account = await accounting.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
             new CreateAccountingAccountRequest(accountId, fixture.TenantId, accountCode,
-                "Auxiliar exclusivo del banco de prueba", "Asset", true, false)))
+                "Auxiliar exclusivo del banco de prueba", "Asset", true, false,
+                new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();

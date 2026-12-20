@@ -63,7 +63,7 @@ public sealed record VoucherDraftLineView(
     VoucherDraftLine Value, string? AccountCode, string? AccountName,
     string? PartyName, string? PartyIdentification, string? CostCenterName, string? ValidationError = null,
     string? FinancialConceptCode = null,string? FinancialConceptName = null,string? FinancialConceptSideCode=null,
-    bool OpensSupplierPayable = false, string? AccountFunction = null);
+    string? AccountFunction = null, bool RequiresAccountFunctionReview = false);
 
 public sealed record VoucherDraftView(
     Guid DocumentId, string DocumentType, DateTimeOffset OccurredAt,

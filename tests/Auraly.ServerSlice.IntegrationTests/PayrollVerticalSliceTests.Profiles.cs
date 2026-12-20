@@ -315,8 +315,8 @@ public sealed partial class PayrollVerticalSliceTests
         Assert.Equal(1,inactiveProfiles.TotalCount);Assert.Equal(inactiveId,Assert.Single(inactiveProfiles.Items).ProfileId);
         var firstExpense=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"5196","Expense","General","Debit");
         var currentExpense=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"5197","Expense","General","Debit");
-        var firstNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2496","Liability","Payable","Credit");
-        var changedNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2497","Liability","Payable","Credit");
+        var firstNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2496","Liability","General","Credit");
+        var changedNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2497","Liability","General","Credit");
         PayrollProfileMapping[] mappings=[new(Guid.NewGuid(),concepts[PayrollSystemConceptRoles.BasicSalary],firstExpense.AccountId,null,new(2026,1,1),null),
             new(Guid.NewGuid(),null,null,firstNet.AccountId,new(2026,1,1),null),..profile.Mappings];
         SavePayrollProfileRequest Update(PayrollProfileView value,IReadOnlyList<PayrollProfileMapping> rows)=>
@@ -342,29 +342,69 @@ public sealed partial class PayrollVerticalSliceTests
             employmentRequest with{Configuration=configuration with{HealthPartyId=person}}))
             Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
         using(var invalid=await client.PutAsJsonAsync($"/api/commerce/v1/payroll/employments/{employmentId}",
+            employmentRequest with{Configuration=configuration with{HealthPartyId=configuration.PensionPartyId}}))
+            Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
+        using(var invalid=await client.PutAsJsonAsync($"/api/commerce/v1/payroll/employments/{employmentId}",
             employmentRequest with{Configuration=configuration with{Details=configuration.Details! with{SupervisorPartyId=person}}}))
             Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
         using(var invalid=await client.PutAsJsonAsync($"/api/commerce/v1/payroll/employments/{employmentId}",
             employmentRequest with{Configuration=configuration with{Details=configuration.Details! with{SupervisorPartyId=Guid.NewGuid()}}}))
             Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
-        var employment=await PutAsync<PayrollEmploymentView>(client,$"/api/commerce/v1/payroll/employments/{employmentId}",employmentRequest);
+        var employmentPath=$"/api/commerce/v1/payroll/employments/{employmentId}";
+        using (var invalidDate = await client.PutAsJsonAsync(employmentPath, employmentRequest with{
+            Configuration=configuration with{Details=configuration.Details! with{TrialReviewDate=new(2025,12,31)}}}))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest,invalidDate.StatusCode);
+            var problem = await invalidDate.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ProblemDetails>();
+            Assert.Contains("período de prueba", problem?.Detail ?? "");
+        }
+        var created = await PutAsync<PayrollEmploymentView>(client,employmentPath,employmentRequest with{
+            Configuration=configuration with{Details=configuration.Details! with{VacationCutoffDate=null,VacationDaysUsed=0m}}});
+        Assert.Null(created.Configuration!.Values.Details!.VacationDaysUsed);
+        var employment=await PutAsync<PayrollEmploymentView>(client,employmentPath,employmentRequest with{RowVersion=created.RowVersion});
         Assert.Equal(configuration,employment.Configuration!.Values);Assert.Equal("EPS de prueba",employment.Configuration.HealthName);
         Assert.False(string.IsNullOrWhiteSpace(employment.Configuration.SupervisorName));
+        var healthCatalog = "/api/commerce/v1/payroll/institutions/Health";
+        var healthSearch = $"{healthCatalog}?pageSize=1&search={configuration.HealthPartyId:D}&isActive=true";
+        var health = Assert.Single((await GetAsync<PayrollHistoryPage<PayrollInstitution>>(client,
+            healthSearch)).Items);
+        Assert.Equal(configuration.HealthPartyId, health.PartyId);
+        var hiddenHealth = await PutAsync<PayrollInstitution>(client, $"{healthCatalog}/{health.PartyId:D}",
+            new SavePayrollInstitutionRequest(false, health.RowVersion));
+        Assert.False(hiddenHealth.IsActive);
+        Assert.Empty((await GetAsync<PayrollHistoryPage<PayrollInstitution>>(client,
+            healthSearch)).Items);
         var preserved=await PutAsync<PayrollEmploymentView>(client,$"/api/commerce/v1/payroll/employments/{employmentId}",
             employmentRequest with{RowVersion=employment.RowVersion,Configuration=configuration with{Details=null}});
         Assert.Equal(configuration.Details,preserved.Configuration!.Values.Details);employment=preserved;
         var page=await GetAsync<PayrollEmploymentPage>(client,$"/api/commerce/v1/payroll/employments?page=1&pageSize=1&employmentId={employmentId}");
         Assert.Equal(configuration,Assert.Single(page.Items).Configuration!.Values);
-        using(var payrollOnly=fixture.CreateAdminClient(PayrollPermissionCodes.Manage))
+        var restoredHealth = await PutAsync<PayrollInstitution>(client, $"{healthCatalog}/{health.PartyId:D}",
+            new SavePayrollInstitutionRequest(true, hiddenHealth.RowVersion));
+        Assert.True(restoredHealth.IsActive);
+        var additionalPath = $"{healthCatalog}/{configuration.PensionPartyId:D}";
+        var addedHealth = await PutAsync<PayrollInstitution>(client, additionalPath, new SavePayrollInstitutionRequest(true, null));
+        Assert.Equal(configuration.PensionPartyId, addedHealth.PartyId);
+        var repeatedHealth = await PutAsync<PayrollInstitution>(client, additionalPath, new SavePayrollInstitutionRequest(true, null));
+        Assert.Equal(addedHealth.RowVersion, repeatedHealth.RowVersion);
+        using var staleHealth = await client.PutAsJsonAsync($"{healthCatalog}/{health.PartyId:D}",
+            new SavePayrollInstitutionRequest(false, health.RowVersion));
+        Assert.Equal(HttpStatusCode.Conflict, staleHealth.StatusCode);
+        using var invalidInstitution = await client.PutAsJsonAsync($"{healthCatalog}/{person:D}",
+            new SavePayrollInstitutionRequest(true, null));
+        Assert.Equal(HttpStatusCode.BadRequest, invalidInstitution.StatusCode);
+        using(var payrollOnly=fixture.CreateAdminClient(PayrollPermissionCodes.Manage, PayrollPermissionCodes.Read))
         {
             using var general=await payrollOnly.GetAsync("/api/commerce/v1/parties/role-options?role=Any&pageSize=10");
             Assert.Equal(HttpStatusCode.Forbidden,general.StatusCode);
-            var institutions=await GetAsync<Auraly.Contracts.Parties.PartyRoleOptionPage>(payrollOnly,
-                $"/api/commerce/v1/parties/role-options?role=Any&partyType=Organization&partyId={configuration.HealthPartyId}&pageSize=1");
+            using var organizations=await payrollOnly.GetAsync("/api/commerce/v1/parties/role-options?role=Any&partyType=Organization&pageSize=1");
+            Assert.Equal(HttpStatusCode.Forbidden, organizations.StatusCode);
+            var institutions=await GetAsync<PayrollHistoryPage<PayrollInstitution>>(payrollOnly,
+                healthSearch);
             Assert.Equal(configuration.HealthPartyId,Assert.Single(institutions.Items).PartyId);
-            var excluded=await GetAsync<Auraly.Contracts.Parties.PartyRoleOptionPage>(payrollOnly,
-                $"/api/commerce/v1/parties/role-options?role=Any&partyType=Organization&partyId={person}&pageSize=1");
-            Assert.Empty(excluded.Items);Assert.Equal(0,excluded.TotalCount);
+            using var denied=await payrollOnly.PutAsJsonAsync($"{healthCatalog}/{health.PartyId:D}",
+                new SavePayrollInstitutionRequest(false, restoredHealth.RowVersion));
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
             var workers=await GetAsync<Auraly.Contracts.Parties.PartyRoleOptionPage>(payrollOnly,
                 $"/api/commerce/v1/parties/role-options?role=Employee&partyId={person}&pageSize=1");
             Assert.Equal(person,Assert.Single(workers.Items).PartyId);

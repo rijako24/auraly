@@ -12,6 +12,9 @@ for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{
   const user={userId:"44444444-4444-4444-4444-444444444444",tenantId,tenantKey:"TEST",username:"cashier",firstName:"Caja",lastName:"Prueba",roles:["Cajero"],permissions:["sales.create","pos.workspace.change"]};
   const workspace={businessId,warehouseId,businessName:"Sede de prueba",warehouseName:"Bodega principal",warehouseCode:"VEN",warehouseAllowsNegativeStockSales:true,hasActiveEdgeEnrollment:false,pointOfSaleMode:"DirectSale"};
   let centerQueries=0,draftReads=0;
+  const delayFirstCenter = available === 1 && viewport.width === 1366;
+  let allowCenter!: () => void;
+  const loadingCenter = new Promise<void>(resolve => { allowCenter = resolve; });
   const selections:Array<{costCenterId:string|null}>=[];
   const openedSessions:Array<{costCenterId:string|null}>=[];
   await page.context().addCookies([{name:"auth_token",value:"e2e",url:baseURL!,httpOnly:true,sameSite:"Lax"}]);
@@ -30,6 +33,7 @@ for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{
     body={...workspace,costCenterId:request.costCenterId,costCenterName:request.costCenterId?`BOX · ${name}`:null};
    }else if(path.endsWith("/accounting/cost-centers")){
     centerQueries++;expect(url.searchParams.get("page")).toBe("1");expect(url.searchParams.get("isActive")).toBe("true");
+    if(delayFirstCenter && centerQueries === 1) await loadingCenter;
     const pageSize=Number(url.searchParams.get("pageSize"));
     expect(pageSize).toBe(centerQueries===1?1:10);
     const items=[{costCenterId:centerId,tenantId,code:"BOX",name,isActive:true},
@@ -47,6 +51,10 @@ for(const available of [0,1,2]) for(const viewport of [{width:1366,height:768},{
   const picker=page.getByRole("combobox",{name:"Centro de costo de facturación",exact:true});
   await expect.poll(()=>centerQueries).toBe(1);
   const proceed=page.getByRole("button",{name:"Continuar a ventas",exact:true});
+  if(delayFirstCenter){
+    try{await expect(proceed).toBeDisabled();expect(openedSessions).toHaveLength(0);}
+    finally{allowCenter();}
+  }
   if(available===0){
     await expect(page.getByText("Activa un centro de costo para configurar la caja.")).toBeVisible();
     await proceed.click();

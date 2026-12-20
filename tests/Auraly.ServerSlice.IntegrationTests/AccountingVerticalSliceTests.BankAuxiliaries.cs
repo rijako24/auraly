@@ -17,7 +17,8 @@ public sealed partial class AccountingVerticalSliceTests
         var accountId = Guid.NewGuid();
         var code = "11198" + RandomNumberGenerator.GetInt32(10_000_000, 100_000_000);
         using (var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
-            new CreateAccountingAccountRequest(accountId, fixture.TenantId, code, "Banco de precisión", "Asset", true, false)))
+            new CreateAccountingAccountRequest(accountId, fixture.TenantId, code, "Banco de precisión", "Asset", true, false,
+                new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         var typeId = await ScalarAsync<Guid>("SELECT OptionId FROM reference.Options WHERE CatalogCode=N'bank-account-type' AND Code=N'Checking';", Guid.Empty);
         var bankId = Guid.NewGuid();
@@ -109,7 +110,7 @@ public sealed partial class AccountingVerticalSliceTests
         var firstAccountId = Guid.NewGuid();
         using (var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
             new CreateAccountingAccountRequest(firstAccountId, fixture.TenantId, "11199401", "Banco sede principal",
-                "Asset", true, false, new("General", "Debit", null, null, null))))
+                "Asset", true, false, new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         var typeId = await ScalarAsync<Guid>("""
             SELECT OptionId FROM reference.Options WHERE CatalogCode=N'bank-account-type' AND Code=N'Checking';

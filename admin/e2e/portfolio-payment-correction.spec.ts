@@ -29,8 +29,6 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     let historyCalls = 0;
     let reallocationWrites = 0;
     let reallocated = false;
-    let resumeHistory!: () => void;
-    const slowHistory = new Promise<void>(resolve => { resumeHistory = resolve; });
     let annulled = false;
     await page.route("**/api/**", async route => {
       const url = new URL(route.request().url());
@@ -45,7 +43,6 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
       else if (path.endsWith("/reference-options/accounting-voucher-type")) body = [{ id: "accounting", code: "Accounting", label: "Comprobante contable" }];
       else if (path.endsWith("/receivable-payments") || path.endsWith("/payable-payments")) {
         historyCalls++;
-        if (reallocated) await slowHistory;
         body = {
         items: [{ paymentId, paidAt: "2026-10-28T12:00:00Z", documentNumber: "RCC-100",
           currencyCode: "COP", totalAmount: 10000, status: "Processed", netAppliedAmount: annulled ? 0 : 10000,
@@ -72,14 +69,26 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
           return;
         }
         body = { partyId, partyName: "Cliente A", documentNumber: "RCC-100", amount: 10000,
-          applications: [{ receivableId: paymentId, documentNumber: "FAC-1", amount: 10000 }] };
+          paidAt: "2026-10-28T12:00:00Z", costCenterId: businessId, costCenterName: "Sede", originDocumentId: paymentId,
+          applications: [{ receivableId: paymentId, documentNumber: "FAC-1", amount: 10000 }],
+          preparation: {description:"Recibo de caja RCC-100", reference:"RCC-100", mainPartyId:partyId, mainPartyName:"Cliente A",
+            lines:[
+              {value:{lineId:accountId,accountId,partyId,costCenterId:businessId,description:"Efectivo",debit:10000,credit:0},
+                accountCode:"110505",accountName:"Caja",partyName:"Cliente A",costCenterName:"Sede"},
+              {value:{lineId:paymentId,accountId,partyId,costCenterId:businessId,description:"FAC-1",debit:0,credit:10000,
+                  existingPosition:{subledgerKind:"Receivable",subledgerId:paymentId}},
+                accountCode:"130505",accountName:"Cartera",partyName:"Cliente A",costCenterName:"Sede"},
+            ],
+          },
+        };
       }
       else if (path.endsWith("/accounting/cost-centers")) body = {
         items: [{ costCenterId: businessId, code: "LOCAL", name: "Sede", isActive: true }], totalCount: 1, page: 1, pageSize: 1,
       };
       else if (path.endsWith("/accounting/open-positions")) body = {
-        items: [{ subledgerId: destinationId, partyId, documentNumber: "FAC-2", currencyCode: "COP", availableAmount: 10000,
-          accountId, accountIsActive: true }], totalCount: 1, page: 1, pageSize: 10,
+        items: [{ subledgerId: destinationId, subledgerKind:"Receivable", partyId, partyName:"Cliente A", documentNumber: "FAC-2",
+          occurredAt:"2026-10-28T12:00:00Z", currencyCode: "COP", availableAmount: 10000, outstandingAmount:10000,
+          openingDebit:10000, accountId, accountCode:"13050502",accountName:"Cartera alternativa",accountIsActive:true }], totalCount: 1, page: 1, pageSize: 10,
       };
       else if (path.endsWith("/payment-correction-capture")) {
         captures.push(url.searchParams.toString());
@@ -119,31 +128,33 @@ for (const direction of ["receivables", "payables"] as const) for (const width o
     if (exerciseReallocation) {
       await row.getByRole("button", { name: "Editar recibo" }).click();
       await expect(page.getByRole("dialog", { name: "Editar recibo de caja" })).toHaveCount(0);
-      const dialog = page.getByRole("region", { name: "Editar aplicaciones del recibo" });
-      await expect(dialog.getByText("FAC-1", { exact: true })).toBeVisible();
-      const save = dialog.getByRole("button", { name: "Guardar cambios" });
+      await expect(page).toHaveURL(/cash-receipts\?receiptPayment=/);
+      await expect(page.getByRole("heading", { name: "Recibo de caja", exact: true })).toBeVisible();
+      await expect(page.getByText(/Aplicaciones originales: FAC-1/)).toBeVisible();
+      await expect(page.getByRole("combobox",{name:"Seleccionar tercero principal"})).toBeDisabled();
+      await expect(page.getByRole("combobox",{name:"Centro de costo de la partida 1"})).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Agregar forma de pago" })).toHaveCount(0);
+      const save = page.getByRole("button", { name: "Guardar cambios" });
       await expect(save).toBeDisabled();
-      await dialog.getByLabel("Motivo de la corrección").fill("Documento equivocado");
-      await dialog.getByRole("combobox", { name: "Agregar factura" }).click();
-      await page.getByRole("option").filter({ hasText: "FAC-2" }).click();
-      await dialog.getByLabel("Valor para FAC-2").fill("10001");
-      await expect(save).toBeDisabled();
+      await page.getByLabel("Motivo de la corrección").fill("Documento equivocado");
+      const document = page.getByRole("row", { name: "Documento FAC-2" });
+      await document.getByLabel("Abono a FAC-2").fill("10001");
+      await expect(document.getByRole("button", { name: "Agregar a partidas" })).toBeDisabled();
       expect(reallocationWrites).toBe(0);
-      await dialog.getByLabel("Valor para FAC-2").fill("10000");
+      await document.getByLabel("Abono a FAC-2").fill("10000");
+      await document.getByRole("button", { name: "Agregar a partidas" }).click();
+      const credit = page.getByRole("row",{name:"Partida 2"}).getByLabel("Crédito de la partida");
+      await expect(credit).toBeEditable();
       await save.click();
-      await expect(dialog.getByRole("alert")).toHaveText("La sesión original del recaudo está cerrada.");
-      await expect(dialog.getByLabel("Motivo de la corrección")).toHaveValue("Documento equivocado");
+      await expect(page.getByRole("alert").filter({hasText:"La sesión original del recaudo está cerrada."})).toBeVisible();
+      await expect(page.getByLabel("Motivo de la corrección")).toHaveValue("Documento equivocado");
       expect(reallocationWrites).toBe(1);
-      try {
-        await save.click();
-        await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
-        await expect(row.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
-        await expect(row.getByRole("button", { name: "Editar recibo" })).toHaveCount(0);
-        expect(reallocationWrites).toBe(2);
-        expect(sessionCalls).toBe(0);
-      } finally {
-        resumeHistory();
-      }
+      await save.click();
+      await expect(page.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Editar recibo" })).toHaveCount(0);
+      expect(historyCalls).toBe(1);
+      expect(reallocationWrites).toBe(2);
+      expect(sessionCalls).toBe(0);
       return;
     }
     await expect(row.getByRole("button", { name: "Editar recibo" })).toHaveCount(0);

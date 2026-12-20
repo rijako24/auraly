@@ -105,6 +105,10 @@ test("edita las aplicaciones dentro del recibo de caja original", async ({ page,
   const accountId = draft.lines[0].value.accountId!;
   draft.voucherTypeCode = "CashReceipt";
   draft.description = "Recibo contabilizado de prueba";
+  draft.row.entryId = randomUUID();
+  draft.row.entryNumber = "ASI-001";
+  const centerId = "cccccccc-cccc-4ccc-8ccc-000000000001";
+  for (const line of draft.lines) line.value.costCenterId = centerId;
   draft.sentAt = draft.occurredAt;
   draft.status = draft.row.status = "Posted";
   draft.financialEffects = {
@@ -116,14 +120,18 @@ test("edita las aplicaciones dentro del recibo de caja original", async ({ page,
   await page.route(`**/accounting/manual/drafts/${documentId}`, route => route.fulfill({ json: writes
     ? { ...draft, reversalDocumentId: destinationId, reversalStatus: "Posted", reversalCorrectionReason: "Aplicación a otra factura" } : draft }));
   await page.route("**/accounting/open-positions?**", route => route.fulfill({ json: {
-    items: [{ subledgerId: destinationId, accountId, accountIsActive: true, partyId, documentNumber: "FAC-DESTINO",
-      currencyCode: "COP", availableAmount: 100 }],
+    items: [{ subledgerId: destinationId, subledgerKind: "Receivable", accountId, accountIsActive: true,
+      accountCode: "13050502", accountName: "Cartera corregida", partyId, documentNumber: "FAC-DESTINO",
+      occurredAt: draft.occurredAt, currencyCode: "COP", availableAmount: 100, outstandingAmount: 100, openingDebit: 100 }],
     page: 1, pageSize: 10, totalCount: 1,
   } }));
   await page.route(`**/accounting/manual/receipts/${paymentId}/allocation-correction`, async route => {
     if (route.request().method() === "GET") {
       await route.fulfill({ json: { partyId, partyName: "Tercero de prueba", documentNumber: draft.row.sourceDocumentNumber,
-        amount: 100, applications: [{ receivableId: positionId, documentNumber: "FAC-ORIGINAL", amount: 100 }] } });
+        amount: 100, paidAt: draft.occurredAt, costCenterId:centerId, costCenterName:"Sede", originDocumentId:documentId,
+        applications: [{ receivableId: positionId, documentNumber: "FAC-ORIGINAL", amount: 100 }],
+        preparation:{description:draft.description,reference:draft.reference,mainPartyId:partyId,mainPartyName:draft.mainPartyName,
+          lines:draft.lines} } });
       return;
     }
     writes++;
@@ -135,31 +143,77 @@ test("edita las aplicaciones dentro del recibo de caja original", async ({ page,
   await page.goto(receiptUrl);
   const open = page.getByRole("button", { name: "Editar recibo", exact: true });
   await open.click();
-  const editor = page.getByRole("region", { name: "Editar aplicaciones del recibo", exact: true });
-  await expect(editor.getByRole("heading")).toBeFocused();
+  await expect(page.getByText(/Aplicaciones originales: FAC-ORIGINAL/)).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page).toHaveURL(url => url.pathname + url.search === receiptUrl);
   await expect(page.getByLabel("Descripción", { exact: true })).toBeDisabled();
-  await expect(editor.getByText("FAC-ORIGINAL", { exact: true })).toBeVisible();
-  await editor.getByRole("button", { name: "Cancelar", exact: true }).click();
-  await expect(editor).toHaveCount(0);
+  await page.getByRole("button", { name: "Descartar cambios", exact: true }).click();
+  await expect(page.getByLabel("Motivo de la corrección")).toHaveCount(0);
   await expect(open).toBeFocused();
   expect(writes).toBe(0);
 
   await open.click();
-  await editor.getByLabel("Motivo de la corrección").fill("Aplicación a otra factura");
-  await editor.getByRole("combobox", { name: "Agregar factura", exact: true }).click();
-  await page.getByRole("option").filter({ hasText: "FAC-DESTINO" }).click();
-  await editor.getByLabel("Valor para FAC-DESTINO", { exact: true }).fill("100");
-  await editor.screenshot({ path: info.outputPath("edicion-en-el-recibo.png") });
-  await editor.getByRole("button", { name: "Guardar cambios", exact: true }).click();
-  await expect(editor.getByRole("status")).toHaveText("Corrección contabilizada.");
+  await page.getByLabel("Motivo de la corrección").fill("Aplicación a otra factura");
+  const pending = page.getByRole("row", {name:"Documento FAC-DESTINO"});
+  await pending.getByLabel("Abono a FAC-DESTINO", { exact: true }).fill("100");
+  await pending.getByRole("button",{name:"Agregar a partidas",exact:true}).click();
+  await expect(page.getByRole("row",{name:"Partida 2"}).getByLabel("Crédito de la partida")).toHaveValue("100");
+  await page.screenshot({ path: info.outputPath("edicion-en-el-recibo.png") });
+  await page.getByRole("button", { name: "Guardar cambios", exact: true }).click();
   await expect(page.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
   expect(writes).toBe(1);
   await page.reload();
   await expect(page.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
   await expect(open).toHaveCount(0);
 });
+
+for (const receipt of [false, true]) {
+  test(`la impresión conserva el número y muestra las cuentas corregidas (${receipt ? "recibo" : "manual"})`, async ({page, baseURL}) => {
+    const scenario = financialVoucherScenario();
+    const {draft, documentId} = scenario;
+    const correctionId = randomUUID();
+    draft.voucherTypeCode = receipt ? "CashReceipt" : "Accounting";
+    draft.status = draft.row.status = "Posted";
+    draft.sentAt = draft.occurredAt;
+    draft.reversalDocumentId = correctionId;
+    draft.reversalStatus = "Posted";
+    draft.reversalCorrectionReason = "Auxiliar corregido";
+    draft.row.reversalIsCorrection = true;
+    draft.row.entryId = randomUUID();
+    draft.row.entryNumber = "ASI-000001";
+    draft.row.sourceDocumentNumber = receipt ? "RC-000001" : "ASI-000001";
+    const number = draft.row.sourceDocumentNumber;
+    await installFinancialVoucherContext(page, baseURL!, scenario);
+    await page.route(`**/accounting/manual/drafts/${documentId}`, route => route.fulfill({json:draft}));
+    const readEntries: string[] = [];
+    await page.route(`**/accounting/postings/by-document/${documentId}`, route => route.fulfill({json:{status:"Posted", sourceDocumentType:"ManualAccountingVoucher"}}));
+    await page.route("**/accounting/entries/by-document/*", route => {
+      const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+      readEntries.push(id);
+      const adjusted = id === correctionId;
+      const line = (lineNumber: number, accountCode: string, debit: number, credit: number) => ({lineNumber, accountCode,
+        accountName: "Auxiliar " + accountCode, description:"Partida de prueba",debit,credit});
+      const original = [line(1,"110505",100,0),line(2,"130505",0,100)];
+      const reversal = [line(1,"110505",0,100),line(2,"130505",100,0)];
+      const lines = adjusted ? receipt ? [reversal[1],line(2,"130510",0,100)]
+        : [...reversal,line(3,"110505",100,0),line(4,"130510",0,100)] : original;
+      return route.fulfill({json:{sourceDocumentId:id,sourceDocumentType:"ManualAccountingVoucher",
+        entryNumber:adjusted?"ASI-000002":"ASI-000001", occurredAt:draft.occurredAt, postedAt:draft.occurredAt,
+        description:adjusted?"Descripción corregida":"Descripción original",debitTotal:100,creditTotal:100,lines}});
+    });
+    await page.goto(`/dashboard/${receipt?"cash-receipts":"financial-traceability"}?document=${documentId}`);
+    await page.getByRole("button",{name:"Ver comprobante contabilizado",exact:true}).click();
+    const modal = page.getByRole("dialog");
+    await expect(modal.getByRole("heading",{name:"Comprobante contable " + number,exact:true})).toBeVisible();
+    await expect(modal.getByText("130510",{exact:true})).toBeVisible();
+    await expect(modal.getByText("130505",{exact:true})).toHaveCount(0);
+    await modal.getByRole("button",{name:"Abrir reporte",exact:true}).click();
+    await expect(modal.getByText("Comprobante contable " + number,{exact:true}).first()).toBeVisible();
+    await expect(modal.getByText("130510",{exact:true})).toBeVisible();
+    await expect(modal.getByText("130505",{exact:true})).toHaveCount(0);
+    expect(readEntries.sort()).toEqual([documentId,correctionId].sort());
+  });
+}
 
 test("contabiliza la corrección de diario desde el navegador con API y SQL reales", async ({ page }) => {
   test.setTimeout(240_000);
@@ -325,7 +379,6 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   if (receiptPath) await page.goto(receiptPath);
   const paymentRow = nativePayment ? page.getByRole("row").filter({ hasText: nativePayment.documentNumber }) : page;
   await paymentRow.getByRole("button", { name: "Editar recibo", exact: true }).click();
-  const correction = page.getByRole("region", { name: "Editar aplicaciones del recibo", exact: true });
 
   async function registerPortfolioReceipt() {
     await page.goto("/dashboard/receivables");
@@ -349,19 +402,18 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
     return payment;
   }
 
-  await expect(correction).toContainText(original.documentNumber);
-  await chooseCenter(correction, "Centro de costo");
-  const save = correction.getByRole("button", { name: "Guardar cambios", exact: true });
+  await expect(page.getByText("Aplicaciones originales:", { exact: false })).toContainText(original.documentNumber);
+  await expect(page.getByRole("combobox", {name:"Centro de costo de la partida 1"})).toBeDisabled();
+  const save = page.getByRole("button", { name: "Guardar cambios", exact: true });
   await expect(save).toBeDisabled();
-  await correction.getByLabel("Motivo de la corrección").fill("Reasignación verificada E2E");
+  await page.getByLabel("Motivo de la corrección").fill("Reasignación verificada E2E");
   for (const [position, amount] of [[first, "60"], [second, "40"]] as const) {
-    await correction.getByRole("combobox", { name: "Agregar factura", exact: true }).click();
-    await page.getByPlaceholder("Buscar por número de factura…", { exact: true }).fill(position.documentNumber);
-    await page.getByRole("option").filter({ hasText: position.documentNumber }).click();
-    await correction.getByLabel(`Valor para ${position.documentNumber}`, { exact: true }).fill(amount);
+    const row = page.getByRole("row", {name:"Documento " + position.documentNumber,exact:true});
+    await row.getByLabel("Abono a " + position.documentNumber,{exact:true}).fill(amount);
+    await row.getByRole("button",{name:"Agregar a partidas",exact:true}).click();
   }
   await expect(save).toBeEnabled();
-  await correction.screenshot({ path: test.info().outputPath(manualReceiptId ? "recibo-editado-en-su-vista.png" : "recibo-distribucion-real.png") });
+  await page.screenshot({ path: test.info().outputPath(manualReceiptId ? "recibo-editado-en-su-vista.png" : "recibo-distribucion-real.png") });
   const captureWrite = page.waitForResponse(response => response.request().method() === "POST" &&
     response.url().endsWith("/allocation-correction"));
   await save.click();
@@ -372,8 +424,15 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
   const repeated = await scopedJson<{ documentId: string; isDuplicate: boolean }>("POST",
     `${api}/accounting/manual/receipts/${paymentId}/allocation-correction`, response.request().postDataJSON());
   expect(repeated).toMatchObject({ documentId, isDuplicate: true });
-  await correction.getByRole("button", { name: "Cerrar", exact: true }).click();
-  await expect(paymentRow.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
+  await page.getByRole("button", {name:"Ver comprobante contabilizado",exact:true}).click();
+  const report = page.getByRole("dialog");
+  await expect(report.getByText(/Versión corregida/)).toBeVisible();
+  await report.getByRole("button", {name:"Abrir reporte",exact:true}).click();
+  if (nativePayment) await expect(report.getByText("Comprobante contable " + nativePayment.documentNumber,{exact:true}).first()).toBeVisible();
+  await report.getByRole("button",{name:"Cerrar informe",exact:true}).or(report.getByRole("button",{name:"Cerrar",exact:true})).first().click();
+  await expect(report.getByRole("button",{name:"Cerrar",exact:true})).toBeVisible();
+  await report.getByRole("button",{name:"Cerrar",exact:true}).click();
   if (receiptPath) {
     await page.reload();
     await expect(page.getByRole("button", { name: "Ver corrección", exact: true })).toBeVisible();
