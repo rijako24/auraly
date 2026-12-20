@@ -14,7 +14,6 @@ export interface AccountingAccount {
   level: "Class"|"Group"|"Account"|"Subaccount"|"Auxiliary";
   rowVersion?: string | null;
   configurationLocked?: boolean;
-  opensSupplierPayable?: boolean;
   semantics?: { financialFunction:string;balanceSide:string;businessId:string|null;
     bankAccountId:string|null;paymentMethodOptionId:string|null } | null;
 }
@@ -109,11 +108,13 @@ export interface AccountMovementTotal { accountCode:string;accountName:string;op
 export interface AccountMovementPage { items:AccountMovementRow[];accounts:AccountMovementTotal[];page:number;pageSize:number;totalCount:number;totalPages:number; }
 export interface AccountMovementQuery { from:string;to:string;page:number;pageSize:number;accountFrom?:string;accountTo?:string;accountRootCode?:string;partyId?:string;costCenterId?:string; }
 type AccountProperties = Pick<NonNullable<AccountingAccount["semantics"]>, "balanceSide"> & {
-  financialFunction?: "General" | "UnallocatedPurchaseCost";
+  financialFunction?: string;
+  bankAccountId?: string | null;
+  paymentMethodOptionId?: string | null;
 };
 export interface CreateAccount {
   accountId: string; tenantId: string; code: string; name: string;
-  accountType: string; allowsPosting: boolean; requiresParty: boolean; opensSupplierPayable?: boolean; semantics?: AccountProperties;
+  accountType: string; allowsPosting: boolean; requiresParty: boolean; semantics?: AccountProperties;
 }
 export interface CreateCostCenter {
   costCenterId: string; tenantId: string; code: string; name: string;
@@ -193,7 +194,7 @@ export const accountingApi = {
       "baseAmount" | "lineId" | "dueDate" | "reference" | "partySiteId">>;
   }) => apiClient.post<AccountingManualAcceptance>(`/commerce/v1/accounting/manual/vouchers/${sourceId}/correction`, request),
   sendVoucherDraft: (id: string, rowVersion: string) => apiClient.post<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${id}/send`, { rowVersion }),
-  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;assetOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
+  accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;assetOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string;category?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
   accounts: () => apiClient.get<AccountingAccount[]>("/commerce/v1/accounting/accounts"),
   bankAccounts: (includeInactive=false) => apiClient.get<BankAccount[]>("/commerce/v1/accounting/bank-accounts", {includeInactive}),
   bankAccountOptions:(params:{page:number;pageSize:number;search?:string})=>apiClient.get<{items:BankAccountOption[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/bank-account-options",params),
@@ -223,8 +224,8 @@ export const accountingApi = {
   approveOpeningBalance: (batchId:string) => apiClient.post<AccountingOpeningBalance>(`/commerce/v1/accounting/opening-balances/${batchId}/approve`,{}),
   ensureDefaults: () => apiClient.put<AccountingDefaultsResult>("/commerce/v1/accounting/defaults", {}),
   createAccount: (request: CreateAccount) => apiClient.post<AccountingAccount>("/commerce/v1/accounting/accounts", request),
-  accountPage: (params: {page:number;pageSize:number;search?:string}) => apiClient.get<AccountingAccountPage>("/commerce/v1/accounting/accounts", params),
-  updateAccount: (accountId:string, request:{code?:string;name:string;requiresParty:boolean;rowVersion:string;opensSupplierPayable?:boolean;semantics?:AccountProperties}) => apiClient.put<AccountingAccount>(`/commerce/v1/accounting/accounts/${accountId}`, request),
+  accountPage: (params: {page:number;pageSize:number;search?:string;financialFunction?:string}) => apiClient.get<AccountingAccountPage>("/commerce/v1/accounting/accounts", params),
+  updateAccount: (accountId:string, request:{code?:string;name:string;requiresParty:boolean;rowVersion:string;semantics?:AccountProperties}) => apiClient.put<AccountingAccount>(`/commerce/v1/accounting/accounts/${accountId}`, request),
   createCostCenter: (request: CreateCostCenter) => apiClient.post<AccountingCostCenter>("/commerce/v1/accounting/cost-centers", request),
   updateCostCenter: (costCenterId:string, request:Omit<AccountingCostCenter,"costCenterId"|"tenantId">) => apiClient.put<AccountingCostCenter>(`/commerce/v1/accounting/cost-centers/${costCenterId}`,request),
   setCostCenterStatus: (costCenterId:string,isActive:boolean,rowVersion:string) => apiClient.put<AccountingCostCenter>(`/commerce/v1/accounting/cost-centers/${costCenterId}/status`,{isActive,rowVersion}),
@@ -278,6 +279,6 @@ export interface VoucherFiscalPreview {
   payableSourceLineId?:string|null;supplierPartySiteId?:string|null;
 }
 export interface SaveVoucherDraft { payloadVersion?:number|null;clonedFromDocumentId?:string|null;mainPartyId?:string|null;voucherTypeCode?:string|null;workSessionId?:string|null;fiscalCapture?:VoucherFiscalCapture|null; documentId:string;documentType:"ManualAccountingVoucher"|"AccountAdjustment";occurredAt:string;conceptCode:string;description:string;reference:string|null;lines:VoucherDraftLine[];adjustment:VoucherDraftAdjustment|null;rowVersion:string|null; }
-export interface VoucherDraftLineView { value:VoucherDraftLine;opensSupplierPayable?:boolean;accountFunction?:string|null;accountCode:string|null;accountName:string|null;partyName:string|null;partyIdentification:string|null;costCenterName:string|null;validationError?:string|null;financialConceptCode?:string|null;financialConceptName?:string|null;financialConceptSideCode?:string|null; }
+export interface VoucherDraftLineView { value:VoucherDraftLine;accountFunction?:string|null;accountCode:string|null;accountName:string|null;partyName:string|null;partyIdentification:string|null;costCenterName:string|null;validationError?:string|null;financialConceptCode?:string|null;financialConceptName?:string|null;financialConceptSideCode?:string|null; }
 export interface VoucherDraftPreparation { description:string;reference:string|null;mainPartyId:string;mainPartyName:string;mainPartyIdentification:string|null;lines:VoucherDraftLineView[]; }
 export interface VoucherDraft extends Omit<SaveVoucherDraft,"lines"> { mainPartyName?:string|null;mainPartyIdentification?:string|null;lines:VoucherDraftLineView[];currencyCode:string;rowVersion:string;sentAt:string|null;status:string;canEdit:boolean;canSend:boolean;row:AccountingDocumentRow;reversalDocumentId?:string|null;reversalStatus?:string|null;financialEffects?:{positions:{effectKind:string;subledgerKind:string}[];payments:{paymentId:string;advanceAmount:number;allocations:unknown[]}[];creditApplications:unknown[];directMovements:unknown[];unapplications?:unknown[]|null}|null;appliedPaymentMethods?:VoucherAppliedPaymentMethod[]|null; reversalCorrectionReason?:string|null; }

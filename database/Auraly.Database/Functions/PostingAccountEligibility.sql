@@ -13,9 +13,8 @@ AS RETURN
       AND profile.IsDefault=1 AND profile.IsActive=1
     WHERE account.AccountId=@AccountId AND account.TenantId=@TenantId
       AND account.IsActive=1 AND account.AllowsPosting=1
-      AND (account.FinancialFunction IS NULL
-        OR EXISTS(SELECT 1 FROM accounting.PostingCategoryControlFunction(@Category) control
-          WHERE account.FinancialFunction=control.FinancialFunction))
+      AND EXISTS(SELECT 1 FROM accounting.PostingCategoryControlFunction(@Category) control
+          WHERE COALESCE(account.FinancialFunction,N'General')=control.FinancialFunction)
       AND (@Category NOT IN(N'SupplierDebitCard',N'SupplierCreditCard') OR (
         account.FinancialFunction IS NOT NULL
         AND EXISTS(SELECT 1 FROM accounting.BankAccounts bank WHERE bank.BankAccountId=account.BankAccountId

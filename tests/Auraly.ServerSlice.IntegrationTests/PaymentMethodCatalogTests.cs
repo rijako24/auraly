@@ -337,7 +337,7 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
     }
 
     [Fact]
-    public async Task Reactivating_a_cash_form_binds_its_unused_auxiliary_in_the_same_transaction()
+    public async Task Reactivating_a_cash_form_requires_an_explicit_compatible_auxiliary()
     {
         var id = Guid.NewGuid();
         var account = Guid.NewGuid();
@@ -366,19 +366,24 @@ public sealed class PaymentMethodCatalogTests(ServerSliceFixture fixture, Xunit.
         var updated = (await deactivated.Content.ReadFromJsonAsync<PaymentMethodSaveResult>())!.Method;
         Assert.False(updated.IsActive);
         Assert.True(updated.UseForReceipts);
-        // A stale write must roll back the inferred control as well as the form.
+        // A stale write keeps the account and form unchanged.
         using var stale = await client.PutAsJsonAsync(url,request with { IsActive=true });
         Assert.Equal(HttpStatusCode.Conflict,stale.StatusCode);
         await using var rolledBack = new SqlCommand("SELECT COUNT(*) FROM dbo.AccountingAccounts WHERE AccountId=@Id AND TenantId=@Tenant AND FinancialFunction IS NULL",connection);
         rolledBack.Parameters.AddWithValue("@Id",account);
         rolledBack.Parameters.AddWithValue("@Tenant",fixture.TenantId);
         Assert.Equal(1,await rolledBack.ExecuteScalarAsync());
-        using var activated = await client.PutAsJsonAsync(url,request with { IsActive=true,RowVersion=updated.RowVersion });
+        using var rejected = await client.PutAsJsonAsync(url,request with { IsActive=true,RowVersion=updated.RowVersion });
+        Assert.Equal(HttpStatusCode.BadRequest,rejected.StatusCode);
+        using var accountingClient = fixture.CreateAdminClient(AccountingPermissionCodes.Configure, AccountingPermissionCodes.Read);
+        var cash = await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture,accountingClient);
+        using var activated = await client.PutAsJsonAsync(url,request with {
+            IsActive=true,RowVersion=updated.RowVersion,AccountId=cash.AccountId });
         Assert.True(activated.IsSuccessStatusCode,await activated.Content.ReadAsStringAsync());
         await using var check = new SqlCommand("SELECT FinancialFunction FROM dbo.AccountingAccounts WHERE AccountId=@Account AND TenantId=@Tenant",connection);
         check.Parameters.AddWithValue("@Account",account);
         check.Parameters.AddWithValue("@Tenant",fixture.TenantId);
-        Assert.Equal("Cash",await check.ExecuteScalarAsync());
+        Assert.Equal(DBNull.Value,await check.ExecuteScalarAsync());
     }
 
     [Fact]

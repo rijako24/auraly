@@ -3613,11 +3613,21 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         foreach (var item in accounts)
         {
             var id = Guid.NewGuid(); ids[item.Key] = id;
+            var function = item.Key switch
+            {
+                AccountingCategories.Cash => "Cash",
+                AccountingCategories.Bank => "Bank",
+                AccountingCategories.DebitCardClearing or AccountingCategories.CreditCardClearing => "CardClearing",
+                AccountingCategories.AccountsPayable => "Payable",
+                AccountingCategories.AccountsReceivable => "Receivable",
+                AccountingCategories.CustomerCreditsPayable => "CustomerAdvance",
+                AccountingCategories.SupplierCreditsReceivable => "SupplierAdvance",
+                _ => "General"
+            };
             using var response = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                 new CreateAccountingAccountRequest(id, fixture.TenantId, item.Value.Code, item.Value.Name, item.Value.Type, true,
-                    item.Key is AccountingCategories.AccountsReceivable
-                        or AccountingCategories.AccountsPayable
-                        or AccountingCategories.CustomerCreditsPayable));
+                    function is "Payable" or "Receivable" or "CustomerAdvance" or "SupplierAdvance",
+                    new(function, item.Value.Type == "Liability" ? "Credit" : "Debit", null, null, null)));
             Assert.True(response.StatusCode == HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
         }
         var center = Guid.NewGuid();

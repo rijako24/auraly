@@ -111,7 +111,7 @@ function AccountingConfigurationWorkspace(){
     <nav className="flex gap-1 overflow-x-auto rounded-2xl border bg-card p-1"><Nav active={section==="setup"} icon={Settings2} onClick={()=>setSection("setup")}>Automatización</Nav><Nav active={section==="puc"} icon={BookOpen} onClick={()=>setSection("puc")}>Plan de cuentas</Nav><Nav active={section==="concepts"} disabled={!user?.permissions?.includes("catalog.read")} icon={BookOpen} onClick={()=>setSection("concepts")}>Conceptos contables</Nav><Nav active={section==="banks"} icon={Landmark} onClick={()=>setSection("banks")}>Cuentas bancarias</Nav><Nav active={section==="reconciliation"} icon={Link2} onClick={()=>setSection("reconciliation")}>Conciliación bancaria</Nav><Nav active={section==="centers"} icon={Building2} onClick={()=>setSection("centers")}>Centros de costo</Nav><Nav active={section==="periods"} icon={CalendarRange} onClick={()=>setSection("periods")}>Periodos</Nav><Nav active={section==="opening"} icon={Landmark} onClick={()=>setSection("opening")}>Saldos iniciales</Nav><Nav active={section==="withholdings"} icon={ReceiptText} onClick={()=>setSection("withholdings")}>Retenciones</Nav><Nav active={section==="balance"} icon={TableProperties} onClick={()=>setSection("balance")}>Balance de prueba</Nav><Nav active={section==="reports"} icon={BarChart3} onClick={()=>setSection("reports")}>Libros y estados</Nav><Nav active={section==="compliance"} icon={TableProperties} onClick={()=>setSection("compliance")}>Fiscal y exógena</Nav></nav>
     {setup&&<>
       {(mappings.isError||definitions.isError)&&<p role="alert">No se pudo consultar la configuración de cuentas automáticas. <Button variant="link" onClick={()=>{if(mappings.isError)void mappings.refetch();if(definitions.isError)void definitions.refetch()}}>Reintentar</Button></p>}
-      <AutomationSection categories={categoryRows} mapped={activeMappings} mappedCount={mappedCount} scope={scope} setScope={setScope} disabled={!user?.permissions?.includes("accounting.configure")||!mappings.isSuccess||mapping.isPending} onMap={(category,accountId)=>mapping.mutate({category,accountId})}/>
+      <AutomationSection onOpenPuc={()=>setSection("puc")} categories={categoryRows} mapped={activeMappings} mappedCount={mappedCount} scope={scope} setScope={setScope} disabled={!user?.permissions?.includes("accounting.configure")||!mappings.isSuccess||mapping.isPending} onMap={(category,accountId)=>mapping.mutate({category,accountId})}/>
     </>}
     {section==="puc"&&(
       <AccountsSection key={tenantId} tenantId={tenantId}/>
@@ -329,7 +329,7 @@ const OpeningBalanceRow=memo(function OpeningBalanceRow({line,index,accounts,bus
           </Fragment>;
 });
 
-function AutomationSection({categories,mapped,mappedCount,scope,setScope,disabled,onMap}:{
+function AutomationSection({categories,mapped,mappedCount,scope,setScope,disabled,onMap,onOpenPuc}:{
   categories:Array<{category:string;displayName:string;isRequired:boolean}>;
   mapped:Map<string,AccountingMapping>;
   mappedCount:number;
@@ -337,16 +337,20 @@ function AutomationSection({categories,mapped,mappedCount,scope,setScope,disable
   setScope:(value:"tenant"|"business")=>void;
   disabled:boolean;
   onMap:(category:string,accountId:string)=>void;
+  onOpenPuc:()=>void;
 }){
   const requiredCount=categories.filter(item=>item.isRequired).length;
   return <Card className="overflow-hidden rounded-3xl">
     <CardHeader className="border-b bg-muted/30">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div><CardTitle>Cuentas automáticas</CardTitle><p className="mt-1 text-sm text-muted-foreground">Cada concepto debe apuntar a una cuenta contabilizable. {mappedCount}/{requiredCount} completos.</p></div>
+        <div><CardTitle>Cuentas automáticas</CardTitle><p className="mt-1 text-sm text-muted-foreground">Selecciona el auxiliar compatible para cada proceso. {mappedCount}/{requiredCount} completos.</p></div>
+        <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" onClick={onOpenPuc}>Ir al PUC</Button>
         <Select value={scope} onValueChange={value=>setScope(value as "tenant"|"business")}>
           <SelectTrigger className="w-56" aria-label="Alcance de cuentas automáticas"><SelectValue/></SelectTrigger>
           <SelectContent><SelectItem value="tenant">Regla general de la empresa</SelectItem><SelectItem value="business">Excepción para esta sede</SelectItem></SelectContent>
         </Select>
+        </div>
       </div>
     </CardHeader>
     <CardContent className="p-0">
@@ -357,7 +361,7 @@ function AutomationSection({categories,mapped,mappedCount,scope,setScope,disable
           : undefined;
         return <div key={item.category} className="grid min-w-0 items-center gap-3 border-b p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:odd:border-r">
           <strong className="text-sm">{item.displayName}</strong>
-          <PostingAccountSelect value={assignment?.accountId??""} accounts={selected} resolveMissing={false}
+          <PostingAccountSelect value={assignment?.accountId??""} accounts={selected} resolveMissing={false} category={item.category}
             ariaLabel={`Cuenta automática de ${item.displayName}`} disabled={disabled}
             onChange={accountId=>onMap(item.category,accountId)}/>
         </div>;

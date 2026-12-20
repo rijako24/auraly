@@ -155,6 +155,7 @@ CREATE TABLE [dbo].[AccountingAccounts]
     [BankAccountId] UNIQUEIDENTIFIER NULL,
     [PaymentMethodOptionId] UNIQUEIDENTIFIER NULL REFERENCES [reference].[Options]([OptionId]),
     [ConfigurationLockedAt] DATETIMEOFFSET(7) NULL,
+    -- Legacy RC107 migration input. Application writers use FinancialFunction.
     [OpensSupplierPayable] BIT NOT NULL CONSTRAINT [DF_AccountingAccounts_OpensSupplierPayable] DEFAULT (0),
     CONSTRAINT [CK_AccountingAccounts_OpensSupplierPayable] CHECK (
       [OpensSupplierPayable]=0 OR ([AccountType]=N'Liability' AND [AllowsPosting]=1

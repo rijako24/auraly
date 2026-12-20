@@ -10,33 +10,6 @@ namespace Auraly.Commerce.Accounting.Infrastructure;
 
 public sealed partial class SqlAccountingStore
 {
-    private const string VoucherControlAccounts = """
-        DECLARE @ControlAccounts TABLE(AccountId uniqueidentifier,Kind nvarchar(64));
-        IF @Final=1
-          INSERT @ControlAccounts SELECT effective.AccountId,control.FinancialFunction
-          FROM accounting.PostingCategoryControlFunction(NULL) control
-          CROSS APPLY(SELECT TOP(1) m.AccountId FROM dbo.AccountingAccountMappings m
-            WHERE m.TenantId=@TenantId AND m.Category=control.Category AND (m.BusinessId=@BusinessId OR m.BusinessId IS NULL)
-              AND m.EffectiveFrom<=CONVERT(date,@Date) AND (m.EffectiveTo IS NULL OR m.EffectiveTo>=CONVERT(date,@Date))
-            ORDER BY CASE WHEN m.BusinessId=@BusinessId THEN 0 ELSE 1 END,m.EffectiveFrom DESC) effective
-          -- Only commercial portfolio bindings open obligations in a manual voucher.
-          -- Payroll mappings and payment defaults cannot turn a journal line into a collection.
-          WHERE control.PortfolioControl=1;
-        -- A linked payment form remains a control even if it is not the site's default.
-        IF @Final=1
-          INSERT @ControlAccounts
-          SELECT DISTINCT form.AccountId,control.FinancialFunction
-          FROM reference.PaymentMethods form
-          JOIN reference.Options method ON method.OptionId=form.PaymentTypeId AND method.CatalogCode=N'payment-method'
-          CROSS APPLY (VALUES(N'PosPaymentMethod',form.UseForSales),
-            (N'CustomerPaymentMethod',form.UseForReceipts),(N'SupplierPaymentMethod',form.UseForSupplierPayments),
-            (N'CustomerPaymentMethod',form.UseForPayroll)) useCase(SourceType,Enabled)
-          CROSS APPLY accounting.PaymentPostingCategory(useCase.SourceType,method.Code) category
-          CROSS APPLY accounting.PostingCategoryControlFunction(category.Category) control
-          WHERE form.TenantId=@TenantId AND form.IsActive=1 AND useCase.Enabled=1
-            AND control.FinancialFunction<>N'General'
-            AND EXISTS(SELECT 1 FROM @RequestedLines requested WHERE requested.AccountId=form.AccountId);
-        """;
     public async Task<VoucherDraftView?> GetVoucherDraftAsync(AccountingUserIdentity user,
         Guid documentId, CancellationToken cancellationToken)
     {
@@ -170,15 +143,18 @@ public sealed partial class SqlAccountingStore
             DELETE accounting.VoucherDraftLines WHERE DocumentId=@Id;
             INSERT accounting.VoucherDraftLines(DocumentId,LineNumber,LineId,AccountId,PartyId,CostCenterId,Description,Reference,Debit,Credit,BaseAmount,
               TargetSubledgerKind,TargetSubledgerId,FinancialGroupId,DueDate,PartySiteId,CardFranchiseCode,ApprovalNumber,TenderedAmount,PaymentNotes,ReversesTransactionId,FinancialDiscountEarned,
-              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId,WithholdingJson)
+              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId,WithholdingJson,AccountFunctionAtSave)
             SELECT @Id,LineNumber,LineId,AccountId,PartyId,CostCenterId,Description,Reference,Debit,Credit,BaseAmount,
               TargetSubledgerKind,TargetSubledgerId,FinancialGroupId,DueDate,PartySiteId,CardFranchiseCode,ApprovalNumber,TenderedAmount,PaymentNotes,ReversesTransactionId,FinancialDiscountEarned,
-              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId,WithholdingJson
+              PaymentMethodId,PaymentMethodTypeCode,PaymentMethodVersion,PaymentMethodCode,PaymentMethodName,FinancialConceptId,FinancialConceptTargetLineId,WithholdingJson,
+              CASE WHEN selected.AccountId IS NOT NULL THEN COALESCE(account.FinancialFunction,N'General') END
             FROM OPENJSON(@Lines) WITH(LineNumber int,LineId uniqueidentifier,AccountId uniqueidentifier,PartyId uniqueidentifier,
               CostCenterId uniqueidentifier,Description nvarchar(500),Reference nvarchar(100),Debit decimal(19,4),Credit decimal(19,4),BaseAmount decimal(19,4),
               TargetSubledgerKind nvarchar(16),TargetSubledgerId uniqueidentifier,FinancialGroupId uniqueidentifier,DueDate datetimeoffset(7),
               PartySiteId uniqueidentifier,CardFranchiseCode nvarchar(64),ApprovalNumber nvarchar(100),TenderedAmount decimal(19,4),PaymentNotes nvarchar(500),ReversesTransactionId uniqueidentifier,FinancialDiscountEarned bit,
-              PaymentMethodId uniqueidentifier,PaymentMethodTypeCode nvarchar(32),PaymentMethodVersion int,PaymentMethodCode nvarchar(64),PaymentMethodName nvarchar(160),FinancialConceptId uniqueidentifier,FinancialConceptTargetLineId uniqueidentifier,WithholdingJson nvarchar(max) '$.Withholding' AS JSON);
+              PaymentMethodId uniqueidentifier,PaymentMethodTypeCode nvarchar(32),PaymentMethodVersion int,PaymentMethodCode nvarchar(64),PaymentMethodName nvarchar(160),FinancialConceptId uniqueidentifier,FinancialConceptTargetLineId uniqueidentifier,WithholdingJson nvarchar(max) '$.Withholding' AS JSON) selected
+            OUTER APPLY (SELECT a.FinancialFunction FROM dbo.AccountingAccounts a
+              WHERE a.AccountId=selected.AccountId AND a.TenantId=@TenantId) account;
             """, connection, transaction))
         {
             AddDraftScope(save, user, request.DocumentId);
@@ -273,11 +249,14 @@ public sealed partial class SqlAccountingStore
               a.Code,a.Name,COALESCE(p.DisplayName,p.LegalName,p.Identification),p.Identification,c.Name,
               CASE WHEN l.AccountId IS NOT NULL AND (a.AccountId IS NULL OR a.IsActive=0 OR a.AllowsPosting=0)
                 THEN N'La cuenta ya no está activa o no admite movimientos.'
+                WHEN d.SentAt IS NULL AND l.AccountFunctionAtSave IS NOT NULL AND
+                  l.AccountFunctionAtSave<>COALESCE(a.FinancialFunction,N'General')
+                THEN N'Cambió la función de esta cuenta. Revisa la partida y guarda el borrador antes de contabilizar.'
                 WHEN l.PartyId IS NOT NULL AND (p.PartyId IS NULL OR p.IsActive=0) THEN N'El tercero de la partida no está activo.'
                 WHEN l.CostCenterId IS NOT NULL AND (c.CostCenterId IS NULL OR c.IsActive=0) THEN N'El centro de costo no está activo.' END,l.LineId,l.BaseAmount,l.TargetSubledgerKind,l.TargetSubledgerId,l.FinancialGroupId,l.DueDate,l.PartySiteId,
               l.CardFranchiseCode,l.ApprovalNumber,l.TenderedAmount,l.PaymentNotes,l.ReversesTransactionId,l.FinancialDiscountEarned,
               l.PaymentMethodId,l.PaymentMethodTypeCode,l.PaymentMethodVersion,l.PaymentMethodCode,l.PaymentMethodName,
-              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId,l.WithholdingJson,a.OpensSupplierPayable,a.FinancialFunction
+              l.FinancialConceptId,concept.Code,concept.Name,conceptSide.Code,l.FinancialConceptTargetLineId,l.WithholdingJson,a.FinancialFunction
             FROM accounting.VoucherDraftLines l
             JOIN accounting.VoucherDrafts d ON d.DocumentId=l.DocumentId
             LEFT JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=d.TenantId
@@ -366,12 +345,12 @@ public sealed partial class SqlAccountingStore
                 reader.IsDBNull(36) ? null : JsonSerializer.Deserialize<Auraly.Commerce.Taxation.Contracts.WithholdingAdjustmentRequest>(reader.GetString(36))), NullableText(reader, 7),
                 NullableText(reader, 8), NullableText(reader, 9), NullableText(reader, 10), NullableText(reader, 11), NullableText(reader, 12),
                 conceptCode,conceptName,conceptId is null?null:sent is null?NullableText(reader,34):reader.GetDecimal(4)>0?"Debit":"Credit",
-                !reader.IsDBNull(37) && reader.GetBoolean(37),NullableText(reader,38)));
+                NullableText(reader,37)));
         }
         if (sent is null) row = row with { DebitTotal = adjustment?.Amount ?? lines.Sum(line => line.Value.Debit), CreditTotal = adjustment?.Amount ?? lines.Sum(line => line.Value.Credit) };
         return new(documentId, type, date, concept, description, reference, currency, lines, adjustment, version, sent, status,
             sent is null && user.Permissions.Contains(AccountingPermissionCodes.ManualCreate),
-            sent is null && user.Permissions.Contains(AccountingPermissionCodes.ManualSend), row,
+            sent is null && user.Permissions.Contains(AccountingPermissionCodes.ManualSend) && lines.All(line => line.ValidationError is null), row,
             mainPartyId, mainPartyName, mainPartyIdentification, clonedFromDocumentId, payloadVersion, acceptedReference, voucherType, workSessionId, financialEffects, fiscalCapture,
             reversalDocumentId, reversalStatus, appliedPaymentMethods, reversalCorrectionReason);
     }
@@ -388,7 +367,8 @@ public sealed partial class SqlAccountingStore
     private static async Task<VoucherFinancialContext?> ValidateVoucherDimensionsAsync(SqlConnection connection, SqlTransaction transaction,
         AccountingUserIdentity user, IReadOnlyList<VoucherDraftLine> lines, DateTimeOffset occurredAt,
         string conceptCode, bool final, CancellationToken token, bool validateDraftReadiness = true, Guid? mainPartyId = null,
-        bool financialCapture = false, string? voucherTypeCode = null, Guid? workSessionId = null)
+        bool financialCapture = false, string? voucherTypeCode = null, Guid? workSessionId = null,
+        bool historicalReversal = false)
     {
         await using var command = new SqlCommand($"""
             DECLARE @RequestedLines TABLE(AccountId uniqueidentifier,PartyId uniqueidentifier,CostCenterId uniqueidentifier,
@@ -448,7 +428,6 @@ public sealed partial class SqlAccountingStore
                 OR @Final=1 AND (@FinancialCapture=0 OR concept.IsActive=0 OR concept.IsReady=0
                   OR concept.AccountId<>selected.AccountId OR concept.SideCode<>selected.SideCode
                   OR CASE @VoucherType WHEN N'CashReceipt' THEN concept.UseForReceipts WHEN N'Disbursement' THEN concept.UseForSupplierPayments ELSE concept.UseForVouchers END=0);
-            {VoucherControlAccounts}
             SELECT CASE
               WHEN NOT EXISTS(SELECT 1 FROM dbo.Businesses WHERE BusinessId=@BusinessId AND TenantId=@TenantId)
                 THEN N'La sede no pertenece a la empresa.'
@@ -477,7 +456,7 @@ public sealed partial class SqlAccountingStore
                 LEFT JOIN dbo.PartySites site ON site.PartySiteId=l.PartySiteId AND site.PartyId=l.PartyId AND (@Final=0 OR site.IsActive=1)
                 WHERE (l.AccountId IS NOT NULL AND a.AccountId IS NULL) OR (l.PartyId IS NOT NULL AND p.PartyId IS NULL)
                   OR (l.CostCenterId IS NOT NULL AND c.CostCenterId IS NULL) OR (l.PartySiteId IS NOT NULL AND site.PartySiteId IS NULL)
-                  OR (@Final=1 AND (a.AccountId IS NULL OR (a.RequiresParty=1 AND l.PartyId IS NULL))))
+                  OR (@Final=1 AND (a.AccountId IS NULL OR (@HistoricalReversal=0 AND a.RequiresParty=1 AND l.PartyId IS NULL))))
                 THEN N'Una partida tiene cuenta, tercero, sede del tercero o centro inválido, o le falta el tercero requerido.'
               WHEN @Final=0 AND EXISTS(SELECT 1 FROM @RequestedLines l WHERE l.TargetId IS NOT NULL AND NOT EXISTS(
                 SELECT PayableId FROM dbo.Payables WHERE l.TargetKind=N'Payable' AND PayableId=l.TargetId AND BusinessId=@BusinessId
@@ -485,14 +464,11 @@ public sealed partial class SqlAccountingStore
                 UNION ALL SELECT SupplierCreditId FROM dbo.SupplierCredits WHERE l.TargetKind=N'SupplierCredit' AND SupplierCreditId=l.TargetId AND BusinessId=@BusinessId
                 UNION ALL SELECT CustomerCreditId FROM dbo.CustomerCredits WHERE l.TargetKind=N'CustomerCredit' AND CustomerCreditId=l.TargetId AND BusinessId=@BusinessId))
                 THEN N'Una posición vinculada no pertenece a la sede del comprobante.'
-              WHEN @Final=1 AND @FinancialCapture=0 AND EXISTS(SELECT 1 FROM @RequestedLines l
+              WHEN @Final=1 AND @FinancialCapture=0 AND @HistoricalReversal=0 AND EXISTS(SELECT 1 FROM @RequestedLines l
                 JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=@TenantId
                 WHERE a.FinancialFunction IS NOT NULL
                   AND a.FinancialFunction NOT IN(N'General',N'UnallocatedPurchaseCost'))
                 THEN N'El comprobante no se contabilizó ni se registró un pago. Las cuentas de cartera, anticipos y tesorería requieren captura financiera y su efecto vinculado.'
-              WHEN @Final=1 AND @FinancialCapture=0 AND EXISTS(SELECT 1 FROM @ControlAccounts effective
-                JOIN @RequestedLines l ON l.AccountId=effective.AccountId)
-                THEN N'El auxiliar está vinculado a una operación financiera. Usa el comprobante con su vínculo correspondiente.'
               ELSE NULL END OPTION(RECOMPILE);
             IF @FinancialCapture=1
             BEGIN
@@ -543,20 +519,17 @@ public sealed partial class SqlAccountingStore
               JOIN dbo.AccountingEntryLines journal ON journal.EntryId=entry.EntryId
                 AND journal.AccountId=tender.AccountId AND journal.Debit=0 AND journal.Credit>0
               WHERE tenderLine.TargetId IS NULL AND tenderLine.GroupId IS NOT NULL;
-              SELECT a.AccountId,CASE WHEN controls.KindCount>1 OR controls.KindCount=1 AND
-                  a.FinancialFunction IS NOT NULL AND a.FinancialFunction<>controls.Kind THEN N'Ambiguous'
-                ELSE COALESCE(controls.Kind,a.FinancialFunction,
+              SELECT a.AccountId,COALESCE(a.FinancialFunction,
                   CASE WHEN EXISTS(SELECT 1 FROM @LegacyCashReturns legacy WHERE legacy.AccountId=a.AccountId)
                     AND NOT EXISTS(SELECT 1 FROM @RequestedLines requested WHERE requested.AccountId=a.AccountId
                       AND NOT EXISTS(SELECT 1 FROM @LegacyCashReturns legacy
                         WHERE legacy.AccountId=requested.AccountId AND legacy.GroupId=requested.GroupId))
-                    THEN N'Cash' END,N'General') END,method.Code,a.BankAccountId,
-                CASE WHEN a.PaymentMethodOptionId IS NOT NULL AND method.OptionId IS NULL THEN 1 ELSE 0 END,a.AccountType,a.Code,a.OpensSupplierPayable
+                    THEN N'Cash' END,N'General'),method.Code,a.BankAccountId,
+                CASE WHEN a.PaymentMethodOptionId IS NOT NULL AND method.OptionId IS NULL THEN 1 ELSE 0 END,a.AccountType,a.Code
               FROM (SELECT DISTINCT AccountId FROM @RequestedLines) input
               JOIN dbo.AccountingAccounts a ON a.AccountId=input.AccountId AND a.TenantId=@TenantId
               LEFT JOIN reference.Options method ON method.OptionId=a.PaymentMethodOptionId
-                AND method.CatalogCode=N'payment-method' AND method.IsActive=1
-              OUTER APPLY(SELECT COUNT(DISTINCT Kind) KindCount,MAX(Kind) Kind FROM @ControlAccounts WHERE AccountId=a.AccountId) controls;
+                AND method.CatalogCode=N'payment-method' AND method.IsActive=1;
 
               -- The capture has at most 500 lines. Resolve its selected keys
               -- before the immutable opening joins; a history scan evaluates
@@ -646,6 +619,7 @@ public sealed partial class SqlAccountingStore
         command.Parameters.AddWithValue("@Final", final);
         command.Parameters.AddWithValue("@Strict", validateDraftReadiness);
         command.Parameters.AddWithValue("@FinancialCapture", financialCapture);
+        command.Parameters.AddWithValue("@HistoricalReversal", historicalReversal);
         command.Parameters.AddWithValue("@UserId", user.UserId);
         command.Parameters.Add("@SessionId", SqlDbType.UniqueIdentifier).Value = (object?)workSessionId ?? DBNull.Value;
         command.Parameters.Add("@VoucherType", SqlDbType.NVarChar, 64).Value = (object?)voucherTypeCode ?? DBNull.Value;
@@ -658,10 +632,10 @@ public sealed partial class SqlAccountingStore
         await reader.NextResultAsync(token);
         while (await reader.ReadAsync(token))
         {
-            if (reader.GetInt32(4) != 0 || reader.GetString(1) == "Ambiguous")
+            if (reader.GetInt32(4) != 0)
                 throw new AccountingValidationException("El auxiliar tiene vínculos incompatibles. Revisa las asignaciones contables y las formas de pago.");
             accounts.Add(new(reader.GetGuid(0), reader.GetString(1), NullableText(reader, 2), NullableId(reader, 3),
-                reader.GetString(5), reader.GetString(6),reader.GetBoolean(7)));
+                reader.GetString(5), reader.GetString(6)));
         }
         var positions = new List<VoucherFinancialPosition>();
         await reader.NextResultAsync(token);

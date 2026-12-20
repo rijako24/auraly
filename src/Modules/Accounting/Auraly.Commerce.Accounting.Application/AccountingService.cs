@@ -500,7 +500,7 @@ public sealed partial class AccountingService(
     public Task<AccountingAccountOptionPage> AccountOptionsAsync(
         AccountingUserIdentity user, AccountingAccountOptionQuery query, CancellationToken cancellationToken = default)
     {
-        if (query.IncludeStructural || query.IncludeInactive)
+        if (query.IncludeStructural || query.IncludeInactive || query.Category is not null)
             Demand(user, AccountingPermissionCodes.Read);
         var canRead = user.Permissions.Contains(AccountingPermissionCodes.Read) ||
             user.Permissions.Contains(AccountingPermissionCodes.ManualCreate);
@@ -510,7 +510,8 @@ public sealed partial class AccountingService(
         if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.Search?.Length > 160)
             throw new AccountingValidationException("La página o la búsqueda de cuentas no es válida.");
         if (query.PaymentType is not (null or "Cash" or "DebitCard" or "CreditCard" or "Transfer" or "Credit") ||
-            query.PaymentBankId.HasValue && query.PaymentType != "Transfer")
+            query.PaymentBankId.HasValue && query.PaymentType != "Transfer" ||
+            query.Category?.Length > 128 || query.FinancialFunction?.Length > 64)
             throw new AccountingValidationException("El filtro de auxiliares contables no es válido.");
         return store.AccountOptionsAsync(user, query with { Search = string.IsNullOrWhiteSpace(query.Search) ? null : query.Search.Trim() }, cancellationToken);
     }

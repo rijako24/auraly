@@ -93,12 +93,18 @@ public sealed partial class SqlAccountingStore(
                         await fiscalParticipant.PersistAsync(connection, transaction, user, accepted, preparedFiscal, token);
                     return;
                 }
-                if (request.ReversesDocumentId is not null)
-                    await ValidateJournalCancellationAsync(connection, transaction, user, request, token);
                 var correction = request.CorrectionReason is not null;
-                var validated = await ValidateVoucherDimensionsAsync(connection, transaction, user,
-                    request.Lines.Select(line => new VoucherDraftLine(line.AccountId, line.PartyId,
-                        line.CostCenterId, line.Description, line.Debit, line.Credit)).ToArray(),
+                var lines = request.Lines.Select(line => new VoucherDraftLine(line.AccountId, line.PartyId,
+                    line.CostCenterId, line.Description, line.Debit, line.Credit)).ToArray();
+                var inverseCount = 0;
+                if (request.ReversesDocumentId is not null)
+                {
+                    (inverseCount, _) = await ValidateJournalCancellationAsync(connection, transaction, user, request, token);
+                    await ValidateVoucherDimensionsAsync(connection, transaction, user, lines[..inverseCount],
+                        request.OccurredAt, request.ConceptCode, final: true, token, historicalReversal: true);
+                    if (inverseCount == lines.Length) return;
+                }
+                var validated = await ValidateVoucherDimensionsAsync(connection, transaction, user, lines[inverseCount..],
                     request.OccurredAt, request.ConceptCode, final: true, token,
                     validateDraftReadiness: correction || draftVersion is not null,
                     mainPartyId: request.MainPartyId, financialCapture: correction,
@@ -216,6 +222,12 @@ public sealed partial class SqlAccountingStore(
                   JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=@Id
                     AND source.SourceDocumentType=captured.DocumentType AND source.TenantId=captured.TenantId
                     AND source.BusinessId=captured.BusinessId;
+                IF EXISTS(SELECT 1 FROM @Draft captured
+                  JOIN accounting.VoucherDraftLines line ON line.DocumentId=@Id
+                  JOIN dbo.AccountingAccounts a ON a.AccountId=line.AccountId AND a.TenantId=captured.TenantId
+                  WHERE captured.TenantId=@TenantId AND captured.BusinessId=@BusinessId AND captured.SentAt IS NULL
+                    AND line.AccountFunctionAtSave<>COALESCE(a.FinancialFunction,N'General'))
+                  THROW 51415,N'Cambió la función de una cuenta. Revisa las partidas y guarda el borrador antes de contabilizar.',1;
                 SELECT TenantId,BusinessId,DocumentType,[RowVersion],SentAt,FrozenPayload,CapturedReference FROM @Draft;
                 IF @DirectCorrection=1
                     SELECT source.PayloadJson,job.Status
@@ -346,6 +358,11 @@ public sealed partial class SqlAccountingStore(
             throw new AccountingValidationException(error.Number == 51851 ? error.Message
                 : "No se aceptó el cruce. Revisa la sede, moneda y conciliación de las posiciones seleccionadas.");
         }
+        catch (SqlException error) when (error.Number == 51415)
+        {
+            if (transaction.Connection is not null) await transaction.RollbackAsync(CancellationToken.None);
+            throw new AccountingConflictException(error.Message);
+        }
         catch (SqlException error) when (error.Number is 51732 or 51733)
         {
             if (transaction.Connection is not null) await transaction.RollbackAsync(CancellationToken.None);
@@ -435,24 +452,31 @@ public sealed partial class SqlAccountingStore(
               AND (@LiabilityOnly=0 OR AccountType=N'Liability')
               AND (@AssetOnly=0 OR AccountType=N'Asset')
               AND (@AccountId IS NULL OR AccountId=@AccountId)
+              AND (@FunctionFilter IS NULL OR AllowsPosting=1 AND COALESCE(FinancialFunction,N'General')=@FunctionFilter)
               AND (@Search IS NULL OR Code LIKE @Search ESCAPE N'~' OR Name LIKE @Search ESCAPE N'~')
             """;
+        var categoryFilter = query.Category is null ? "" : """
+            AND EXISTS(SELECT 1 FROM accounting.PostingAccountEligibility(
+                @TenantId,@Category,AccountingAccounts.AccountId))
+            """;
         var paymentFilter = query.PaymentType is null ? "" : """
-            AND (EXISTS(SELECT 1 FROM accounting.PaymentMethodCandidateReadiness(@TenantId,@PaymentType,AccountingAccounts.AccountId,@PaymentBankId))
-              OR EXISTS(SELECT 1 FROM accounting.PaymentPostingCategory(N'PosPaymentMethod',@PaymentType) category
-                CROSS APPLY accounting.InitialPostingControl(@TenantId,AccountingAccounts.AccountId,category.Category,@PaymentBankId,NULL) initial))
+            AND EXISTS(SELECT 1 FROM accounting.PaymentMethodCandidateReadiness(
+                @TenantId,@PaymentType,AccountingAccounts.AccountId,@PaymentBankId))
             """;
         await using var command = new SqlCommand($"""
             SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
-              FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt,OpensSupplierPayable
-            FROM dbo.AccountingAccounts {filters} {paymentFilter} ORDER BY Code,AccountId
+              FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
+            FROM dbo.AccountingAccounts {filters} {categoryFilter} {paymentFilter} ORDER BY Code,AccountId
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {paymentFilter};
+            SELECT COUNT(*) FROM dbo.AccountingAccounts {filters} {categoryFilter} {paymentFilter};
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@ExpenseOnly", query.ExpenseOnly);
         command.Parameters.AddWithValue("@LiabilityOnly", query.LiabilityOnly);
         command.Parameters.AddWithValue("@AssetOnly", query.AssetOnly);
+        command.Parameters.Add("@FunctionFilter", SqlDbType.NVarChar, 64).Value = (object?)query.FinancialFunction ?? DBNull.Value;
+        if (query.Category is not null)
+            command.Parameters.Add("@Category", SqlDbType.NVarChar, 128).Value = query.Category;
         if (query.PaymentType is not null)
         {
             command.Parameters.Add("@PaymentType", SqlDbType.NVarChar, 32).Value = query.PaymentType;
@@ -482,7 +506,7 @@ public sealed partial class SqlAccountingStore(
         await connection.OpenAsync(cancellationToken);
         await using var command = new SqlCommand("""
             SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
-              FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt,OpensSupplierPayable
+              FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
             FROM dbo.AccountingAccounts WHERE TenantId=@TenantId ORDER BY Code;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
@@ -685,8 +709,7 @@ public sealed partial class SqlAccountingStore(
             if (existing is not null)
             {
                 if (existing.Code != request.Code || existing.Name != request.Name || existing.AccountType != request.AccountType ||
-                    existing.AllowsPosting != request.AllowsPosting || existing.RequiresParty != request.RequiresParty || existing.Semantics != request.Semantics ||
-                    existing.OpensSupplierPayable != request.OpensSupplierPayable)
+                    existing.AllowsPosting != request.AllowsPosting || existing.RequiresParty != request.RequiresParty || existing.Semantics != request.Semantics)
                     throw new AccountingConflictException("El identificador ya pertenece a otra configuración de cuenta.");
                 await transaction.CommitAsync(cancellationToken);
                 return existing;
@@ -694,7 +717,6 @@ public sealed partial class SqlAccountingStore(
             await ValidateAccountConfigurationAsync(connection, transaction, user.TenantId,
                 request.AccountType, request.AllowsPosting, request.RequiresParty, request.Semantics,
                 cancellationToken);
-            ValidateManualPayableFlag(request.OpensSupplierPayable, request.AllowsPosting, request.AccountType, request.Semantics);
             await using var command = new SqlCommand("""
                 IF LEN(@Code)>6 AND NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK)
                   WHERE TenantId=@TenantId AND Code=@Code)
@@ -703,13 +725,13 @@ public sealed partial class SqlAccountingStore(
                   THROW 51411,N'El código crearía un nivel intermedio sobre cuentas existentes.',1;
                 INSERT dbo.AccountingAccounts
                   (AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,CreatedAt,
-                   OpensSupplierPayable,FinancialFunction,BalanceSide,BankAccountId,PaymentMethodOptionId)
+                   FinancialFunction,BalanceSide,BankAccountId,PaymentMethodOptionId)
                 OUTPUT inserted.AccountId,inserted.Code,inserted.Name,inserted.AccountType,
                   inserted.AllowsPosting,inserted.RequiresParty,inserted.IsActive,inserted.RowVersion,
                   inserted.FinancialFunction,inserted.BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,
-                  inserted.BankAccountId,inserted.PaymentMethodOptionId,inserted.ConfigurationLockedAt,inserted.OpensSupplierPayable
+                  inserted.BankAccountId,inserted.PaymentMethodOptionId,inserted.ConfigurationLockedAt
                 VALUES(@AccountId,@TenantId,@Code,@Name,@AccountType,@AllowsPosting,@RequiresParty,1,@Now,
-                  @OpensPayable,@Function,@Balance,@BankId,@PaymentId);
+                  @Function,@Balance,@BankId,@PaymentId);
                 """, connection, transaction);
             command.Parameters.AddWithValue("@AccountId", request.AccountId);
             command.Parameters.AddWithValue("@TenantId", user.TenantId);
@@ -719,7 +741,6 @@ public sealed partial class SqlAccountingStore(
             command.Parameters.AddWithValue("@AllowsPosting", request.AllowsPosting);
             command.Parameters.AddWithValue("@RequiresParty", request.RequiresParty);
             command.Parameters.AddWithValue("@Now", timeProvider.GetUtcNow());
-            command.Parameters.Add("@OpensPayable", SqlDbType.Bit).Value = request.OpensSupplierPayable;
             AddAccountConfigurationParameters(command, request.Semantics);
             AccountingAccountView result;
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
@@ -757,8 +778,9 @@ public sealed partial class SqlAccountingStore(
         try
         {
             var configurationChanged = false;
+            var prospectivePortfolio = false;
             string? previousCode = null;
-            if (request.Semantics is not null || request.Code is not null || request.OpensSupplierPayable is not null)
+            if (request.Semantics is not null || request.Code is not null)
             {
                 var existing = await ReadAccountForEditAsync(connection, transaction, user.TenantId, accountId, cancellationToken)
                     ?? throw new AccountingConflictException("La cuenta no está disponible en esta empresa.");
@@ -781,20 +803,23 @@ public sealed partial class SqlAccountingStore(
                     configurationChanged = existing.Semantics != request.Semantics;
                     if (configurationChanged)
                     {
-                        if (existing.RowVersion != request.RowVersion || existing.ConfigurationLocked)
+                        prospectivePortfolio = (existing.Semantics?.FinancialFunction is null or "General") &&
+                            request.Semantics.FinancialFunction is "Payable" or "Receivable" or "SupplierAdvance" or "CustomerAdvance" &&
+                            (existing.Semantics is null || existing.Semantics.BalanceSide == request.Semantics.BalanceSide) &&
+                            existing.Semantics?.BankAccountId is null && existing.Semantics?.PaymentMethodOptionId is null;
+                        if (!existing.IsActive || existing.RowVersion != request.RowVersion ||
+                            existing.ConfigurationLocked && !prospectivePortfolio)
                             throw new AccountingConflictException("La cuenta cambió o ya fue utilizada. Su configuración financiera se conserva.");
                         await ValidateAccountConfigurationAsync(connection, transaction, user.TenantId,
                             existing.AccountType, existing.AllowsPosting, request.RequiresParty, request.Semantics, cancellationToken);
                     }
                 }
-                ValidateManualPayableFlag(request.OpensSupplierPayable ?? existing.OpensSupplierPayable,
-                    existing.AllowsPosting, existing.AccountType, request.Semantics ?? existing.Semantics);
             }
 
             await using var command = new SqlCommand("""
                 IF NOT EXISTS(SELECT 1 FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK)
                   WHERE AccountId=@AccountId AND TenantId=@TenantId
-                    AND (RowVersion=@Version OR (@Configure=0 AND (@Code IS NULL OR Code=@Code) AND (@OpensPayable IS NULL OR OpensSupplierPayable=@OpensPayable) AND Name COLLATE Latin1_General_100_BIN2=@Name AND RequiresParty=@RequiresParty)))
+                    AND (RowVersion=@Version OR (@Configure=0 AND (@Code IS NULL OR Code=@Code) AND Name COLLATE Latin1_General_100_BIN2=@Name AND RequiresParty=@RequiresParty)))
                   THROW 51415,N'La cuenta cambió o no está disponible. Actualiza la lista antes de guardar.',1;
                 IF @RequiresParty=1 AND @Configure=0 AND EXISTS(SELECT 1 FROM accounting.BankAccounts bank
                   JOIN dbo.AccountingAccounts account ON account.BankAccountId=bank.BankAccountId AND account.TenantId=bank.TenantId
@@ -803,7 +828,23 @@ public sealed partial class SqlAccountingStore(
                   THROW 51411,N'Una cuenta vinculada a un banco activo no puede exigir tercero.',1;
                 IF @Configure=1 AND EXISTS(SELECT 1 FROM dbo.AccountingAccounts
                   WHERE TenantId=@TenantId AND AccountId=@AccountId AND ConfigurationLockedAt IS NOT NULL)
+                  AND @ProspectivePortfolio=0
                   THROW 51415,N'La configuración financiera ya fue utilizada y no puede reasignarse.',1;
+                IF @Configure=1 AND EXISTS(
+                    SELECT 1 FROM dbo.AccountingAccountMappings mapping
+                    WHERE mapping.TenantId=@TenantId AND mapping.AccountId=@AccountId
+                      AND NOT EXISTS (SELECT 1 FROM accounting.PostingCategoryControlFunction(mapping.Category) allowed
+                          WHERE allowed.FinancialFunction=@Function))
+                  THROW 51415,N'La función es incompatible con una asignación de cuentas automáticas.',1;
+                IF @ProspectivePortfolio=1 AND (
+                    EXISTS(SELECT 1 FROM reference.PaymentMethods WHERE TenantId=@TenantId AND AccountId=@AccountId AND IsActive=1)
+                    OR EXISTS(SELECT 1 FROM reference.FinancialConcepts WHERE TenantId=@TenantId AND AccountId=@AccountId AND IsActive=1)
+                    OR EXISTS(SELECT 1 FROM dbo.DocumentWithholdingLines WHERE AccountId=@AccountId)
+                    OR EXISTS(SELECT 1 FROM dbo.WithholdingRules WHERE DefaultAccountId=@AccountId OR SaleAccountId=@AccountId)
+                    OR EXISTS(SELECT 1 FROM accounting.VoucherDraftLines line
+                      JOIN dbo.AccountingPostingJobs job ON job.SourceDocumentId=line.DocumentId AND job.TenantId=@TenantId
+                      WHERE line.AccountId=@AccountId AND job.Status NOT IN(N'Posted',N'Cancelled')))
+                  THROW 51415,N'Revisa los vínculos activos del auxiliar y sus comprobantes pendientes antes de habilitar cartera o anticipos.',1;
                 IF @Code<>@PreviousCode
                 BEGIN
                   IF EXISTS(SELECT 1 FROM dbo.AccountingAccounts WITH(UPDLOCK,HOLDLOCK)
@@ -823,21 +864,33 @@ public sealed partial class SqlAccountingStore(
                     (SELECT @Code AS Code FOR JSON PATH,WITHOUT_ARRAY_WRAPPER));
                 END;
                 INSERT dbo.AuditLogs(UserId,TenantId,BusinessId,Action,EntityType,EntityId,OldValues,NewValues)
-                SELECT @UserId,@TenantId,@BusinessId,N'AccountingAccount.ManualPayableChanged',N'AccountingAccount',
-                  CONVERT(nvarchar(36),@AccountId),(SELECT a.OpensSupplierPayable AS OpensSupplierPayable FOR JSON PATH,WITHOUT_ARRAY_WRAPPER),
-                  (SELECT @OpensPayable AS OpensSupplierPayable FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
+                SELECT @UserId,@TenantId,@BusinessId,N'AccountingAccount.FunctionChanged',N'AccountingAccount',
+                  CONVERT(nvarchar(36),@AccountId),
+                  (SELECT a.FinancialFunction AS FinancialFunction FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
+                  (SELECT @Function AS FinancialFunction FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
                 FROM dbo.AccountingAccounts a
-                WHERE a.TenantId=@TenantId AND a.AccountId=@AccountId AND a.OpensSupplierPayable<>@OpensPayable AND a.RowVersion=@Version;
+                WHERE @Configure=1 AND a.TenantId=@TenantId AND a.AccountId=@AccountId AND a.RowVersion=@Version
+                  AND (a.FinancialFunction IS NULL OR a.FinancialFunction<>@Function);
                 UPDATE dbo.AccountingAccounts SET Name=@Name,RequiresParty=@RequiresParty,Code=COALESCE(@Code,Code),
-                  OpensSupplierPayable=COALESCE(@OpensPayable,OpensSupplierPayable),
                   FinancialFunction=CASE WHEN @Configure=1 THEN @Function ELSE FinancialFunction END,
                   BalanceSide=CASE WHEN @Configure=1 THEN @Balance ELSE BalanceSide END,
                   BankAccountId=CASE WHEN @Configure=1 THEN @BankId ELSE BankAccountId END,
                   PaymentMethodOptionId=CASE WHEN @Configure=1 THEN @PaymentId ELSE PaymentMethodOptionId END
                 WHERE AccountId=@AccountId AND TenantId=@TenantId AND RowVersion=@Version
-                  AND (Name COLLATE Latin1_General_100_BIN2<>@Name OR RequiresParty<>@RequiresParty OR @Configure=1 OR Code<>@Code OR OpensSupplierPayable<>@OpensPayable);
+                  AND (Name COLLATE Latin1_General_100_BIN2<>@Name OR RequiresParty<>@RequiresParty OR @Configure=1 OR Code<>@Code);
+                IF @Configure=1 AND EXISTS(
+                    SELECT 1 FROM reference.PaymentMethods form
+                    JOIN reference.Options method ON method.OptionId=form.PaymentTypeId AND method.CatalogCode=N'payment-method'
+                    CROSS APPLY (VALUES (N'PosPaymentMethod',form.UseForSales),
+                      (N'CustomerPaymentMethod',form.UseForReceipts),(N'SupplierPaymentMethod',form.UseForSupplierPayments),
+                      (N'CustomerPaymentMethod',form.UseForPayroll),(N'Voucher',form.UseForVouchers)) usage(SourceType,Enabled)
+                    WHERE form.TenantId=@TenantId AND form.AccountId=@AccountId AND form.IsActive=1 AND usage.Enabled=1
+                      AND NOT EXISTS (SELECT 1 FROM accounting.PaymentMethodAccountReadiness(@TenantId,method.Code,@AccountId) ready
+                        WHERE ready.SourceType=usage.SourceType OR usage.SourceType=N'Voucher'
+                          AND ready.SourceType IN(N'CustomerPaymentMethod',N'SupplierPaymentMethod')))
+                  THROW 51415,N'La función es incompatible con una forma de pago activa.',1;
                 SELECT AccountId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,RowVersion,
-                  FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt,OpensSupplierPayable
+                  FinancialFunction,BalanceSide,CAST(NULL AS uniqueidentifier) BusinessId,BankAccountId,PaymentMethodOptionId,ConfigurationLockedAt
                 FROM dbo.AccountingAccounts WHERE AccountId=@AccountId AND TenantId=@TenantId;
                 """, connection, transaction);
             command.Parameters.AddWithValue("@TenantId", user.TenantId);
@@ -850,7 +903,7 @@ public sealed partial class SqlAccountingStore(
             command.Parameters.AddWithValue("@Name", request.Name);
             command.Parameters.AddWithValue("@RequiresParty", request.RequiresParty);
             command.Parameters.AddWithValue("@Configure", configurationChanged);
-            command.Parameters.Add("@OpensPayable", SqlDbType.Bit).Value = (object?)request.OpensSupplierPayable ?? DBNull.Value;
+            command.Parameters.AddWithValue("@ProspectivePortfolio", prospectivePortfolio);
             AddAccountConfigurationParameters(command, request.Semantics);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -874,13 +927,6 @@ public sealed partial class SqlAccountingStore(
         }
     }
 
-    private static void ValidateManualPayableFlag(bool enabled, bool allowsPosting, string type, AccountingAccountSemantics? definition)
-    {
-        if (enabled && (!allowsPosting || type != "Liability" ||
-            definition is not null && (definition.BalanceSide != "Credit" || definition.FinancialFunction is not ("General" or "Payable"))))
-            throw new AccountingValidationException("Para generar cuentas por pagar elige un auxiliar de pasivo de naturaleza crédito sin otro uso financiero.");
-    }
-
     private static AccountingAccountView ReadAccount(SqlDataReader reader) => new(
         reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
         reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6),
@@ -888,7 +934,7 @@ public sealed partial class SqlAccountingStore(
         reader.IsDBNull(8) ? null : new(
             reader.GetString(8), reader.GetString(9),
             reader.IsDBNull(10) ? null : reader.GetGuid(10), reader.IsDBNull(11) ? null : reader.GetGuid(11),
-            reader.IsDBNull(12) ? null : reader.GetGuid(12)), !reader.IsDBNull(13), reader.GetBoolean(14));
+            reader.IsDBNull(12) ? null : reader.GetGuid(12)), !reader.IsDBNull(13));
 
     private static byte[] RequiredRecordVersion(string? value)
     {
@@ -949,9 +995,6 @@ public sealed partial class SqlAccountingStore(
         try
         {
             await using (var validate = new SqlCommand("""
-                IF @BusinessId IS NULL AND @EffectiveTo IS NULL AND @EffectiveFrom<=@Today
-                    AND EXISTS(SELECT 1 FROM accounting.PostingCategoryControlFunction(@Category) WHERE PortfolioControl=1)
-                  EXEC accounting.BindPostingControl @TenantId,@AccountId,@Category;
                 IF NOT EXISTS(SELECT 1 FROM accounting.PostingAccountReadiness(@TenantId,@Category,@AccountId))
                   THROW 51402,N'El auxiliar no está disponible o no corresponde al tipo contable y configuración de esta categoría.',1;
                 IF @BusinessId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.Businesses
@@ -966,7 +1009,6 @@ public sealed partial class SqlAccountingStore(
                   THROW 51404,'The accounting mapping overlaps another validity range.',1;
                 """, connection, transaction))
             {
-                validate.Parameters.Add("@Today", SqlDbType.Date).Value = timeProvider.GetUtcNow().UtcDateTime.Date;
                 AddMapping(validate, request);
                 await validate.ExecuteNonQueryAsync(cancellationToken);
             }
@@ -2427,12 +2469,9 @@ public sealed partial class SqlAccountingStore(
                 var account = await ReadAccountForEditAsync(connection, transaction, user.TenantId, initialAccountId, cancellationToken)
                     ?? throw new AccountingConflictException("El auxiliar no pertenece a esta empresa.");
                 if (!account.IsActive || !account.AllowsPosting || account.AccountType != "Asset" || account.RequiresParty ||
-                    account.Semantics is { FinancialFunction: not ("General" or "Bank") } ||
-                    account.Semantics?.BankAccountId is not null)
+                    account.Semantics is not { FinancialFunction: "Bank", BankAccountId: null })
                     throw new AccountingValidationException("Selecciona un auxiliar activo del activo, sin tercero obligatorio ni vínculo bancario previo.");
-                var semantics = account.Semantics is { } configured
-                    ? configured with { FinancialFunction = "Bank", BalanceSide = "Debit", BankAccountId = request.BankAccountId }
-                    : new AccountingAccountSemantics("Bank", "Debit", null, request.BankAccountId, null);
+                var semantics = account.Semantics! with { BankAccountId = request.BankAccountId };
                 await UpdateAccountInTransactionAsync(connection, transaction, user, initialAccountId,
                     new(account.Name, account.RequiresParty, account.RowVersion!, semantics), cancellationToken);
             }

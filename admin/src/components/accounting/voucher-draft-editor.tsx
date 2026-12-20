@@ -345,6 +345,10 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         : `El comprobante tiene una diferencia de ${money.format(Math.abs(difference))}. Revisa los importes o agrega la partida con su cuenta y valor antes de guardar el comprobante definitivo.`);
       return;
     }
+    if (lines.some(line => line.validationError)) {
+      setError("Revisa las partidas señaladas y guarda el borrador antes de contabilizar.");
+      return;
+    }
     const current = dirty || !saved ? await persistDraft() : saved;
     if (!current) return;
     if (!current.canSend) {
@@ -780,13 +784,20 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
             const canBalance = !readOnly && !fiscalDocument && !item.value.withholding &&
               !item.value.existingPosition && !item.value.paymentEvidence && !item.value.financialConceptId;
             const kind = item.value.debit > 0 && item.value.credit > 0 ? "D/C" : item.value.debit > 0 ? "D" : item.value.credit > 0 ? "C" : "—";
+            let effect: string | null = null;
+            if (!readOnly && !item.value.existingPosition && !item.value.withholding && !item.value.financialConceptId) {
+              if (item.accountFunction === "Payable" && form.voucherTypeCode === "Accounting" && kind === "C")
+                effect = "Cuenta por pagar al proveedor";
+              if (item.accountFunction === "Receivable" && kind === "D") effect = "Cuenta por cobrar";
+              if (item.accountFunction === "SupplierAdvance" && kind === "D") effect = "Anticipo a proveedor";
+              if (item.accountFunction === "CustomerAdvance" && kind === "C") effect = "Anticipo de cliente";
+            }
             return <tr key={item.value.lineId ?? index} aria-label={`Partida ${index + 1}`} title={item.validationError ?? undefined} style={{ height: rowHeight }} className={`border-t align-middle hover:bg-muted/30 ${item.validationError ? "bg-amber-100" : ""}`}>
               <td className="px-2 text-center"><span title={kind === "D" ? "Débito" : kind === "C" ? "Crédito" : undefined} className="inline-flex min-w-7 justify-center rounded-md bg-muted px-1 py-1 font-bold">{kind}</span></td>
-              <td className="p-1">{appliedPayments.has(item.value.lineId!) ? <p title={`Cuenta utilizada al contabilizar: ${appliedPayments.get(item.value.lineId!)!.accountCode} · ${appliedPayments.get(item.value.lineId!)!.accountName}`} className="truncate px-2 text-xs">{appliedPayments.get(item.value.lineId!)!.accountCode} · {appliedPayments.get(item.value.lineId!)!.accountName}</p> : <AccountSelect value={item.value.accountId ?? ""} resolveMissing={false} disabled={!!item.value.withholding || form.payloadVersion === 4 && !form.occurredAt || !!item.value.existingPosition || !!item.value.paymentEvidence?.paymentMethodId || !!item.value.financialConceptId} accounts={item.value.accountId && item.accountCode ? [{ accountId: item.value.accountId, code: item.accountCode, name: item.accountName ?? "" }] : []} onChange={(accountId, account) => updateLine(index, { value: { ...item.value, accountId, ...(accountId !== item.value.accountId && account?.opensSupplierPayable && form.voucherTypeCode === "Accounting" ? { dueDate: null, reference: null } : {}) },
+              <td className="p-1">{appliedPayments.has(item.value.lineId!) ? <p title={`Cuenta utilizada al contabilizar: ${appliedPayments.get(item.value.lineId!)!.accountCode} · ${appliedPayments.get(item.value.lineId!)!.accountName}`} className="truncate px-2 text-xs">{appliedPayments.get(item.value.lineId!)!.accountCode} · {appliedPayments.get(item.value.lineId!)!.accountName}</p> : <AccountSelect value={item.value.accountId ?? ""} resolveMissing={false} disabled={!!item.value.withholding || form.payloadVersion === 4 && !form.occurredAt || !!item.value.existingPosition || !!item.value.paymentEvidence?.paymentMethodId || !!item.value.financialConceptId} accounts={item.value.accountId && item.accountCode ? [{ accountId: item.value.accountId, code: item.accountCode, name: item.accountName ?? "" }] : []} onChange={(accountId, account) => updateLine(index, { value: { ...item.value, accountId },
                   accountCode: account?.code ?? null, accountName: account?.name ?? null,
-                  opensSupplierPayable: account?.opensSupplierPayable, accountFunction: account?.semantics?.financialFunction })} />}
-                {!readOnly && item.opensSupplierPayable && form.voucherTypeCode === "Accounting" && item.value.credit > 0 && !item.value.existingPosition && !item.value.withholding && !item.value.financialConceptId &&
-                  <p className="px-2 text-xs text-teal-700">Cuenta por pagar al proveedor</p>}
+                  accountFunction: account?.semantics?.financialFunction })} />}
+                {effect && <p className="truncate px-2 text-xs text-muted-foreground" title={effect}>{effect}</p>}
                 {item.value.paymentEvidence?.paymentMethodName && <p title={appliedPayments.get(item.value.lineId!)?.name ?? item.value.paymentEvidence.paymentMethodName} className="truncate px-2 text-xs text-muted-foreground">{appliedPayments.get(item.value.lineId!)?.name ?? item.value.paymentEvidence.paymentMethodName}</p>}
                 {item.value.financialConceptId&&<p title={`${item.financialConceptCode} · ${item.financialConceptName}`} className="truncate px-2 text-xs text-muted-foreground">{item.financialConceptCode} · {item.financialConceptName}</p>}
               </td>
@@ -826,7 +837,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
               <td className="p-1 text-right">{form.payloadVersion === 4 && !item.value.withholding && !item.value.existingPosition &&
                 (item.value.financialConceptId || (form.voucherTypeCode === "Accounting" && !!item.value.paymentEvidence) ||
                   (!inlinePaymentVoucher && !item.value.paymentEvidence?.paymentMethodId &&
-                  !(item.opensSupplierPayable && form.voucherTypeCode === "Accounting") &&
+                  !(item.accountFunction === "Payable" && form.voucherTypeCode === "Accounting") &&
                   !["Cash", "CardClearing", "CreditCardLiability"].includes(item.accountFunction ?? "") &&
                   !(item.accountFunction === "Bank" && form.voucherTypeCode === "Disbursement"))) && <Button variant="ghost" size="icon" title="Detalles de la partida" aria-label={`Detalles de la partida ${index + 1}`} onClick={() => setDetailLineId(item.value.lineId!)}><FileText className="h-4 w-4" /></Button>}<Button variant="ghost" size="icon" title="Intercambiar débito y crédito" disabled={!!item.value.financialConceptId || !!item.value.withholding} aria-label={`Intercambiar débito y crédito de la partida ${index + 1}`} onClick={() => updateValue(index, {debit:item.value.credit,credit:item.value.debit})}><ArrowLeftRight className="h-4 w-4" /></Button><Button variant="ghost" size="icon" title="Duplicar partida" aria-label={`Duplicar partida ${index + 1}`} disabled={!!item.value.withholding || lines.length >= journalLineLimit} onClick={() => { setLines(current => [...current.slice(0, index + 1), { ...item, value: { ...item.value, lineId: crypto.randomUUID() } }, ...current.slice(index + 1)]); markChanged(); }}><Copy className="h-4 w-4" /></Button><Button variant="ghost" size="icon" title="Eliminar partida" aria-label={`Eliminar partida ${index + 1}`} disabled={lines.some(line=>line.value.financialConceptTargetLineId===item.value.lineId)} onClick={() => { setLines(current => current.filter((_, position) => position !== index)); markChanged(new Set(lines.filter((_, position) => position !== index).map(line => line.value.lineId!))); }}><Trash2 className="h-4 w-4" /></Button></td>
             </tr>;

@@ -30,12 +30,12 @@ public static class AccountingApi
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/account-options", async (HttpContext context,
             int? page, int? pageSize, string? search, bool? expenseOnly, Guid? accountId, bool? liabilityOnly, bool? assetOnly,
-            string? paymentType, Guid? paymentBankId,
+            string? paymentType, Guid? paymentBankId, string? category,
             AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.AccountOptionsAsync(context.User.ToAccountingIdentity(),
                 new(page ?? 1, pageSize ?? 10, search, expenseOnly == true, accountId,
                     LiabilityOnly: liabilityOnly == true, AssetOnly: assetOnly == true,
-                    PaymentType: paymentType, PaymentBankId: paymentBankId), token), Results.Ok))
+                    PaymentType: paymentType, PaymentBankId: paymentBankId, Category: category), token), Results.Ok))
             .RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/readiness", async (HttpContext context, DateOnly? effectiveFrom, string? openingBalanceMode, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.GetReadinessAsync(context.User.ToAccountingIdentity(), effectiveFrom, openingBalanceMode, token), Results.Ok)).RequireAuthorization("accounting.user");
@@ -106,10 +106,10 @@ public static class AccountingApi
             })).RequireAuthorization("accounting.user");
         endpoints.MapPost("/api/commerce/v1/accounting/manual/drafts/{documentId:guid}/send", async (HttpContext context, Guid documentId, SendVoucherDraftRequest request, AccountingService service, CancellationToken token) =>
             await ExecuteAsync(() => service.SendVoucherDraftAsync(context.User.ToAccountingIdentity(), documentId, request, token), Results.Ok)).RequireAuthorization("accounting.user");
-        endpoints.MapGet("/api/commerce/v1/accounting/accounts", async (HttpContext context, int? page, int? pageSize, string? search, AccountingService service, CancellationToken token) =>
-            page.HasValue || pageSize.HasValue || search is not null
+        endpoints.MapGet("/api/commerce/v1/accounting/accounts", async (HttpContext context, int? page, int? pageSize, string? search, string? financialFunction, AccountingService service, CancellationToken token) =>
+            page.HasValue || pageSize.HasValue || search is not null || financialFunction is not null
                 ? await ExecuteAsync(() => service.AccountOptionsAsync(context.User.ToAccountingIdentity(),
-                    new(page ?? 1, pageSize ?? 25, search, IncludeStructural: true, IncludeInactive: true), token), Results.Ok)
+                    new(page ?? 1, pageSize ?? 25, search, IncludeStructural: true, IncludeInactive: true, FinancialFunction: financialFunction), token), Results.Ok)
                 : await ExecuteAsync(() => service.ListAccountsAsync(context.User.ToAccountingIdentity(), token), Results.Ok)).RequireAuthorization("accounting.user");
         endpoints.MapGet("/api/commerce/v1/accounting/bank-account-options",async (HttpContext context,int? page,int? pageSize,string? search,AccountingService service,CancellationToken token)=>
             await ExecuteAsync(()=>service.PageBankAccountOptionsAsync(context.User.ToAccountingIdentity(),page??1,pageSize??20,search,token),Results.Ok)).RequireAuthorization("accounting.user");

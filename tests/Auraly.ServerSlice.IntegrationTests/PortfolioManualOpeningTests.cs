@@ -26,12 +26,12 @@ public sealed partial class PayablesVerticalSliceTests
         {
             var pathAccount = $"/api/commerce/v1/accounting/accounts/{creditor.AccountId}";
             using var mark = await client.PutAsJsonAsync(pathAccount,
-                new UpdateAccountingAccountRequest(creditor.Name, creditor.RequiresParty, creditor.RowVersion!, OpensSupplierPayable: true));
+                new UpdateAccountingAccountRequest(creditor.Name, true, creditor.RowVersion!, new("Payable", "Credit", null, null, null)));
             Assert.True(mark.IsSuccessStatusCode, await mark.Content.ReadAsStringAsync());
             creditor = (await mark.Content.ReadFromJsonAsync<AccountingAccountView>())!;
-            Assert.True(creditor.OpensSupplierPayable);
+            Assert.Equal("Payable", creditor.Semantics?.FinancialFunction);
             using var invalid = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/accounts/{expense.AccountId}",
-                new UpdateAccountingAccountRequest(expense.Name, expense.RequiresParty, expense.RowVersion!, OpensSupplierPayable: true));
+                new UpdateAccountingAccountRequest(expense.Name, true, expense.RowVersion!, new("Payable", "Credit", null, null, null)));
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         }
         var at = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.FromHours(-5));
@@ -59,11 +59,10 @@ public sealed partial class PayablesVerticalSliceTests
             // The first posting can lock the nature and change the account's row version.
             var account = (await client.GetFromJsonAsync<AccountingAccountOptionPage>(
                 $"/api/commerce/v1/accounting/account-options?accountId={creditor.AccountId}&page=1&pageSize=1"))!.Items.Single();
-            Assert.True(account.OpensSupplierPayable);
+            Assert.Equal("Payable", account.Semantics?.FinancialFunction);
             using var unmark = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/accounts/{account.AccountId}",
-                new UpdateAccountingAccountRequest(account.Name, account.RequiresParty, account.RowVersion!, OpensSupplierPayable: false));
-            Assert.True(unmark.IsSuccessStatusCode, await unmark.Content.ReadAsStringAsync());
-            Assert.False((await unmark.Content.ReadFromJsonAsync<AccountingAccountView>())!.OpensSupplierPayable);
+                new UpdateAccountingAccountRequest(account.Name, account.RequiresParty, account.RowVersion!, new("General", "Credit", null, null, null)));
+            Assert.Equal(HttpStatusCode.Conflict, unmark.StatusCode);
             var positionId = Assert.Single(posted.FinancialEffects.Positions).PositionId;
             var choices = await client.GetFromJsonAsync<AccountingOpenPositionPage>(
                 $"/api/commerce/v1/accounting/open-positions?subledgerKind=Payable&subledgerId={positionId}&page=1&pageSize=10");
@@ -103,6 +102,47 @@ public sealed partial class PayablesVerticalSliceTests
     }
 
     [Fact]
+    public async Task A_draft_reviews_the_new_function_before_it_can_open_a_supplier_balance()
+    {
+        await ConfigureSeriesAndAccountingAsync(Guid.NewGuid());
+        using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
+            AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend, PayablesPermissionCodes.Read);
+        var expense = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
+            "5135", "Expense", "General", "Debit");
+        var supplierAccount = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
+            "2335", "Liability", "General", "Credit");
+        var documentId = Guid.NewGuid();
+        var path = $"/api/commerce/v1/accounting/manual/drafts/{documentId}";
+        var request = new SaveVoucherDraftRequest(documentId, AccountingManualDocumentTypes.ManualVoucher,
+            new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.FromHours(-5)), "MANUAL_VOUCHER", "Borrador por revisar", null,
+            [new(expense.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "", 6000m, 0, LineId: Guid.NewGuid()),
+             new(supplierAccount.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "", 0, 6000m, LineId: Guid.NewGuid())],
+            null, null, MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
+        using var saved = await client.PutAsJsonAsync(path, request);
+        saved.EnsureSuccessStatusCode();
+        var draft = (await saved.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+        using var configured = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/accounts/{supplierAccount.AccountId}",
+            new UpdateAccountingAccountRequest(supplierAccount.Name, true, supplierAccount.RowVersion!,
+                new("Payable", "Credit", null, null, null)));
+        configured.EnsureSuccessStatusCode();
+
+        var needsReview = (await client.GetFromJsonAsync<VoucherDraftView>(path))!;
+        Assert.False(needsReview.CanSend);
+        Assert.Contains("Cambió la función", needsReview.Lines[1].ValidationError);
+        using var refused = await client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(draft.RowVersion));
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Payables WHERE SourceDocumentId=@Id", documentId));
+
+        using var reviewed = await client.PutAsJsonAsync(path, request with { RowVersion = draft.RowVersion });
+        reviewed.EnsureSuccessStatusCode();
+        var ready = (await reviewed.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+        Assert.True(ready.CanSend);
+        using var sent = await client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(ready.RowVersion));
+        Assert.True(sent.IsSuccessStatusCode, await sent.Content.ReadAsStringAsync());
+        Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Payables WHERE SourceDocumentId=@Id", documentId));
+    }
+
+    [Fact]
     public async Task Manual_transport_voucher_uses_only_the_selected_auxiliary_not_its_sibling_or_parent()
     {
         await ConfigureSeriesAndAccountingAsync(Guid.NewGuid());
@@ -113,12 +153,12 @@ public sealed partial class PayablesVerticalSliceTests
         var prefix = sibling.Code[..^2];
         const string accounts = "/api/commerce/v1/accounting/accounts";
         var create = new CreateAccountingAccountRequest(Guid.NewGuid(), fixture.TenantId, prefix + "02", "Transporte", "Liability",
-            true, false, new("General", "Credit", null, null, null), OpensSupplierPayable: true);
+            true, true, new("Payable", "Credit", null, null, null));
         using var summary = await client.PostAsJsonAsync(accounts, create with { AccountId = Guid.NewGuid(), Code = "239812", AllowsPosting = false });
         Assert.Equal(HttpStatusCode.BadRequest, summary.StatusCode);
         using var add = await client.PostAsJsonAsync(accounts, create);
         Assert.True(add.IsSuccessStatusCode, await add.Content.ReadAsStringAsync());
-        Assert.True((await add.Content.ReadFromJsonAsync<AccountingAccountView>())!.OpensSupplierPayable);
+        Assert.Equal("Payable", (await add.Content.ReadFromJsonAsync<AccountingAccountView>())!.Semantics?.FinancialFunction);
         var id = Guid.NewGuid();
         var capture = new SaveVoucherDraftRequest(id, AccountingManualDocumentTypes.ManualVoucher,
             new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.FromHours(-5)), "MANUAL_VOUCHER", "Dos auxiliares", null,
@@ -130,8 +170,8 @@ public sealed partial class PayablesVerticalSliceTests
         using var draft = await client.PutAsJsonAsync(path, capture);
         Assert.True(draft.IsSuccessStatusCode, await draft.Content.ReadAsStringAsync());
         var saved = (await draft.Content.ReadFromJsonAsync<VoucherDraftView>())!;
-        Assert.False(saved.Lines[1].OpensSupplierPayable);
-        Assert.True(saved.Lines[2].OpensSupplierPayable);
+        Assert.Equal("General", saved.Lines[1].AccountFunction);
+        Assert.Equal("Payable", saved.Lines[2].AccountFunction);
         using var send = await client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(saved.RowVersion));
         Assert.True(send.IsSuccessStatusCode, await send.Content.ReadAsStringAsync());
         var posted = (await client.GetFromJsonAsync<VoucherDraftView>(path))!;

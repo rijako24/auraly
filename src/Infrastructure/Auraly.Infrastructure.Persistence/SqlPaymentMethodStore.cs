@@ -137,10 +137,6 @@ public sealed class SqlPaymentMethodStore(SqlServerConnectionFactory connections
             IF (@Type=N'Credit' AND (@Receipts=1 OR @Suppliers=1 OR @Payroll=1 OR @VoucherUsage=1))
               OR (@Payroll=1 AND @Type NOT IN(N'Cash',N'Transfer'))
               THROW 51220,N'El tipo no admite los usos seleccionados.',1;
-            IF @Active=1 BEGIN
-              DECLARE @Category nvarchar(128)=(SELECT Category FROM accounting.PaymentPostingCategory(N'PosPaymentMethod',@Type));
-              EXEC accounting.BindPostingControl @Tenant,@Account,@Category,@Bank,@Id;
-            END;
             IF @RowVersion IS NULL
               INSERT reference.PaymentMethods(TenantId,PaymentMethodId,Code,Name,PaymentTypeId,AccountId,BankAccountId,
                 UseForSales,UseForReceipts,UseForSupplierPayments,UseForPayroll,UseForVouchers,IsActive,SortOrder,Version,CreatedAt,UpdatedAt)
