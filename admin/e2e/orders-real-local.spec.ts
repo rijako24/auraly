@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Response } from "@playwright/test";
-import type { AccountingEntry } from "../src/services/api/accounting";
+import type { AccountingCostCenterPage, AccountingEntry } from "../src/services/api/accounting";
 import type { CustomerAcceptance, PartyWorkspaceDetail } from "../src/services/api/parties";
 import type { SellerCatalogPage, SellerOrderResult } from "../src/services/api/seller-orders";
 import type { CommerceOrderDetail, InvoiceOrdersResponse } from "../src/services/orders/commerce-orders-client";
@@ -25,8 +25,11 @@ for (const scenario of [
   const workspace = (await scopedJson<SalesWorkspaceOption[]>("GET", `${api}/pos/workspace/options`))
     .find(item => item.businessId === businessId && item.pointOfSaleMode === "DirectSale");
   expect(workspace, "La base aislada necesita una bodega habilitada para venta directa.").toBeTruthy();
+  const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET",
+    `${api}/accounting/cost-centers?isActive=true&page=1&pageSize=1`);
+  expect(center, "La sede de prueba necesita un centro de costo activo.").toBeTruthy();
   const session = await scopedJson<{ workSessionId: string }>("POST", `${api}/work-sessions/current`, {
-    businessId, warehouseId: workspace!.warehouseId, deviceId: null,
+    businessId, warehouseId: workspace!.warehouseId, deviceId: null, costCenterId: center.costCenterId,
   });
   const active = await scopedJson<{ draftId: string; version: number; sourceOrderId: string | null; lines: Array<{ description: string }> }>("POST", `${api}/pos/drafts/active`, {
     context: { businessId, warehouseId: workspace!.warehouseId, workSessionId: session.workSessionId },
@@ -68,7 +71,7 @@ for (const scenario of [
   await scopedJson("POST", `${api}/inventory-adjustments/confirm`, {
     documentId: stockDocumentId, businessId, warehouseId: workspace!.warehouseId,
     occurredAt: new Date().toISOString(), reasonCode: openingReason!.code,
-    costCenterId: null, notes: "Existencias de la regresión local de pedidos",
+    costCenterId: center.costCenterId, notes: "Existencias de la regresión local de pedidos",
     lines: [{ lineNumber: 1, productId: createdProduct.productId, quantityChange: openingStock, explicitUnitCost: 10000 }],
   }, { "Idempotency-Key": `inventory-adjustment-${stockDocumentId}` });
   const balancesPath = `${api}/inventory/balances?warehouseId=${workspace!.warehouseId}&productId=${createdProduct.productId}&page=1&pageSize=50`;
@@ -99,6 +102,10 @@ for (const scenario of [
     await warehousePicker.click();
     await page.getByRole("option").filter({hasText:workspace!.warehouseName}).first().click();
   }
+  const centerPicker = page.getByRole("combobox", { name: "Centro de costo de facturación", exact: true });
+  await centerPicker.click();
+  await page.getByPlaceholder("Buscar centro por código o nombre…").fill(center.code);
+  await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
   await page.getByRole("button", { name: "Comprobante de venta", exact: true }).click();
   const loadedDraft = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/pos/drafts/active") && response.ok());
   await page.getByRole("button", { name: "Continuar a ventas", exact: true }).click();
