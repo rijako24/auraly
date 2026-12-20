@@ -518,7 +518,8 @@ internal static class PortfolioOriginalAccountScenario
         }
         using var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
             new CreateAccountingAccountRequest(accountId, fixture.TenantId, code, "Otro auxiliar de la obligación",
-                receivable ? "Asset" : "Liability", true, true));
+                receivable ? "Asset" : "Liability", true, true,
+                new(receivable ? "Receivable" : "Payable", receivable ? "Debit" : "Credit", null, null, null)));
         Assert.True(account.IsSuccessStatusCode, await account.Content.ReadAsStringAsync());
         using var mapping = await client.PutAsJsonAsync("/api/commerce/v1/accounting/account-mappings",
             new SetAccountMappingRequest(fixture.TenantId, fixture.BusinessId,

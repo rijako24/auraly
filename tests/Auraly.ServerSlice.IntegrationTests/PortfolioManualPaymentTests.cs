@@ -426,38 +426,25 @@ public sealed partial class PayablesVerticalSliceTests
             response.EnsureSuccessStatusCode();
             unclassified.Add(accountId);
         }
-        // A default for automatic card sales is not evidence of a payment in a manual journal.
+        // Automatic card sales require an auxiliary already configured for that purpose.
         using var cardDefault = await client.PutAsJsonAsync("/api/commerce/v1/accounting/account-mappings",
             new SetAccountMappingRequest(fixture.TenantId, fixture.BusinessId, "DebitCardClearing", unclassified[2],
                 DateOnly.FromDateTime(at.Date), DateOnly.FromDateTime(at.AddDays(1).Date)));
-        Assert.True(cardDefault.IsSuccessStatusCode, await cardDefault.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Conflict, cardDefault.StatusCode);
         var unclassifiedId = Guid.NewGuid();
-        try
+        using (var response = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}", capture with
         {
-            using (var response = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}", capture with
-            {
-                DocumentId = unclassifiedId, VoucherTypeCode = "Accounting", WorkSessionId = null,
-                Lines = [new(unclassified[0], fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 60, 0, LineId: Guid.NewGuid()),
-                    new(unclassified[2], fixture.SupplierPartyId, fixture.BusinessId, "Otros deudores", 40, 0, LineId: Guid.NewGuid()),
-                    new(unclassified[1], fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida por clasificar", 0, 100, LineId: Guid.NewGuid())]
-            }))
-            {
-                response.EnsureSuccessStatusCode();
-                var ordinary = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
-                using var submittedOrdinary = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}/send", new SendVoucherDraftRequest(ordinary.RowVersion));
-                Assert.True(submittedOrdinary.IsSuccessStatusCode, await submittedOrdinary.Content.ReadAsStringAsync());
-                Assert.Equal("Posted", (await submittedOrdinary.Content.ReadFromJsonAsync<VoucherDraftView>())!.Status);
-            }
-        }
-        finally
+            DocumentId = unclassifiedId, VoucherTypeCode = "Accounting", WorkSessionId = null,
+            Lines = [new(unclassified[0], fixture.SupplierPartyId, fixture.BusinessId, "Gasto", 60, 0, LineId: Guid.NewGuid()),
+                new(unclassified[2], fixture.SupplierPartyId, fixture.BusinessId, "Otros deudores", 40, 0, LineId: Guid.NewGuid()),
+                new(unclassified[1], fixture.SupplierPartyId, fixture.BusinessId, "Contrapartida por clasificar", 0, 100, LineId: Guid.NewGuid())]
+        }))
         {
-            await using var cleanup = new SqlConnection(fixture.ConnectionString);
-            await cleanup.OpenAsync();
-            await using var remove = new SqlCommand("DELETE dbo.AccountingAccountMappings WHERE TenantId=@Tenant AND BusinessId=@Business AND AccountId=@Id AND Category=N'DebitCardClearing'", cleanup);
-            remove.Parameters.AddWithValue("@Tenant", fixture.TenantId);
-            remove.Parameters.AddWithValue("@Business", fixture.BusinessId);
-            remove.Parameters.AddWithValue("@Id", unclassified[2]);
-            Assert.Equal(1, await remove.ExecuteNonQueryAsync());
+            response.EnsureSuccessStatusCode();
+            var ordinary = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+            using var submittedOrdinary = await client.PostAsJsonAsync($"/api/commerce/v1/accounting/manual/drafts/{unclassifiedId}/send", new SendVoucherDraftRequest(ordinary.RowVersion));
+            Assert.True(submittedOrdinary.IsSuccessStatusCode, await submittedOrdinary.Content.ReadAsStringAsync());
+            Assert.Equal("Posted", (await submittedOrdinary.Content.ReadFromJsonAsync<VoucherDraftView>())!.Status);
         }
         Assert.Equal(1, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id", unclassifiedId));
         VoucherDraftView saved;

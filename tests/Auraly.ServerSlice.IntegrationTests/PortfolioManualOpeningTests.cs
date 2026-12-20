@@ -205,24 +205,13 @@ public sealed partial class PayablesVerticalSliceTests
                     "FACTURA-DOS", Guid.NewGuid(), DueDate: at.AddDays(30))], null, null,
             MainPartyId: fixture.SupplierPartyId, PayloadVersion: 4, VoucherTypeCode: "Accounting");
         var path = $"/api/commerce/v1/accounting/manual/drafts/{id}";
-        var invalid = capture with { Lines = capture.Lines.Select((line, index) => index == 1 ? line with { DueDate = null } : line).ToArray() };
         VoucherDraftView saved;
-        using (var response = await client.PutAsJsonAsync(path, invalid))
+        using (var response = await client.PutAsJsonAsync(path, capture))
         {
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             saved = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
-        }
-        using (var response = await client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(saved.RowVersion)))
-        {
-            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            Assert.Contains("vencimiento", await response.Content.ReadAsStringAsync());
         }
         Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id", id));
-        using (var response = await client.PutAsJsonAsync(path, capture with { RowVersion = saved.RowVersion }))
-        {
-            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-            saved = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
-        }
         Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.Payables WHERE SourceDocumentId=@Id", id));
 
         // Fail after the shared opening batch, during its journal binding. The

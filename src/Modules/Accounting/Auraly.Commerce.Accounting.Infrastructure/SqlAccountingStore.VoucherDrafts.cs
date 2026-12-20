@@ -67,8 +67,14 @@ public sealed partial class SqlAccountingStore
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         await using (var check = new SqlCommand("""
-            SELECT TenantId,BusinessId,DocumentType,RowVersion,ContentHash,SentAt,ClonedFromDocumentId,PayloadVersion
-            FROM accounting.VoucherDrafts WITH(UPDLOCK,HOLDLOCK) WHERE DocumentId=@Id;
+            SELECT d.TenantId,d.BusinessId,d.DocumentType,d.RowVersion,d.ContentHash,d.SentAt,
+              d.ClonedFromDocumentId,d.PayloadVersion,
+              CONVERT(bit,CASE WHEN EXISTS(
+                SELECT 1 FROM accounting.VoucherDraftLines l
+                JOIN dbo.AccountingAccounts a ON a.AccountId=l.AccountId AND a.TenantId=d.TenantId
+                WHERE l.DocumentId=d.DocumentId AND l.AccountFunctionAtSave<>COALESCE(a.FinancialFunction,N'General'))
+                THEN 1 ELSE 0 END) AS RequiresAccountReview
+            FROM accounting.VoucherDrafts d WITH(UPDLOCK,HOLDLOCK) WHERE d.DocumentId=@Id;
             IF @@ROWCOUNT=0
               SELECT SourceDocumentId FROM dbo.AccountingSourceDocuments WITH(UPDLOCK,HOLDLOCK)
               WHERE SourceDocumentId=@Id AND SourceDocumentType=@Type;
@@ -82,7 +88,7 @@ public sealed partial class SqlAccountingStore
                 if (reader.GetGuid(0) != user.TenantId || reader.GetGuid(1) != user.BusinessId ||
                     reader.GetString(2) != request.DocumentType || !reader.IsDBNull(5) || NullableId(reader, 6) != request.ClonedFromDocumentId)
                     throw new AccountingConflictException("El comprobante no está disponible para edición.");
-                if (((byte[])reader[4]).AsSpan().SequenceEqual(hash))
+                if (((byte[])reader[4]).AsSpan().SequenceEqual(hash) && !reader.GetBoolean(8))
                 {
                     await reader.DisposeAsync();
                     var replay = await ReadVoucherDraftAsync(connection, transaction, user, request.DocumentId, cancellationToken);
