@@ -19,9 +19,9 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
     [InlineData("Inventory", "Asset", "Receivable", "General", "Debit")]
     [InlineData("CustomerCreditsPayable", "Liability", "General", "CustomerAdvance", "Credit")]
     [InlineData("SupplierCreditsReceivable", "Asset", "General", "SupplierAdvance", "Debit")]
-    [InlineData("NetPayrollPayable", "Liability", "General", "Payable", "Credit")]
-    [InlineData("EmployeeLoansReceivable", "Asset", "General", "Receivable", "Debit")]
-    [InlineData("EmployeeShortagesReceivable", "Asset", "General", "Receivable", "Debit")]
+    [InlineData("NetPayrollPayable", "Liability", "Payable", "General", "Credit")]
+    [InlineData("EmployeeLoansReceivable", "Asset", "Receivable", "General", "Debit")]
+    [InlineData("EmployeeShortagesReceivable", "Asset", "Receivable", "General", "Debit")]
     [InlineData("WithholdingIncomeTaxPayable", "Liability", "CustomerAdvance", "General", "Credit")]
     [InlineData("TransferClearing", "Asset", "Cash", "General", "Debit")]
     [InlineData("CashClosureDifferencesPending", "Asset", "Receivable", "General", "Debit")]
@@ -641,7 +641,7 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
     }
 
     [Fact]
-    public async Task Puc_capture_omits_operational_roles_and_a_form_only_offers_unused_compatible_accounts()
+    public async Task Payment_account_search_only_offers_explicit_compatible_functions()
     {
         using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Configure, AccountingPermissionCodes.Read);
         using var setup = await client.PutAsync("/api/commerce/v1/accounting/defaults", null);
@@ -659,6 +659,12 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         Assert.Equal("General",account.Semantics!.FinancialFunction);
         var options = await client.GetFromJsonAsync<AccountingAccountOptionPage>(
             $"/api/commerce/v1/accounting/account-options?paymentType=Cash&search={code}");
+        Assert.DoesNotContain(options!.Items, item => item.AccountId == id);
+        using var classify = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/accounts/{id}",
+            new UpdateAccountingAccountRequest(account.Name, false, account.RowVersion!, new("Cash", "Debit", null, null, null)));
+        classify.EnsureSuccessStatusCode();
+        options = await client.GetFromJsonAsync<AccountingAccountOptionPage>(
+            $"/api/commerce/v1/accounting/account-options?paymentType=Cash&search={code}");
         Assert.Contains(options!.Items, item => item.AccountId == id);
         using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
@@ -668,7 +674,7 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         Assert.Equal(1,await prevent.ExecuteNonQueryAsync());
         var locked = await client.GetFromJsonAsync<AccountingAccountOptionPage>(
             $"/api/commerce/v1/accounting/account-options?paymentType=Cash&search={code}");
-        Assert.DoesNotContain(locked!.Items, item => item.AccountId == id);
+        Assert.Contains(locked!.Items, item => item.AccountId == id);
     }
 
     [Theory]
@@ -702,10 +708,18 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
             var lookup = $"/api/commerce/v1/accounting/account-options?accountId={accountId}";
             var before = Assert.Single((await client.GetFromJsonAsync<AccountingAccountOptionPage>(lookup))!.Items);
             Assert.Equal("General", before.Semantics!.FinancialFunction);
+            using var incompatible = await client.PutAsJsonAsync(mappingsUrl, assignment);
+            Assert.Equal(HttpStatusCode.Conflict, incompatible.StatusCode);
+            using var configure = await client.PutAsJsonAsync($"{accountsUrl}/{accountId}",
+                new UpdateAccountingAccountRequest(before.Name, true, before.RowVersion!,
+                    new(expected, balanceSide, null, null, null)));
+            configure.EnsureSuccessStatusCode();
+            var configured = (await configure.Content.ReadFromJsonAsync<AccountingAccountView>())!;
             using var saved = await client.PutAsJsonAsync(mappingsUrl, assignment);
             Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
             var after = Assert.Single((await client.GetFromJsonAsync<AccountingAccountOptionPage>(lookup))!.Items);
             Assert.Equal(expected, after.Semantics!.FinancialFunction);
+            Assert.Equal(configured.RowVersion, after.RowVersion);
             using var edited = await client.PutAsJsonAsync($"{accountsUrl}/{accountId}", new
             {
                 name = "Cartera con tercero", requiresParty = true, after.RowVersion, semantics = new { balanceSide }
@@ -908,7 +922,8 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
     {
         using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure);
         using var create = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
-            new CreateAccountingAccountRequest(Guid.NewGuid(), fixture.TenantId, "1110059801", "Banco sin tercero", "Asset", true, false));
+            new CreateAccountingAccountRequest(Guid.NewGuid(), fixture.TenantId, "1110059801", "Banco sin tercero", "Asset", true, false,
+                new("Bank", "Debit", null, null, null)));
         create.EnsureSuccessStatusCode();
         var account = (await create.Content.ReadFromJsonAsync<AccountingAccountView>())!;
         await using var connection = new SqlConnection(fixture.ConnectionString);
@@ -919,8 +934,7 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
         using var bank = await client.PutAsJsonAsync($"/api/commerce/v1/accounting/bank-accounts/{bankId:D}",
             new SaveBankAccountRequest(bankId, account.AccountId, type, "Banco prueba", bankId.ToString("N"), "Banco prueba", false, true, null));
         bank.EnsureSuccessStatusCode();
-        // The compatibility bank input now configures the same account through
-        // the PUC participant, so its optimistic version changes as well.
+        // The bank binds a PUC auxiliary that already has the Bank function.
         var configured = await client.GetFromJsonAsync<AccountingAccountOptionPage>(
             $"/api/commerce/v1/accounting/accounts?page=1&pageSize=25&search={account.Code}");
         account = Assert.Single(configured!.Items);
