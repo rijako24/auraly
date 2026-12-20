@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { SaveVoucherDraft, VoucherDraft, VoucherFiscalPreview } from "../src/services/api/accounting";
-import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
+import { financialVoucherScenario, installFinancialVoucherContext, mockVoucherList } from "./support/financial-voucher";
 
 for (const width of [1440, 390]) {
   test(`documento soporte conserva la revisión y exige revisarla después de editar partidas (${width})`, async ({ page, baseURL }) => {
@@ -93,7 +93,9 @@ for (const width of [1440, 390]) {
     await expect(dialog.getByText("Revisión completa", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Conservar datos fiscales", exact: true }).click();
     await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
+    await mockVoucherList(page, () => draft);
     await page.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
+    await page.getByRole("button", { name: "Ver documento", exact: true }).click();
     await expect(first.getByLabel("Descripción de la partida", { exact: true })).toBeDisabled();
     expect(fiscalSends).toBe(0);
     await page.getByRole("button", { name: "Enviar documento soporte a la DIAN" }).click();

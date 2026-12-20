@@ -5,7 +5,7 @@ import { DocumentNumbers } from "@/components/documents/document-numbers";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
-import { CalendarClock, Landmark, FilePenLine, Files } from "lucide-react";
+import { CalendarClock, FilePenLine, Files } from "lucide-react";
 import { usePayableDetail, usePayables } from "@/hooks/use-payables";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
@@ -23,7 +23,7 @@ import { PortfolioTransactions } from "@/components/payments/portfolio-transacti
 import { PortfolioUnapplicationDialog, type PortfolioUnapplicationTarget } from "@/components/payments/portfolio-unapplication-dialog";
 import { PortfolioPaymentWizard } from "@/components/payments/portfolio-payment-wizard";
 import { useQueryClient } from "@tanstack/react-query";
-import { PortfolioLedgerTabs, type PortfolioLedgerTab, type PartyRow } from "@/components/payments/portfolio-ledger-tabs";
+import { PortfolioPaymentActions, PortfolioLedgerTabs, type PortfolioLedgerTab, type PartyRow } from "@/components/payments/portfolio-ledger-tabs";
 import { PortfolioAdjustmentDialog } from "@/components/payments/portfolio-adjustment-dialog";
 import { type PartyRoleSelection } from "@/components/parties/party-role-select";
 import { partiesApi, type PartySiteRoleOption } from "@/services/api/parties";
@@ -68,6 +68,8 @@ export default function PayablesPage() {
   const [unapplicationTarget, setUnapplicationTarget] = useState<PortfolioUnapplicationTarget | null>(null);
   const [adjustmentOpen, setAdjustmentOpen] = useState(false);
   const [adjustmentObligationId, setAdjustmentObligationId] = useState<string | null>(null);
+  const [voucherMode,setVoucherMode]=useState(false);
+  const canVoucher = !!permissions?.includes("accounting.read") && permissions.includes("accounting.manual.create");
   const [portfolioPaymentOpen,setPortfolioPaymentOpen]=useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [paymentTarget,setPaymentTarget]=useState<PayableDetail>();
@@ -135,11 +137,13 @@ export default function PayablesPage() {
     },
   ], [formatDate]);
 
-  const openPayment = () => {
+  const openPayment = (voucher: boolean) => {
+    setVoucherMode(voucher);
     if (!detail || detail.outstandingAmount <= 0) return;
     setPaymentTarget(detail); setPaymentPartySiteId(detail.partySiteId??undefined); setPaymentPartySiteName(detail.partySiteName??undefined); setSelectedId(undefined); setPortfolioPaymentOpen(true);
   };
-  const openPartyPayment = (item: PartyRow) => {
+  const openPartyPayment = (item: PartyRow, voucher = false) => {
+    setVoucherMode(voucher);
     if (!canPay) return;
     setPaymentTarget(undefined);
     setPaymentPartySiteId(item.partySiteId??undefined);
@@ -153,10 +157,10 @@ export default function PayablesPage() {
       <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
         <div><h1 className="text-2xl font-semibold tracking-tight">Cuentas por pagar</h1>
         <p className="text-muted-foreground">Obligaciones de compras y gastos, con sus pagos aplicados.</p></div>
-        <div className="ml-auto flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setReportOpen(true)}><Files className="mr-2 h-4 w-4"/>Reportes</Button>{permissions?.includes("accounting.manual.create")&&<Button variant="outline" onClick={()=>{setAdjustmentObligationId(null);setAdjustmentOpen(true)}}><FilePenLine className="mr-2 h-4 w-4"/>Ajuste de cartera</Button>}{canPay&&<Button onClick={()=>{setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined);setPaymentPartySiteName(undefined);setPortfolioPaymentOpen(true)}}><Landmark className="mr-2 h-4 w-4"/>Pagar proveedores</Button>}</div>
+        <div className="ml-auto flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setReportOpen(true)}><Files className="mr-2 h-4 w-4"/>Reportes</Button>{permissions?.includes("accounting.manual.create")&&<Button variant="outline" onClick={()=>{setAdjustmentObligationId(null);setAdjustmentOpen(true)}}><FilePenLine className="mr-2 h-4 w-4"/>Ajuste de cartera</Button>}{canPay&&<PortfolioPaymentActions direction="payable" canVoucher={canVoucher} onOpen={voucher=>{setVoucherMode(voucher);setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined);setPaymentPartySiteName(undefined);setPortfolioPaymentOpen(true)}}/>}</div>
       </header>
 
-    <PortfolioLedgerTabs direction="payable" value={activeTab} onValueChange={setActiveTab} search={search.trim()||undefined} partyId={supplierId} partySiteId={partySiteId} status={status==="all"?undefined:status} overdue={overdue} from={from||undefined} to={to||undefined} onRefreshInvoices={()=>void query.refetch()} onPartyClick={openPartyPayment} onInvoiceClick={setSelectedId} invoiceSummary={query.isError ? undefined : query.data} invoiceLoading={query.isFetching} filters={
+    <PortfolioLedgerTabs direction="payable" value={activeTab} onValueChange={setActiveTab} search={search.trim()||undefined} partyId={supplierId} partySiteId={partySiteId} status={status==="all"?undefined:status} overdue={overdue} from={from||undefined} to={to||undefined} onRefreshInvoices={()=>void query.refetch()} onPartyClick={openPartyPayment} canPay={canPay} canVoucher={canVoucher} onInvoiceClick={setSelectedId} invoiceSummary={query.isError ? undefined : query.data} invoiceLoading={query.isFetching} filters={
       <details className="rounded-xl border bg-card p-4"><summary className="cursor-pointer font-medium">Filtros</summary><div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-4">
         <PagedEntitySelect<PartySiteRoleOption> queryKey={["payable-supplier-site-options",businessId]} value={partySiteId??""} selectedOption={supplierFilter} placeholder="Filtrar por proveedor y sede" ariaLabel="Filtrar proveedor y sede" loadPage={(term,page,pageSize)=>partiesApi.portfolioSiteOptions({role:"Supplier",search:term||undefined,page,pageSize})} getOption={item=>({value:item.partySiteId,label:`${item.displayName} · ${item.siteName}`,description:item.identification})} onChange={(_,option,item)=>{if(!item)return;setSupplierId(item.roleId);setPartySiteId(item.partySiteId);setSupplierFilter(option);setPage(1)}} onClear={()=>{setSupplierId(undefined);setPartySiteId(undefined);setSupplierFilter(null);setPage(1)}}/>
         <ServerSearchInput value={search} onSearch={(value) => { setSearch(value); setPage(1); }} isSearching={query.isFetching} placeholder="Número de documento o identificación" />
@@ -224,7 +228,7 @@ export default function PayablesPage() {
                 } : undefined} />
               <DialogFooter>
                 <Button variant="outline" onClick={() => setSelectedId(undefined)}>Cerrar</Button>{permissions?.includes("accounting.manual.create") && <Button variant="outline" onClick={() => { setAdjustmentObligationId(detail.payableId); setSelectedId(undefined); setAdjustmentOpen(true); }}>Ajuste de cartera</Button>}
-                {canPay && detail.outstandingAmount > 0 && <Button onClick={openPayment}><Landmark className="mr-2 h-4 w-4" /> Registrar pago</Button>}
+                {canPay && detail.outstandingAmount > 0 && <PortfolioPaymentActions direction="payable" canVoucher={canVoucher} onOpen={openPayment}/>}
               </DialogFooter>
             </div>
           ) : <p className="py-8 text-center text-destructive">No fue posible cargar la obligación.</p>}
@@ -233,7 +237,7 @@ export default function PayablesPage() {
 
       {businessId && <PortfolioAdjustmentDialog direction="Payable" businessId={businessId} open={adjustmentOpen} obligationId={adjustmentObligationId} onClose={() => setAdjustmentOpen(false)} />}
       {businessId && unapplicationTarget && <PortfolioUnapplicationDialog businessId={businessId} target={unapplicationTarget} onClose={() => setUnapplicationTarget(null)} />}
-      <PortfolioPaymentWizard direction="payable" open={portfolioPaymentOpen} onOpenChange={open=>{setPortfolioPaymentOpen(open);if(!open){setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined);setPaymentPartySiteName(undefined)}}} onCompleted={()=>{for(const key of ["payables","payable-suppliers","payable-payments","payable"]){void queryClient.invalidateQueries({queryKey:[key,businessId]});}}} initialInvoice={paymentTarget?{id:paymentTarget.payableId,number:paymentTarget.documentNumber,dueDate:paymentTarget.dueDate,outstanding:paymentTarget.outstandingAmount,currency:paymentTarget.currencyCode,overdue:false}:null} initialPartySiteId={paymentPartySiteId} initialPartySiteName={paymentPartySiteName} initialParty={paymentTarget?{partyId:"",roleId:paymentTarget.supplierId,role:"Supplier",displayName:paymentTarget.supplierName,identification:paymentTarget.supplierIdentification,supplierPurchaseEvidencePolicy:null,supplierDefaultPaymentDueDays:null,customerId:null,supplierId:paymentTarget.supplierId,sellerId:null,carrierId:null,employeeId:null,userId:null}:paymentParty}/>
+      <PortfolioPaymentWizard voucherMode={voucherMode} direction="payable" open={portfolioPaymentOpen} onOpenChange={open=>{setPortfolioPaymentOpen(open);if(!open){setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined);setPaymentPartySiteName(undefined)}}} onCompleted={()=>{for(const key of ["payables","payable-suppliers","payable-payments","payable"]){void queryClient.invalidateQueries({queryKey:[key,businessId]});}}} initialInvoice={paymentTarget?{id:paymentTarget.payableId,number:paymentTarget.documentNumber,dueDate:paymentTarget.dueDate,outstanding:paymentTarget.outstandingAmount,currency:paymentTarget.currencyCode,overdue:false}:null} initialPartySiteId={paymentPartySiteId} initialPartySiteName={paymentPartySiteName} initialParty={paymentTarget?{partyId:"",roleId:paymentTarget.supplierId,role:"Supplier",displayName:paymentTarget.supplierName,identification:paymentTarget.supplierIdentification,supplierPurchaseEvidencePolicy:null,supplierDefaultPaymentDueDays:null,customerId:null,supplierId:paymentTarget.supplierId,sellerId:null,carrierId:null,employeeId:null,userId:null}:paymentParty}/>
       {reportOpen && <PortfolioReportDialog direction="payable" onClose={() => setReportOpen(false)}
         initialPartyId={supplierId} initialPartySiteId={partySiteId} initialPartyLabel={supplierFilter?.label}
         initialFrom={from} initialTo={to} initialStatus={status === "all" ? undefined : status}

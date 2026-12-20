@@ -73,7 +73,7 @@ public sealed partial class ReceivablesVerticalSliceTests
             SELECT COUNT(*) FROM dbo.PosSynchronizationOutboxMessages WHERE BusinessId=@BusinessId AND Stream=@Stream;
             """, connection);
         voucherNotices.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
-        voucherNotices.Parameters.AddWithValue("@Stream", PosSynchronizationStreams.ManualVouchers);
+        voucherNotices.Parameters.AddWithValue("@Stream", "ManualVouchers");
         var vouchersBefore = (int)(await voucherNotices.ExecuteScalarAsync())!;
         var before = (int)(await notices.ExecuteScalarAsync())!;
         VoucherDraftView sent;
@@ -89,7 +89,7 @@ public sealed partial class ReceivablesVerticalSliceTests
             Assert.Equal(1, notifications.Count);
         }
         Assert.Equal(sameCustomer ? 1 : 2, (int)(await notices.ExecuteScalarAsync())! - before);
-        Assert.Equal(1, (int)(await voucherNotices.ExecuteScalarAsync())! - vouchersBefore);
+        Assert.Equal(vouchersBefore, (int)(await voucherNotices.ExecuteScalarAsync())!);
         var originalTransaction = await ScalarAsync<Guid>("""
             SELECT ReceivableTransactionId FROM dbo.ReceivableTransactions
             WHERE ReceivableId=@Id AND TransactionType=N'Payment';

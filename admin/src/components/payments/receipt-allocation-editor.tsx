@@ -108,7 +108,7 @@ export function ReceiptAllocationEditor({ businessId, paymentId, documentNumber,
         getOption={position => !used.has(position.subledgerId) && position.accountId && position.accountIsActive &&
           !position.openingLinkIssue && position.availableAmount > 0 && position.currencyCode === "COP"
           ? { value: position.subledgerId, label: position.fiscalNumber ?? position.documentNumber,
-              description: formatCurrency(position.availableAmount, "COP", 4) } : null}
+              description: [formatCurrency(position.availableAmount, "COP", 4), position.observation?.trim()].filter(Boolean).join(" · ") } : null}
         onChange={(_, __, position) => {
           if (position && !used.has(position.subledgerId)) {
             setRows([...rows, { lineId: crypto.randomUUID(), position, amount: null }]);
@@ -119,6 +119,7 @@ export function ReceiptAllocationEditor({ businessId, paymentId, documentNumber,
           className="grid grid-cols-[minmax(0,1fr)_minmax(6rem,10rem)_auto] items-center gap-2 rounded-lg border p-2">
           <div className="min-w-0 break-words text-sm">
             <p>{position.fiscalNumber ?? position.documentNumber}</p>
+            {position.observation?.trim() && <p className="line-clamp-2 text-xs text-muted-foreground" title={position.observation}>{position.observation}</p>}
             <p className="text-xs text-muted-foreground">Saldo {formatCurrency(position.availableAmount, "COP", 4)}</p>
           </div>
           <FormattedNumberInput kind="currency" ariaLabel={`Valor para ${position.documentNumber}`}

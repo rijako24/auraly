@@ -42,17 +42,17 @@ public sealed partial class SqlAccountingStore
         {throw new Auraly.Commerce.Accounting.Application.AccountingValidationException(error.Message);}
     }
     private const string TraceabilityDraftPostingSql = """
-            SELECT DocumentId SourceDocumentId,DocumentType SourceDocumentType,OccurredAt,N'Created' Status,TenantId,BusinessId
+            SELECT DocumentId SourceDocumentId,DocumentType SourceDocumentType,OccurredAt,N'Created' Status,TenantId,BusinessId,CreatedAt
             FROM accounting.VoucherDrafts WHERE SentAt IS NULL
             """;
 
     private static readonly string TraceabilityUnfilteredPostingSql = """
             WITH posting AS (
-              SELECT SourceDocumentId,SourceDocumentType,OccurredAt,Status,TenantId,BusinessId
+              SELECT SourceDocumentId,SourceDocumentType,OccurredAt,Status,TenantId,BusinessId,CreatedAt
               FROM dbo.AccountingPostingJobs
               UNION ALL
               SELECT source.SourceDocumentId,source.SourceDocumentType,source.OccurredAt,
-                     N'MissingAccountingJob',source.TenantId,source.BusinessId
+                     N'MissingAccountingJob',source.TenantId,source.BusinessId,source.AcceptedAt
               FROM #MissingPostingSources source
               WHERE
             """ + "\n" + TraceabilitySourceWithoutJobSql() + "\n" + """
@@ -71,7 +71,7 @@ public sealed partial class SqlAccountingStore
     // the full source/job anti-join. Recheck only those exceptions in posting so
     // concurrent explicit legacy recovery cannot display the source twice.
     private static string TraceabilityMissingPostingSourcesSql(int dateRangeVersion) => $"""
-            SELECT source.SourceDocumentId,source.SourceDocumentType,source.OccurredAt,source.TenantId,source.BusinessId
+            SELECT source.SourceDocumentId,source.SourceDocumentType,source.OccurredAt,source.TenantId,source.BusinessId,source.AcceptedAt
             INTO #MissingPostingSources
             FROM dbo.AccountingSourceDocuments source
             WHERE source.AccountingPostingJobId IS NULL AND source.TenantId=@TenantId AND source.BusinessId=@BusinessId
@@ -94,10 +94,10 @@ public sealed partial class SqlAccountingStore
     private static string TraceabilityPartyMatchesSql(int dateRangeVersion, bool filterSearch) => $"""
             CREATE TABLE #PartyDocumentKeys(SourceDocumentId uniqueidentifier NOT NULL,
               SourceDocumentType nvarchar(64) COLLATE DATABASE_DEFAULT NOT NULL,
-              OccurredAt datetimeoffset(7) NULL,HasAcceptedJob bit NULL);
-            INSERT #PartyDocumentKeys(SourceDocumentId,SourceDocumentType,OccurredAt,HasAcceptedJob)
+              OccurredAt datetimeoffset(7) NULL,HasAcceptedJob bit NULL,AcceptedAt datetimeoffset(7) NULL);
+            INSERT #PartyDocumentKeys(SourceDocumentId,SourceDocumentType,OccurredAt,HasAcceptedJob,AcceptedAt)
               SELECT source.SourceDocumentId,source.SourceDocumentType,source.OccurredAt,
-                CONVERT(bit,CASE WHEN source.AccountingPostingJobId IS NOT NULL THEN 1 ELSE 0 END) FROM accounting.SourcePartyIndex indexedParty
+                CONVERT(bit,CASE WHEN source.AccountingPostingJobId IS NOT NULL THEN 1 ELSE 0 END),source.AcceptedAt FROM accounting.SourcePartyIndex indexedParty
                 -- Keep identity seeks for rare parties, but allow one covered
                 -- tenant/business/date range for a frequent party. RECOMPILE
                 -- below selects the access path for the actual membership size.
@@ -305,7 +305,7 @@ public sealed partial class SqlAccountingStore
     {
         var preparation = TraceabilityFilterValidationSql+"\n"+TraceabilityMatchPreparationSql(search, partyId, dateRangeVersion, financialConceptId);
         var selection = "SELECT job.SourceDocumentId,job.SourceDocumentType,job.OccurredAt,job.Status" +
-            (includeEntry ? ",entry.EntryId" : "");
+            (includeEntry ? ",entry.EntryId" : ",job.CreatedAt RegisteredAt");
         if (TraceabilityMatchesTableSql(search, partyId, financialConceptId) is not { } matches)
             return preparation + TraceabilityUnfilteredPostingSql + "\n" + selection + " INTO #DocumentKeys\n" +
                 TraceabilityFilteredPostingSql("posting", includeEntry, null, null, dateRangeVersion, financialConceptId) + ";\n";
@@ -317,7 +317,7 @@ public sealed partial class SqlAccountingStore
         var acceptedSelection = reuseAcceptedPartyMetadata && partyId.HasValue && search is null && !includeEntry && !financialConceptId.HasValue
             ? """
               SELECT matched.SourceDocumentId,matched.SourceDocumentType,matched.OccurredAt,
-                CONVERT(nvarchar(40),NULL) Status INTO #DocumentKeys
+                CONVERT(nvarchar(40),NULL) Status,matched.AcceptedAt RegisteredAt INTO #DocumentKeys
               FROM #PartyDocumentKeys matched WHERE matched.HasAcceptedJob=1;
               INSERT #DocumentKeys
               """ + "\n" + selection + "\n" +
@@ -336,7 +336,7 @@ public sealed partial class SqlAccountingStore
               INSERT #DocumentKeys
             """ + "\n" + selection + "\n" + TraceabilityFilteredPostingSql("(" + """
             SELECT source.SourceDocumentId,source.SourceDocumentType,source.OccurredAt,
-              N'MissingAccountingJob' Status,source.TenantId,source.BusinessId
+              N'MissingAccountingJob' Status,source.TenantId,source.BusinessId,source.AcceptedAt CreatedAt
             FROM dbo.AccountingSourceDocuments source WITH(INDEX(PK_AccountingSourceDocuments),FORCESEEK)
             WHERE source.AccountingPostingJobId IS NULL AND
             """ + "\n" + TraceabilitySourceWithoutJobSql(matches) + "\n" + """
@@ -437,12 +437,22 @@ public sealed partial class SqlAccountingStore
             """;
 
     private static string TraceabilityDocumentsSql(string? search, Guid? partyId, bool filterStatus, int dateRangeVersion, Guid? financialConceptId) =>
-            TraceabilityDocumentKeysSql(search, partyId, dateRangeVersion, includeEntry: false, reuseAcceptedPartyMetadata: !filterStatus, financialConceptId: financialConceptId) + TraceabilityVoucherFilterSql + "\n" + """
+            TraceabilityDocumentKeysSql(search, partyId, dateRangeVersion, includeEntry: false, reuseAcceptedPartyMetadata: !filterStatus, financialConceptId: financialConceptId) + TraceabilityVoucherFilterSql + "\n" +
+            (dateRangeVersion == 2 ? """
+            SELECT [Start],[End],Seconds INTO #DayOffsets
+            FROM OPENJSON(@DayOffsets) WITH ([Start] datetimeoffset(7),[End] datetimeoffset(7),Seconds int);
+            """ : "") + "\n" + $"""
             -- The same filtered query can switch from five to 50,005 keys.
             -- Size this page sort for its current set, not a prior party's grant.
-            SELECT job.SourceDocumentId,job.SourceDocumentType,job.OccurredAt,job.Status INTO #DocumentPageKeys
+            -- Vouchers capture a calendar date (often noon). A GUID is not a timestamp.
+            SELECT job.SourceDocumentId,job.SourceDocumentType,job.OccurredAt,job.Status,job.RegisteredAt,
+              { (dateRangeVersion == 2
+                ? "CONVERT(date,DATEADD(second,zone.Seconds,SWITCHOFFSET(job.OccurredAt,0)))"
+                : "CONVERT(date,job.OccurredAt)") } AccountingDay
+            INTO #DocumentPageKeys
             FROM #DocumentKeys job
-            ORDER BY job.OccurredAt DESC,job.SourceDocumentId,job.SourceDocumentType
+            {(dateRangeVersion == 2 ? "JOIN #DayOffsets zone ON job.OccurredAt>=zone.[Start] AND job.OccurredAt<zone.[End]" : "")}
+            ORDER BY AccountingDay DESC,job.RegisteredAt DESC,job.SourceDocumentId,job.SourceDocumentType
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY OPTION(RECOMPILE);
             SELECT page.*,entry.EntryId INTO #DocumentPage FROM #DocumentPageKeys page
             LEFT JOIN dbo.AccountingEntries entry ON entry.SourceDocumentId=page.SourceDocumentId

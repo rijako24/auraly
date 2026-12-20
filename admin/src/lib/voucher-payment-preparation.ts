@@ -6,7 +6,7 @@ export function createVoucherPositionLine(position: AccountingOpenPosition, amou
   financialGroupId: string | null, financialDiscountEarned: boolean | null = null): VoucherDraftLineView {
   return { value: {
     lineId: crypto.randomUUID(), accountId: position.accountId, partyId: position.partyId,
-    partySiteId: position.partySiteId, costCenterId: null,
+    partySiteId: position.partySiteId, costCenterId: position.costCenterId ?? null,
     description: `Aplicación ${position.documentNumber}`.slice(0, 500), reference: position.documentNumber.slice(0, 100),
     debit: (position.openingCredit ?? 0) > 0 ? amount : 0, credit: (position.openingDebit ?? 0) > 0 ? amount : 0,
     existingPosition: { subledgerKind: position.subledgerKind, subledgerId: position.subledgerId },
@@ -29,7 +29,7 @@ export function createVoucherPositionLines(position: AccountingOpenPosition, amo
   const accountId = adjustment > 0 ? position.financialDiscountEarnedAccountId : position.financialDiscountLostAccountId;
   if (!accountId) throw new Error("Falta la cuenta del descuento financiero. Revisa su configuración.");
   return [selected, { value: {
-    lineId: crypto.randomUUID(), accountId, partyId: position.partyId, costCenterId: null,
+    lineId: crypto.randomUUID(), accountId, partyId: position.partyId, costCenterId: position.costCenterId ?? null,
     description: `Descuento financiero ${position.documentNumber}`.slice(0, 500),
     reference: position.documentNumber.slice(0, 100), debit: adjustment < 0 ? -adjustment : 0,
     credit: adjustment > 0 ? adjustment : 0, financialGroupId: null,

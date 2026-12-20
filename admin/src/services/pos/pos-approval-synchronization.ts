@@ -9,7 +9,7 @@ export function shouldMaintainApprovalRealtimeConnection(
 export function dashboardSynchronizationStream(raw: string, scope?: { tenantId: string; businessId: string }) {
   const notice = readWorkspaceInvalidation(raw);
   if (notice?.stream === "Approvals") return notice.stream;
-  if ((notice?.stream === "GoodsReceipts" || notice?.stream === "ManualVouchers") && scope &&
+  if (notice?.stream === "GoodsReceipts" && scope &&
       notice.tenantId === scope.tenantId && notice.businessId === scope.businessId) return notice.stream;
   return null;
 }

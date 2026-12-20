@@ -155,6 +155,11 @@ CREATE TABLE [dbo].[AccountingAccounts]
     [BankAccountId] UNIQUEIDENTIFIER NULL,
     [PaymentMethodOptionId] UNIQUEIDENTIFIER NULL REFERENCES [reference].[Options]([OptionId]),
     [ConfigurationLockedAt] DATETIMEOFFSET(7) NULL,
+    [OpensSupplierPayable] BIT NOT NULL CONSTRAINT [DF_AccountingAccounts_OpensSupplierPayable] DEFAULT (0),
+    CONSTRAINT [CK_AccountingAccounts_OpensSupplierPayable] CHECK (
+      [OpensSupplierPayable]=0 OR ([AccountType]=N'Liability' AND [AllowsPosting]=1
+        AND ([BalanceSide] IS NULL OR [BalanceSide]=N'Credit')
+        AND ([FinancialFunction] IS NULL OR [FinancialFunction] IN(N'General',N'Payable')))),
     CONSTRAINT [FK_AccountingAccounts_LegacyBusiness] FOREIGN KEY ([LegacyBusinessId],[TenantId]) REFERENCES [dbo].[Businesses]([BusinessId],[TenantId]),
     CONSTRAINT [FK_AccountingAccounts_Bank] FOREIGN KEY ([TenantId],[BankAccountId]) REFERENCES [accounting].[BankAccounts]([TenantId],[BankAccountId]),
     CONSTRAINT [CK_AccountingAccounts_BalanceSide] CHECK ([BalanceSide] IN(N'Debit',N'Credit')),
@@ -467,7 +472,7 @@ CREATE INDEX [IX_AccountingPostingJobs_Tenant_Status_Date]
 GO
 CREATE INDEX [IX_AccountingPostingJobs_Scope_Date]
     ON [dbo].[AccountingPostingJobs]([TenantId],[BusinessId],[OccurredAt] DESC,[SourceDocumentId],[SourceDocumentType])
-    INCLUDE([Status]);
+    INCLUDE([Status],[CreatedAt]);
 GO
 
 CREATE TABLE [dbo].[AccountingEntries]

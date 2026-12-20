@@ -18,6 +18,42 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixture, ITestOutputHelper output)
 {
     [Fact]
+    public async Task Documents_sort_by_site_day_then_registration_before_paging()
+    {
+        using var scope = fixture.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
+        var user = new AccountingUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
+            new HashSet<string> { AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
+                AccountingPermissionCodes.Activate, AccountingPermissionCodes.ManualCreate });
+        await service.EnsureDefaultsAsync(user);
+        await service.ActivateAsync(user, new(new(2026, 1, 1), "COP", "ZeroDeclared"));
+        var reference = $"ORDER-{Guid.NewGuid():N}";
+        var date = new DateTimeOffset(2026, 10, 29, 12, 0, 0, TimeSpan.FromHours(-5));
+        async Task<Guid> Save(DateTimeOffset at)
+        {
+            var saved = await service.SaveVoucherDraftAsync(user, new(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher,
+                at, "MANUAL_VOUCHER", "Orden de captura", reference,
+                [new(null, null, fixture.BusinessId, "Primera", 0, 0, LineId: Guid.NewGuid()),
+                 new(null, null, fixture.BusinessId, "Segunda", 0, 0, LineId: Guid.NewGuid())],
+                null, null, PayloadVersion: 2));
+            return saved.DocumentId;
+        }
+        var first = await Save(date.AddHours(11).ToUniversalTime());
+        var second = await Save(date);
+        var latest = await Save(date);
+        var backdated = await Save(date.AddDays(-1));
+        async Task<Guid[]> Read(int page)
+        {
+            var result = await service.ListDocumentsAsync(user, new(2026, 10, 28), new(2026, 10, 30),
+                AccountingManualDocumentTypes.ManualVoucher, "Created", reference, page, 2, dateRangeVersion: 2);
+            Assert.Equal(4, result.TotalCount);
+            return result.Items.Select(row => row.SourceDocumentId).ToArray();
+        }
+        Assert.Equal(new[] { latest, second }, await Read(1));
+        Assert.Equal(new[] { first, backdated }, await Read(2));
+    }
+
+    [Fact]
     public async Task Discard_removes_only_the_selected_unsent_draft_and_rejects_a_stale_version()
     {
         using var scope = fixture.CreateScope();

@@ -257,7 +257,7 @@ public sealed class AccountingTraceabilityPerformanceTests(ServerSliceFixture fi
             diagnostic.Parameters.AddWithValue("@TenantId", user.TenantId);
             diagnostic.Parameters.AddWithValue("@BusinessId", user.BusinessId);
             await Auraly.BuildingBlocks.Infrastructure.Persistence.SqlBusinessLocalDates.BindSourceDateRangeAsync(
-                diagnostic, user.TenantId, user.BusinessId, new(2026, 10, 1), new(2026, 10, 31), failure.Version, default);
+                diagnostic, user.TenantId, user.BusinessId, new(2026, 10, 1), new(2026, 10, 31), failure.Version, default, bindDayOffsets: true);
             diagnostic.Parameters.AddWithValue("@DocumentType", DBNull.Value);
             diagnostic.Parameters.AddWithValue("@VoucherTypeCode", DBNull.Value);
             diagnostic.Parameters.AddWithValue("@FinancialConceptId", DBNull.Value);
@@ -283,7 +283,7 @@ public sealed class AccountingTraceabilityPerformanceTests(ServerSliceFixture fi
                         XNamespace planNamespace = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
                         if (failure.Name == "frequent-party" && plan.Descendants(planNamespace + "StmtSimple")
                             .Any(statement => ((string?)statement.Attribute("StatementText"))?.Contains(
-                                "INSERT #PartyDocumentKeys(SourceDocumentId,SourceDocumentType,OccurredAt,HasAcceptedJob)",
+                                "INSERT #PartyDocumentKeys(SourceDocumentId,SourceDocumentType,OccurredAt,HasAcceptedJob,AcceptedAt)",
                                 StringComparison.Ordinal) == true))
                         {
                             var sourceReads = plan.Descendants(planNamespace + "RelOp").Where(operation =>

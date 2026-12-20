@@ -2213,8 +2213,12 @@ function CostDocumentGrid({ title, documents, supplierNames, onOpen, onRemove }:
               <td className="text-right">{formatCurrency(subtotal)} {document.currencyCode}</td>
               <td className="text-right">{formatCurrency(tax)} {document.currencyCode}</td>
               <td className="text-right font-semibold">{formatCurrency(subtotal + tax)} {document.currencyCode}</td>
-              <td className="px-2 text-right"><Button type="button" size="sm" variant="ghost" onClick={() => onOpen(document)}>Ver</Button>
-                <Button type="button" size="icon" variant="ghost" aria-label={`Eliminar ${document.documentNumber || "documento"}`} onClick={() => onRemove(document.costDocumentId)}><Trash2 className="h-4 w-4" /></Button></td>
+              <td className="px-2 text-right">
+                <div className="inline-flex items-center gap-1 align-middle">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => onOpen(document)}>Ver</Button>
+                  <Button type="button" size="icon" variant="ghost" aria-label={`Eliminar ${document.documentNumber || "documento"}`} onClick={() => onRemove(document.costDocumentId)}><Trash2 className="h-4 w-4" /></Button>
+                </div>
+              </td>
             </tr>;
           })}</tbody>
         </table></div>}

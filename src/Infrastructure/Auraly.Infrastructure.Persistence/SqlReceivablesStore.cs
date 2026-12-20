@@ -178,9 +178,15 @@ public sealed partial class SqlReceivablesStore(
               page.CurrencyCode,page.OriginalAmount,page.OutstandingAmount,page.DueDate,
               page.Status,page.CreatedAt,page.IsOverdue,page.PartySiteId,page.PartySiteName,
               COALESCE(paid.PaidAmount,0),page.PartyId,
-              COALESCE(page.InvoiceIssuedAt,issue.IssuedAt),page.SourceDocumentType,COALESCE(sale.FiscalNumber,fiscal.FiscalNumber)
+              COALESCE(page.InvoiceIssuedAt,issue.IssuedAt),page.SourceDocumentType,COALESCE(sale.FiscalNumber,fiscal.FiscalNumber),
+              COALESCE(voucher.Description,draft.Observation,LEFT(saleOrder.Notes,1000)) Observation
             FROM #Page page
+            LEFT JOIN accounting.VoucherDrafts voucher ON page.SourceDocumentType=N'ManualAccountingVoucher'
+              AND voucher.DocumentId=page.SourceDocumentId AND voucher.BusinessId=@BusinessId AND voucher.TenantId=@TenantId
             LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=page.SourceDocumentId AND sale.BusinessId=@BusinessId
+            LEFT JOIN dbo.OnlineSalesCheckoutReceipts checkout ON checkout.DocumentId=sale.DocumentId AND checkout.BusinessId=@BusinessId
+            LEFT JOIN dbo.SalesDrafts draft ON draft.SalesDraftId=checkout.SalesDraftId AND draft.BusinessId=@BusinessId
+            LEFT JOIN dbo.Orders saleOrder ON saleOrder.OrderId=checkout.SourceOrderId AND saleOrder.BusinessId=@BusinessId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=page.SourceDocumentId
               AND fiscal.SourceDocumentType=page.SourceDocumentType AND fiscal.BusinessId=@BusinessId
             LEFT JOIN dbo.AccountingSourceDocuments financialSource ON financialSource.SourceDocumentId=page.SourceDocumentId
@@ -207,6 +213,7 @@ public sealed partial class SqlReceivablesStore(
                 DateTimeOffset? issuedAt=reader.IsDBNull(15)?null:reader.GetDateTimeOffset(15);
                 items.Add(item with {OverdueDays=age.OverdueDays,AgingBandCode=age.BandCode,
                     IssuedAt=issuedAt,SourceDocumentType=reader.GetString(16),FiscalNumber=reader.IsDBNull(17)?null:reader.GetString(17),DueOn=age.DueOn,
+                    Observation=reader.IsDBNull(18)?null:reader.GetString(18),
                     IssuedOn=issuedAt is {} issued ? BusinessCalendar.DateAt(issued,zone) : null});
             }
         }

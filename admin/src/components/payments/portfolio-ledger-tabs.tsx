@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, FileText, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, FileText, RefreshCw, Wallet } from "lucide-react";
 import { AccountingDocumentDialog } from "@/components/accounting/accounting-document-dialog";
 import { PortfolioPaymentCorrectionDialog, type PaymentCorrectionTarget } from "@/components/payments/portfolio-payment-correction-dialog";
 import { useRouter } from "next/navigation";
@@ -43,6 +43,7 @@ export function PortfolioLedgerTabs({
   to,
   onRefreshInvoices,
   onPartyClick,
+  canPay, canVoucher,
   onInvoiceClick,
   invoiceSummary,
   invoiceLoading = false,
@@ -60,7 +61,8 @@ export function PortfolioLedgerTabs({
   from?: string;
   to?: string;
   onRefreshInvoices: () => void;
-  onPartyClick: (party: PartyRow) => void;
+  onPartyClick: (party: PartyRow, voucher?: boolean) => void;
+  canPay: boolean; canVoucher: boolean;
   onInvoiceClick: (invoiceId: string) => void;
   invoiceSummary?: { totalCount: number; totalOutstanding: number; totalOverdue: number;
     currencyTotals?: Array<{ currencyCode: string; outstandingAmount: number; overdueAmount: number }> };
@@ -173,8 +175,10 @@ export function PortfolioLedgerTabs({
     <TabsContent value="parties" className="mt-0">
       <LedgerTable loading={loading} failed={failed} isEmpty={partyItems.length === 0} empty="No hay terceros con cartera para estos filtros.">
         <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground"><tr>
-          {[["name",direction === "receivable" ? "Cliente" : "Proveedor"],["invoiceCount","Facturas con saldo"],["originalAmount","Valor original"],["paidAmount","Pagado"],["outstandingAmount","Saldo"],["overdueAmount","Vencido"],...(direction === "payable" ? [["supplierCreditAmount","A favor"]] : [])].map(([by,label])=><SortableLedgerHeader key={by} by={by} label={label} sort={partySort} onClick={()=>toggleSort(partySort,setPartySort,by)}/>)}</tr></thead>
-        <tbody>{partyItems.map(item => <tr key={`${item.id}-${item.partySiteId??"none"}-${item.currencyCode}`} className="cursor-pointer border-t hover:bg-muted/40" onClick={() => onPartyClick(item)}><td className="p-3"><b>{item.name}</b><p className="text-xs text-muted-foreground">{item.identification}{item.partySiteName?` · ${item.partySiteName}`:""}{direction==="payable"?` · ${item.currencyCode}`:""}</p></td><td>{item.invoiceCount}</td><td>{formatCurrency(item.originalAmount,item.currencyCode,4)}</td><td>{formatCurrency(item.paidAmount,item.currencyCode,4)}</td><td className="font-semibold">{formatCurrency(item.outstandingAmount,item.currencyCode,4)}</td><td className="pr-3 text-destructive">{formatCurrency(item.overdueAmount,item.currencyCode,4)}</td>{direction === "payable" && <td className="pr-3 font-semibold">{formatCurrency(item.supplierCreditAmount,"COP",4)}</td>}</tr>)}</tbody>
+          {[["name",direction === "receivable" ? "Cliente" : "Proveedor"],["invoiceCount","Facturas con saldo"],["originalAmount","Valor original"],["paidAmount","Pagado"],["outstandingAmount","Saldo"],["overdueAmount","Vencido"],...(direction === "payable" ? [["supplierCreditAmount","A favor"]] : [])].map(([by,label])=><SortableLedgerHeader key={by} by={by} label={label} sort={partySort} onClick={()=>toggleSort(partySort,setPartySort,by)}/>)}{canPay && <th className="px-3 text-right">Acciones</th>}</tr></thead>
+        <tbody>{partyItems.map(item => <tr key={`${item.id}-${item.partySiteId??"none"}-${item.currencyCode}`} className="cursor-pointer border-t hover:bg-muted/40" onClick={() => onPartyClick(item)}><td className="p-3"><b>{item.name}</b><p className="text-xs text-muted-foreground">{item.identification}{item.partySiteName?` · ${item.partySiteName}`:""}{direction==="payable"?` · ${item.currencyCode}`:""}</p></td><td>{item.invoiceCount}</td><td>{formatCurrency(item.originalAmount,item.currencyCode,4)}</td><td>{formatCurrency(item.paidAmount,item.currencyCode,4)}</td><td className="font-semibold">{formatCurrency(item.outstandingAmount,item.currencyCode,4)}</td><td className="pr-3 text-destructive">{formatCurrency(item.overdueAmount,item.currencyCode,4)}</td>{direction === "payable" && <td className="pr-3 font-semibold">{formatCurrency(item.supplierCreditAmount,"COP",4)}</td>}
+          {canPay && <td className="p-2">{item.outstandingAmount > 0 && <PortfolioPaymentActions compact direction={direction}
+            canVoucher={canVoucher} onOpen={voucher=>onPartyClick(item,voucher)} />}</td>}</tr>)}</tbody>
       </LedgerTable>
       <Pager page={current?.page ?? page} pages={current?.totalPages ?? 0} total={current?.totalCount ?? 0} onPage={setPage}/>
     </TabsContent>
@@ -231,4 +235,23 @@ function Pager({page,pages,total,onPage}:{page:number;pages:number;total:number;
 function SortableLedgerHeader({by,label,sort,onClick}:{by:string;label:string;sort:LedgerSort;onClick:()=>void}) {
   const Icon=sort.by===by?(sort.direction==="asc"?ArrowUp:ArrowDown):ArrowUpDown;
   return <th className="p-3" aria-sort={sort.by===by?(sort.direction==="asc"?"ascending":"descending"):"none"}><button type="button" className="inline-flex items-center gap-1 whitespace-nowrap font-medium hover:text-foreground" onClick={onClick} aria-label={`Ordenar ${label}`}>{label}<Icon className="h-3.5 w-3.5"/></button></th>;
+}
+
+
+export function PortfolioPaymentActions({direction, compact = false, canVoucher, onOpen}: {
+  direction: "receivable" | "payable"; compact?: boolean; canVoucher: boolean; onOpen: (voucher: boolean) => void;
+}) {
+  const receive = direction === "receivable";
+  const direct = receive ? "Registrar abono" : "Registrar pago";
+  const voucher = receive ? "Recibo de caja" : "Comprobante de egreso";
+  return <div className={compact ? "flex w-max items-center gap-1 ml-auto" : "flex flex-wrap items-center justify-end gap-2"}>
+    <Button type="button" variant={compact ? "outline" : "default"} size={compact ? "icon" : "default"}
+      title={direct} aria-label={direct} onClick={event => {event.stopPropagation(); onOpen(false);}}>
+      <Wallet className="h-4 w-4" />{!compact && direct}
+    </Button>
+    {canVoucher && <Button type="button" variant="outline" size={compact ? "icon" : "default"}
+      title={voucher} aria-label={voucher} onClick={event => {event.stopPropagation(); onOpen(true);}}>
+      <FileText className="h-4 w-4" />{!compact && voucher}
+    </Button>}
+  </div>;
 }

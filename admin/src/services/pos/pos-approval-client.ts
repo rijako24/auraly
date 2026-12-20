@@ -140,7 +140,7 @@ export class PosApprovalClient {
 
   async subscribe(
     onApprovalsChanged: () => void,
-    receipts?: { tenantId: string; businessId: string; onChanged: () => void; onVoucherChanged?: () => void },
+    receipts?: { tenantId: string; businessId: string; onChanged: () => void },
   ): Promise<() => void> {
     let stopped = false;
     let connecting = false;
@@ -187,7 +187,6 @@ export class PosApprovalClient {
           const stream = dashboardSynchronizationStream(event.data, receipts);
           if (stream === "Approvals") onApprovalsChanged();
           if (stream === "GoodsReceipts") receipts?.onChanged();
-          if (stream === "ManualVouchers") receipts?.onVoucherChanged?.();
         });
         await new Promise<void>((resolve, reject) => {
           const timeout = window.setTimeout(
@@ -215,7 +214,6 @@ export class PosApprovalClient {
         if (initialConnectionAttemptFinished) onApprovalsChanged();
         // A receipt may have finished between the initial list read and the handshake.
         receipts?.onChanged();
-        receipts?.onVoucherChanged?.();
       } catch {
         disconnect();
         scheduleReconnect();

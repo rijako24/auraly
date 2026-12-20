@@ -40,6 +40,7 @@ test(`abono conserva captura y distingue rechazo de resultado incierto (${failur
     const path = url.pathname;
     let body: unknown = [];
     if (path === "/api/auth/me") body = user;
+    else if (path.endsWith("/accounting/cost-centers")) body = { items: [{ costCenterId: businessId, tenantId, code: "01", name: "Principal", isActive: true }], page: 1, pageSize: 1, totalCount: 1, totalPages: 1 };
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Pruebas" }];
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede pruebas", timeZone: "America/Bogota" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: [], permissions: user.permissions };
@@ -104,16 +105,18 @@ test(`abono conserva captura y distingue rechazo de resultado incierto (${failur
   await page.goto("/dashboard/receivables");
   await page.getByRole("row", { name: /Cliente prueba/ }).click();
   await expect(page.getByLabel("Abono para FV-001")).toBeVisible();
-  const readsBeforeCancel = paymentInvoiceReads;
-  await page.getByRole("dialog", { name: "Abono a cartera" }).getByRole("button", { name: "Cancelar" }).click();
-  await expect(page.getByRole("dialog", { name: "Abono a cartera" })).not.toBeVisible();
-  await page.getByRole("row", { name: /Cliente prueba/ }).click();
-  await expect(page.getByLabel("Abono para FV-001")).toBeVisible();
-  await expect.poll(() => paymentInvoiceReads).toBe(readsBeforeCancel + 1);
-  await page.getByRole("button", { name: "Ir a pagar" }).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
+  if (!configurationFailsOnce) {
+    const readsBeforeCancel = paymentInvoiceReads;
+    await page.getByRole("dialog", { name: "Abono a cartera" }).getByRole("button", { name: "Cancelar" }).click();
+    await expect(page.getByRole("dialog", { name: "Abono a cartera" })).not.toBeVisible();
+    await page.getByRole("row", { name: /Cliente prueba/ }).click();
+    await expect(page.getByLabel("Abono para FV-001")).toBeVisible();
+    await expect.poll(() => paymentInvoiceReads).toBe(readsBeforeCancel + 1);
+  }
   const checkout = page.getByRole("dialog", { name: "Abono a cartera" });
-  await expect(checkout.getByText("Recibo de abono a cartera")).toBeVisible();
+  const picker = checkout.getByRole("combobox", { name: "Medio de pago" });
+  await expect(picker).toBeVisible();
+  await expect(checkout.getByRole("button", { name: "Ir a pagar" })).toHaveCount(0);
   if (delayPaymentMethods) {
     try {
       await expect(checkout.getByRole("button", { name: "Confirmar pago" })).toBeDisabled();
@@ -125,7 +128,7 @@ test(`abono conserva captura y distingue rechazo de resultado incierto (${failur
   if (configurationFailsOnce) {
     await expect(checkout.getByRole("alert")).toContainText("La captura se conserva");
     await expect(checkout.getByRole("button", { name: "Sin imprimir", exact: true })).toBeDisabled();
-    const amount = checkout.getByRole("textbox", { name: "Valor recibido en Efectivo", exact: true });
+    const amount = checkout.getByRole("textbox", { name: /^Valor recibido en/ });
     await amount.fill("100");
     await checkout.getByRole("button", { name: "Reintentar configuración", exact: true }).click();
     await expect(checkout.getByRole("alert")).toHaveCount(0);
@@ -134,8 +137,8 @@ test(`abono conserva captura y distingue rechazo de resultado incierto (${failur
     await amount.fill("10.450,45");
     await expect(amount).toHaveValue("10.450,45");
   }
-  await expect(checkout.getByRole("button", { name: "Confirmar pago" })).toBeEnabled();
-  await page.keyboard.press("F2");
+  await picker.click();
+  await page.getByRole("option", { name: /Tarjeta configurada/ }).click();
   const card = page.getByRole("dialog", { name: "Datos de la tarjeta" });
   await expect(card).toBeVisible();
   await expect(card.getByPlaceholder("Aprobación del datáfono")).toBeFocused();
@@ -199,7 +202,7 @@ test(`abono conserva captura y distingue rechazo de resultado incierto (${failur
 
 for (const supplierStatus of ["Accepted", "Processed"] as const) {
 for (const financialDiscount of [false, true]) {
-test(`pago a proveedor muestra cuatro medios, usa F1-F4 y captura tarjeta (${supplierStatus}, descuento ${financialDiscount})`, async ({ page, baseURL }) => {
+test(`pago a proveedor muestra cuatro medios en el selector y captura tarjeta (${supplierStatus}, descuento ${financialDiscount})`, async ({ page, baseURL }) => {
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
   const supplierId = "33333333-3333-3333-3333-333333333333";
@@ -226,13 +229,15 @@ test(`pago a proveedor muestra cuatro medios, usa F1-F4 y captura tarjeta (${sup
     const path = url.pathname;
     let body: unknown = [];
     if (path === "/api/auth/me") body = user;
+    else if (path.endsWith("/accounting/cost-centers")) body = { items: [{ costCenterId: businessId, tenantId, code: "01", name: "Principal", isActive: true }], page: 1, pageSize: 1, totalCount: 1, totalPages: 1 };
     else if (path.endsWith("/execution-context/tenants")) body = [{ tenantId, name: "Pruebas" }];
     else if (path.endsWith("/execution-context/businesses")) body = [{ tenantId, businessId, name: "Sede pruebas", timeZone: "America/Bogota" }];
     else if (path.endsWith("/execution-context/access")) body = { tenantId, businessId, roles: [], permissions: user.permissions };
     else if (path.endsWith("/payables/suppliers")) {
       supplierReads++;
       body = { items: [{ supplierId, supplierName: "Proveedor prueba", identification: "1001", partySiteId, partySiteName: "Sede principal", invoiceCount: 1,
-        originalAmount: 12400, paidAmount: paid ? 12400 : 0, outstandingAmount: paid ? 0 : 12400, overdueAmount: 0 }], page: 1,
+        currencyCode: "COP", supplierCreditAmount: 0, originalAmount: 12400, paidAmount: paid ? 12400 : 0,
+        outstandingAmount: paid ? 0 : 12400, overdueAmount: 0 }], page: 1,
         pageSize: 20, totalCount: 1, totalPages: 1, totalOutstanding: paid ? 0 : 12400, totalOverdue: 0, totalInvoiceCount: 1 };
     }
     else if (path.endsWith("/payables")) {
@@ -280,26 +285,26 @@ test(`pago a proveedor muestra cuatro medios, usa F1-F4 y captura tarjeta (${sup
     await page.getByRole("option", { name: "Sí lo obtuve" }).click();
     await expect(page.getByLabel("Abono para FC-001")).toHaveValue("10 000");
   }
-  await page.getByRole("button", { name: "Ir a pagar" }).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   const checkout = page.getByRole("dialog", { name: "Pago a proveedores" });
-  const methodButtons = checkout.locator("button", { hasText: /F[1-4]$/ });
-  await expect(methodButtons).toHaveCount(4);
-  const boxes = await methodButtons.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
-  expect(new Set(boxes.map(box => Math.round(box.y)))).toHaveProperty("size", 1);
-  await page.keyboard.press("F2");
+  const picker = checkout.getByRole("combobox", { name: "Medio de pago" });
+  await picker.click();
+  await expect(page.getByRole("option")).toHaveCount(4);
+  await page.getByRole("option", { name: /Transferencia/ }).click();
   const transfer = page.getByRole("dialog", { name: "Datos de la transferencia" });
   await expect(transfer).toBeVisible();
   await expect(transfer.getByRole("textbox", { name: "Referencia", exact: true })).toBeFocused();
   await transfer.getByRole("button", { name: "Cerrar datos de transferencia" }).click();
-  await page.keyboard.press("F1");
+  await picker.click();
+  await page.getByRole("option", { name: /Efectivo/ }).click();
   await expect(checkout.getByRole("combobox", { name: "Medio de pago" })).toContainText("Efectivo");
-  await page.keyboard.press("F3");
+  await picker.click();
+  await page.getByRole("option", { name: /Tarjeta débito/ }).click();
   let card = page.getByRole("dialog", { name: "Datos de la tarjeta" });
   await expect(card).toBeVisible();
   await expect(card.getByPlaceholder("Aprobación del datáfono")).toBeFocused();
   await card.getByRole("button", { name: "Cerrar datos de tarjeta" }).click();
-  await page.keyboard.press("F4");
+  await picker.click();
+  await page.getByRole("option", { name: /Tarjeta crédito/ }).click();
   card = page.getByRole("dialog", { name: "Datos de la tarjeta" });
   await expect(card).toBeVisible();
   await expect(card.getByPlaceholder("Aprobación del datáfono")).toBeFocused();
@@ -323,7 +328,9 @@ test(`pago a proveedor muestra cuatro medios, usa F1-F4 y captura tarjeta (${sup
   }
   await expect(page.getByLabel("Resumen de cartera")).toContainText("$ 0");
   const readsAfterPayment = paymentInvoiceReads;
-  await page.getByRole("row", { name: /Proveedor prueba/ }).click();
+  const settled = page.getByRole("row", { name: /Proveedor prueba/ });
+  await expect(settled).toContainText("Sede principal · COP");
+  await settled.getByText("Proveedor prueba", { exact: true }).click();
   await expect(page.getByText("No hay facturas pendientes que coincidan con los filtros.")).toBeVisible();
   expect(paymentInvoiceReads).toBe(readsAfterPayment + 1);
 });

@@ -329,15 +329,13 @@ async function verifyReceiptReallocation(page: Page, context: RealAccountingCont
 
   async function registerPortfolioReceipt() {
     await page.goto("/dashboard/receivables");
-    await page.getByRole("button", { name: "Abono a cartera", exact: true }).click();
+    await page.getByRole("button", { name: "Registrar abono", exact: true }).first().click();
     const wizard = page.getByRole("dialog", { name: "Abono a cartera", exact: true });
     await wizard.getByRole("combobox", { name: "Seleccionar cliente", exact: true }).click();
     await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
     await page.getByRole("option").filter({ hasText: name }).click();
     await chooseCenter(wizard, "Centro de costo del pago");
     await wizard.getByLabel(`Abono para ${original.documentNumber}`, { exact: true }).fill("100");
-    await wizard.getByRole("button", { name: "Ir a pagar", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
     await selectRealCashForm(page, wizard);
     const paymentWrite = page.waitForResponse(response => response.request().method() === "POST" &&
       response.url().endsWith("/receivable-payments/confirm"));

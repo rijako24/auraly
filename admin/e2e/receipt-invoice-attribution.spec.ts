@@ -42,11 +42,13 @@ test("recaudo asistido de dos facturas conserva una forma al cambiar de medio", 
   const dialog = page.getByRole("dialog", { name: "Abono a cartera", exact: true });
   await dialog.getByRole("checkbox", { name: "Seleccionar FV-1", exact: true }).check();
   await dialog.getByRole("checkbox", { name: "Seleccionar FV-2", exact: true }).check();
-  await dialog.getByRole("button", { name: "Ir a pagar", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
-  await expect(dialog.getByText("Para varias facturas se usa un solo medio de pago.", { exact: true })).toBeVisible();
+  const picker = dialog.getByRole("combobox", { name: "Medio de pago", exact: true });
+  await picker.click();
+  await page.getByRole("option", { name: /Efectivo/ }).click();
   await dialog.getByRole("textbox", { name: "Valor recibido en Efectivo", exact: true }).fill("60");
-  await page.keyboard.press("F2");
+  await expect(dialog.getByRole("button", { name: /Agregar medio/ })).toHaveCount(0);
+  await picker.click();
+  await page.getByRole("option", { name: /Tarjeta débito/ }).click();
   const card = page.getByRole("dialog", { name: "Datos de la tarjeta", exact: true });
   await card.getByPlaceholder("Aprobación del datáfono").fill("AP-UNA-FORMA");
   await card.getByRole("button", { name: /Guardar datos/ }).click();

@@ -59,3 +59,9 @@ export async function installFinancialVoucherContext(page: Page, baseURL: string
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
 }
+
+export async function mockVoucherList(page: Page, current: () => VoucherDraft) {
+  await page.route(/\/accounting\/documents(?:\?|$)/, route => route.fulfill({
+    json: { items: [current().row], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 },
+  }));
+}

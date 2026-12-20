@@ -258,6 +258,7 @@ for (const scenarioType of ["caja", "tarjeta", "legacy"]) {
     if (card) {
       const payment = scenario.draft.lines[1];
       payment.accountName = "Tarjeta";
+      payment.accountFunction = "CardClearing";
       payment.value.paymentEvidence = { paymentMethodId: "cccccccc-cccc-cccc-cccc-cccccccccccc",
         paymentMethodTypeCode: "DebitCard", paymentMethodCode: "TD", paymentMethodVersion: 1, paymentMethodName: "Débito" };
     }
@@ -306,6 +307,8 @@ for (const scenarioType of ["caja", "tarjeta", "legacy"]) {
       await expect(dialog.getByLabel("Autorización del pago")).toHaveCount(0);
       await dialog.getByLabel("Referencia del documento").fill("FLETE-012");
     } else if (card) {
+      await expect(dialog.getByLabel("Referencia del documento")).toHaveCount(0);
+      await expect(dialog.getByText("Vencimiento de nueva obligación")).toHaveCount(0);
       await expect(dialog.getByLabel("Efectivo entregado en la partida")).toHaveCount(0);
       await dialog.getByLabel("Autorización del pago", { exact: true }).fill("AP-123");
       await dialog.getByRole("combobox", { name: "Franquicia del pago" }).click();

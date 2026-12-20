@@ -98,6 +98,9 @@ public sealed partial class SqlAccountingPostingProcessor
             }
             var advance = opening.SubledgerKind is "SupplierCredit" or "CustomerCredit";
             var creditSide = payable || opening.SubledgerKind == "CustomerCredit";
+            var supplierTerms = opening.SupplierTermDays is not null;
+            if (supplierTerms && (!payable || request.VoucherTypeCode != "Accounting" || opening.SupplierTermDays is < 0 or > 3650))
+                throw new InvalidOperationException("Invalid supplier terms in manual obligation.");
             if (opening.EffectKind != "Open" || opening.SubledgerKind is not (AccountingSubledgerKinds.Payable or AccountingSubledgerKinds.Receivable or "SupplierCredit" or "CustomerCredit") ||
                 !advance && request.VoucherTypeCode is not ("Accounting" or "CashReceipt" or "SupportDocument") || opening.TargetSourceLineId is not null || opening.EffectId == Guid.Empty || opening.PositionId == Guid.Empty ||
                 opening.SubledgerKind is (AccountingSubledgerKinds.Payable or "SupplierCredit") && opening.CounterpartyRoleId is null ||
@@ -108,8 +111,10 @@ public sealed partial class SqlAccountingPostingProcessor
                 line.PartySiteId is { } site && site != opening.PartySiteId || line.PaymentEvidence is not null ||
                 (!advance || line.FinancialGroupId is not null) && opening.GroupId != (line.FinancialGroupId ?? opening.SourceLineId) || opening.Amount <= 0 ||
                 opening.Amount != (creditSide ? line.Credit : line.Debit) || (creditSide ? line.Debit : line.Credit) != 0 ||
-                (!advance && (opening.DueDate is not { } due || due != line.DueDate || due == default ||
-                    string.IsNullOrWhiteSpace(opening.DocumentReference) || opening.DocumentReference.Length > (payable ? 80 : 64) ||
+                (!advance && (opening.DueDate is not { } due || due == default ||
+                    due != (line.DueDate ?? (opening.SupplierTermDays is { } days ? request.OccurredAt.AddDays(days) : (DateTimeOffset?)null)) ||
+                    (!supplierTerms || opening.DocumentReference is not null) && string.IsNullOrWhiteSpace(opening.DocumentReference) ||
+                    opening.DocumentReference?.Length > (payable ? 80 : 64) ||
                     opening.DocumentReference != (line.Reference ?? request.Reference))) ||
                 advance && (opening.DueDate is not null || line.DueDate is not null || opening.DocumentReference is not null ||
                     !HasAcceptedAdvanceFunding(opening, effects)))
@@ -185,11 +190,15 @@ public sealed partial class SqlAccountingPostingProcessor
             await ApplyManualObligationCancellationsAsync(connection, transaction, source, group.Key,
                 group.ToArray(), request.ReversesDocumentId, token);
         var payableOpenings = effects.Positions.Where(item => item.EffectKind == "Open" && item.SubledgerKind == AccountingSubledgerKinds.Payable).ToArray();
+        // A manual journal without a vendor reference is supported by its own final entry number.
+        // Assign it once inside the same posting transaction and reuse it at journal insertion.
+        if (payableOpenings.Any(opening => opening.DocumentReference is null))
+            source.ManualEntryNumber = await NextVoucherNumberAsync(connection, transaction, source.TenantId, timeProvider.GetUtcNow(), token);
         if (payableOpenings.Length > 0)
             await OpenPayablesAsync(connection, transaction, source.BusinessId, payableOpenings.Select(opening =>
                 new PayableOpening(opening.PositionId, opening.EffectId, opening.CounterpartyRoleId!.Value,
                     opening.PartySiteId, source.DocumentId, source.DocumentType, opening.SourceLineId,
-                    opening.DocumentReference!, request.CurrencyCode, opening.Amount, opening.Amount, 1m,
+                    opening.DocumentReference ?? source.ManualEntryNumber!, request.CurrencyCode, opening.Amount, opening.Amount, 1m,
                     null, opening.DueDate!.Value, source.OccurredAt)).ToArray(), token);
         var receivableOpenings = effects.Positions.Where(item => item.EffectKind == "Open" && item.SubledgerKind == AccountingSubledgerKinds.Receivable).ToArray();
         if (receivableOpenings.Length > 0)

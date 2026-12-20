@@ -10,6 +10,7 @@ for (const expense of [false, true]) for (const direct of [false, true]) for (co
       ? !permission.startsWith("accounting.") : permission !== "payables.payments.create");
     const number = expense ? "GTO-001" : "EM-001", sourceType = expense ? "Expense" : "GoodsReceipt";
     const position: AccountingOpenPosition = { subledgerKind: "Payable", subledgerId: scenario.positionId,
+      costCenterId: "cccccccc-cccc-4ccc-8ccc-000000000001",
       partyId: scenario.draft.mainPartyId!, partyName: "Proveedor de prueba", partyIdentification: "900123456",
       sourceDocumentId: scenario.documentId, sourceDocumentType: sourceType, documentNumber: number,
       occurredAt: "2026-11-01T17:00:00Z", dueDate: "2026-11-30T17:00:00Z", currencyCode: "COP",
@@ -88,8 +89,6 @@ for (const expense of [false, true]) for (const direct of [false, true]) for (co
       const wizard=page.getByRole("dialog",{name:"Pago a proveedores",exact:true});
       await expect(wizard.getByLabel(`Abono para ${number}`,{exact:true})).toHaveValue("80");
       await expect(wizard.getByRole("combobox",{name:"Seleccionar proveedor y sede",exact:true})).toContainText("Proveedor de prueba · Principal");
-      await wizard.getByRole("button",{name:"Ir a pagar",exact:true}).click();
-      await page.getByRole("menuitem",{name:"Pago directo",exact:true}).click();
       await expect(wizard.getByRole("button",{name:"Fecha del pago",exact:true})).toBeVisible();
       await page.setViewportSize({width:390,height:844});
       await page.screenshot({path:testInfo.outputPath("direct-payment-mobile.png"),fullPage:true});
@@ -102,7 +101,7 @@ for (const expense of [false, true]) for (const direct of [false, true]) for (co
       await expect(page.getByRole("alert").filter({ hasText: "Falta conciliar la apertura original" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toHaveCount(0);
     } else {
-      await expect(page.getByRole("region", { name: "Formas de pago del comprobante", exact: true })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Formas de pago del comprobante", exact: true })).toHaveCount(0);
       const line = page.getByRole("row", { name: "Partida 1", exact: true });
       await expect(line.getByLabel("Débito de la partida", { exact: true })).toHaveValue("60");
       await expect(line).toContainText("22050501");
@@ -114,6 +113,7 @@ for (const expense of [false, true]) for (const direct of [false, true]) for (co
       expect(writes[0].lines).toHaveLength(1);
       expect(writes[0].lines[0].existingPosition?.subledgerId).toBe(position.subledgerId);
       expect(writes[0].lines[0].debit).toBe(60);
+      expect(writes[0].lines[0].costCenterId).toBe(position.costCenterId);
     }
     expect(lists).toBe(1); expect(positions).toBe(1); expect(detailReads).toBe(0);
     expect(financialLists).toBe(0); expect(draftReads).toBe(0);

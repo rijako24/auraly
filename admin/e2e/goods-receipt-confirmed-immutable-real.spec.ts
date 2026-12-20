@@ -117,7 +117,14 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
   await editor.getByRole("button", { name: /Facturas y otros costos/ }).click();
   await expect(editor.getByRole("button", { name: "Agregar comprobante", exact: true })).toHaveCount(1);
   await expect(editor.getByRole("button", { name: "Agregar factura", exact: true })).toHaveCount(1);
-  for (const cost of costs) await editor.getByRole("button", { name: `Eliminar ${cost.documentNumber}` }).click();
+  for (const cost of costs) {
+    const remove = editor.getByRole("button", { name: `Eliminar ${cost.documentNumber}` });
+    const view = remove.locator("xpath=ancestor::td").getByRole("button", { name: "Ver", exact: true });
+    await expect(view).toBeVisible();
+    const [a, b] = await Promise.all([view.boundingBox(), remove.boundingBox()]);
+    expect(a && b && a.x + a.width < b.x && Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 1).toBeTruthy();
+    await remove.click();
+  }
   if (withCosts) {
     await editor.getByPlaceholder(/^Escanea o busca/).fill(replacementName);
     await editor.getByRole("button", { name: "Agregar", exact: true }).click();
@@ -211,8 +218,6 @@ test(`corrige productos y factura de una compra contabilizada y recupera el pend
     await checkout.getByRole("combobox", { name: "Centro de costo del pago" }).click();
     await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
     await page.getByLabel(`Abono para ${receipt.documentNumber}`, { exact: true }).fill("60000");
-    await page.getByRole("button", { name: "Ir a pagar", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
     await selectRealCashForm(page, checkout);
     const paying = page.waitForResponse(response => response.request().method() === "POST" &&
       response.url().endsWith("/payable-payments/confirm"));

@@ -10,7 +10,7 @@ internal static class SqlAccountingPosSynchronizationOutbox
 {
     public static Task InsertPortfolioNoticesAsync(SqlConnection connection, SqlTransaction transaction,
         Guid businessId, IReadOnlyCollection<Guid> customerIds, IAuralyIdGenerator ids,
-        DateTimeOffset occurredAt, CancellationToken cancellationToken, bool includeVoucher = false)
+        DateTimeOffset occurredAt, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(customerIds);
         var customers = customerIds.Distinct().ToArray();
@@ -18,8 +18,6 @@ internal static class SqlAccountingPosSynchronizationOutbox
             throw new ArgumentException("Synchronization requires a business and valid customer identities.");
         var rows = customers.Select(customerId =>
             new Notice(ids.NewId(), businessId, PosSynchronizationStreams.Customers, customerId)).ToList();
-        if (includeVoucher)
-            rows.Add(new Notice(ids.NewId(), businessId, PosSynchronizationStreams.ManualVouchers, null));
         return InsertAsync(connection, transaction, rows, occurredAt, cancellationToken);
     }
 

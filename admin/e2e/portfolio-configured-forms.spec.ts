@@ -6,7 +6,7 @@ test(`cartera conserva tipos y permite seleccionar ${bankCount} formas ${methodC
   const id=(value:number)=>`00000000-0000-0000-0000-${String(value).padStart(12,"0")}`;
   const tenantId=id(1),businessId=id(2),customerId=id(3);
   const user={userId:id(4),tenantId,tenantKey:"@forms",username:"forms",firstName:"Prueba",lastName:"Formas",
-    roles:[],permissions:["receivables.read","receivables.payments.create","accounting.read"]};
+    roles:[],permissions:["receivables.read","receivables.payments.create","accounting.read","accounting.manual.create"]};
   await page.context().addCookies([{name:"auth_token",value:"forms-test",url:baseURL!,httpOnly:true,sameSite:"Lax"}]);
   await page.addInitScript(({user,businessId})=>{
     localStorage.setItem("selected_tenant_id",user.tenantId);localStorage.setItem("selected_business_id",businessId);
@@ -65,15 +65,20 @@ test(`cartera conserva tipos y permite seleccionar ${bankCount} formas ${methodC
     await page.getByRole("complementary").getByRole("link",{name:"Cuentas por cobrar",exact:true}).click();
     await expect(page.getByRole("heading",{name:"Cuentas por cobrar",exact:true})).toBeVisible();
   }else await page.goto("/dashboard/receivables");
-  await page.getByRole("row",{name:/Cliente configurado/}).click();
+  const customerRow = page.getByRole("row", { name: /Cliente configurado/ });
+  const direct = customerRow.getByRole("button", { name: "Registrar abono", exact: true });
+  const voucher = customerRow.getByRole("button", { name: "Recibo de caja", exact: true });
+  await expect(voucher).toBeVisible();
+  const [left, right] = await Promise.all([direct.boundingBox(), voucher.boundingBox()]);
+  expect(left && right && left.x + left.width < right.x && left.y === right.y).toBeTruthy();
+  await customerRow.click();
   const selection=page.getByRole("dialog",{name:"Abono a cartera"});
+  await selection.getByText("Filtros y totales",{exact:true}).click();
   await expect(selection.getByText("Original · COP")).toBeVisible();
   await expect(selection.getByText("35 d")).toHaveCount(invoices.length);
-  await expect(selection.getByRole("button", {name:"Fecha del pago",exact:true})).toHaveCount(0);
+  await selection.getByText("Filtros y totales",{exact:true}).click();
   await selection.getByLabel("Abono para FV-1").fill(singleInvoice?"1400":"700");
   if(!singleInvoice)await selection.getByLabel("Abono para FV-2").fill("700");
-  await selection.getByRole("button",{name:"Ir a pagar"}).click();
-  await page.getByRole("menuitem", { name: "Pago directo", exact: true }).click();
   const checkout=page.getByRole("dialog",{name:"Abono a cartera"});
   await expect(checkout.getByText("Cambio a entregar",{exact:true})).toHaveCount(0);
   const paymentDate = checkout.getByRole("button", {name:"Fecha del pago",exact:true});
@@ -83,33 +88,28 @@ test(`cartera conserva tipos y permite seleccionar ${bankCount} formas ${methodC
     await checkout.getByRole("button", {name:"8 de noviembre de 2026",exact:true}).click();
     await expect(paymentDate).toContainText("8 de noviembre de 2026");
   }
-  const shortcut = methodCode === "Transfer" ? "F4" : methodCode === "DebitCard" ? "F2" : "F3";
-  await page.keyboard.press(shortcut);
+  const picker = checkout.getByRole("combobox", {name:"Medio de pago"}).first();
   const cardDialog = page.getByRole("dialog", {name:"Datos de la tarjeta",exact:true});
-  if (bankCount !== 1) await expect(cardDialog).toHaveCount(0);
-  if(bankCount===0) {
-    const label = methodCode === "Transfer" ? "Transferencia" : methodCode === "DebitCard" ? "Tarjeta débito" : "Tarjeta crédito";
-    await expect(checkout.getByRole("button", { name: new RegExp(label) }).first()).toBeDisabled();
-    await expect(checkout.getByRole("combobox", { name: "Medio de pago" })).toContainText("Caja principal");
+  await picker.click();
+  await expect(page.getByRole("option")).toHaveCount(bankCount + 1);
+  if (!bankCount) {
+    await page.getByRole("option", {name:/Caja principal · Efectivo/}).click();
+    await expect(picker).toContainText("Caja principal");
     await expect(checkout.getByRole("textbox", { name: "Valor recibido en Efectivo" })).toHaveCount(1);
     expect(confirmation).toBeNull();
     expect(configurationReads).toBe(1);
     return;
   }
+  const bankOption = (index: number) => page.getByRole("option", {name:new RegExp("^Banco " + index + " · ")});
+  await bankOption(bankCount === 1 ? 1 : 7).click();
   if (methodCode !== "Transfer") {
-    const picker = checkout.getByRole("combobox", {name:"Medio de pago"}).first();
-    if (bankCount === 1) await expect(picker).toContainText("Banco 1");
-    else {
-      await picker.click();
-      await page.getByRole("option", {name:"Banco 7",exact:true}).click();
-    }
     await expect(cardDialog).toBeVisible();
     await expect(cardDialog.getByPlaceholder("Aprobación del datáfono")).toBeFocused();
     await cardDialog.getByPlaceholder("Aprobación del datáfono").fill("APROBACION-1");
     await cardDialog.getByRole("button", {name:"Guardar datos · Enter",exact:true}).click();
     await expect(cardDialog).toHaveCount(0);
     await picker.click();
-    await page.getByRole("option", {name:bankCount === 1 ? "Banco 1" : "Banco 7",exact:true}).click();
+    await bankOption(bankCount === 1 ? 1 : 7).click();
     await expect(cardDialog).toHaveCount(0);
     await checkout.getByRole("button", {name:/Visa · APROBACION-1/}).click();
     await expect(cardDialog.getByPlaceholder("Aprobación del datáfono")).toHaveValue("APROBACION-1");
@@ -120,15 +120,13 @@ test(`cartera conserva tipos y permite seleccionar ${bankCount} formas ${methodC
     await expect(checkout.getByRole("button", {name:"Sin imprimir",exact:true})).toBeDisabled();
     await amount.fill("1400");
     // A covered amount still replaces the active type; cash has no data modal.
-    await page.keyboard.press("F1");
+    await picker.click();
+    await page.getByRole("option", {name:/Caja principal · Efectivo/}).click();
     await expect(picker).toContainText("Caja principal");
     await expect(cardDialog).toHaveCount(0);
     await expect(checkout.getByRole("textbox", {name:"Valor recibido en Efectivo"})).toHaveValue("1.400");
-    await page.keyboard.press(shortcut);
-    if (bankCount !== 1) {
-      await expect(cardDialog).toHaveCount(0);
-      await picker.click(); await page.getByRole("option", {name:"Banco 8",exact:true}).click();
-    }
+    await picker.click();
+    await bankOption(bankCount === 1 ? 1 : 8).click();
     await expect(cardDialog).toBeVisible();
     await cardDialog.getByPlaceholder("Aprobación del datáfono").fill("APROBACION-2");
     await cardDialog.getByRole("button", {name:"Guardar datos · Enter",exact:true}).click();
@@ -140,10 +138,10 @@ test(`cartera conserva tipos y permite seleccionar ${bankCount} formas ${methodC
     return;
   }
   if(bankCount===1) {
-    await expect(checkout.getByRole("combobox",{name:"Medio de pago"})).toContainText("Banco 1");
     await expect(page.getByPlaceholder("Número o referencia del comprobante")).toBeFocused();
     await page.getByPlaceholder("Número o referencia del comprobante").fill("REF-1");
     await page.getByRole("button",{name:"Guardar transferencia",exact:true}).click();
+    await expect(picker).toContainText("Banco 1");
     await checkout.getByRole("button",{name:"Sin imprimir",exact:true}).click();
     await expect.poll(()=>confirmation).not.toBeNull();
     expect(confirmation).toMatchObject({paidOn:"2026-11-08",payments:[{methodCode:"Transfer",paymentMethodId:id(20),bankAccountId:id(40),amount:1400,reference:"REF-1"}]});
@@ -160,15 +158,13 @@ test(`cartera conserva tipos y permite seleccionar ${bankCount} formas ${methodC
     expect(receiptListReads).toBe(2);
     return;
   }
-  await checkout.getByRole("combobox",{name:"Medio de pago"}).first().click();
-  await page.getByRole("option",{name:"Banco 7",exact:true}).click();
   await expect(page.getByPlaceholder("Número o referencia del comprobante")).toBeFocused();
   await page.getByPlaceholder("Número o referencia del comprobante").fill("REF-7");
   await page.getByRole("button",{name:"Guardar transferencia",exact:true}).click();
   await checkout.getByRole("textbox",{name:"Valor recibido en Transferencia"}).first().fill("700");
-  await page.keyboard.press("F4");
+  await checkout.getByRole("button",{name:/Agregar medio por/}).click();
   await checkout.getByRole("combobox",{name:"Medio de pago"}).nth(1).click();
-  await page.getByRole("option",{name:"Banco 8",exact:true}).click();
+  await bankOption(8).click();
   await expect(page.getByPlaceholder("Número o referencia del comprobante")).toBeFocused();
   await page.getByPlaceholder("Número o referencia del comprobante").fill("REF-8");
   await page.getByRole("button",{name:"Guardar transferencia",exact:true}).click();

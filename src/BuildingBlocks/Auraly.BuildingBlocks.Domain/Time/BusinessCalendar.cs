@@ -40,6 +40,21 @@ public static class BusinessCalendar
         return mapping.Single().ToDateTimeOffset();
     }
 
+    // One segment per zone transition, independent of the number of documents or days.
+    public static IEnumerable<OffsetSegment> Offsets(DateOnly from, DateOnly to, TimeZoneInfo zone)
+    {
+        var start = Instant.FromDateTimeOffset(StartOfDay(from, zone));
+        var end = Instant.FromDateTimeOffset(StartOfDay(to.AddDays(1), zone));
+        foreach (var interval in Resolve(zone).GetZoneIntervals(start, end))
+        {
+            var lower = !interval.HasStart || interval.Start < start ? start : interval.Start;
+            var upper = !interval.HasEnd || interval.End > end ? end : interval.End;
+            yield return new(lower.ToDateTimeOffset(), upper.ToDateTimeOffset(), interval.WallOffset.Seconds);
+        }
+    }
+
+    public readonly record struct OffsetSegment(DateTimeOffset Start, DateTimeOffset End, int Seconds);
+
     private static DateTimeZone Resolve(TimeZoneInfo zone)
     {
         ArgumentNullException.ThrowIfNull(zone);
