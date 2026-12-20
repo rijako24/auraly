@@ -1554,12 +1554,12 @@ export default function PosPage() {
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
-      if (paymentOpen) return;
+      if (paymentOpen || portfolioReceivableOpen || portfolioPayableOpen) return;
       capturePosFunctionShortcut(event, shortcut => shortcutAction.current(event, shortcut));
     };
     window.addEventListener("keydown", handleShortcut, true);
     return () => window.removeEventListener("keydown", handleShortcut, true);
-  }, [paymentOpen]);
+  }, [paymentOpen, portfolioReceivableOpen, portfolioPayableOpen]);
 
   useEffect(() => {
     const handleCashDrawerShortcut = (event: KeyboardEvent) => {
@@ -4639,8 +4639,8 @@ export default function PosPage() {
           </form>
         </div>
       )}
-      <PortfolioPaymentWizard boxCenter={workstation.costCenterId} direction="receivable" open={portfolioReceivableOpen} onOpenChange={setPortfolioReceivableOpen} businessId={workstation.businessId} businessName={workstation.businessName} posTimeZone={orderTimeZone} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Abono a cartera registrado")}/>
-      <PortfolioPaymentWizard boxCenter={workstation.costCenterId} direction="payable" open={portfolioPayableOpen} onOpenChange={setPortfolioPayableOpen} businessId={workstation.businessId} businessName={workstation.businessName} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Pago a proveedor registrado")}/>
+      <PortfolioPaymentWizard boxCenter={workstation.costCenterId} boxCenterName={workstation.costCenterName} direction="receivable" open={portfolioReceivableOpen} onOpenChange={setPortfolioReceivableOpen} businessId={workstation.businessId} businessName={workstation.businessName} posTimeZone={orderTimeZone} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Abono a cartera registrado")}/>
+      <PortfolioPaymentWizard boxCenter={workstation.costCenterId} boxCenterName={workstation.costCenterName} direction="payable" open={portfolioPayableOpen} onOpenChange={setPortfolioPayableOpen} businessId={workstation.businessId} businessName={workstation.businessName} posTimeZone={orderTimeZone} workSessionId={workstation.workSessionId} edgeClient={client instanceof PosEdgeClient?client:null} receiptPrinter={client instanceof PosEdgeClient||(client instanceof OnlinePosClient&&edgeEnrollmentToken)?client:null} printOnPos onCompleted={()=>setMessage("Pago a proveedor registrado")}/>
       {pricingTransition && <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-950/45 p-4" role="status" aria-live="assertive"><div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-2xl"><Loader2 className="mx-auto h-8 w-8 animate-spin text-teal-700"/><h2 className="mt-4 text-lg font-semibold">Actualizando precios</h2><p className="mt-1 text-sm text-slate-500">Aplicando la lista o el canal del cliente a todos los productos de la venta.</p></div></div>}
     </main>
   );

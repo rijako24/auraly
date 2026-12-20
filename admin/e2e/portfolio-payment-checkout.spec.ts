@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 
 for (const acceptedStatus of ["Accepted", "Processed"] as const) {
 for (const failureStatus of [null, 409, 503] as const) {
-test(`abono conserva captura y distingue rechazo de resultado incierto (${failureStatus ?? "aceptado"}, ${acceptedStatus})`, async ({ page, baseURL }) => {
+test(`abono conserva captura y distingue rechazo de resultado incierto (${failureStatus ?? "aceptado"}, ${acceptedStatus})`, async ({ page, baseURL }, info) => {
   const tenantId = "11111111-1111-1111-1111-111111111111";
   const businessId = "22222222-2222-2222-2222-222222222222";
   const customerId = "33333333-3333-3333-3333-333333333333";
@@ -114,7 +114,9 @@ test(`abono conserva captura y distingue rechazo de resultado incierto (${failur
     await expect.poll(() => paymentInvoiceReads).toBe(readsBeforeCancel + 1);
   }
   const checkout = page.getByRole("dialog", { name: "Abono a cartera" });
-  const picker = checkout.getByRole("combobox", { name: "Medio de pago" });
+  const picker = checkout.getByRole("region", { name: "Medios de pago" }).getByRole("combobox", { name: "Medio de pago" });
+  await expect(checkout.getByRole("group", { name: "Documento FV-001" })).toBeVisible();
+  await expect(checkout.getByText("Total seleccionado", { exact: true })).toBeVisible();
   await expect(picker).toBeVisible();
   await expect(checkout.getByRole("button", { name: "Ir a pagar" })).toHaveCount(0);
   if (delayPaymentMethods) {
@@ -144,6 +146,11 @@ test(`abono conserva captura y distingue rechazo de resultado incierto (${failur
   await expect(card.getByPlaceholder("Aprobación del datáfono")).toBeFocused();
   await card.getByPlaceholder("Aprobación del datáfono").fill("AP-001");
   await card.getByRole("button", { name: /Guardar datos/ }).click();
+  if (!failureStatus && acceptedStatus === "Processed") {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await picker.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("abono-administrativo.png") });
+  }
   const restorePreviousVersion = failureStatus === 503 && acceptedStatus === "Accepted";
   const previousPaymentId = "99999999-9999-9999-9999-999999999999";
   if (restorePreviousVersion) {

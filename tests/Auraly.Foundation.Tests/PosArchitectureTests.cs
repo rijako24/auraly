@@ -181,7 +181,8 @@ public sealed class PosArchitectureTests
             shortcutPropagation < shortcutDispatch,
             "Function keys must be reserved before dispatching the POS action.");
         Assert.Contains(
-            "if (paymentOpen) return;",
+            "if (paymentOpen || portfolioReceivableOpen || portfolioPayableOpen) return;\n" +
+            "      capturePosFunctionShortcut(event",
             page.Replace("\r\n", "\n", StringComparison.Ordinal),
             StringComparison.Ordinal);
         Assert.Contains("Buscar <span", page, StringComparison.Ordinal);

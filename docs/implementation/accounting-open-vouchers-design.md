@@ -3802,14 +3802,13 @@ efectos ocultos de botones. Reutiliza Catalog, Receivables/Payables, aceptación
 normalización y SqlAccountingPostingProcessor existentes. Nómina se rige por la
 sección 13 de decision-nomina-electronica-integrada.md.
 
-### 14.0 Catálogo común, presentación POS y modal administrativo compartido
+### 14.0 Catálogo común y captura compartida entre administración y caja
 
 Decisión del usuario del 2026-11-19: se conservan dos acciones administrativas,
 **Pago directo** y **Recibo de caja** (CxC) o **Comprobante de egreso**
 (CxP, compras y gastos). Compras/gastos ofrecen Pagar en la fila y el detalle.
-En cartera la elección aparece en Ir a pagar, después de seleccionar facturas
-e importes; no reemplaza esa selección por otra. Son acciones de navegación,
-no un catálogo adicional de formas de pago. Cada alternativa respeta sus
+En las vistas de cartera, las dos acciones se muestran por separado y cada
+captura reutiliza las obligaciones e importes seleccionados. Cada alternativa respeta sus
 permisos; activar contabilidad no obliga a usar la captura manual ni desactiva
 la contabilización del pago directo.
 
@@ -3833,9 +3832,9 @@ directo puede leer una vez el detalle elegido porque la fila no trae la sede
 del proveedor; el egreso conserva la preparación por CxP exacta existente.
 La aceptación vuelve a comprobar cuentas, saldos, ámbito y concurrencia.
 
-La precisión del usuario limita el cambio visual del POS: su vista de pagos
-conserva distribución, controles e interacción. Todas las superficies, incluido
-POS web/Edge, consumen el mismo catálogo de formas por tenant y las mismas reglas
+La finalización de una venta POS conserva su distribución e interacción. Todas
+las superficies, incluido POS web/Edge, consumen el mismo catálogo de formas
+por tenant y las mismas reglas
 canónicas de la operación. Se adaptan contratos, bindings y proyecciones cuando
 sea necesario para esa consistencia, sin crear un catálogo o política POS aparte.
 Los nombres/opciones reflejan las formas configuradas y habilitadas para cada
@@ -3849,12 +3848,12 @@ franquicia/aprobación o referencia. Efectivo no abre otro modal. Se conservan
 el reemplazo del tipo cuando el importe ya está cubierto, los pagos parciales,
 el cambio del POS y la exigencia de un concepto explícito para diferencias
 administrativas; no cambia el motor ni la confirmación del pago.
-La fecha del pago administrativo y la del abono a cartera en caja se editan en
-el segundo paso, junto a los importes total y recibido o pagado. En caja el
-abono propone el día de la sede al abrir la confirmación. La fecha seleccionada
-se conserva al regresar a las facturas y durante los reintentos del mismo
-abono. Al confirmar se envía en `PaidOn` con el contrato vigente. El pago a
-proveedores desde caja usa el instante de captura en `PaidAt`.
+La fecha del pago administrativo y la del abono a cartera en caja se editan
+en el mismo modal. En caja, el abono propone el día de la sede al abrirlo.
+La fecha seleccionada se conserva al editar los importes y
+durante los reintentos del mismo abono. Al confirmar se envía en `PaidOn` con
+el contrato vigente. El pago a proveedores desde caja usa el instante de
+captura en `PaidAt`.
 El aviso de confirmación muestra «Pago de cliente registrado» o «Pago a
 proveedor registrado», seguido del número de comprobante. Describe el registro
 aceptado sin afirmar que ya redujo el saldo; el historial y el detalle conservan
@@ -3872,15 +3871,16 @@ el procesamiento ni los reintentos.
   financiero de las partidas. Un recibo con varios conceptos puede encontrarse
   por cualquiera de ellos; el concepto genérico del encabezado del comprobante
   no sustituye ese filtro.
-- Ambas entradas administrativas amplían el propietario visual compartido
-  PortfolioPaymentWizard con la misma presentación de obligaciones. Como el
-  POS también lo consume mediante printOnPos/Edge, el enriquecimiento visual
-  administrativo se distingue explícitamente en ese propietario. Se reutilizan
-  servicio, catálogo y flujo financiero; los bindings POS y PosPaymentDialog
-  se adaptan al catálogo común conservando su presentación e interacción.
-  Esta distinción visual no introduce validadores ni escritores alternos.
-- Se conserva el acceso Pagar / Ir a pagar y los dos pasos actuales: seleccionar
-  obligaciones/importes y registrar las formas. La captura administrativa
+- `PortfolioPaymentWizard` muestra la misma grilla, resumen y captura de
+  formas de `PosPaymentDialog` en administración y caja. En caja web y
+  enrolada los medios aparecen debajo de las facturas tras seleccionar un
+  importe positivo. El centro de costo del turno es de solo lectura y los
+  filtros administrativos dependen del contrato de cartera. Se conservan
+  las teclas de pago y la impresión. Cambiar un importe recalcula un medio
+  único. Cuando hay varios medios, sus importes se conservan hasta que el cajero los cuadre.
+  La captura monta un solo lector de configuración y un solo formulario.
+  Editar importes con el panel abierto no vuelve a pedir el catálogo.
+- La captura administrativa
   muestra Valor recibido para cliente y Valor pagado para proveedor; retira
   Cambio/Vueltos, billetaje y redondeos de cobro propios de venta. Registra el
   importe efectivo de cada movimiento. El cálculo canónico de la operación
