@@ -5,7 +5,8 @@ AS RETURN
     -- Allowed PUC functions for an automatic category. Payroll owns its obligations.
     SELECT COALESCE(meaning.FinancialFunction,N'General') FinancialFunction
     FROM (VALUES(0)) anchor(Value)
-    LEFT JOIN (VALUES (N'AccountsReceivable',N'Receivable'),(N'AccountsPayable',N'Payable'),
+    LEFT JOIN (VALUES (N'AccountsReceivable',N'Receivable'),(N'EmployeeShortagesReceivable',N'Receivable'),
+      (N'AccountsPayable',N'Payable'),
       (N'Cash',N'Cash'),(N'Bank',N'Bank'),
       (N'DebitCardClearing',N'CardClearing'),(N'CreditCardClearing',N'CardClearing'),
       (N'CardClearing',N'CardClearing'),

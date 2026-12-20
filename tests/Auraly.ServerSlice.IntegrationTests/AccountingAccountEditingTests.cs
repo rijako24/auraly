@@ -21,7 +21,7 @@ public sealed class AccountingAccountEditingTests(ServerSliceFixture fixture, IT
     [InlineData("SupplierCreditsReceivable", "Asset", "General", "SupplierAdvance", "Debit")]
     [InlineData("NetPayrollPayable", "Liability", "Payable", "General", "Credit")]
     [InlineData("EmployeeLoansReceivable", "Asset", "Receivable", "General", "Debit")]
-    [InlineData("EmployeeShortagesReceivable", "Asset", "Receivable", "General", "Debit")]
+    [InlineData("EmployeeShortagesReceivable", "Asset", "General", "Receivable", "Debit")]
     [InlineData("WithholdingIncomeTaxPayable", "Liability", "CustomerAdvance", "General", "Credit")]
     [InlineData("TransferClearing", "Asset", "Cash", "General", "Debit")]
     [InlineData("CashClosureDifferencesPending", "Asset", "Receivable", "General", "Debit")]

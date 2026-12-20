@@ -2470,7 +2470,7 @@ public sealed partial class SqlAccountingStore(
                     ?? throw new AccountingConflictException("El auxiliar no pertenece a esta empresa.");
                 if (!account.IsActive || !account.AllowsPosting || account.AccountType != "Asset" || account.RequiresParty ||
                     account.Semantics is not { FinancialFunction: "Bank", BankAccountId: null })
-                    throw new AccountingValidationException("Selecciona un auxiliar activo del activo, sin tercero obligatorio ni vínculo bancario previo.");
+                    throw new AccountingValidationException("Selecciona un auxiliar activo con función Banco, sin tercero obligatorio ni vínculo bancario previo.");
                 var semantics = account.Semantics! with { BankAccountId = request.BankAccountId };
                 await UpdateAccountInTransactionAsync(connection, transaction, user, initialAccountId,
                     new(account.Name, account.RequiresParty, account.RowVersion!, semantics), cancellationToken);

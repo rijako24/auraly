@@ -3273,7 +3273,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var bankLedgerId = Guid.NewGuid();
         using (var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                    new CreateAccountingAccountRequest(bankLedgerId, fixture.TenantId,
-                       $"1119{suffix}", $"Banco conciliación {suffix}", "Asset", true, false)))
+                       $"1119{suffix}", $"Banco conciliación {suffix}", "Asset", true, false,
+                       new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         Guid bankTypeId;
         await using (var connection = new SqlConnection(fixture.ConnectionString))
@@ -3460,7 +3461,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var bankLedgerId = Guid.NewGuid();
         using (var account = await client.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
                    new CreateAccountingAccountRequest(bankLedgerId, fixture.TenantId,
-                       $"1120{suffix}", $"Banco multisedes {suffix}", "Asset", true, false)))
+                       $"1120{suffix}", $"Banco multisedes {suffix}", "Asset", true, false,
+                       new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         var accounts = (await client.GetFromJsonAsync<AccountingAccountView[]>(
             "/api/commerce/v1/accounting/accounts"))!;
@@ -4235,7 +4237,8 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
         var accountCode = "111" + BitConverter.ToUInt64(accountId.ToByteArray()).ToString("D20", System.Globalization.CultureInfo.InvariantCulture);
         using (var account = await accounting.PostAsJsonAsync("/api/commerce/v1/accounting/accounts",
             new CreateAccountingAccountRequest(accountId, fixture.TenantId, accountCode,
-                "Auxiliar exclusivo del banco de prueba", "Asset", true, false)))
+                "Auxiliar exclusivo del banco de prueba", "Asset", true, false,
+                new("Bank", "Debit", null, null, null))))
             account.EnsureSuccessStatusCode();
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();

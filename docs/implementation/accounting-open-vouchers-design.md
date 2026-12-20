@@ -5878,8 +5878,9 @@ PUC, nombres de clientes ni otra tabla de configuración:
 
 | Propósito nativo | Función explícita compatible |
 | --- | --- |
-| AccountsReceivable, EmployeeLoansReceivable, EmployeeShortagesReceivable | Receivable |
-| AccountsPayable, NetPayrollPayable | Payable |
+| AccountsReceivable, EmployeeShortagesReceivable | Receivable |
+| AccountsPayable | Payable |
+| NetPayrollPayable, EmployeeLoansReceivable | General |
 | SupplierCreditsReceivable | SupplierAdvance |
 | CustomerCreditsPayable | CustomerAdvance |
 | Cash | Cash |
@@ -5897,7 +5898,9 @@ manual, `PortfolioControl` identifica las asignaciones vigentes de cuentas por
 cobrar, por pagar y anticipos de clientes y proveedores. Las formas activas
 aportan el uso de sus auxiliares conforme a su configuración. Los valores
 predeterminados de compensación de tarjetas y las asignaciones de nómina
-no generan recaudos ni obligaciones en las partidas libres. Se conserva
+no generan recaudos ni obligaciones en las partidas libres. En RC108, la
+clasificación del auxiliar es la autoridad y el comprobante utiliza la función
+registrada en el PUC. Se conserva
 la validación de la fuente original para reversiones.
 
 La regresión existente de costos descubrió un caso válido que el primer
@@ -6291,7 +6294,8 @@ La función financiera pertenece al auxiliar en el PUC. El selector usa el
 catálogo existente y el dominio valida tipo, naturaleza, tercero y dimensiones
 de tesorería. La clasificación comercial es explícita por auxiliar. Las cuentas
 de nómina conservan su tipo y naturaleza y el origen de nómina conserva sus
-efectos. Una cuenta general puede habilitarse para futuras operaciones de
+efectos. El faltante a cargo del trabajador abre un saldo real en cartera. Su
+auxiliar utiliza la función Cuenta por cobrar y conserva la partida de apertura. Una cuenta general puede habilitarse para futuras operaciones de
 cartera o anticipos si su uso histórico, sus vínculos y los comprobantes
 pendientes lo permiten. Se registran el valor anterior y el nuevo con control
 de versión. Las funciones especializadas se conservan después del primer uso.

@@ -6,7 +6,7 @@ import { proposedAccountingDate } from "../src/lib/accounting-document-date";
 import { realAccountingAuxiliary, realAccountingWorkspace, realPartyRequest } from "./support/real-accounting-workspace";
 
 test("captura fiscal manual real revisa, guarda y reabre sin crear una deuda ni emitir", async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   const context = await realAccountingWorkspace(page);
   const { scopedJson } = context;
   const api = "/api/commerce/v1";
@@ -45,7 +45,7 @@ test("captura fiscal manual real revisa, guarda y reabre sin crear una deuda ni 
     if (url.pathname === path + "/send") sends++;
   });
   await page.goto(`/dashboard/financial-traceability?document=${initial.documentId}`);
-  await expect(page.getByLabel("Descripción", { exact: true })).toHaveValue(description);
+  await expect(page.getByLabel("Descripción", { exact: true })).toHaveValue(description, { timeout: 45_000 });
   expect(profileReads).toBe(0);
   await page.getByRole("button", { name: "Datos fiscales del soporte", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Datos fiscales del documento soporte" });

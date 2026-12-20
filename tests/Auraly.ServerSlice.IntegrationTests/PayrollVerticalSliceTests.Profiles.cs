@@ -315,8 +315,8 @@ public sealed partial class PayrollVerticalSliceTests
         Assert.Equal(1,inactiveProfiles.TotalCount);Assert.Equal(inactiveId,Assert.Single(inactiveProfiles.Items).ProfileId);
         var firstExpense=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"5196","Expense","General","Debit");
         var currentExpense=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"5197","Expense","General","Debit");
-        var firstNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2496","Liability","Payable","Credit");
-        var changedNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2497","Liability","Payable","Credit");
+        var firstNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2496","Liability","General","Credit");
+        var changedNet=await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture,client,"2497","Liability","General","Credit");
         PayrollProfileMapping[] mappings=[new(Guid.NewGuid(),concepts[PayrollSystemConceptRoles.BasicSalary],firstExpense.AccountId,null,new(2026,1,1),null),
             new(Guid.NewGuid(),null,null,firstNet.AccountId,new(2026,1,1),null),..profile.Mappings];
         SavePayrollProfileRequest Update(PayrollProfileView value,IReadOnlyList<PayrollProfileMapping> rows)=>

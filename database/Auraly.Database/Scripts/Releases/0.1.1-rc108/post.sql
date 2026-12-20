@@ -71,14 +71,14 @@ WHERE r.Functions<>1 OR r.Banks>1 OR a.AllowsPosting=0
 ORDER BY a.TenantId,a.Code;
 IF @Issue IS NOT NULL THROW 51411,@Issue,1;
 
--- These three purposes belong to payroll. The existing PUC type and nature remain.
+-- Payroll owns net pay and employee loans. Cash shortages open an actual receivable.
 -- A deliberately shared commercial account needs an explicit accounting decision.
 DECLARE @PayrollAccounts TABLE (AccountId uniqueidentifier PRIMARY KEY);
 INSERT @PayrollAccounts
 SELECT DISTINCT a.AccountId
 FROM dbo.AccountingAccounts a JOIN dbo.AccountingAccountMappings m ON m.AccountId=a.AccountId AND m.TenantId=a.TenantId
 WHERE (a.FinancialFunction=N'Payable' AND m.Category=N'NetPayrollPayable')
-   OR (a.FinancialFunction=N'Receivable' AND m.Category IN(N'EmployeeLoansReceivable',N'EmployeeShortagesReceivable'));
+   OR (a.FinancialFunction=N'Receivable' AND m.Category=N'EmployeeLoansReceivable');
 
 SELECT TOP(1) @Issue=CONCAT(N'El auxiliar de nómina ',a.Code,N' de la empresa ',a.TenantId,
     N' también controla cartera comercial. Se requiere revisar sus vínculos antes de migrar.')
@@ -106,7 +106,7 @@ UPDATE a SET FinancialFunction=N'General'
 FROM dbo.AccountingAccounts a JOIN @PayrollAccounts p ON p.AccountId=a.AccountId;
 
 UPDATE dbo.AccountingConfigurationProfileAccounts SET FinancialFunction=N'General'
-WHERE Category IN(N'NetPayrollPayable',N'EmployeeLoansReceivable',N'EmployeeShortagesReceivable')
+WHERE Category IN(N'NetPayrollPayable',N'EmployeeLoansReceivable')
   AND FinancialFunction IN(N'Payable',N'Receivable');
 
 UPDATE a SET FinancialFunction=r.FinancialFunction,
