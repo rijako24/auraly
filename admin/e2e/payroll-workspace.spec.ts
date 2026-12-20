@@ -218,7 +218,11 @@ for(const width of [1366,390])test(`contrato conserva el scroll al abrir y cerra
   await page.setViewportSize({width,height:width===390?844:768});
   await setup(page,baseURL!);
   await page.route("**/api/commerce/v1/payroll/profiles?**",route=>route.fulfill({json:{items:Array.from({length:10},(_,index)=>({profileId:`profile-${index}`,code:`P${index}`,name:`Perfil de prueba ${index}`,isActive:true,mappings:[]})),page:1,pageSize:10,totalCount:10,totalPages:1}}));
-  await page.route("**/api/commerce/v1/accounting/cost-centers?**",route=>route.fulfill({json:{items:[],page:1,pageSize:10,totalCount:0,totalPages:0}}));
+  await page.route("**/api/commerce/v1/accounting/cost-centers?**",route=>{
+    const pageSize=Number(new URL(route.request().url()).searchParams.get("pageSize")??10);
+    const items=[{costCenterId:"principal",code:"01",name:"Principal",isActive:true},{costCenterId:"second",code:"02",name:"Secundario",isActive:true}];
+    return route.fulfill({json:{items:items.slice(0,pageSize),page:1,pageSize,totalCount:items.length,totalPages:Math.ceil(items.length/pageSize)}});
+  });
   const errors:string[]=[];page.on("pageerror",error=>{errors.push(error.message);console.error(error.stack);});
   await page.goto("/dashboard/payroll");
   await page.getByRole("tab",{name:"Trabajadores",exact:true}).click();
