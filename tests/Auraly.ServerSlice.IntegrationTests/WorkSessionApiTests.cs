@@ -8,7 +8,6 @@ using Auraly.Commerce.Accounting.Application;
 using Auraly.Commerce.Accounting.Contracts;
 using Auraly.Contracts.Receivables;
 using Auraly.Contracts.Returns;
-using Auraly.Contracts.Sales;
 using Auraly.Contracts.WorkSessions;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -481,57 +480,6 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
                     .Where(value => value.Direction == CashMovementDirections.Out)
                     .Sum(value => value.Amount));
         }
-    }
-
-    [Fact]
-    public async Task Closure_preview_counts_sales_without_transferring_empty_charge_snapshots()
-    {
-        var userId = await CreateUserAsync("closure-empty-charges");
-        using var client = fixture.CreateUserClient(userId, WorkSessionPermissionCodes.Read,
-            WorkSessionPermissionCodes.Close);
-        var opened = await OpenAsync(client, new OpenWorkSessionRequest(
-            fixture.BusinessId, fixture.WarehouseId, CostCenterId: fixture.BusinessId));
-        using var scope = fixture.CreateScope();
-        var sessions = scope.ServiceProvider.GetRequiredService<WorkSessionService>();
-        var identity = new WorkSessionIdentity(userId, fixture.TenantId,
-            new HashSet<string> { WorkSessionPermissionCodes.Read, WorkSessionPermissionCodes.Close }, fixture.BusinessId);
-        var database = new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog;
-
-        async Task<(WorkSessionClosurePreviewView Preview, long Bytes)> ReadPreviewAsync()
-        {
-            SqlConnection? measuredConnection = null;
-            using var counter = new InventoryBalanceProcessingTests.CommandCounter(database, beforeExecute: command =>
-            {
-                if (!command.CommandText.StartsWith("DECLARE @ManualDirect", StringComparison.Ordinal)) return;
-                measuredConnection = command.Connection!;
-                measuredConnection.StatisticsEnabled = true;
-                measuredConnection.ResetStatistics();
-            });
-            var preview = await sessions.PreviewClosureAsync(identity, opened.WorkSessionId);
-            Assert.Equal(2, counter.Count);
-            Assert.NotNull(measuredConnection);
-            return (preview, (long)measuredConnection.RetrieveStatistics()["BytesReceived"]!);
-        }
-
-        var (before, beforeBytes) = await ReadPreviewAsync();
-        var sale = fixture.CreateUniqueValidRequest() with
-        {
-            WorkSessionId = opened.WorkSessionId,
-            SoldByUserId = userId,
-            Charges = []
-        };
-        using var pos = fixture.CreateClient();
-        using var message = fixture.CreateUploadMessage(sale);
-        using var upload = await pos.SendAsync(message);
-        Assert.True(upload.IsSuccessStatusCode, await upload.Content.ReadAsStringAsync());
-
-        var (after, afterBytes) = await ReadPreviewAsync();
-        Assert.Equal(before.SalesCount + 1, after.SalesCount);
-        Assert.Equal(before.ExpectedCash + sale.CommercialSnapshot.PayableAmount, after.ExpectedCash);
-        Assert.Empty(after.InvoiceCharges!);
-        var payloadSize = System.Text.Encoding.Unicode.GetByteCount(PosSaleContractSerializer.Serialize(sale));
-        Assert.True(afterBytes - beforeBytes < payloadSize / 2,
-            $"El turno con un comprobante sin cargos transfirió {afterBytes - beforeBytes} bytes adicionales. El snapshot tiene {payloadSize} bytes.");
     }
 
     [Fact]

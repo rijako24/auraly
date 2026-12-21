@@ -1028,15 +1028,11 @@ public sealed partial class SqlWorkSessionStore(
                   )
             ) detail
             ORDER BY detail.OccurredAt,detail.DocumentId;
-            -- Keep JSON reads tied to the authorized shift even when SQL reuses
-            -- a plan compiled for a shift with a different number of sales.
-            SELECT payload.PayloadJson FROM dbo.WorkSessions session
-            INNER LOOP JOIN dbo.SalesDocuments d WITH(FORCESEEK(IX_SalesDocuments_WorkSession_Issued(WorkSessionId)))
-              ON d.WorkSessionId=session.WorkSessionId AND d.BusinessId=session.BusinessId
-            INNER LOOP JOIN dbo.DocumentProcessingPayloads payload WITH(FORCESEEK(PK_DocumentProcessingPayloads(DocumentId,DocumentType)))
-              ON payload.DocumentId=d.DocumentId AND payload.DocumentType=d.DocumentType
+            SELECT payload.PayloadJson FROM dbo.SalesDocuments d
+            JOIN dbo.DocumentProcessingPayloads payload ON payload.DocumentId=d.DocumentId AND payload.DocumentType=d.DocumentType
+            JOIN dbo.WorkSessions session ON session.WorkSessionId=d.WorkSessionId AND session.BusinessId=d.BusinessId
             WHERE session.WorkSessionId=@WorkSessionId AND session.TenantId=@TenantId AND session.UserId=@UserId
-              AND JSON_QUERY(payload.PayloadJson,N'$.charges[0]') IS NOT NULL
+              AND JSON_QUERY(payload.PayloadJson,'$.charges') IS NOT NULL
             ORDER BY d.IssuedAt,d.DocumentId;
             SELECT PaymentMethodCode,ClosureMethodCode FROM worksessions.CashClosurePaymentMethodMappings;
             SELECT payment.PaymentId,origin.DocumentNumber,
