@@ -929,6 +929,31 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
                    "/api/commerce/v1/work-sessions/current"))
             Assert.Equal(HttpStatusCode.Forbidden, deniedResponse.StatusCode);
 
+        async Task AssertPreviewProblemAsync(HttpClient actor, Guid sessionId, HttpStatusCode expectedStatus,
+            string? expectedTitle = null)
+        {
+            using var response = await actor.GetAsync($"/api/commerce/v1/work-sessions/{sessionId:D}/closure-preview");
+            Assert.Equal(expectedStatus, response.StatusCode);
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal((int)expectedStatus, problem.GetProperty("status").GetInt32());
+            if (expectedTitle is not null) Assert.Equal(expectedTitle, problem.GetProperty("title").GetString());
+        }
+
+        await AssertPreviewProblemAsync(client, Guid.Empty, HttpStatusCode.BadRequest);
+        await AssertPreviewProblemAsync(client, Guid.NewGuid(), HttpStatusCode.NotFound);
+        var otherUserId = await CreateUserAsync("work-session-foreign-close");
+        using (var other = fixture.CreateUserClient(otherUserId, WorkSessionPermissionCodes.Read,
+                   WorkSessionPermissionCodes.Close))
+            await AssertPreviewProblemAsync(other, opened.WorkSessionId, HttpStatusCode.NotFound);
+        using (var withoutRead = fixture.CreateUserClient(userId, WorkSessionPermissionCodes.Close))
+            await AssertPreviewProblemAsync(withoutRead, opened.WorkSessionId, HttpStatusCode.Forbidden);
+
+        using (var invalidCount = CreateCloseRequest(opened.WorkSessionId, Guid.NewGuid().ToString("N"),
+                   new CloseWorkSessionRequest(-1m, null)))
+        using (var rejectedClose = await client.SendAsync(invalidCount))
+            Assert.Equal(HttpStatusCode.BadRequest, rejectedClose.StatusCode);
+
         await InsertMovementsAsync(opened.WorkSessionId, userId);
         using (var previewResponse = await client.GetAsync(
                    $"/api/commerce/v1/work-sessions/{opened.WorkSessionId:D}/closure-preview"))
@@ -973,6 +998,8 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         Assert.Equal(30_000m, totals["Transfer"].NetAmount);
         Assert.Equal(30_000m, totals["Transfer"].CountedAmount);
         Assert.Equal(0m, totals["Transfer"].Difference);
+
+        await AssertPreviewProblemAsync(client, opened.WorkSessionId, HttpStatusCode.Conflict, "WorkSessionConflict");
 
         var replay = await CloseAsync(
             client,
