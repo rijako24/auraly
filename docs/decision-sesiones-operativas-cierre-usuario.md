@@ -47,6 +47,10 @@ medio e incluye los del catálogo activo y los movimientos históricos sin
 opción activa. La lectura de cargos reutiliza el alcance y evita transportar
 los snapshots con arrays de cargos vacíos. El lote conserva las fuentes, el
 orden, las reglas de redondeo y los dos comandos SQL de la vista previa.
+En el mismo lote se resuelven los orígenes de los abonos y pagos del turno con
+la vista `accounting.PortfolioPaymentOrigins` antes de consultar sus partidas
+aplicadas. Así se conserva el número del recibo o comprobante padre, con una
+consulta por conjunto y sin expandir la vista en el detalle de cada aplicación.
 
 Si una diferencia de efectivo se carga como cuenta por cobrar al empleado, el
 usuario dueño de la sesión debe tener un tercero y un empleado activo en el

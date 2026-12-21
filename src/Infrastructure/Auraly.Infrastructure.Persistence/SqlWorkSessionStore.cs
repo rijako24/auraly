@@ -1021,12 +1021,34 @@ public sealed partial class SqlWorkSessionStore(
             WHERE snapshot.HasCharges=1
             ORDER BY sale.IssuedAt,sale.DocumentId;
             SELECT PaymentMethodCode,ClosureMethodCode FROM worksessions.CashClosurePaymentMethodMappings;
+
+            -- Resolve the canonical origins for this shift before joining their applications.
+            DECLARE @PortfolioOrigins TABLE(PaymentId uniqueidentifier,SubledgerKind nvarchar(10),
+              DocumentNumber nvarchar(100),PRIMARY KEY(PaymentId,SubledgerKind));
+            INSERT @PortfolioOrigins
+            SELECT origin.PaymentId,origin.SubledgerKind,origin.DocumentNumber
+            FROM dbo.CustomerPayments payment
+            JOIN dbo.WorkSessions session ON session.WorkSessionId=payment.WorkSessionId
+              AND session.BusinessId=payment.BusinessId
+            JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
+              AND origin.SubledgerKind=N'Receivable' AND origin.BusinessId=payment.BusinessId
+            WHERE payment.WorkSessionId=@WorkSessionId AND session.TenantId=@TenantId
+              AND session.UserId=@UserId AND payment.Status IN(N'Accepted',N'Processed');
+            INSERT @PortfolioOrigins
+            SELECT origin.PaymentId,origin.SubledgerKind,origin.DocumentNumber
+            FROM dbo.SupplierPayments payment
+            JOIN dbo.WorkSessions session ON session.WorkSessionId=payment.WorkSessionId
+              AND session.BusinessId=payment.BusinessId
+            JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
+              AND origin.SubledgerKind=N'Payable' AND origin.BusinessId=payment.BusinessId
+            WHERE payment.WorkSessionId=@WorkSessionId AND session.TenantId=@TenantId
+              AND session.UserId=@UserId AND payment.Status IN(N'Accepted',N'Processed');
+
             SELECT payment.PaymentId,origin.DocumentNumber,
               COALESCE(party.DisplayName,party.LegalName,party.Identification,N'Cliente'),
               payment.TotalAmount,payment.PaidAt,receivable.DocumentNumber,application.Amount
             FROM dbo.CustomerPayments payment
-            JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
-              AND origin.SubledgerKind=N'Receivable' AND origin.BusinessId=payment.BusinessId
+            JOIN @PortfolioOrigins origin ON origin.PaymentId=payment.PaymentId AND origin.SubledgerKind=N'Receivable'
             JOIN dbo.WorkSessions session ON session.WorkSessionId=payment.WorkSessionId
               AND session.BusinessId=payment.BusinessId
             LEFT JOIN dbo.Customers customer ON customer.CustomerId=payment.CustomerId
@@ -1039,8 +1061,7 @@ public sealed partial class SqlWorkSessionStore(
             SELECT payment.PaymentId,origin.DocumentNumber,supplier.Name,payment.TotalAmount,
               payment.PaidAt,payable.DocumentNumber,application.Amount
             FROM dbo.SupplierPayments payment
-            JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
-              AND origin.SubledgerKind=N'Payable' AND origin.BusinessId=payment.BusinessId
+            JOIN @PortfolioOrigins origin ON origin.PaymentId=payment.PaymentId AND origin.SubledgerKind=N'Payable'
             JOIN dbo.WorkSessions session ON session.WorkSessionId=payment.WorkSessionId
               AND session.BusinessId=payment.BusinessId
             JOIN dbo.Suppliers supplier ON supplier.SupplierId=payment.SupplierId
