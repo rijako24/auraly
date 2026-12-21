@@ -732,13 +732,8 @@ public sealed partial class SqlWorkSessionStore(
                 SELECT COALESCE(mapping.ClosureMethodCode,payment.MethodCode) AS PaymentMethodCode,
                        N'SalePayment' AS MovementType,
                        payment.Amount+COALESCE(payment.RoundingAdjustment,0) AS Amount
-                FROM dbo.SalesDocuments d
-                INNER JOIN SessionScope session
-                  ON session.WorkSessionId=d.WorkSessionId
-                 AND session.BusinessId=d.BusinessId
-                INNER JOIN dbo.DocumentProcessingPayloads payload
-                  ON payload.DocumentId=d.DocumentId AND payload.DocumentType=d.DocumentType
-                CROSS APPLY OPENJSON(payload.PayloadJson,N'$.payments')
+                FROM @SessionPayloads payload
+                CROSS APPLY OPENJSON(payload.PaymentsJson)
                   WITH
                   (
                     MethodCode NVARCHAR(32) N'$.methodCode',
@@ -747,23 +742,18 @@ public sealed partial class SqlWorkSessionStore(
                   ) payment
                 LEFT JOIN worksessions.CashClosurePaymentMethodMappings mapping
                   ON mapping.PaymentMethodCode=payment.MethodCode
-                WHERE d.WorkSessionId=@WorkSessionId AND d.CollectionMode=N'Session'
+                WHERE payload.PaymentsJson IS NOT NULL
                 UNION ALL
                 SELECT COALESCE(mapping.ClosureMethodCode,p.MethodCode),
                        N'SalePayment',p.Amount+p.RoundingAdjustment
                 FROM dbo.SalesPayments p
-                INNER JOIN dbo.SalesDocuments d ON d.DocumentId=p.DocumentId
-                INNER JOIN SessionScope session
-                  ON session.WorkSessionId=d.WorkSessionId
-                 AND session.BusinessId=d.BusinessId
+                INNER JOIN @SessionSales d ON d.DocumentId=p.DocumentId
                 LEFT JOIN worksessions.CashClosurePaymentMethodMappings mapping
                   ON mapping.PaymentMethodCode=p.MethodCode
-                WHERE d.WorkSessionId=@WorkSessionId AND d.CollectionMode=N'Session'
+                WHERE d.CollectionMode=N'Session'
                   AND NOT EXISTS
                   (
-                    SELECT 1 FROM dbo.DocumentProcessingPayloads payload
-                    WHERE payload.DocumentId=d.DocumentId
-                      AND payload.DocumentType=d.DocumentType
+                    SELECT 1 FROM @SessionPayloads payload WHERE payload.DocumentId=d.DocumentId
                   )
                 UNION ALL
                 SELECT COALESCE(mapping.ClosureMethodCode,tip.MethodCode),
@@ -780,10 +770,7 @@ public sealed partial class SqlWorkSessionStore(
                 WHERE collection.Status=N'Captured'
                 UNION ALL
                 SELECT N'Credit',N'SalePayment',CreditAmount
-                FROM dbo.SalesDocuments d
-                INNER JOIN SessionScope session
-                  ON session.WorkSessionId=d.WorkSessionId
-                 AND session.BusinessId=d.BusinessId
+                FROM @SessionSales d
                 WHERE d.CreditAmount>0
                 UNION ALL
                 SELECT COALESCE(mapping.ClosureMethodCode,r.RefundMethodCode),
@@ -858,41 +845,21 @@ public sealed partial class SqlWorkSessionStore(
                 FROM PaymentMovements
                 GROUP BY PaymentMethodCode
             ),
-            AllTotals AS
+            ClosureOptions AS
             (
-                SELECT options.Code AS PaymentMethodCode,
-                       COALESCE(totals.SalesAmount,0) SalesAmount,
-                       COALESCE(totals.RefundAmount,0) RefundAmount,
-                       COALESCE(totals.OtherAmount,0) OtherAmount,
-                       COALESCE(totals.NetAmount,0) NetAmount,
-                       COALESCE(totals.CashEntryAmount,0) CashEntryAmount,
-                       COALESCE(totals.CashExitAmount,0) CashExitAmount,
-                       COALESCE(totals.ReceivableAmount,0) ReceivableAmount,
-                       COALESCE(totals.PayableAmount,0) PayableAmount
-                FROM reference.Options options
-                LEFT JOIN Totals totals ON totals.PaymentMethodCode=options.Code
-                WHERE options.CatalogCode=N'cash-closure-method' AND options.IsActive=1
-                UNION ALL
-                SELECT totals.PaymentMethodCode,totals.SalesAmount,totals.RefundAmount,
-                       totals.OtherAmount,totals.NetAmount,
-                       totals.CashEntryAmount,totals.CashExitAmount,
-                       totals.ReceivableAmount,totals.PayableAmount
-                FROM Totals totals
-                WHERE NOT EXISTS
-                (
-                    SELECT 1 FROM reference.Options options
-                    WHERE options.CatalogCode=N'cash-closure-method' AND options.IsActive=1
-                      AND options.Code=totals.PaymentMethodCode
-                )
+                SELECT OptionId,Code,SortOrder
+                FROM reference.Options
+                WHERE CatalogCode=N'cash-closure-method' AND IsActive=1
             )
-            SELECT total.PaymentMethodCode,total.SalesAmount,total.RefundAmount,total.OtherAmount,total.NetAmount,
+            SELECT COALESCE(closureOption.Code,total.PaymentMethodCode) PaymentMethodCode,
+                   COALESCE(total.SalesAmount,0),COALESCE(total.RefundAmount,0),
+                   COALESCE(total.OtherAmount,0),COALESCE(total.NetAmount,0),
                    CAST(CASE WHEN closureOption.OptionId IS NOT NULL THEN 1 ELSE 0 END AS bit),
-                   total.CashEntryAmount,total.CashExitAmount,
-                   total.ReceivableAmount,total.PayableAmount
-            FROM AllTotals total
-            LEFT JOIN reference.Options closureOption ON closureOption.CatalogCode=N'cash-closure-method'
-              AND closureOption.Code=total.PaymentMethodCode AND closureOption.IsActive=1
-            ORDER BY COALESCE(closureOption.SortOrder,1000),total.PaymentMethodCode;
+                   COALESCE(total.CashEntryAmount,0),COALESCE(total.CashExitAmount,0),
+                   COALESCE(total.ReceivableAmount,0),COALESCE(total.PayableAmount,0)
+            FROM ClosureOptions closureOption
+            FULL OUTER JOIN Totals total ON total.PaymentMethodCode=closureOption.Code
+            ORDER BY COALESCE(closureOption.SortOrder,1000),PaymentMethodCode;
             """;
 
     private static async Task<IReadOnlyList<WorkSessionPaymentTotal>> ReadPaymentTotalsAsync(
@@ -923,6 +890,25 @@ public sealed partial class SqlWorkSessionStore(
             FROM dbo.WorkSessions session
             CROSS APPLY worksessions.ManualTreasuryMovements(@TenantId,session.BusinessId,session.WorkSessionId) movement
             WHERE session.WorkSessionId=@WorkSessionId AND session.TenantId=@TenantId AND session.UserId=@UserId;
+
+            -- Scope the sale keys before SQL can expand payment JSON from other shifts.
+            DECLARE @SessionSales TABLE(DocumentId uniqueidentifier PRIMARY KEY,DocumentType nvarchar(32),
+              CollectionMode nvarchar(16),CreditAmount decimal(19,4),IssuedAt datetimeoffset(7));
+            INSERT @SessionSales
+            SELECT sale.DocumentId,sale.DocumentType,sale.CollectionMode,sale.CreditAmount,sale.IssuedAt
+            FROM dbo.WorkSessions session
+            JOIN dbo.SalesDocuments sale ON sale.WorkSessionId=session.WorkSessionId AND sale.BusinessId=session.BusinessId
+            WHERE session.WorkSessionId=@WorkSessionId AND session.TenantId=@TenantId AND session.UserId=@UserId;
+
+            DECLARE @SessionPayloads TABLE(DocumentId uniqueidentifier PRIMARY KEY,
+              PaymentsJson nvarchar(max),HasCharges bit NOT NULL);
+            INSERT @SessionPayloads
+            SELECT sale.DocumentId,
+                   CASE WHEN sale.CollectionMode=N'Session' THEN JSON_QUERY(payload.PayloadJson,N'$.payments') END,
+                   CASE WHEN NULLIF(JSON_QUERY(payload.PayloadJson,N'$.charges'),N'[]') IS NOT NULL THEN 1 ELSE 0 END
+            FROM @SessionSales sale
+            JOIN dbo.DocumentProcessingPayloads payload ON payload.DocumentId=sale.DocumentId
+              AND payload.DocumentType=sale.DocumentType;
             """ + ClosurePaymentTotalsSql + """
             SELECT COUNT_BIG(d.DocumentId),
                    COALESCE(SUM(CASE WHEN d.CreditAmount>0 THEN 1 ELSE 0 END),0),
@@ -1028,12 +1014,12 @@ public sealed partial class SqlWorkSessionStore(
                   )
             ) detail
             ORDER BY detail.OccurredAt,detail.DocumentId;
-            SELECT payload.PayloadJson FROM dbo.SalesDocuments d
-            JOIN dbo.DocumentProcessingPayloads payload ON payload.DocumentId=d.DocumentId AND payload.DocumentType=d.DocumentType
-            JOIN dbo.WorkSessions session ON session.WorkSessionId=d.WorkSessionId AND session.BusinessId=d.BusinessId
-            WHERE session.WorkSessionId=@WorkSessionId AND session.TenantId=@TenantId AND session.UserId=@UserId
-              AND JSON_QUERY(payload.PayloadJson,'$.charges') IS NOT NULL
-            ORDER BY d.IssuedAt,d.DocumentId;
+            SELECT payload.PayloadJson FROM @SessionPayloads snapshot
+            JOIN @SessionSales sale ON sale.DocumentId=snapshot.DocumentId
+            JOIN dbo.DocumentProcessingPayloads payload ON payload.DocumentId=sale.DocumentId
+              AND payload.DocumentType=sale.DocumentType
+            WHERE snapshot.HasCharges=1
+            ORDER BY sale.IssuedAt,sale.DocumentId;
             SELECT PaymentMethodCode,ClosureMethodCode FROM worksessions.CashClosurePaymentMethodMappings;
             SELECT payment.PaymentId,origin.DocumentNumber,
               COALESCE(party.DisplayName,party.LegalName,party.Identification,N'Cliente'),

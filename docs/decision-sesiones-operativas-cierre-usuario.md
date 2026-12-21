@@ -40,6 +40,14 @@ Al cerrar la sesión operativa se genera un cierre por usuario con:
 - fecha, sede, usuario y dispositivo opcional; las bodegas quedan en el detalle de
   los documentos, no como propietarias del cierre.
 
+La vista previa y la confirmación usan la misma lectura del turno en
+`SqlWorkSessionStore`. El lote delimita las ventas por usuario, tenant, empresa
+y turno antes de abrir el JSON de sus pagos. Calcula una vez los importes por
+medio e incluye los del catálogo activo y los movimientos históricos sin
+opción activa. La lectura de cargos reutiliza el alcance y evita transportar
+los snapshots con arrays de cargos vacíos. El lote conserva las fuentes, el
+orden, las reglas de redondeo y los dos comandos SQL de la vista previa.
+
 Si una diferencia de efectivo se carga como cuenta por cobrar al empleado, el
 usuario dueño de la sesión debe tener un tercero y un empleado activo en el
 **mismo tenant** del cierre. Una ficha de empleado de otro tenant no habilita el
