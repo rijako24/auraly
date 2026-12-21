@@ -194,14 +194,6 @@ descarga el snapshot completo para extraer cargos ni consulta por cada fila.
 Objetivo local: dos comandos SQL por petición y p95 menor de dos segundos con
 10.000 cargos, sin builds ni diagnósticos concurrentes durante la medición.
 
-La vista previa y la confirmación preparan ese array en `SqlWorkSessionStore`.
-La consulta parte de la sesión autorizada, busca las ventas por `WorkSessionId`
-y sus snapshots por la clave documental. Solo devuelve snapshots con al menos
-un cargo. La proyección compartida conserva el orden, el reparto por medio y los
-importes históricos. El cambio mantiene dos comandos SQL en la vista previa.
-El presupuesto local de la lectura de cargos es de dos segundos para un turno
-de 600 ventas con 40.000 ventas en la base y un plan reutilizado entre turnos.
-
 Los movimientos omitidos en el reporte de la cajera se agregan dentro de su grupo
 con importe y observación obligatoria. Son evidencia de conciliación del conteo,
 guardada en la instantánea inmutable; no crean otra venta, devolución, abono,
