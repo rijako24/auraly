@@ -1962,6 +1962,7 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var invoiceNumber = $"CVI-{Guid.NewGuid():N}"[..20];
         await InsertCreditSaleAsync(opened.WorkSessionId, userId, customerId, invoiceNumber, 10_000m);
         var paymentId = Guid.NewGuid();
+        var paymentNumber = $"RCC-{paymentId:N}"[..20];
         var receivableId = Guid.NewGuid();
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -2020,15 +2021,24 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             command.Parameters.AddWithValue("@InvoiceNumber", invoiceNumber);
             command.Parameters.AddWithValue("@ReceivableId", receivableId);
             command.Parameters.AddWithValue("@PaymentId", paymentId);
-            command.Parameters.AddWithValue("@PaymentNumber", $"RCC-{paymentId:N}"[..20]);
+            command.Parameters.AddWithValue("@PaymentNumber", paymentNumber);
             command.Parameters.AddWithValue("@Consecutive", (long)BitConverter.ToUInt32(paymentId.ToByteArray(), 0) + 1);
             command.Parameters.AddWithValue("@IdempotencyKey", $"payment-{paymentId:N}");
             command.Parameters.AddWithValue("@SourceKey", $"receivable-payment:{paymentId:N}:1");
             command.Parameters.AddWithValue("@UserId", userId);
             await command.ExecuteNonQueryAsync();
         }
+        var preview = await client.GetFromJsonAsync<WorkSessionClosurePreviewView>(
+            $"/api/commerce/v1/work-sessions/{opened.WorkSessionId:D}/closure-preview");
+        var previewPayment = Assert.Single(preview!.ReceivablePayments!);
+        Assert.Equal(paymentId, previewPayment.PaymentId);
+        Assert.Equal(paymentNumber, previewPayment.PaymentDocumentNumber);
+        Assert.Equal("Cliente de corrección", previewPayment.PartyName);
+        Assert.Equal(5_000m, previewPayment.TotalAmount);
+        Assert.Equal(new WorkSessionPortfolioApplication(invoiceNumber, 5_000m), Assert.Single(previewPayment.Applications));
         var closure = await CloseAsync(client, opened.WorkSessionId,
             $"close-{Guid.NewGuid():N}", new CloseWorkSessionRequest(7_000m, null));
+        Assert.Equal(JsonSerializer.Serialize(previewPayment), JsonSerializer.Serialize(Assert.Single(closure.ReceivablePayments!)));
         var path = $"/api/commerce/v1/work-sessions/closures/{closure.WorkSessionClosureId:D}";
         var items = await client.GetFromJsonAsync<WorkSessionPaymentVerificationItem[]>(
             $"{path}/payment-verifications");
@@ -2107,8 +2117,10 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
         var opened = await OpenAsync(client,
             new OpenWorkSessionRequest(fixture.BusinessId, fixture.WarehouseId, null, 5_000m, CostCenterId: fixture.BusinessId));
         var paymentId = Guid.NewGuid();
+        var paymentNumber = $"PGC-{paymentId:N}"[..20];
         var payableId = Guid.NewGuid();
         var sourceId = Guid.NewGuid();
+        var invoiceNumber = $"RC-{sourceId:N}"[..20];
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync();
@@ -2164,16 +2176,24 @@ public sealed class WorkSessionApiTests(ServerSliceFixture fixture, ITestOutputH
             command.Parameters.AddWithValue("@PayableId", payableId);
             command.Parameters.AddWithValue("@PaymentId", paymentId);
             command.Parameters.Add("@AcceptedAccount", SqlDbType.UniqueIdentifier).Value = (object?)acceptedAccount ?? DBNull.Value;
-            command.Parameters.AddWithValue("@InvoiceNumber", $"RC-{sourceId:N}"[..20]);
-            command.Parameters.AddWithValue("@PaymentNumber", $"PGC-{paymentId:N}"[..20]);
+            command.Parameters.AddWithValue("@InvoiceNumber", invoiceNumber);
+            command.Parameters.AddWithValue("@PaymentNumber", paymentNumber);
             command.Parameters.AddWithValue("@Consecutive", (long)BitConverter.ToUInt32(paymentId.ToByteArray(), 0) + 1);
             command.Parameters.AddWithValue("@IdempotencyKey", $"payment-{paymentId:N}");
             command.Parameters.AddWithValue("@SourceKey", $"payable-payment:{paymentId:N}:1");
             command.Parameters.AddWithValue("@UserId", userId);
             await command.ExecuteNonQueryAsync();
         }
+        var preview = await client.GetFromJsonAsync<WorkSessionClosurePreviewView>(
+            $"/api/commerce/v1/work-sessions/{opened.WorkSessionId:D}/closure-preview");
+        var previewPayment = Assert.Single(preview!.PayablePayments!);
+        Assert.Equal(paymentId, previewPayment.PaymentId);
+        Assert.Equal(paymentNumber, previewPayment.PaymentDocumentNumber);
+        Assert.Equal(5_000m, previewPayment.TotalAmount);
+        Assert.Equal(new WorkSessionPortfolioApplication(invoiceNumber, 5_000m), Assert.Single(previewPayment.Applications));
         var closure = await CloseAsync(client, opened.WorkSessionId,
             $"close-{Guid.NewGuid():N}", new CloseWorkSessionRequest(2_000m, null));
+        Assert.Equal(JsonSerializer.Serialize(previewPayment), JsonSerializer.Serialize(Assert.Single(closure.PayablePayments!)));
         var path = $"/api/commerce/v1/work-sessions/closures/{closure.WorkSessionClosureId:D}";
         var items = await client.GetFromJsonAsync<WorkSessionPaymentVerificationItem[]>(
             $"{path}/payment-verifications");
