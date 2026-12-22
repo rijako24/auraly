@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { BarChart3, Calculator, CheckCircle2, ExternalLink, FilePlus2, FileText, Landmark, ListChecks, Loader2, Pencil, RefreshCw, Settings2, Trash2, Users, Wallet } from "lucide-react";
+import { BarChart3, BookOpen, Calculator, CheckCircle2, ExternalLink, FilePlus2, FileText, Landmark, ListChecks, Loader2, Pencil, RefreshCw, Settings2, Trash2, Users, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,6 +16,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { accountingStatusLabel, businessStatusLabel } from "@/lib/accounting-labels";
+import { PayrollInstitutions } from "@/components/payroll/payroll-institutions";
+import { PayrollContributionPayments, payrollContributionPaymentsQueryKey } from "@/components/payroll/payroll-contribution-payments";
 import { ReportViewer } from "@/components/reports/report-viewer";
 import { payrollReceiptColumns, payrollReceiptRows } from "@/lib/payroll-receipt";
 import { PartyRoleSelect } from "@/components/parties/party-role-select";
@@ -27,12 +29,13 @@ import { PayrollEmploymentConfigurationFields, PayrollEmploymentDetailsFields, e
 import { AccountSelect } from "@/components/accounting/account-select";
 import { CostCenterSelect } from "@/components/accounting/cost-center-select";
 import { PayrollProfiles } from "@/components/payroll/payroll-profiles";
-import { PayrollInstitutions } from "@/components/payroll/payroll-institutions";
+import { PayrollReferenceCatalogs } from "@/components/payroll/payroll-reference-catalogs";
+import { MasterSectionNavigation } from "@/components/masters/master-section-navigation";
 import { PayrollRunSelect } from "@/components/payroll/payroll-run-select";
 import { PayrollRunSelection } from "@/components/payroll/payroll-run-selection";
 import { PayrollEmploymentSelect } from "@/components/payroll/payroll-employment-select";
 import { accountingApi, type AccountingCategoryDefinition, type AccountingMapping } from "@/services/api/accounting";
-import { payrollApi, type CalculatePayrollRun, type PayrollRunEmploymentPage, type PayrollCatalogOption, type PayrollConcept, type PayrollDeductionAgreement, type PayrollEmployment, type PayrollEmploymentPage, type PayrollOptions, type PayrollNovelty, type PayrollReportDefinition, type PayrollRun, type PayrollRunPage, type PayrollPaymentBatch, type PayrollHistoryPage, type ElectronicPayrollPeriod, type SaveConcept, type SaveDeductionAgreement, type SaveEmployment, type SavePayrollNovelty } from "@/services/api/payroll";
+import { payrollApi, payrollInstitutionFields, type CalculatePayrollRun, type PayrollRunEmploymentPage, type PayrollCatalogOption, type PayrollConcept, type PayrollDeductionAgreement, type PayrollEmployment, type PayrollEmploymentPage, type PayrollOptions, type PayrollNovelty, type PayrollReportDefinition, type PayrollRun, type PayrollRunPage, type PayrollPaymentBatch, type PayrollHistoryPage, type ElectronicPayrollPeriod, type SaveConcept, type SaveDeductionAgreement, type SaveEmployment, type SavePayrollNovelty } from "@/services/api/payroll";
 import { useTenantCommercialSubscription } from "@/hooks/use-tenants";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
@@ -148,7 +151,7 @@ function PayrollWorkspace({ tenantId, businessId, permissions }: { tenantId: str
       void queryClient.invalidateQueries({queryKey:["payroll-agreement-select",tenantId,businessId],refetchType:"none"});
       queryClient.setQueryData(["payroll-agreement-value",tenantId,businessId,result.deductionAgreementId],result);
     }
-    async function load() { await Promise.all([reloadWorkspaceAndRun(),...(["payroll-agreements","payroll-payments","payroll-electronic-periods","payroll-electronic-documents"].map(key=>queryClient.invalidateQueries({queryKey:[key,tenantId,businessId]}))), queryClient.invalidateQueries({ queryKey: ["payroll-employments", tenantId, businessId] }), queryClient.invalidateQueries({ queryKey: ["payroll-run-employments", tenantId, businessId] }),queryClient.invalidateQueries({queryKey:["payroll-calculated-employees",tenantId,businessId],refetchType:section==="novelties"&&!selectedWorkerId?"active":"none"})]); }
+    async function load() { await Promise.all([reloadWorkspaceAndRun(),...(["payroll-agreements","payroll-payments","payroll-electronic-periods","payroll-electronic-documents",payrollContributionPaymentsQueryKey].map(key=>queryClient.invalidateQueries({queryKey:[key,tenantId,businessId]}))), queryClient.invalidateQueries({ queryKey: ["payroll-employments", tenantId, businessId] }), queryClient.invalidateQueries({ queryKey: ["payroll-run-employments", tenantId, businessId] }),queryClient.invalidateQueries({queryKey:["payroll-calculated-employees",tenantId,businessId],refetchType:section==="novelties"&&!selectedWorkerId?"active":"none"})]); }
     async function selectRun(id: string) { closeNoveltyEditor(); setGeneratedRunId(null); setSelectedId(id); }
     function changeSection(value:Section){
       if(value!=="novelties"){setSelectedWorkerId(null);setNoveltiesPreset(null);closeNoveltyEditor();}
@@ -270,7 +273,19 @@ function PayrollWorkspace({ tenantId, businessId, permissions }: { tenantId: str
     </div>}
     {section === "authorizations" && <DeductionAgreementsSection canManage={permissions.has("payroll.manage")} onAgreement={() => setCreatingAgreement(true)} onEditAgreement={setEditingAgreement} onAgreementSaved={agreementSaved}/>}
     {section === "payments" && (
-      <PaymentsSection canPay={permissions.has("payroll.pay")} onCreate={() => setCreatingPayment(true)}/>
+      <Tabs defaultValue="salaries">
+        <TabsList aria-label="Tipos de pago de nómina">
+          <TabsTrigger value="salaries">Sueldos</TabsTrigger>
+          <TabsTrigger value="contributions">Aportes</TabsTrigger>
+        </TabsList>
+        <TabsContent value="salaries">
+          <PaymentsSection canPay={permissions.has("payroll.pay")} onCreate={() => setCreatingPayment(true)}/>
+        </TabsContent>
+        <TabsContent value="contributions">
+          <PayrollContributionPayments key={businessId} tenantId={tenantId} businessId={businessId}
+            canPay={permissions.has("payroll.pay")}/>
+        </TabsContent>
+      </Tabs>
     )}
     {section === "electronic" && (
       <ElectronicSection options={options} canGenerate={permissions.has("payroll.fiscal")} onGenerate={openElectronic}/>
@@ -280,7 +295,7 @@ function PayrollWorkspace({ tenantId, businessId, permissions }: { tenantId: str
     )}
     {section === "configuration" && (
       <>
-      <ConfigurationSection options={options} canConfigure={permissions.has("payroll.configure")} canReadAccounting={permissions.has("accounting.read")} canConfigureAccounting={permissions.has("accounting.configure")} onConcept={() => setCreatingConcept(true)} onEditConcept={setEditingConcept} onConceptSaved={conceptSaved} onSettingsSaved={settingsSaved}/>
+      {options && <ConfigurationSection options={options} canConfigure={permissions.has("payroll.configure")} canReadAccounting={permissions.has("accounting.read")} canConfigureAccounting={permissions.has("accounting.configure")} onConcept={() => setCreatingConcept(true)} onEditConcept={setEditingConcept} onConceptSaved={conceptSaved} onSettingsSaved={settingsSaved}/>}
       </>
     )}
     </TabsContent>}
@@ -467,8 +482,13 @@ function ElectronicDocuments({periodId,options}:{periodId:string;options:Payroll
  const list=useQuery({queryKey:["payroll-electronic-documents",tenant,business,periodId,page],queryFn:()=>payrollApi.electronicDocuments(periodId,page),staleTime:Infinity,refetchOnWindowFocus:false,refetchOnReconnect:false});
  return <div className="mt-3 space-y-2">{list.isFetching&&<p role="status">Cargando documentos…</p>}{list.isError&&<p role="alert">No fue posible cargar los documentos. <Button onClick={()=>void list.refetch()}>Reintentar documentos</Button></p>}{list.data?.items.map(document=><div key={document.electronicPayrollDocumentId} className="flex flex-wrap justify-between gap-2 rounded-lg bg-muted/30 p-3 text-sm"><span>{document.employeeName}</span><span>{statusLabel(options,document.status)}</span></div>)}<PayrollHistoryNavigation name="documentos" page={page} totalCount={list.data?.totalCount??0} busy={list.isFetching} onPage={setPage}/></div>;
 }
-function PayrollReports() { const today = useBusinessDates().today(), [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`), [to, setTo] = useState(today), [partyId, setPartyId] = useState("_all"), [definitions, setDefinitions] = useState<PayrollReportDefinition[]>([]), [reportCode, setReportCode] = useState(""), [selected, setSelected] = useState<PayrollReportDefinition | null>(null), [rows, setRows] = useState<Array<Record<string, string | number | null>>>([]), [loading, setLoading] = useState(false); useEffect(() => { payrollApi.reportDefinitions().then(items => { setDefinitions(items); setReportCode(items[0]?.code ?? ""); }).catch(error => toast.error(message(error, "No fue posible cargar el catálogo de reportes."))); }, []); async function open(definition: PayrollReportDefinition) { setSelected(definition); setLoading(true); try {
+function PayrollReports() {
+  const [institution, setInstitution] = useState("");
+  const [center, setCenter] = useState("");
+  const today = useBusinessDates().today(), [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`), [to, setTo] = useState(today), [partyId, setPartyId] = useState("_all"), [definitions, setDefinitions] = useState<PayrollReportDefinition[]>([]), [reportCode, setReportCode] = useState(""), [selected, setSelected] = useState<PayrollReportDefinition | null>(null), [rows, setRows] = useState<Array<Record<string, string | number | null>>>([]), [loading, setLoading] = useState(false); useEffect(() => { payrollApi.reportDefinitions().then(items => { setDefinitions(items); setReportCode(items[0]?.code ?? ""); }).catch(error => toast.error(message(error, "No fue posible cargar el catálogo de reportes."))); }, []); async function open(definition: PayrollReportDefinition) { setSelected(definition); setLoading(true); try {
     const result = await payrollApi.report(definition.code, from, to, partyId === "_all" ? undefined : partyId);
+    setInstitution("");
+    setCenter("");
     setRows(result.rows);
 }
 catch (error) {
@@ -477,13 +497,64 @@ catch (error) {
 }
 finally {
     setLoading(false);
-} } const [signature,setSignature]=useState(false); if (selected && !loading) {
+} }
+  const [signature,setSignature]=useState(false);
+  const detail = selected?.dataset === "ContributionDetail";
+  const contributions = detail || selected?.dataset === "ContributionSummary";
+  const breakdown = useMemo(() => {
+    if (!contributions) return null;
+    const institutions = new Map<string, string>();
+    const centers = new Set<string>();
+    const filtered = [];
+    for (const row of rows) {
+      const label = String(row.institution ?? "");
+      const key = String(row.institutionId ?? (row.nit ? label + row.nit : label));
+      const costCenter = String(row.costCenterName ?? "");
+      if (key) institutions.set(key, row.nit ? `${label} · ${row.nit}` : label);
+      if (costCenter) centers.add(costCenter);
+      if ((!institution || key === institution) && (!detail || !center || costCenter === center))
+        filtered.push(detail ? { ...row, id: `${row.id}-${row.lineNumber}` } : row);
+    }
+    return { institutions, centers, filtered };
+  }, [rows, contributions, detail, institution, center]);
+  if (selected && !loading) {
     const columns = selected.columns.map(column => ({ key: column.key, label: column.label, align: column.align, format: (value: unknown) => column.format === "currency" ? money.format(Number(value ?? 0)) : column.format === "number" ? Number(value ?? 0).toLocaleString("es-CO") : column.format === "datetime" && value ? new Date(String(value)).toLocaleString("es-CO") : String(value ?? "") }));
     const receipt = selected.dataset === "PayrollReceipt";
-    return <div className="space-y-3">{receipt&&<label className="flex items-center gap-2 text-sm"><Checkbox checked={signature} onCheckedChange={value=>setSignature(value===true)}/>Incluir espacio para firma</label>}<ReportViewer onClose={() => setSelected(null)} title={selected.name} description={`${selected.description} · ${from} a ${to}`} rows={receipt ? payrollReceiptRows(rows,signature) : rows} columns={receipt ? payrollReceiptColumns : columns} groupedHeaders={receipt} pdfLayout={receipt ? "portrait-document" : undefined} searchable={!receipt} documentDownloads fileName={`nomina-${selected.code}-${from}-${to}`}/></div>;
+    return <div className="space-y-3">
+      {breakdown && <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Entidad">
+          <Select value={institution || "_all"} onValueChange={value=>setInstitution(value === "_all" ? "" : value)}>
+            <SelectTrigger className="w-full" aria-label="Entidad del aporte"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="_all">Todas las entidades</SelectItem>
+              {Array.from(breakdown.institutions, ([id, label]) => <SelectItem value={id} key={id}>{label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>
+        {detail && <Field label="Centro de costo">
+          <Select value={center || "_all"} onValueChange={value=>setCenter(value === "_all" ? "" : value)}>
+            <SelectTrigger className="w-full" aria-label="Centro de costo del aporte"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="_all">Todos los centros</SelectItem>
+              {Array.from(breakdown.centers, name => <SelectItem value={name} key={name}>{name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>}
+      </div>}
+      {receipt&&<label className="flex items-center gap-2 text-sm"><Checkbox checked={signature} onCheckedChange={value=>setSignature(value===true)}/>Incluir espacio para firma</label>}<ReportViewer onClose={() => setSelected(null)} title={selected.name} description={`${selected.description} · ${from} a ${to}`} rows={receipt ? payrollReceiptRows(rows,signature) : breakdown?.filtered ?? rows} columns={receipt ? payrollReceiptColumns : columns} groupedHeaders={receipt} pdfLayout={receipt ? "portrait-document" : undefined} searchable={!receipt} documentDownloads fileName={`nomina-${selected.code}-${from}-${to}`}/></div>;
 } ; const selectedDefinition = definitions.find(item => item.code === reportCode); return <Card className="rounded-3xl"><CardHeader><CardTitle>Reportes de nómina</CardTitle><CardDescription>Consulta liquidaciones, comprobantes, pagos y documentos electrónicos.</CardDescription></CardHeader><CardContent className="grid gap-4 md:grid-cols-2 xl:grid-cols-4"><Field label="Reporte"><Select value={reportCode} onValueChange={setReportCode}><SelectTrigger aria-label="Reporte"><SelectValue placeholder="Selecciona un reporte" /></SelectTrigger><SelectContent>{definitions.map(definition => <SelectItem key={definition.code} value={definition.code}>{definition.name}</SelectItem>)}</SelectContent></Select></Field><Field label="Desde"><DatePicker today={today} value={from} onChange={setFrom}/></Field><Field label="Hasta"><DatePicker today={today} value={to} onChange={setTo}/></Field><Field label="Trabajador"><PartyRoleSelect role="Employee" includePartyId value={partyId} leadingOptions={[{value:"_all",label:"Todos los trabajadores"}]} placeholder="Buscar trabajador" onChange={setPartyId}/></Field><div className="rounded-xl border bg-muted/20 p-3 text-sm md:col-span-2 xl:col-span-3"><b>{selectedDefinition?.name ?? "Catálogo de reportes"}</b><p className="text-muted-foreground">{selectedDefinition?.description ?? "No hay reportes activos."}</p></div><Button className="self-end" disabled={loading || !selectedDefinition || !from || !to || to < from} onClick={() => selectedDefinition && void open(selectedDefinition)}>{loading && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}Generar reporte</Button></CardContent></Card>; }
+const payrollMasters = [
+  { id: "profiles", label: "Perfiles", detail: "Porcentajes y cuentas por perfil", icon: Users },
+  { id: "concepts", label: "Conceptos", detail: "Devengados, descuentos y aportes", icon: ListChecks },
+  ...payrollInstitutionFields.map(({ kind, label }) => ({ id: kind, label, icon: Landmark })),
+  { id: "references", label: "Catálogos de referencia", detail: "Opciones de contratos, cálculo y DIAN", icon: BookOpen },
+  { id: "settings", label: "Parámetros del empleador", detail: "Nómina electrónica y exoneración", icon: Settings2 },
+  { id: "accounts", label: "Cuentas automáticas", detail: "Auxiliares por categoría de nómina", icon: Wallet },
+] as const;
+type PayrollMaster = typeof payrollMasters[number]["id"];
+
 function ConfigurationSection({ options, canConfigure, canReadAccounting, canConfigureAccounting, onConcept, onEditConcept, onConceptSaved, onSettingsSaved }: {
-    options: PayrollOptions | null;
+    options: PayrollOptions;
     canConfigure: boolean;
     canReadAccounting: boolean;
     canConfigureAccounting: boolean;
@@ -492,6 +563,14 @@ function ConfigurationSection({ options, canConfigure, canReadAccounting, canCon
     onConceptSaved:(value:PayrollConcept)=>void;
     onSettingsSaved:(value:PayrollOptions["settings"])=>void;
 }) {
+    const [active, setActive] = useState<PayrollMaster>("profiles");
+    const [conceptSearch, setConceptSearch] = useState("");
+    const sections = canReadAccounting ? payrollMasters : payrollMasters.filter(item => item.id !== "accounts");
+    const selected = sections.some(item => item.id === active) ? active : "profiles";
+    const institution = payrollInstitutionFields.find(item => item.kind === selected);
+    const term = conceptSearch.trim().toLocaleLowerCase("es");
+    const concepts = selected === "concepts" ? options.concepts.filter(item =>
+      `${item.code} ${item.name}`.toLocaleLowerCase("es").includes(term)) : [];
     async function deactivateConcept(item: PayrollConcept) { if (!options) return; const option = (catalogCode: string, code: string | null) => code ? catalog(options, catalogCode).find(value => value.code === code)?.optionId ?? null : null; try { const result=await payrollApi.saveConcept({ conceptId: item.conceptId, code: item.code, name: item.name, natureOptionId: option("payroll-concept-nature", item.natureCode) ?? "", calculationMethodOptionId: option("payroll-calculation-method", item.calculationMethodCode) ?? "", treatmentOptionId: option("payroll-concept-treatment", item.treatmentCode) ?? "", dianConceptOptionId: option("payroll-dian-concept", item.dianConceptCode), accountingCategoryOptionId: option("payroll-accounting-category", item.accountingCategoryCode) ?? "", systemRoleOptionId: option("payroll-system-concept-role", item.systemRoleCode), isSalaryBase: item.isSalaryBase, isSocialSecurityBase: item.isSocialSecurityBase, isBenefitsBase: item.isBenefitsBase, isTaxWithholdingBase: item.isTaxWithholdingBase, requiresDeductionAgreement: item.requiresDeductionAgreement, effectiveFrom: item.effectiveFrom, effectiveTo: item.effectiveTo, isActive: false, rowVersion: item.rowVersion }); onConceptSaved(result);toast.success("Concepto desactivado."); } catch (error) { toast.error(message(error, "No fue posible desactivar el concepto.")); } }
     async function saveSettings(field: "electronicPayrollEnabled" | "isEmployerExemptFromHealthSenaIcbf", value: boolean) { try {
         const result=await payrollApi.saveSettings({ isEmployerExemptFromHealthSenaIcbf: field === "isEmployerExemptFromHealthSenaIcbf" ? value : options?.settings?.isEmployerExemptFromHealthSenaIcbf ?? false, electronicPayrollEnabled: field === "electronicPayrollEnabled" ? value : options?.settings?.electronicPayrollEnabled ?? false, rowVersion: options?.settings?.rowVersion ?? null });
@@ -500,15 +579,36 @@ function ConfigurationSection({ options, canConfigure, canReadAccounting, canCon
     catch (error) {
         toast.error(message(error, "No fue posible actualizar la configuración."));
     } }
-    return <div className="grid gap-5 lg:grid-cols-2">
-    <PayrollInstitutions canConfigure={canConfigure}/>
-    {options&&<PayrollProfiles options={options} canConfigure={canConfigure} canReadAccounting={canReadAccounting}/> }
-    <Card className="rounded-3xl"><CardHeader><span className="flex items-center justify-between gap-3"><span><CardTitle>Conceptos</CardTitle><CardDescription>Devengados, descuentos, aportes y provisiones.</CardDescription></span>{canConfigure && <Button size="sm" onClick={onConcept}><Settings2 className="mr-2 h-4 w-4"/>Agregar</Button>}</span></CardHeader><CardContent className="space-y-2">{options?.concepts.map(item => <div key={item.conceptId} className="rounded-xl border p-3 text-sm"><b>{item.code} · {item.name}</b><span className="block text-muted-foreground">{catalogLabel(options, "payroll-concept-nature", item.natureCode)} · {catalogLabel(options, "payroll-accounting-category", item.accountingCategoryCode)} · {item.isActive ? "Activo" : "Inactivo"}</span>{canConfigure && <div className="mt-2 flex gap-2"><Button size="sm" variant="ghost" onClick={() => onEditConcept(item)}><Pencil className="mr-2 h-4 w-4"/>Editar</Button>{item.isActive && <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void deactivateConcept(item)}><Trash2 className="mr-2 h-4 w-4"/>Desactivar</Button>}</div>}</div>)}{!options?.concepts.length && <Empty text="Configura los conceptos requeridos por el calculador."/>}</CardContent></Card>
-
-    <Card className="rounded-3xl lg:col-span-2"><CardHeader><CardTitle>Parámetros del empleador</CardTitle><CardDescription>Activa únicamente condiciones verificadas para la entidad legal.</CardDescription></CardHeader><CardContent className="grid gap-3 sm:grid-cols-2"><label className="flex items-center gap-3 rounded-xl border p-4 text-sm"><Checkbox disabled={!canConfigure} checked={options?.settings?.electronicPayrollEnabled ?? false} onCheckedChange={checked => void saveSettings("electronicPayrollEnabled", checked === true)}/><span><b className="block">Nómina electrónica</b><span className="text-muted-foreground">Habilita generación, firma y envío mensual.</span></span></label><label className="flex items-center gap-3 rounded-xl border p-4 text-sm"><Checkbox disabled={!canConfigure} checked={options?.settings?.isEmployerExemptFromHealthSenaIcbf ?? false} onCheckedChange={checked => void saveSettings("isEmployerExemptFromHealthSenaIcbf", checked === true)}/><span><b className="block">Exoneración verificada</b><span className="text-muted-foreground">Salud patronal, SENA e ICBF según condición legal.</span></span></label></CardContent></Card>
-    {options && canReadAccounting && (
-      <PayrollAccountingMappings options={options} canConfigure={canConfigureAccounting}/>
-    )}
+    return <div className="space-y-5">
+    <h2 className="text-xl font-semibold">Maestros de nómina</h2>
+    <MasterSectionNavigation label="Maestros de nómina" sections={sections} value={selected} onChange={setActive}
+      columns="min-[360px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5" compact />
+    {institution && <PayrollInstitutions key={institution.kind} kind={institution.kind}
+      title={institution.label} canConfigure={canConfigure} />}
+    {selected === "profiles" && <PayrollProfiles options={options} canConfigure={canConfigure} canReadAccounting={canReadAccounting} />}
+    {selected === "references" && <PayrollReferenceCatalogs catalogs={options.catalogs} />}
+    {selected === "concepts" && <Card role="region" aria-label="Conceptos de nómina" className="rounded-3xl">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+        <div><CardTitle>Conceptos</CardTitle><CardDescription>Devengados, descuentos, aportes y provisiones.</CardDescription></div>
+        {canConfigure && <Button size="sm" onClick={onConcept}>Agregar concepto</Button>}
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <Input aria-label="Buscar conceptos de nómina" placeholder="Código o nombre" className="sm:max-w-sm"
+          value={conceptSearch} onChange={event => setConceptSearch(event.target.value)} />
+        {concepts.length ? <ul className="divide-y overflow-hidden rounded-xl border">
+          {concepts.map(item => <li key={item.conceptId} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+            <div className="min-w-0 break-words"><b>{item.code} · {item.name}</b>
+              <p className="text-muted-foreground">{catalogLabel(options, "payroll-concept-nature", item.natureCode)} · {catalogLabel(options, "payroll-accounting-category", item.accountingCategoryCode)} · {item.isActive ? "Activo" : "Inactivo"}</p>
+            </div>
+            {canConfigure && <div className="flex flex-wrap gap-2"><Button size="sm" variant="ghost" onClick={() => onEditConcept(item)}><Pencil className="mr-2 h-4 w-4"/>Editar</Button>
+              {item.isActive && <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void deactivateConcept(item)}>Desactivar</Button>}
+            </div>}
+          </li>)}
+        </ul> : <Empty text="No hay conceptos que coincidan con la búsqueda." />}
+      </CardContent>
+    </Card>}
+    {selected === "settings" && <Card className="rounded-3xl"><CardHeader><CardTitle>Parámetros del empleador</CardTitle><CardDescription>Activa únicamente condiciones verificadas para la entidad legal.</CardDescription></CardHeader><CardContent className="grid gap-3 sm:grid-cols-2"><label className="flex items-center gap-3 rounded-xl border p-4 text-sm"><Checkbox disabled={!canConfigure} checked={options.settings?.electronicPayrollEnabled ?? false} onCheckedChange={checked => void saveSettings("electronicPayrollEnabled", checked === true)}/><span><b className="block">Nómina electrónica</b><span className="text-muted-foreground">Habilita generación, firma y envío mensual.</span></span></label><label className="flex items-center gap-3 rounded-xl border p-4 text-sm"><Checkbox disabled={!canConfigure} checked={options.settings?.isEmployerExemptFromHealthSenaIcbf ?? false} onCheckedChange={checked => void saveSettings("isEmployerExemptFromHealthSenaIcbf", checked === true)}/><span><b className="block">Exoneración verificada</b><span className="text-muted-foreground">Salud patronal, SENA e ICBF según condición legal.</span></span></label></CardContent></Card>}
+    {selected === "accounts" && canReadAccounting && <PayrollAccountingMappings options={options} canConfigure={canConfigureAccounting} />}
   </div>;
 }
 function RunForm({ businessId, options, onSaved, onBusy, onCalculate }: {

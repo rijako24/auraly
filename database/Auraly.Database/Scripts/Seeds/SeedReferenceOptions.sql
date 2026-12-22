@@ -360,7 +360,8 @@ VALUES
 ('74600000-0000-0000-0000-00000000000A',N'inventory-operation-status',N'Failed',N'Con error',NULL,100),
 ('73000000-0000-0000-0000-000000000022',N'accounting-document-type',N'WarehouseTransfer',N'Traslado entre bodegas',NULL,261),
 ('73000000-0000-0000-0000-000000000023',N'accounting-document-type',N'Production',N'Producción',NULL,262),
-('73000000-0000-0000-0000-000000000024',N'accounting-document-type',N'WarehouseTransferDispatch',N'Salida de traslado',NULL,263);
+('73000000-0000-0000-0000-000000000024',N'accounting-document-type',N'WarehouseTransferDispatch',N'Salida de traslado',NULL,263),
+('73000000-0000-0000-0000-000000000025',N'accounting-document-type',N'PayrollContributionPayment',N'Egreso de aportes de nómina',NULL,201);
 
 MERGE [reference].[Options] AS target
 USING @Source AS source

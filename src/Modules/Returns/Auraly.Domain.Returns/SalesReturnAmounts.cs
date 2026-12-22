@@ -8,6 +8,16 @@ public sealed record SalesReturnAmounts(
 
 public static class SalesReturnAmountCalculator
 {
+    public static SalesReturnAmounts AllocateValue(decimal amount, decimal remainingUntaxed, decimal remainingTax)
+    {
+        var remaining = remainingUntaxed + remainingTax;
+        if (remainingUntaxed < 0 || remainingTax < 0 || amount <= 0 || amount > remaining)
+            throw new ArgumentException("El valor de la nota supera el importe disponible de la venta.");
+        var untaxed = Math.Clamp(decimal.Round(amount * remainingUntaxed / remaining, 4,
+            MidpointRounding.AwayFromZero), Math.Max(0, amount - remainingTax), remainingUntaxed);
+        return new(0m, untaxed, amount - untaxed, amount);
+    }
+
     // A reversal of an uncollected sale cancels its logical tenders in their
     // original order. This does not allocate money received from the customer.
     public static IReadOnlyDictionary<int, decimal> AllocateUncollectedReversal(
@@ -59,7 +69,8 @@ public static class SalesReturnAmountCalculator
         decimal alreadyReturnedUntaxed,
         decimal alreadyReturnedTax,
         decimal alreadyReturnedTotal,
-        decimal requestedQuantity)
+        decimal requestedQuantity,
+        bool hasValueAdjustment = false)
     {
         if (originalQuantity <= 0) throw new ArgumentOutOfRangeException(nameof(originalQuantity));
         if (requestedQuantity <= 0) throw new ArgumentOutOfRangeException(nameof(requestedQuantity));
@@ -71,9 +82,18 @@ public static class SalesReturnAmountCalculator
             throw new ArgumentException("Los importes de la devolución no pueden ser negativos.");
 
         var completesLine = alreadyReturnedQuantity + requestedQuantity == originalQuantity;
+        var discount = Amount(originalDiscount, alreadyReturnedDiscount, requestedQuantity,
+            originalQuantity, completesLine);
+        if (hasValueAdjustment)
+        {
+            var remainingTotal = originalTotal - alreadyReturnedTotal;
+            var value = decimal.Round(remainingTotal * requestedQuantity / (originalQuantity - alreadyReturnedQuantity),
+                4, MidpointRounding.AwayFromZero);
+            return AllocateValue(value, originalUntaxed - alreadyReturnedUntaxed, originalTax - alreadyReturnedTax)
+                with { DiscountAmount = discount };
+        }
         return new SalesReturnAmounts(
-            Amount(originalDiscount, alreadyReturnedDiscount, requestedQuantity,
-                originalQuantity, completesLine),
+            discount,
             Amount(originalUntaxed, alreadyReturnedUntaxed, requestedQuantity,
                 originalQuantity, completesLine),
             Amount(originalTax, alreadyReturnedTax, requestedQuantity,

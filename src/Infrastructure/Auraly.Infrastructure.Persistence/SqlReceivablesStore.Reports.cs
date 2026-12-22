@@ -188,9 +188,17 @@ public sealed partial class SqlReceivablesStore
               JOIN #ScopedKeys scoped ON scoped.ReceivableId=application.PositionId
               WHERE application.AppliedAt<@Cutoff AND application.OccurredAt<@Cutoff
               GROUP BY application.PositionId
+            ), NotesAtCutoff AS (
+              SELECT applied.ReceivableId,SUM(applied.Amount) ReturnAppliedAmount
+              FROM #ScopedKeys scoped
+              JOIN dbo.SalesReturnReceivableApplications applied ON applied.ReceivableId=scoped.ReceivableId
+              JOIN dbo.SalesReturns returned ON returned.ReturnId=applied.ReturnId AND returned.BusinessId=@BusinessId
+              WHERE applied.AppliedAt<@Cutoff AND returned.ReturnedAt<@Cutoff
+              GROUP BY applied.ReceivableId
             ), Ledger AS (
             SELECT scoped.*,COALESCE(movement.Balance,0) OutstandingAmount,
               COALESCE(paid.PaidAmount,0) PaidAmount,
+              COALESCE(notes.ReturnAppliedAmount,0) ReturnAppliedAmount,
               CASE WHEN movement.Balance<=0 THEN
                 CASE WHEN scoped.Status=N'Cancelled' THEN N'Cancelled' ELSE N'Paid' END
                 WHEN movement.Balance>=scoped.OriginalAmount THEN N'Open'
@@ -198,6 +206,7 @@ public sealed partial class SqlReceivablesStore
             FROM #Scoped scoped
             JOIN Movement movement ON movement.ReceivableId=scoped.ReceivableId
             LEFT JOIN Paid paid ON paid.ReceivableId=scoped.ReceivableId
+            LEFT JOIN NotesAtCutoff notes ON notes.ReceivableId=scoped.ReceivableId
             )
 
             -- Filter the derived ledger directly. Copying its wide document
@@ -279,12 +288,13 @@ public sealed partial class SqlReceivablesStore
               InvoiceCount,OriginalAmount,PaidAmount,OutstandingAmount,OverdueAmount,NotDueAmount,
               Overdue1To30Amount,Overdue31To60Amount,Overdue61To90Amount,OverdueOver90Amount,
               ReceivableId,DocumentNumber,IssuedAt,DueDate,PartyId,
-              CONVERT(decimal(38,4),0) AvailableAdvances,CONVERT(decimal(38,4),0) AvailableCredits,CONVERT(bit,0) IsCreditBalance
+              CONVERT(decimal(38,4),0) AvailableAdvances,CONVERT(decimal(38,4),0) AvailableCredits,CONVERT(bit,0) IsCreditBalance,
+              ReturnAppliedAmount
             FROM (SELECT *,1 InvoiceCount FROM #Filtered) debt
             UNION ALL
             SELECT CustomerId,PartySiteId,CurrencyCode,
               0,0,0,0,0,0,0,0,0,0,NULL,N'Anticipos y otros saldos a favor',NULL,NULL,PartyId,
-              AvailableAdvances,AvailableCredits,CONVERT(bit,1) FROM #CreditBalances
+              AvailableAdvances,AvailableCredits,CONVERT(bit,1),0 FROM #CreditBalances
             )
 
             SELECT CustomerId,PartySiteId,
@@ -297,7 +307,8 @@ public sealed partial class SqlReceivablesStore
               CAST(NULL AS uniqueidentifier) ReceivableId,CAST(NULL AS nvarchar(64)) DocumentNumber,
               CAST(NULL AS datetimeoffset(7)) IssuedAt,CAST(NULL AS datetimeoffset(7)) DueDate,
               PartyId,SUM(AvailableAdvances) AvailableAdvances,SUM(AvailableCredits) AvailableCredits,CONVERT(bit,0) IsCreditBalance,
-              CONVERT(decimal(28,4),SUM(OutstandingAmount))-CONVERT(decimal(28,4),SUM(AvailableAdvances))-CONVERT(decimal(28,4),SUM(AvailableCredits)) NetAmount
+              CONVERT(decimal(28,4),SUM(OutstandingAmount))-CONVERT(decimal(28,4),SUM(AvailableAdvances))-CONVERT(decimal(28,4),SUM(AvailableCredits)) NetAmount,
+              SUM(ReturnAppliedAmount) ReturnAppliedAmount
             INTO #Report FROM Positions WHERE {consolidated}=1
             GROUP BY CustomerId,PartyId,PartySiteId,CurrencyCode
             UNION ALL
@@ -305,7 +316,8 @@ public sealed partial class SqlReceivablesStore
               CurrencyCode,InvoiceCount,OriginalAmount,PaidAmount,OutstandingAmount,OverdueAmount,
               NotDueAmount,Overdue1To30Amount,Overdue31To60Amount,Overdue61To90Amount,OverdueOver90Amount,
               ReceivableId,DocumentNumber,IssuedAt,DueDate,PartyId,AvailableAdvances,AvailableCredits,IsCreditBalance,
-              CONVERT(decimal(28,4),OutstandingAmount)-CONVERT(decimal(28,4),AvailableAdvances)-CONVERT(decimal(28,4),AvailableCredits)
+              CONVERT(decimal(28,4),OutstandingAmount)-CONVERT(decimal(28,4),AvailableAdvances)-CONVERT(decimal(28,4),AvailableCredits),
+              ReturnAppliedAmount
             FROM Positions WHERE {consolidated}=0;
 
             SELECT COUNT(*),COALESCE(SUM(InvoiceCount),0),COALESCE(SUM(OriginalAmount),0),
@@ -356,7 +368,7 @@ public sealed partial class SqlReceivablesStore
               GroupInvoiceCount,GroupOriginal,GroupPaid,GroupOutstanding,GroupNotDue,
               Group1To30,Group31To60,Group61To90,GroupOver90,
               AvailableAdvances,AvailableCredits,IsCreditBalance,GroupAdvances,GroupCredits,
-              documentIdentity.InternalDocumentNumber,documentIdentity.FiscalNumber
+              documentIdentity.InternalDocumentNumber,documentIdentity.FiscalNumber,page.ReturnAppliedAmount
             FROM PageDetails page
             OUTER APPLY (SELECT original.DocumentNumber InternalDocumentNumber,COALESCE(sale.FiscalNumber,fiscal.FiscalNumber) FiscalNumber
               FROM dbo.Receivables original
@@ -488,6 +500,7 @@ public sealed partial class SqlReceivablesStore
                 TermDays = age?.TermDays, AgeDays = age?.AgeDays, DaysPastDue = age?.DaysPastDue,
                 InternalDocumentNumber = reader.IsDBNull(41) ? null : reader.GetString(41),
                 FiscalNumber = reader.IsDBNull(42) ? null : reader.GetString(42),
+                ReturnAppliedAmount = reader.GetDecimal(43),
                 LegalName = reader.IsDBNull(21) ? null : reader.GetString(21),
                 Address = reader.IsDBNull(22) ? null : reader.GetString(22),
                 City = reader.IsDBNull(23) ? null : reader.GetString(23),

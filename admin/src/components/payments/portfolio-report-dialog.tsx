@@ -28,8 +28,12 @@ type ReportMode = "detail" | "summary";
 type Row = ReceivablesReportItem | PayablesReportItem;
 
 function NotesAndAdjustments({ item }: { item: Row }) {
+  const applied = item.returnAppliedAmount ?? 0;
   return <td className="p-3 text-right tabular-nums">
     {formatCurrency(item.otherImpact, item.currencyCode, 4)}
+    {applied > 0 && applied !== item.otherImpact && <div className="text-xs text-muted-foreground">
+      Notas aplicadas {formatCurrency(applied, item.currencyCode, 4)}
+    </div>}
     {"supplierId" in item && !!item.returnedAmount && <div className="text-xs text-muted-foreground">
       Devuelto {formatCurrency(item.returnedAmount, item.currencyCode, 4)}
       {!!item.returnCreditAmount && <p>A favor {formatCurrency(item.returnCreditAmount, item.currencyCode, 4)}</p>}
@@ -151,8 +155,6 @@ export function PortfolioReportDialog({ direction, onClose, initialPartyId,
       overdue31To60Amount: report.data.totalOverdue31To60,
       overdue61To90Amount: report.data.totalOverdue61To90,
       overdueOver90Amount: report.data.totalOverdueOver90 }] : [];
-  const hasOtherImpact = currencyTotals.some(total => total.otherImpact !== 0) ||
-    items.some(item => item.otherImpact !== 0 || ("supplierId" in item && !!item.returnedAmount));
   const title = direction === "receivable" ? "Informe de cuentas por cobrar" : "Informe de cuentas por pagar";
   const exportUnavailable = filtersPending || !!filterError || invalidDates || printing || !!exporting || report.isLoading || report.isError || !report.data || !branding.isSuccess;
 
@@ -185,8 +187,10 @@ export function PortfolioReportDialog({ direction, onClose, initialPartyId,
     </Button>;
   }
   function sortButton(column: string, label: string) {
-    return <button type="button" onClick={() => order(column)} className="inline-flex items-center gap-1 text-left font-semibold hover:text-teal-700">
-      {label}{sortBy === column && (sortDirection === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+    const SortIcon = sortDirection === "asc" ? ArrowUp : ArrowDown;
+    return <button type="button" onClick={() => order(column)} className="inline-flex max-w-full items-center gap-1 text-inherit font-semibold hover:text-teal-700">
+      <span className="min-w-0 whitespace-normal break-words">{label}</span>
+      {sortBy === column && <SortIcon aria-hidden="true" className="size-3 shrink-0" />}
     </button>;
   }
 
@@ -439,12 +443,12 @@ export function PortfolioReportDialog({ direction, onClose, initialPartyId,
           </div> : <div className="overflow-x-auto rounded-xl border"><table className="w-full min-w-[760px] text-sm"><thead className="bg-slate-100 text-left"><tr>
             <th className="p-3">{sortButton("name", direction === "receivable" ? "Tercero / sede" : "Proveedor / sede")}</th><th className="p-3">{sortButton("invoiceCount", "Documentos")}</th><th className="p-3">Moneda</th>
             <th className="p-3 text-right">{sortButton("originalAmount", "Original")}</th><th className="p-3 text-right">{sortButton("paidAmount", "Pagado")}</th>
-            {hasOtherImpact && <th className="p-3 text-right">Notas y ajustes</th>}<th className="p-3 text-right">{sortButton("outstandingAmount", "Saldo")}</th>
+            <th className="p-3 text-right">Notas y ajustes</th><th className="p-3 text-right">{sortButton("outstandingAmount", "Saldo")}</th>
           </tr></thead><tbody>{items.map((item, index) => <tr key={`${"customerId" in item ? item.customerId ?? item.partyId : item.supplierId}-${item.partySiteId}-${item.currencyCode}-${index}`} className="border-t">
             <td className="p-3"><strong>{"customerName" in item ? item.customerName : item.supplierName}</strong><span className="block text-xs text-slate-500">{item.identification} · {item.partySiteName ?? "Sin sede identificada"}</span>
               <div className="mt-2 space-y-0.5 text-xs text-slate-600">{ageBands.filter(band => item[band.key] !== 0).map(band => <div key={band.key}>{band.label}: <strong>{formatCurrency(item[band.key],item.currencyCode,4)}</strong></div>)}</div></td>
             <td className="p-3">{item.invoiceCount}</td><td className="p-3">{item.currencyCode}</td><td className="p-3 text-right tabular-nums">{formatCurrency(item.originalAmount,item.currencyCode,4)}</td>
-            <td className="p-3 text-right tabular-nums">{formatCurrency(item.paidAmount,item.currencyCode,4)}</td>{hasOtherImpact && <NotesAndAdjustments item={item} />}
+            <td className="p-3 text-right tabular-nums">{formatCurrency(item.paidAmount,item.currencyCode,4)}</td><NotesAndAdjustments item={item} />
             <td className="p-3 text-right font-semibold tabular-nums">{formatCurrency(item.outstandingAmount,item.currencyCode,4)}
               {"customerId" in item && <CreditSummary {...item} currency={item.currencyCode}/>}</td>
           </tr>)}</tbody></table></div>}

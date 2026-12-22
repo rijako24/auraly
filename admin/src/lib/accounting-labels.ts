@@ -8,7 +8,7 @@ const documentTypes:Record<string,string>={
   AccountingOpeningBalance:"Saldo inicial",StockCount:"Conteo de inventario",InventoryAdjustment:"Ajuste de inventario",
   Damage:"Baja de inventario",ProductConversion:"Conversión de producto",WarehouseTransferReceipt:"Recepción de traslado",
   WarehouseTransfer:"Traslado entre bodegas",WorkSessionCashDifference:"Diferencia de caja",WorkSessionClosureReconciliation:"Conciliación de cierre",DispatchCashDifference:"Diferencia de recaudo",WorkSessionClosure:"Cierre de caja",CashMovement:"Movimiento de caja",
-  PayrollAccrual:"Causación de nómina",PayrollPayment:"Pago de nómina",PayrollAdjustment:"Ajuste de nómina",SupplierDebitNote:"Nota débito de proveedor",
+  PayrollAccrual:"Causación de nómina",PayrollPayment:"Pago de nómina",PayrollContributionPayment:"Egreso de aportes de nómina",PayrollAdjustment:"Ajuste de nómina",SupplierDebitNote:"Nota débito de proveedor",
   Invoice:"Factura electrónica",CreditNote:"Nota crédito electrónica",DebitNote:"Nota débito electrónica",
   SupportDocument:"Documento soporte electrónico",Payroll:"Nómina electrónica",
 };

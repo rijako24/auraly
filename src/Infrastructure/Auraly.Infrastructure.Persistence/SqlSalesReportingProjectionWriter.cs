@@ -113,8 +113,7 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             grossProfit: returnedCost.Amount - value.UntaxedAmount,
             creditSales: 0,
             collected: 0,
-            refunded: value.EconomicResolution == ReturnEconomicResolutions.Refund
-                ? value.TotalAmount : 0,
+            refunded: value.RefundAmount,
             now, cancellationToken,unknownCostDocumentCount:returnedCost.Complete?0:1);
         await RefreshProductRotationAsync(session, value.BusinessId, value.ReturnId,
             SalesReturnDocumentTypes.SalesReturn, localDate.Date, now, cancellationToken);
@@ -817,7 +816,9 @@ public sealed partial class SqlSalesReportingProjectionWriter(
                       CONVERT(decimal(19,4),-component.RecognizedCostAmount*batch.Quantity/NULLIF(original.Quantity,0)) RecognizedCostAmount
                     FROM OPENJSON(original.CompositionDetailJson) WITH(ProductId uniqueidentifier,ProductCode nvarchar(80),
                       ProductName nvarchar(300),UnitCode nvarchar(24),Quantity decimal(19,6),RecognizedCostAmount decimal(19,4)) component
-                    FOR JSON PATH,INCLUDE_NULL_VALUES),original.CostAvailable,@Version,@ProjectedAt,original.CategoryHierarchyJson
+                    FOR JSON PATH,INCLUDE_NULL_VALUES),
+                   CASE WHEN batch.InventoryDisposition=N'ValueAdjustment' THEN 1 ELSE original.CostAvailable END,
+                   @Version,@ProjectedAt,original.CategoryHierarchyJson
             FROM OPENJSON(@Lines) WITH(FactId uniqueidentifier,LineNumber int,OriginalLineNumber int,
               ProductId uniqueidentifier,Quantity decimal(19,6),Gross decimal(19,4),Discount decimal(19,4),
               Untaxed decimal(19,4),Tax decimal(19,4),Total decimal(19,4),Cost decimal(19,4),
@@ -887,27 +888,36 @@ public sealed partial class SqlSalesReportingProjectionWriter(
             throw new InvalidOperationException("La venta original aún no está en la proyección de ventas.");
     }
 
-    private static Task InsertReturnPaymentFactAsync(
+    private static async Task InsertReturnPaymentFactAsync(
         SalesReportingSqlSession session, SalesReturnDocumentPayload value,
         DateOnly localDate, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var appliedAmount=value.EconomicResolution==ReturnEconomicResolutions.ReverseUncollected
-            ? value.ReceivableReversalAmount??0 : value.TotalAmount;
-        if (appliedAmount==0)
-            return Task.CompletedTask;
+        var appliedAmount = value.EconomicResolution == ReturnEconomicResolutions.CustomerCredit
+            ? value.SettlementAmount ?? value.TotalAmount : value.ReceivableReversalAmount ?? 0;
         const string sql = """
             INSERT reporting.SalesReportPaymentFacts
               (SourceDocumentId,SourceDocumentType,PaymentNumber,TenantId,BusinessId,
                BusinessLocalDate,MovementType,MethodCode,Amount,Reference,WorkSessionId,ProjectedAt)
-            VALUES(@DocumentId,@DocumentType,@Number,@TenantId,@BusinessId,@LocalDate,
-                   @MovementType,@Method,@Amount,@Reference,@WorkSessionId,@ProjectedAt);
+            SELECT @DocumentId,N'SalesReturn',payment.Number,@TenantId,@BusinessId,@LocalDate,
+                   payment.Movement,payment.Method,-payment.Amount,@Reference,@WorkSessionId,@ProjectedAt
+            FROM (VALUES(1,N'Refund',@Method,@RefundAmount),
+                        (CASE WHEN @RefundAmount>0 THEN 2 ELSE 1 END,N'CreditApplication',N'CustomerCredit',@CreditAmount))
+              payment(Number,Movement,Method,Amount)
+            WHERE payment.Amount>0;
             """;
-        return InsertPaymentFactAsync(session, sql, value.ReturnId,
-            SalesReturnDocumentTypes.SalesReturn, 1, value.TenantId, value.BusinessId,
-            localDate,
-            value.EconomicResolution == ReturnEconomicResolutions.Refund ? "Refund" : "CreditApplication",
-            value.RefundMethodCode ?? "CustomerCredit", -appliedAmount, value.DocumentNumber,
-            value.WorkSessionId, now, cancellationToken);
+        if (appliedAmount == 0 && value.RefundAmount == 0) return;
+        await using var command = new SqlCommand(sql, session.Connection, session.Transaction);
+        command.Parameters.AddWithValue("@DocumentId", value.ReturnId);
+        command.Parameters.AddWithValue("@TenantId", value.TenantId);
+        command.Parameters.AddWithValue("@BusinessId", value.BusinessId);
+        command.Parameters.AddWithValue("@LocalDate", localDate.ToDateTime(TimeOnly.MinValue));
+        command.Parameters.AddWithValue("@Reference", value.DocumentNumber);
+        command.Parameters.AddWithValue("@WorkSessionId", (object?)value.WorkSessionId ?? DBNull.Value);
+        command.Parameters.AddWithValue("@ProjectedAt", now);
+        command.Parameters.AddWithValue("@Method", (object?)value.RefundMethodCode ?? DBNull.Value);
+        command.Parameters.AddWithValue("@RefundAmount", value.RefundAmount);
+        command.Parameters.AddWithValue("@CreditAmount", appliedAmount);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static string DimensionDeltasSql(string sourceDocumentsSql) => $"""

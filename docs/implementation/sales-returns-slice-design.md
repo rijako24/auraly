@@ -343,6 +343,18 @@ Esto no acredita todavía todo el release y no se ha desplegado este incremento.
 
 ### Recaudo corregido en cierre normal (18 de noviembre de 2026)
 
+El editor y la aceptación consultan `accounting.SaleRefundAvailability`. El
+límite común a todos los medios de reembolso usa cobros comprobados, incluidas
+conciliaciones contabilizadas y dinero aplicado a la cuenta por cobrar. Cuando
+una aplicación mezcla dinero y conceptos sin tesorería entre varios documentos,
+el límite solo considera el dinero demostrable para esa factura. El cálculo
+resta también los reembolsos aceptados y aún en procesamiento; el límite de
+cada transacción de tarjeta sigue aplicando.
+
+La devolución conserva el valor comercial y fiscal original. La liquidación
+revierte la parte proporcional de las retenciones con el auxiliar histórico y
+usa el neto para el reembolso o abono a cartera.
+
 La venta y su XML permanecen inmutables. Para una devolución posterior al cierre,
 la consulta y el processor usan los campos efectivos de
 `accounting.SalePaymentPostingFacts`: medio, importe, franquicia, aprobación y
@@ -376,3 +388,32 @@ del procesamiento, replay, modo comercial y devoluciones canónicas. La consulta
 del detalle conserva cuatro comandos SQL. Se conservan las ejecuciones fallidas
 que identificaron los problemas y las posteriores que los corrigen. El detalle
 de aceptación, despliegue y rollback está en `cash-session-and-count-design.md`.
+
+### Nota por valor y devolución con cobro parcial
+
+El formulario de devoluciones usa la venta de origen para ambos tipos y muestra
+su centro de costo en un selector bloqueado. El centro de la sesión web de
+caja se elige por separado para el registro de esa sesión. La nota
+por valor distribuye el importe entre los saldos de las líneas, con sus bases e
+impuestos originales. La cantidad y el costo reconocidos en inventario son
+cero. Una devolución de productos posterior conserva la cantidad original
+disponible y calcula su importe sobre el saldo después de los descuentos. Para
+una factura electrónica, se conserva su referencia fiscal y se emite la nota
+con concepto 3. Un comprobante de venta genera un documento interno.
+
+La aceptación recibe el saldo de cartera que vio el usuario. Con el bloqueo de
+la venta, valida ese saldo y reserva la parte del neto que cubre la deuda. Si
+hay un excedente, el medio elegido reembolsa únicamente ese excedente y se
+valida contra `accounting.SaleRefundAvailability` y el recaudo individual si
+es tarjeta. Los anticipos o cruces sin tesorería quedan fuera del importe
+reembolsable. Si el saldo cambió, el usuario consulta de nuevo antes de
+confirmar. Las aplicaciones y el reembolso se procesan en la transacción
+existente. El cierre y los reportes de medios de pago registran solo la
+salida efectiva. Un reintento devuelve los importes ya aceptados.
+
+Los informes de cartera conservan `Original − pagos − saldo` en **Notas y
+ajustes**. Para clientes, las aplicaciones de notas se leen al corte desde
+`SalesReturnReceivableApplications`. Para proveedores se reutiliza la parte
+aplicada de `PurchaseReturnFinancialEffects`; el excedente se muestra como
+saldo a favor. Si otro ajuste compensa el importe de la nota, la vista y la
+impresión desglosan el valor aplicado y la exportación lo incluye por separado.

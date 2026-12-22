@@ -65,7 +65,7 @@ for (const direction of ["receivables", "payables"] as const) {
             : { customerId: "cus-1", customerName: "Cliente A", receivableId: `rec-${currentPage}` }),
             identification: "900100001", partySiteId: "site-1", partySiteName: "Centro", currencyCode: "COP",
             invoiceCount: 1, originalAmount: isPayable ? 11500 : 10000, paidAmount: 2500, outstandingAmount: 7500, otherImpact: isPayable ? 1500 : 0,
-            ...(isPayable ? {daysPastDue:22,returnedAmount:2000,returnCreditAmount:500} : {}),
+            ...(isPayable ? {daysPastDue:22,returnedAmount:2000,returnCreditAmount:500,returnAppliedAmount:1500} : {returnAppliedAmount:1000}),
             overdueAmount: 7500, notDueAmount: 0, overdue1To30Amount: 7500,
             overdue31To60Amount: 0, overdue61To90Amount: 0, overdueOver90Amount: 0,
             documentNumber: url.searchParams.get("documentNumber") ?? `FAC-${currentPage}`, issuedAt: "2026-10-01T12:00:00Z",
@@ -163,6 +163,8 @@ for (const direction of ["receivables", "payables"] as const) {
     expect(await dialog.getByTestId("portfolio-report-header").evaluate(element=>element.getBoundingClientRect().height)).toBeLessThan(200);
     await expect(dialog.getByRole("columnheader", { name: "Saldo pendiente", exact: true })).toBeVisible();
     await expect(document.getByText(/AB-1/)).toBeVisible();
+    await expect(dialog.getByRole("columnheader", { name: "Notas y ajustes" })).toBeVisible();
+    await expect(document.getByText(direction === "payables" ? /Devuelto.*2\.000/ : /Notas aplicadas.*1\.000/)).toBeVisible();
     await expect(document.getByText("1–30 días", { exact: true })).toBeVisible();
     await expect(dialog.getByRole("region", { name: "Edades de cartera" })).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
@@ -242,6 +244,7 @@ for (const direction of ["receivables", "payables"] as const) {
       await page.getByRole("option",{name:/Cliente B/}).click();
       await expect.poll(()=>reportRequests.at(-1)?.searchParams.get("customerId")).toBe("customer-2");
       await expect(dialog.getByRole("button",{name:"Aplicar filtros",exact:true})).toHaveCount(0);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
       const beforeText=reportRequests.length;
       await dialog.getByRole("textbox",{name:"Factura exacta"}).fill("FAC-");
       await dialog.getByRole("textbox",{name:"Factura exacta"}).fill("FAC-42");
@@ -249,6 +252,7 @@ for (const direction of ["receivables", "payables"] as const) {
       await expect(dialog.getByRole("button",{name:"Exportar Excel",exact:true})).toBeDisabled();
       await page.clock.runFor(300);
       await expect.poll(()=>reportRequests.length).toBe(beforeText+1);
+      await page.clock.resume();
       await dialog.getByRole("spinbutton",{name:"Edad desde (días)"}).fill("40");
       await dialog.getByRole("spinbutton",{name:"Edad hasta (días)"}).fill("42");
       await dialog.getByRole("spinbutton",{name:"Mora desde (días)"}).fill("20");

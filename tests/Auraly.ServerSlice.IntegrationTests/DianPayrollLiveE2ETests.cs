@@ -34,7 +34,7 @@ public sealed class DianPayrollLiveE2ETests(ITestOutputHelper output)
                 new AuralySqlConnectionSource(connectionString))));
 
         var definitions = await engine.ListDefinitionsAsync(identity);
-        Assert.Equal(10, definitions.Count);
+        Assert.Equal(12, definitions.Count);
         foreach (var definition in definitions)
         {
             var result = await engine.RunAsync(identity, definition.Code,

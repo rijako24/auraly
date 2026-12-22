@@ -49,7 +49,8 @@ contabilidad ni liquidación.
 ## 3. Identidad, tenant y establecimiento
 
 - `Tenant` es el empleador o entidad legal.
-- `Party` es la persona natural canónica.
+- `Party` representa la persona natural del trabajador o la persona jurídica
+  que recibe aportes. Se configura por tipo en Nómina y no requiere un rol comercial.
 - `payroll.Employments` representa la relación laboral y exige el mismo tenant
   de la persona.
 - `Business` identifica el establecimiento o centro operativo de origen y el
@@ -603,6 +604,11 @@ Los conceptos sin tasa se editan en la misma ficha. El guardado conserva el
 comando del perfil y sus catálogos. El selector de auxiliares consulta por página
 con la categoría del concepto y la validación contable vigente.
 
+La ficha coloca el estado activo junto al nombre cuando hay espacio. La
+referencia normativa sigue siendo parte de la versión aprobada y se consulta
+en «Referencia de las reglas». Al crear una configuración se muestra ese
+campo para registrar el respaldo requerido.
+
 `payroll.ProfileRuleConfiguration` es el único resolvedor de vigencias usado al
 cargar, guardar y aprobar. Elige la última versión publicada efectiva al inicio
 del período y exige que esté aprobada y cubra todo el período. Un borrador no
@@ -619,11 +625,68 @@ opcional. Cada selector consulta por tipo el maestro de entidades de nómina
 jurídica del tenant para identificar al beneficiario en los snapshots. El maestro
 administra los roles y su estado, reutilizando la identidad de Parties. Las
 altas y cambios de afiliación requieren un rol activo del tipo correspondiente.
+Configuración de nómina reúne perfiles, conceptos, afiliaciones por tipo,
+catálogos de referencia, parámetros del empleador y cuentas automáticas en
+los mismos accesos por tarjetas que Maestros. Solo el catálogo seleccionado
+monta su listado. Las opciones de referencia se consultan desde el
+`options` del workspace y los maestros paginados conservan sus propios
+endpoints, permisos y comandos.
 Una afiliación histórica desactivada se muestra y puede conservarse en el
 contrato, y queda fuera de las opciones para nuevos contratos. La migración
 incorpora los beneficiarios de contratos existentes con el rol ya utilizado. SENA e ICBF permiten beneficiario explícito
 en el mapping de su concepto del perfil; no se atribuye su obligación al empleado
 ni se inventan terceros. Los acuerdos conservan su beneficiario propio.
+
+El alta se hace en la tarjeta de la entidad dentro de Nómina. Requiere
+NIT colombiano, razón social y estado. Al completar el NIT, el catálogo
+consulta una vez la identidad en la empresa. Si existe, presenta su
+razón social y el estado de esa afiliación si ya está registrada. Si
+el NIT es nuevo, se debe ingresar la razón social. El dígito de
+verificación se calcula a partir del NIT. La misma transacción crea o reutiliza la
+identidad jurídica en Parties y registra el tipo y estado de afiliación.
+Entidades con NIT distintos pueden compartir nombre. Un NIT puede
+participar en más de un tipo sin duplicar la identidad jurídica. El listado y los controles de la entidad se encuentran
+en Nómina. La ficha contable comparte el maestro de terceros de Auraly.
+El alta no asigna funciones comerciales ni genera obligaciones de compra.
+
+Los reportes **Aportes por entidad** y **Detalle de aportes por entidad**
+usan los créditos del asiento de causación contabilizado y su fuente
+congelada para identificar el concepto y el contrato. Comparten los filtros
+de período y trabajador y la búsqueda y exportación del visor. El detalle
+incluye auxiliar y centro de costo. Separan el aporte del trabajador, el de
+la empresa y la retención laboral. Muestran valores causados. El pago del
+neto al trabajador no acredita el pago de una planilla a las entidades.
+
+En Nómina → Pagos → Aportes, el período agrupa las nóminas por el mes de
+terminación del período y toma las causaciones y ajustes contabilizados.
+La pantalla abre en el historial del período. La acción Nuevo egreso
+abre el formulario, donde se muestran los valores causado, pagado,
+reservado por un egreso en proceso y disponible. La retención laboral conserva su propio concepto
+en el reporte y se excluye del egreso de aportes.
+
+El egreso registra el pago de una o varias entidades contra los auxiliares y
+centros de la causación. Reutiliza el lote de pago, la fuente inmutable y el
+motor de contabilización de Nómina. La salida se resuelve por el medio
+habilitado para nómina. El egreso registra la referencia de la planilla y
+el desembolso contable, sin enviar dinero al banco ni crear cartera comercial.
+La confirmación serializa las operaciones de la sede para el mismo mes,
+contrasta el valor seleccionado y reserva los saldos. El mismo identificador
+devuelve la aceptación original y otra solicitud con la referencia del mismo
+período se rechaza. La pantalla actualiza con la respuesta del comando y
+permite consultar el estado contable desde Actualizar o Actualizar nómina.
+Si cambia el saldo durante el registro, Actualizar saldos vuelve a consultarlo
+sin cerrar el formulario. Conserva la referencia, fecha, medio y las entidades
+que todavía pueden pagarse.
+
+La lectura resuelve los saldos y el historial en un viaje SQL. La
+confirmación trabaja por conjunto con un límite de 250 entidades y 2.000
+partidas de pasivo. La tabla de historial pagina 20 egresos por defecto.
+La precarga colombiana versionada utiliza NIT y dígito de verificación,
+reutiliza terceros existentes y omite el rol comercial de proveedor.
+La aprovisionan el alta del tenant y la publicación del esquema. Referencias
+del directorio: [EPS de MinSalud](https://www.minsalud.gov.co/sites/rid/Lists/BibliotecaDigital/RIDE/VP/DOA/listado-eps-por-regimen.pdf?ID=25349),
+[códigos PILA de la UGPP](https://www.ugpp.gov.co/sites/default/files/Parafiscales/bd_codigos_pila_2024.pdf)
+y [directorio de cajas de la Superintendencia del Subsidio Familiar](https://www.ssf.gov.co/directorio2).
 
 Las cuentas explícitas del perfil se validan con `PostingAccountReadiness` y se
 resuelven por conjunto al contabilizar, según fecha del hecho. Una cuenta inválida

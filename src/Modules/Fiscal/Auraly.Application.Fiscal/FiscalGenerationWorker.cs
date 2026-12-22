@@ -369,10 +369,17 @@ public sealed class FiscalGenerationWorker(
             if (!metadata.TryGetValue(line.LineNumber, out var item))
                 throw new FiscalSnapshotDataException(
                     $"Credit-note metadata is missing for line {line.LineNumber}.");
+            var isValueAdjustment = line.InventoryDisposition == ReturnInventoryDispositions.ValueAdjustment;
+            var discount = line.FollowsValueAdjustment
+                ? Math.Max(0, decimal.Round(line.Quantity * line.UnitPrice - line.UntaxedAmount,
+                    4, MidpointRounding.AwayFromZero))
+                : line.DiscountAmount;
             return new DianCreditNoteLine(
                 line.LineNumber, item.ProductCode, item.ProductCodeScheme,
-                line.Description, item.UnitCode, line.Quantity, line.UnitPrice,
-                line.DiscountAmount, line.UntaxedAmount,
+                isValueAdjustment ? $"Descuento · {line.Description}" : line.Description,
+                isValueAdjustment ? "EA" : item.UnitCode,
+                isValueAdjustment ? 1m : line.Quantity, line.UnitPrice,
+                discount, line.UntaxedAmount,
                 [new DianTax(line.TaxCode, item.TaxName, line.UntaxedAmount,
                     line.TaxAmount, line.TaxRate)]);
         }).ToList();

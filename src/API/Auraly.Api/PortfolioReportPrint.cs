@@ -48,6 +48,7 @@ internal static class PortfolioReportPrint
                     CreditLimit = item.CreditLimit, GroupTotals = item.GroupTotals,
                     AvailableAdvances = item.AvailableAdvances, AvailableCredits = item.AvailableCredits, NetAmount = item.NetAmount,
                     IsCreditBalance = item.IsCreditBalance,
+                    ReturnAppliedAmount = item.ReturnAppliedAmount,
                     InternalDocumentNumber = item.InternalDocumentNumber
                 }).ToArray()), brand, token, query.TemplateVersion,
                 string.Join(" · ", new[] {
@@ -90,7 +91,8 @@ internal static class PortfolioReportPrint
                     NotDue = item.NotDueAmount, Overdue1To30 = item.Overdue1To30Amount,
                     Overdue31To60 = item.Overdue31To60Amount, Overdue61To90 = item.Overdue61To90Amount,
                     OverdueOver90 = item.OverdueOver90Amount, DaysPastDue = item.DaysPastDue,
-                ReturnedAmount = item.ReturnedAmount, ReturnCreditAmount = item.ReturnCreditAmount
+                    ReturnedAmount = item.ReturnedAmount, ReturnCreditAmount = item.ReturnCreditAmount,
+                    ReturnAppliedAmount = item.ReturnAppliedAmount
                 }).ToArray()), brand, token);
     }
 
@@ -319,6 +321,8 @@ internal static class PortfolioReportPrint
     };
     private static string NotesAndAdjustments(PrintRow row) =>
         Money(row.OtherImpact, row.Currency) +
+        (row.ReturnAppliedAmount > 0 && row.ReturnAppliedAmount != row.OtherImpact
+            ? $"<div class=\"sub\">Notas aplicadas {Money(row.ReturnAppliedAmount, row.Currency)}</div>" : "") +
         (row.ReturnedAmount > 0 ? $"<div class=\"sub\">Devuelto {Money(row.ReturnedAmount, row.Currency)}</div>" : "") +
         (row.ReturnCreditAmount > 0 ? $"<div class=\"sub\">A favor {Money(row.ReturnCreditAmount, row.Currency)}</div>" : "");
 
@@ -351,6 +355,7 @@ internal static class PortfolioReportPrint
         public int? AgeDays { get; init; }
         public decimal ReturnedAmount { get; init; }
         public decimal ReturnCreditAmount { get; init; }
+        public decimal ReturnAppliedAmount { get; init; }
         public int? DaysPastDue { get; init; }
         public string? Contact { get; init; }
         public decimal? CreditLimit { get; init; }

@@ -114,6 +114,11 @@ enrolamiento; intentar seleccionar otro alcance exige reenrolar. Por tanto, entr
 directamente a Facturación o regresar desde Administración produce el mismo modo
 operativo y las mismas reglas.
 
+La disponibilidad de facturación electrónica se calcula con la serie fiscal
+vigente en memoria y su siguiente consecutivo local. Si se asigna o retira una
+serie con la caja abierta, la sincronización actualiza esa disponibilidad sin
+reiniciar el host ni cambiar el borrador.
+
 La vista de sede, bodega y documento de un equipo enrolado proyecta el alcance
 autoritativo que ya entrega POS Edge. No intenta reconstruirlo mediante la sesión
 web —que se retira al establecer la identidad local— ni interpreta la ausencia de

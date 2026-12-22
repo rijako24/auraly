@@ -111,7 +111,7 @@ export interface PayablesReportItem {
   supplierId: string; supplierName: string; identification: string;
   partySiteId: string | null; partySiteName: string | null; currencyCode: string;
   invoiceCount: number; originalAmount: number; paidAmount: number;
-  daysPastDue?: number | null; returnedAmount?: number; returnCreditAmount?: number;
+  daysPastDue?: number | null; returnedAmount?: number; returnCreditAmount?: number; returnAppliedAmount?: number;
   outstandingAmount: number; overdueAmount: number; otherImpact: number; payableId: string | null;
   documentNumber: string | null; issuedAt: string | null; dueDate: string | null;
   applications: Array<{documentNumber:string;appliedAt:string;amount:number}> | null;

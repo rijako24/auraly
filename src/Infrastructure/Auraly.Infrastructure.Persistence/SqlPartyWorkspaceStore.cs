@@ -135,27 +135,31 @@ public sealed partial class SqlPartyWorkspaceStore(
         try
         {
             await ValidateScopeAsync(connection, transaction, actor, request.PrimarySite, ct);
-            var existingPartyId = await FindPartyIdAsync(
-                connection, transaction, actor.TenantId, request.Party, normalizedIdentification, ct);
-            if (existingPartyId is not null)
-            {
-                await transaction.CommitAsync(ct);
-                return new PartyIdentityAcceptance(existingPartyId.Value, true);
-            }
-
-            await ExecuteAsync(connection, transaction, """
-                INSERT dbo.Parties(PartyId,TenantId,PartyType,IdentificationCountryId,IdentificationTypeCode,
-                  Identification,NormalizedIdentification,VerificationDigit,DisplayName,LegalName,FirstName,LastName,
-                  CompletionStatus,IsActive,CreatedBy,CreatedAt)
-                VALUES(@PartyId,@TenantId,@PartyType,@CountryId,@IdentificationType,@Identification,@Normalized,
-                  @Digit,@DisplayName,@LegalName,@FirstName,@LastName,N'Complete',1,@ActorId,@Now);
-                """,[
-                P("@PartyId",partyId),P("@TenantId",actor.TenantId),P("@PartyType",request.Party.PartyType),
-                P("@CountryId",request.Party.IdentificationCountryId),P("@IdentificationType",request.Party.IdentificationTypeCode.Trim().ToUpperInvariant()),
+            await using var resolve = connection.CreateCommand();
+            resolve.Transaction = transaction;
+            resolve.CommandText = "parties.IdentityResolve";
+            resolve.CommandType = System.Data.CommandType.StoredProcedure;
+            resolve.Parameters.AddRange([
+                P("@TenantId",actor.TenantId),P("@ActorId",actor.ActorId),P("@Now",now),
+                P("@PartyType",request.Party.PartyType),P("@CountryId",request.Party.IdentificationCountryId),
+                P("@IdentificationType",request.Party.IdentificationTypeCode.Trim().ToUpperInvariant()),
                 P("@Identification",request.Party.Identification.Trim()),P("@Normalized",normalizedIdentification),
                 P("@Digit",Empty(request.Party.VerificationDigit)),P("@DisplayName",request.Party.DisplayName.Trim()),
-                P("@LegalName",Empty(request.Party.LegalName)),P("@FirstName",Empty(request.Party.FirstName)),P("@LastName",Empty(request.Party.LastName)),
-                P("@ActorId",actor.ActorId),P("@Now",now)],ct);
+                P("@LegalName",Empty(request.Party.LegalName)),P("@FirstName",Empty(request.Party.FirstName)),
+                P("@LastName",Empty(request.Party.LastName)),
+            ]);
+            var resolved = resolve.Parameters.Add("@PartyId",System.Data.SqlDbType.UniqueIdentifier);
+            resolved.Value = partyId;
+            resolved.Direction = System.Data.ParameterDirection.InputOutput;
+            var created = resolve.Parameters.Add("@Created",System.Data.SqlDbType.Bit);
+            created.Direction = System.Data.ParameterDirection.Output;
+            await resolve.ExecuteNonQueryAsync(ct);
+            if (created.Value is false)
+            {
+                await transaction.CommitAsync(ct);
+                return new PartyIdentityAcceptance((Guid)resolved.Value,true);
+            }
+
             await AddContactAsync(connection, transaction, partyId, "Email", request.Party.Email, now, ct);
             await AddContactAsync(connection, transaction, partyId, "Phone", request.Party.Phone, now, ct);
             await InsertSiteAsync(connection, transaction, actor, partyId, siteId, request.PrimarySite, now, ct);

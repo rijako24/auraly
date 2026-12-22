@@ -1525,7 +1525,7 @@ public sealed partial class AccountingVerticalSliceTests(ServerSliceFixture fixt
                     "The accounting defaults response is empty.");
             Assert.True(defaults.IsReady);
             Assert.True(defaults.AccountCount >= 43);
-            Assert.Equal(63, defaults.MappingCount);
+            Assert.Equal(64, defaults.MappingCount);
             Assert.True(defaults.HasActiveCostCenter);
             Assert.True(defaults.HasOpenPeriod);
         }

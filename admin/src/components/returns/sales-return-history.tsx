@@ -83,7 +83,10 @@ export function SalesReturnHistory({ active, businessId, runtime }: {
   }
 
   const columns: ColumnDef<SalesReturnListItem>[] = [
-    { accessorKey: "documentNumber", header: "Devolución" },
+    { accessorKey: "documentNumber", header: "Documento", cell: ({ row }) => <div>
+      {row.original.documentNumber}
+      {row.original.correctionCode === "3" && <p className="text-xs text-muted-foreground">Nota crédito por valor</p>}
+    </div> },
     { accessorKey: "originalDocumentNumber", header: "Documento original", cell: ({ row }) => <DocumentNumbers internalNumber={row.original.originalDocumentNumber} fiscalNumber={row.original.originalFiscalNumber}/> },
     { accessorKey: "customerName", header: "Cliente" },
     { accessorKey: "returnedAt", header: "Fecha de devolución", cell: ({ row }) => formatDateTime(row.original.returnedAt) },
@@ -106,12 +109,16 @@ export function SalesReturnHistory({ active, businessId, runtime }: {
     {list.isError && <div role="alert" className="rounded-xl border p-4"><p>{list.error.message}</p><Button variant="outline" onClick={() => void list.refetch()}>Reintentar</Button></div>}
     <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading} page={page} pageSize={pageSize} pageCount={list.data?.totalPages} totalItems={list.data?.totalCount} enableRowSelection={false} onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }} />
     <Dialog open={!!detail} onOpenChange={open => { if (!open) setDetail(null); }}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
-      <DialogHeader><DialogTitle>Devolución {detail?.documentNumber}</DialogTitle><DialogDescription asChild><div>Documento original <DocumentNumbers internalNumber={detail?.originalDocumentNumber} fiscalNumber={detail?.originalFiscalNumber}/></div></DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{detail?.correctionCode === "3" ? "Nota crédito por valor" : "Devolución"} {detail?.documentNumber}</DialogTitle><DialogDescription asChild><div>Documento original <DocumentNumbers internalNumber={detail?.originalDocumentNumber} fiscalNumber={detail?.originalFiscalNumber}/></div></DialogDescription></DialogHeader>
       {detail && <div className="space-y-4">
         <p>{detail.customerName} · {detail.customerIdentification}<br />{formatDateTime(detail.returnedAt)} · {detail.warehouseName}</p>
         <p><strong>Motivo:</strong> {detail.reasonDescription}</p>
         <p>{detail.economicResolution === "CustomerCredit" ? "Aplicación a cartera / saldo a favor" : detail.economicResolution === "ReverseUncollected" ? "Reversión de recaudo pendiente" : "Reembolso"} · Estado fiscal: {fiscalStatusLabel(detail.fiscalStatus)}</p>
-        <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Producto / cargo</th><th>Cantidad</th><th className="text-right">Total</th></tr></thead><tbody>{detail.receipt.lines.map((line, index) => <tr key={index} className="border-b"><td className="py-2">{line.description}</td><td>{line.quantity}</td><td className="text-right tabular-nums">{formatCurrency(line.total)}</td></tr>)}</tbody></table></div>
+        {detail.economicResolution === "Refund" && (detail.receivableReversalAmount ?? 0) > 0 && <dl className="grid grid-cols-2 gap-2 rounded-xl border p-3 text-sm">
+          <dt>Aplicado a cartera</dt><dd className="text-right font-medium">{formatCurrency(detail.receivableReversalAmount ?? 0)}</dd>
+          <dt>Reembolso</dt><dd className="text-right font-medium">{formatCurrency((detail.netSettlementAmount ?? detail.totalAmount) - (detail.receivableReversalAmount ?? 0))}</dd>
+        </dl>}
+        <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Producto / cargo</th><th>Cantidad</th><th className="text-right">Total</th></tr></thead><tbody>{detail.receipt.lines.map((line, index) => <tr key={index} className="border-b"><td className="py-2">{line.description}</td><td>{detail.correctionCode === "3" ? "—" : line.quantity}</td><td className="text-right tabular-nums">{formatCurrency(line.total)}</td></tr>)}</tbody></table></div>
         <p className="text-right">Base {formatCurrency(detail.untaxedAmount)} · Impuestos {formatCurrency(detail.taxAmount)}<br />Ajuste al peso {formatCurrency(detail.roundingAmount)}<br /><strong>Total devuelto {formatCurrency(detail.totalAmount)}</strong></p>
         {detail.notes && <p>{detail.notes}</p>}
         <Button disabled={!!busy} onClick={() => void open(detail, true)}><Printer className="mr-2 h-4 w-4" />Reimprimir</Button>

@@ -139,7 +139,9 @@ CREATE TABLE [reporting].[SalesReportLineFacts]
        [MovementType] IN (N'Sale',N'Return',N'DebitAdjustment',N'CreditAdjustment')),
     CONSTRAINT [CK_SalesReportLineFacts_Signed] CHECK
       (([MovementType] IN (N'Sale',N'DebitAdjustment') AND [Quantity]>0 AND [TotalAmount]>=0 AND [RecognizedCostAmount]>=0) OR
-       ([MovementType] IN (N'Return',N'CreditAdjustment') AND [Quantity]<0 AND [TotalAmount]<=0 AND [RecognizedCostAmount]<=0)),
+       ([MovementType] IN (N'Return',N'CreditAdjustment') AND
+        ([Quantity]<0 OR ([MovementType]=N'Return' AND [Quantity]=0 AND [ReturnDisposition]=N'ValueAdjustment'))
+        AND [TotalAmount]<=0 AND [RecognizedCostAmount]<=0)),
     CONSTRAINT [CK_SalesReportLineFacts_Projection] CHECK ([ProjectionVersion]>0)
 );
 GO

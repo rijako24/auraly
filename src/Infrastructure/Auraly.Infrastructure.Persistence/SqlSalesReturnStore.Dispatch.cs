@@ -23,7 +23,9 @@ public sealed partial class SqlSalesReturnStore
             JOIN dbo.AccountingPostingJobs posting ON posting.SourceDocumentId=closure.DispatchSettlementId
               AND posting.SourceDocumentType=N'DispatchCashDifference' AND posting.BusinessId=@Business AND posting.TenantId=@Tenant
               AND posting.Status IN(N'Posted',N'CommercialEffectsApplied')
-            OUTER APPLY(SELECT SUM(returned.TotalAmount) Amount FROM dbo.SalesReturns returned WITH(UPDLOCK,HOLDLOCK)
+            OUTER APPLY(SELECT SUM(COALESCE(withholding.NetAmount,returned.TotalAmount)-COALESCE(returned.ReceivableReversalAmount,0)) Amount FROM dbo.SalesReturns returned WITH(UPDLOCK,HOLDLOCK)
+              LEFT JOIN dbo.DocumentWithholdingSnapshots withholding ON withholding.DocumentId=returned.ReturnId
+                AND withholding.DocumentType=N'SalesReturn' AND withholding.BusinessId=returned.BusinessId
               WHERE returned.OriginalDispatchPaymentId=payment.PaymentId AND returned.EconomicResolution=N'Refund') prior
             WHERE source.SourceDocumentId=@Original AND payment.PaymentId=@Payment
               AND payment.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND payment.ApplicationType=N'InvoicePayment';

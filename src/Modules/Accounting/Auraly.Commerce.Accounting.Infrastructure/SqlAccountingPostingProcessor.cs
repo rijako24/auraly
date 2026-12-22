@@ -13,6 +13,7 @@ using Auraly.Contracts.Expenses;
 using Auraly.Contracts.Payables;
 using Auraly.Contracts.Purchasing;
 using Auraly.Contracts.Receivables;
+using Auraly.Contracts.Returns;
 using Auraly.Contracts.Sales;
 using Auraly.Contracts.WorkSessions;
 using Microsoft.Data.SqlClient;
@@ -193,6 +194,8 @@ public sealed partial class SqlAccountingPostingProcessor(
                     await LoadPayrollFactsAsync(connection,transaction,source,cancellationToken),
                 PayrollAccountingDocumentTypes.Payment =>
                     await LoadPayrollPaymentFactsAsync(connection, transaction, source, cancellationToken),
+                PayrollAccountingDocumentTypes.ContributionPayment =>
+                    await LoadPayrollContributionPaymentFactsAsync(connection, transaction, source, cancellationToken),
                 InventoryDocumentTypes.StockCount or
                 InventoryDocumentTypes.Adjustment or
                 InventoryDocumentTypes.Damage or
@@ -718,7 +721,10 @@ public sealed partial class SqlAccountingPostingProcessor(
             ? InventoryOperationContractSerializer.Deserialize(source.PayloadJson).AccountingCostCenterId
             : null;
         if (source.DocumentType == "PurchaseReturn")
-            explicitCenter = PurchaseReturnContractSerializer.Deserialize(source.PayloadJson).Discount?.CostCenterId;
+        {
+            var purchaseReturn = PurchaseReturnContractSerializer.Deserialize(source.PayloadJson);
+            explicitCenter = purchaseReturn.Discount?.CostCenterId ?? purchaseReturn.UnlinkedCostCenterId;
+        }
         if (source.DocumentType == "RestaurantTipSettlement")
             explicitCenter = JsonSerializer.Deserialize<RestaurantTipSettlementAccountingPayload>(source.PayloadJson)?.CostCenterId;
         Guid? closureId = source.DocumentType == WorkSessionAccountingDocumentTypes.ClosureReconciliation
@@ -764,24 +770,17 @@ public sealed partial class SqlAccountingPostingProcessor(
               WHERE DocumentId=@DocumentId AND BusinessId=@BusinessId AND DocumentType=@DocumentType;
             IF @Resolved IS NULL AND @DocumentType IN (N'SalesReturn',N'PurchaseReturn',N'RestaurantTipReversal')
             BEGIN
-              DECLARE @OriginalId uniqueidentifier;
+              DECLARE @OriginalId uniqueidentifier,@OriginalType nvarchar(64);
               IF @DocumentType=N'SalesReturn'
-                SELECT @OriginalId=OriginalDocumentId FROM dbo.SalesReturns WHERE ReturnId=@DocumentId AND BusinessId=@BusinessId;
+                SELECT @OriginalId=r.OriginalDocumentId,@OriginalType=sale.DocumentType FROM dbo.SalesReturns r
+                JOIN dbo.SalesDocuments sale ON sale.DocumentId=r.OriginalDocumentId AND sale.BusinessId=r.BusinessId
+                WHERE r.ReturnId=@DocumentId AND r.BusinessId=@BusinessId;
               ELSE IF @DocumentType=N'PurchaseReturn'
-                SELECT @OriginalId=OriginalGoodsReceiptId FROM dbo.PurchaseReturns WHERE PurchaseReturnId=@DocumentId AND BusinessId=@BusinessId;
-              ELSE SET @OriginalId=@DocumentId;
-              IF (SELECT COUNT(DISTINCT l.CostCenterId) FROM dbo.AccountingEntries e
-                  JOIN dbo.AccountingEntryLines l ON l.EntryId=e.EntryId
-                  WHERE e.SourceDocumentId=@OriginalId AND e.BusinessId=@BusinessId AND e.TenantId=@TenantId
-                    AND (@DocumentType<>N'RestaurantTipReversal' OR e.SourceDocumentType=N'RestaurantTip'))=1
-                AND NOT EXISTS(SELECT 1 FROM dbo.AccountingEntries e
-                  JOIN dbo.AccountingEntryLines l ON l.EntryId=e.EntryId
-                  WHERE e.SourceDocumentId=@OriginalId AND e.BusinessId=@BusinessId AND l.CostCenterId IS NULL
-                    AND (@DocumentType<>N'RestaurantTipReversal' OR e.SourceDocumentType=N'RestaurantTip'))
-                SELECT TOP(1) @Resolved=l.CostCenterId FROM dbo.AccountingEntries e
-                  JOIN dbo.AccountingEntryLines l ON l.EntryId=e.EntryId
-                  WHERE e.SourceDocumentId=@OriginalId AND e.BusinessId=@BusinessId AND e.TenantId=@TenantId
-                    AND (@DocumentType<>N'RestaurantTipReversal' OR e.SourceDocumentType=N'RestaurantTip');
+                SELECT @OriginalId=OriginalGoodsReceiptId,@OriginalType=N'GoodsReceipt'
+                FROM dbo.PurchaseReturns WHERE PurchaseReturnId=@DocumentId AND BusinessId=@BusinessId;
+              ELSE SELECT @OriginalId=@DocumentId,@OriginalType=N'RestaurantTip';
+              SELECT @Resolved=center.CostCenterId
+              FROM accounting.ReturnSourceCostCenter(@TenantId,@BusinessId,@OriginalId,@OriginalType) center;
               IF @Resolved IS NULL BEGIN SELECT CAST(NULL AS uniqueidentifier); RETURN; END;
             END;
             IF @Resolved IS NOT NULL
@@ -915,6 +914,8 @@ public sealed partial class SqlAccountingPostingProcessor(
         CancellationToken cancellationToken)
     {
         string number; decimal untaxed; decimal tax; decimal total;
+        var snapshot = SalesReturnContractSerializer.Deserialize(source.PayloadJson);
+        string originalType;
         string resolution; string? refundMethod; Guid? bankAccountId; Guid? partyId;
         string reasonCode;
         decimal receivableApplication; decimal customerCredit;
@@ -929,7 +930,7 @@ public sealed partial class SqlAccountingPostingProcessor(
                        COALESCE((SELECT SUM(cc.OriginalAmount)
                          FROM dbo.CustomerCredits cc
                          WHERE cc.SourceReturnId=r.ReturnId),0),r.ReasonCode,opening.AccountId,opening.Issue,
-                       r.OriginalPaymentNumber,r.OriginalDispatchPaymentId
+                       r.OriginalPaymentNumber,r.OriginalDispatchPaymentId,originalSale.DocumentType
                 FROM dbo.SalesReturns r
                 LEFT JOIN dbo.Customers c ON c.CustomerId=r.CustomerId AND c.TenantId=@TenantId
                 LEFT JOIN dbo.SalesDocuments originalSale ON originalSale.DocumentId=r.OriginalDocumentId AND originalSale.BusinessId=r.BusinessId
@@ -958,7 +959,13 @@ public sealed partial class SqlAccountingPostingProcessor(
             originalPositionIssue=reader.IsDBNull(12)?null:reader.GetString(12);
             originalPaymentNumber=reader.IsDBNull(13)?null:reader.GetInt32(13);
             originalDispatchPaymentId=reader.IsDBNull(14)?null:reader.GetGuid(14);
+            originalType=reader.GetString(15);
         }
+        var settlementAmount = snapshot.SettlementAmount ?? total;
+        var withholdings = await LoadReturnWithholdingLinesAsync(connection, transaction, source,
+            snapshot.OriginalDocumentId, originalType, partyId, false, total - settlementAmount, cancellationToken);
+        if (withholdings is null)
+            return FinancialFactsResult.Pending("OriginalWithholdingAccountMissing", "Revisa los auxiliares contabilizados de las retenciones de la venta original.");
         if (receivableApplication>0 && (originalPositionAccountId is null || originalPositionIssue is not null))
             return FinancialFactsResult.Pending("OriginalPositionAccountMissing",
                 $"No se aplicó la devolución a cartera. {originalPositionIssue ?? "Falta identificar el auxiliar original."}");
@@ -993,13 +1000,13 @@ public sealed partial class SqlAccountingPostingProcessor(
                 originalPaymentNumber,originalDispatchPaymentId,cancellationToken);
             if(originalAccount is null) return FinancialFactsResult.Pending("OriginalPaymentAccountMissing",
                 "La reversión de tarjeta requiere el auxiliar realmente aplicado al recaudo original.");
-            settlements.Add(($"PostedAccount:{originalAccount:D}",total));
+            settlements.Add(($"PostedAccount:{originalAccount:D}",snapshot.RefundAmount));
         }
         else if (resolution == "Refund")
             settlements.Add((refundMethod == "Transfer" && bankAccountId is { } bankId
                 ? BankAccountCategory(bankId)
                 : await ResolveSourceCategoryAsync(connection, transaction,
-                    "PosPaymentMethod", refundMethod!, cancellationToken), total));
+                    "PosPaymentMethod", refundMethod!, cancellationToken), snapshot.RefundAmount));
         else
         {
             if (receivableApplication > 0)
@@ -1007,7 +1014,9 @@ public sealed partial class SqlAccountingPostingProcessor(
             if (customerCredit > 0)
                 settlements.Add((AccountingCategories.CustomerCreditsPayable, customerCredit));
         }
-        if (decimal.Round(settlements.Sum(item => item.Amount),4) != decimal.Round(total,4))
+        if (resolution == ReturnEconomicResolutions.Refund && receivableApplication > 0)
+            settlements.Add((AccountingCategories.AccountsReceivable, receivableApplication));
+        if (decimal.Round(settlements.Sum(item => item.Amount),4) != decimal.Round(settlementAmount,4))
             throw new InvalidOperationException("The sales return settlement does not reconcile with its total.");
         var cost = await InventoryCostAsync(connection, transaction, source.DocumentId, source.DocumentType, cancellationToken);
         decimal restaurantLossCost = 0m;
@@ -1083,7 +1092,7 @@ public sealed partial class SqlAccountingPostingProcessor(
                 throw new InvalidOperationException(
                     "La devolución gastronómica no tiene productos preparados válidos.");
         }
-        var chargeReversals = new List<ManualLineSpec>();
+        var chargeReversals = new List<ManualLineSpec>(withholdings);
         var supplierCreditLines = new List<(decimal Amount, Guid? PartyId, Guid? CostCenterId, string Description, Guid OriginId)>();
         await using (var chargeLines = new SqlCommand("""
             SELECT COUNT_BIG(*),COUNT_BIG(entry.SourceDocumentId),COUNT_BIG(effect.ReturnId),
@@ -1976,16 +1985,56 @@ public sealed partial class SqlAccountingPostingProcessor(
         if (payableCredit>0 && (originalPositionAccountId is null || originalPositionIssue is not null))
             return FinancialFactsResult.Pending("OriginalPositionAccountMissing",
                 $"No se aplicó la devolución a la obligación. {originalPositionIssue ?? "Falta identificar el auxiliar original."}");
+        var creditAccount = supplierCredit > 0 ? returnSnapshot.SupplierCreditAccountId : null;
+        if (creditAccount is { } accountId)
+        {
+            await using var account = new SqlCommand("""
+                SELECT 1 FROM accounting.PostingAccountReadiness(@Tenant,@Category,@Account);
+                """, connection, transaction);
+            account.Parameters.AddWithValue("@Tenant",source.TenantId);
+            account.Parameters.AddWithValue("@Category",AccountingCategories.SupplierCreditsReceivable);
+            account.Parameters.AddWithValue("@Account",accountId);
+            if (await account.ExecuteScalarAsync(cancellationToken) is null)
+                return FinancialFactsResult.Pending("SupplierCreditAccountUnavailable",
+                    "El auxiliar de saldo a favor elegido en la devolución ya no está disponible.");
+        }
         if (returnSnapshot.Discount is { } discount)
         {
-            if (payableCredit != 0 || supplierCredit != total || total != discount.Amount)
+            if (payableCredit + supplierCredit != total || total != discount.Amount ||
+                (discount.PayableId is null && payableCredit != 0))
                 throw new InvalidOperationException("La nota de descuento no concilia con el crédito del proveedor.");
-            return FinancialFactsResult.Ready(FinancialFacts.PurchaseReturn(number, partyId, 0, total, 0, total,
-                [(AccountingCategories.SupplierCreditsReceivable, total)], source.DocumentId) with
+            var description = $"Nota crédito por valor {number}";
+            var lines = new List<CategoryLineSpec>
             {
-                DirectExpenseAccountId = discount.AccountId,
-                Description = $"Nota crédito por valor {number}"
-            });
+                new(AccountingCategories.SupplierCommercialDiscount, 0, total, partyId, description,
+                    AccountId: discount.AccountId),
+            };
+            if (payableCredit > 0)
+                lines.Add(new(AccountingCategories.AccountsPayable, payableCredit, 0, partyId, description));
+            if (supplierCredit > 0)
+                lines.Add(new(AccountingCategories.SupplierCreditsReceivable, supplierCredit, 0, partyId, description,
+                    JournalOpeningKind.SupplierCredit, source.DocumentId));
+            return FinancialFactsResult.Ready(new(description, partyId, 0, 0, 0, 0, [], true, true, false, false,
+                DirectCategoryLines: lines, OriginalPositionAccountId: originalPositionAccountId, SupplierCreditAccountId: creditAccount));
+        }
+        if (returnSnapshot.UnlinkedPartySiteId.HasValue)
+        {
+            if (!returnSnapshot.UnlinkedCostCenterId.HasValue || payableCredit != 0 || supplierCredit != total ||
+                returnSnapshot.TotalAmount != total || returnSnapshot.TaxAmount != 0)
+                throw new InvalidOperationException("La devolución sin compra no concilia con el saldo a favor.");
+            var value = await InventoryCostAsync(connection, transaction, source.DocumentId, source.DocumentType,
+                cancellationToken, "PurchaseReturn");
+            var description = $"Devolución de proveedor sin compra {number}";
+            var lines = new List<CategoryLineSpec>
+            {
+                new(AccountingCategories.SupplierCreditsReceivable, total, 0, partyId, description,
+                    JournalOpeningKind.SupplierCredit, source.DocumentId),
+            };
+            if (value > 0) lines.Add(new(AccountingCategories.Inventory, 0, value, partyId, description));
+            if (value != total) lines.Add(new(AccountingCategories.PurchaseReturnValuationDifference,
+                Math.Max(0, value - total), Math.Max(0, total - value), partyId, description));
+            return FinancialFactsResult.Ready(new(description, partyId, 0, 0, 0, 0, [], true, true, false, false,
+                DirectCategoryLines: lines, SupplierCreditAccountId: creditAccount));
         }
         if (returnSnapshot.OriginalGoodsReceiptId is not { } originalReceiptId)
             throw new InvalidOperationException("La devolución física no identifica la compra original.");
@@ -2015,14 +2064,19 @@ public sealed partial class SqlAccountingPostingProcessor(
                     originalVat.Issue ?? "Falta identificar el auxiliar del IVA de la adquisición original.");
             originalInputVatAccountId = originalVat.AccountId;
         }
-        var inventory=decimal.Abs(await InventoryCostAsync(connection,transaction,
-            source.DocumentId,source.DocumentType,cancellationToken));
+        var inventory=await InventoryCostAsync(connection,transaction,
+            source.DocumentId,source.DocumentType,cancellationToken,"PurchaseReturn");
         if (total != returnSnapshot.TotalAmount)
             throw new InvalidOperationException("The purchase return total changed after acceptance.");
         var netTotal = netSettlement;
         var expense=decimal.Round(acquisitionAmount-anticipatedFinancialDiscount-inventory,4,
             MidpointRounding.AwayFromZero);
-        if(decimal.Round(inventory+expense+deductibleVat-financialDiscountAdjustment,4)!=netTotal ||
+        var withholdingTotal = returnSnapshot.Withholding?.WithholdingTotal ?? 0;
+        var withholdings = await LoadReturnWithholdingLinesAsync(connection, transaction, source,
+            originalReceiptId, "GoodsReceipt", partyId, true, withholdingTotal, cancellationToken);
+        if (withholdings is null)
+            return FinancialFactsResult.Pending("OriginalWithholdingAccountMissing", "Revisa los auxiliares contabilizados de las retenciones de la compra original.");
+        if(decimal.Round(inventory+expense+deductibleVat-financialDiscountAdjustment-withholdingTotal,4)!=netTotal ||
            decimal.Round(payableCredit+supplierCredit,4)!=netTotal)
             throw new InvalidOperationException(
                 "The purchase return does not reconcile with its inventory, tax and financial effects.");
@@ -2037,7 +2091,8 @@ public sealed partial class SqlAccountingPostingProcessor(
                 number, partyId, inventory, -expense, deductibleVat, settlements,
                 supplierCredit > 0 ? source.DocumentId : null, payableCredit>0 ? originalPositionAccountId : null,
                 financialDiscountAdjustment);
-        return FinancialFactsResult.Ready(facts with {OriginalInputVatAccountId=originalInputVatAccountId});
+        return FinancialFactsResult.Ready(facts with {OriginalInputVatAccountId=originalInputVatAccountId, ReturnWithholdingLines=withholdings,
+            SupplierCreditAccountId=creditAccount});
     }
     private static Task<FinancialFactsResult> LoadPayablePaymentFactsAsync(
         SqlConnection connection, SqlTransaction transaction, SourceEnvelope source,
@@ -2342,14 +2397,16 @@ public sealed partial class SqlAccountingPostingProcessor(
 
     private static async Task<decimal> InventoryCostAsync(
         SqlConnection connection, SqlTransaction transaction, Guid documentId,
-        string documentType, CancellationToken cancellationToken)
+        string documentType, CancellationToken cancellationToken, string? movementType = null)
     {
         await using var command = new SqlCommand("""
             SELECT COALESCE(ABS(SUM(ValueChange)),0) FROM dbo.InventoryMovements
-            WHERE DocumentId=@DocumentId AND DocumentType=@DocumentType;
+            WHERE DocumentId=@DocumentId AND DocumentType=@DocumentType
+              AND (@MovementType IS NULL OR MovementType=@MovementType);
             """, connection, transaction);
         command.Parameters.AddWithValue("@DocumentId", documentId);
         command.Parameters.AddWithValue("@DocumentType", documentType);
+        command.Parameters.Add("@MovementType", SqlDbType.NVarChar, 32).Value = (object?)movementType ?? DBNull.Value;
         return Convert.ToDecimal(await command.ExecuteScalarAsync(cancellationToken));
     }
 
@@ -3023,8 +3080,9 @@ public sealed partial class SqlAccountingPostingProcessor(
         IReadOnlyList<(Guid AccountId, decimal Amount)>? ManualWithholdingCredits = null,
         decimal RestaurantLossCost = 0m, Guid? SupplierCreditOpeningDocumentId = null,
         Guid? CustomerCreditOpeningDocumentId = null, Guid? OriginalPositionAccountId = null,
-        decimal SupplierDiscountAdjustment = 0m, Guid? OriginalInputVatAccountId = null,
-        ManualLineSpec? ExpenseCashPayment = null, Guid? CashCounterpartAccountId = null)
+        decimal SupplierDiscountAdjustment = 0m, Guid? OriginalInputVatAccountId = null, Guid? SupplierCreditAccountId = null,
+        ManualLineSpec? ExpenseCashPayment = null, Guid? CashCounterpartAccountId = null,
+        IReadOnlyList<ManualLineSpec>? ReturnWithholdingLines = null)
     {
         public IReadOnlySet<string> RequiredCategories
         {
@@ -3085,6 +3143,9 @@ public sealed partial class SqlAccountingPostingProcessor(
         public IEnumerable<JournalLine> BuildLines(IReadOnlyDictionary<string, Guid> accounts, Guid? costCenter)
         {
             foreach(var line in BuildCoreLines(accounts,costCenter)) yield return line;
+            foreach (var line in ReturnWithholdingLines ?? [])
+                yield return new(line.AccountId,line.Debit,line.Credit,line.PartyId,line.CostCenterId ?? costCenter,
+                    line.Description, BaseAmount: line.BaseAmount);
             if (ExpenseCashPayment is {} paid)
                 yield return new(paid.AccountId,paid.Debit,paid.Credit,paid.PartyId,paid.CostCenterId??costCenter,paid.Description);
         }
@@ -3282,6 +3343,7 @@ public sealed partial class SqlAccountingPostingProcessor(
         {
             AccountingCategories.AccountsPayable or AccountingCategories.AccountsReceivable => OriginalPositionAccountId,
             AccountingCategories.InputVat => OriginalInputVatAccountId,
+            AccountingCategories.SupplierCreditsReceivable => SupplierCreditAccountId,
             _ => null
         };
 

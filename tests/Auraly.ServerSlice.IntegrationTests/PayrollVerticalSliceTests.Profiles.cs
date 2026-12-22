@@ -6,6 +6,7 @@ using Auraly.Commerce.Accounting.Infrastructure;
 using Auraly.Commerce.Payroll.Application;
 using Auraly.Commerce.Payroll.Contracts;
 using Auraly.Commerce.Payroll.Domain;
+using Auraly.Contracts.Catalog;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -13,6 +14,70 @@ namespace Auraly.ServerSlice.IntegrationTests;
 
 public sealed partial class PayrollVerticalSliceTests
 {
+    private async Task AssertContributionPaymentAsync(HttpClient client,AccountingService accounting,
+        AccountingUserIdentity accountingActor,AccountingEntryView accrual,Guid healthPartyId)
+    {
+        const string path="/api/commerce/v1/payroll/contribution-payments";
+        const string monthPath=path+"?period=2026-11-01";
+        var cash=await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture,client);
+        var types=await GetAsync<ReferenceOption[]>(client,"/api/commerce/v1/reference-options/payment-method");
+        var form=new SavePaymentMethodRequest(Guid.NewGuid(),$"PILA-{Guid.NewGuid():N}","Caja para aportes",
+            types.Single(type=>type.Code=="Cash").Id,cash.AccountId,false,false,false,true,true,10);
+        await PutAsync<PaymentMethodSaveResult>(client,$"/api/commerce/v1/payment-methods/{form.PaymentMethodId}",form);
+        var before=await GetAsync<PayrollContributionWorkspace>(client,monthPath);
+        var database=new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog;
+        using(var scope=fixture.CreateScope())
+        using(var activity=new System.Diagnostics.Activity("Read payroll contribution workspace")
+            .SetIdFormat(System.Diagnostics.ActivityIdFormat.W3C).Start())
+        using(var queryCount=new InventoryBalanceProcessingTests.CommandCounter(database,activity.TraceId))
+        {
+            var store=scope.ServiceProvider.GetRequiredService<IPayrollStore>();
+            var payrollActor=new PayrollUserIdentity(fixture.UserId,fixture.TenantId,fixture.BusinessId,
+                new HashSet<string>{PayrollPermissionCodes.Read});
+            var measured=System.Diagnostics.Stopwatch.StartNew();
+            var workspace=await store.GetContributionWorkspaceAsync(payrollActor,new(2026,11,1),1,default);
+            Assert.Equal(before.Balances.Count,workspace.Balances.Count);
+            Assert.Equal(1,queryCount.Count);
+            Console.WriteLine($"Aportes: consulta de saldos e historial {measured.Elapsed.TotalMilliseconds:F0} ms, {queryCount.Count} viaje SQL.");
+        }
+        var health=before.Balances.Single(row=>row.PartyId==healthPartyId);
+        Assert.True(health.CanPay);
+        var liabilities=accrual.Lines.Where(line=>line.PartyId==healthPartyId&&line.Credit>0)
+            .GroupBy(line=>(line.AccountId,line.CostCenterId)).ToArray();
+        Assert.Equal(liabilities.Sum(group=>group.Sum(line=>line.Credit)),health.Available);
+        var request=new PayPayrollContributionsRequest(Guid.NewGuid(),new(2026,11,1),new(2026,11,30),
+            form.PaymentMethodId,"PILA-PRUEBA", [healthPartyId],health.Available);
+        using(var unauthorized=fixture.CreateAdminClient(PayrollPermissionCodes.Read))
+        using(var response=await unauthorized.PostAsJsonAsync(path,request))
+            Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
+        using(var stale=await client.PostAsJsonAsync(path,request with{ExpectedTotal=health.Available-1}))
+            Assert.Equal(HttpStatusCode.Conflict,stale.StatusCode);
+        var accepted=await PostAsync<PayrollContributionPaymentAcceptance>(client,path,request);
+        var repeated=await PostAsync<PayrollContributionPaymentAcceptance>(client,path,request);
+        Assert.Equal(accepted.Payment.PaymentBatchId,repeated.Payment.PaymentBatchId);
+        Assert.Equal(0,accepted.Workspace.Balances.Single(row=>row.PartyId==healthPartyId).Available);
+        using(var duplicate=await client.PostAsJsonAsync(path,request with{PaymentBatchId=Guid.NewGuid()}))
+            Assert.Equal(HttpStatusCode.Conflict,duplicate.StatusCode);
+        await AssertBalancedEntryAsync(request.PaymentBatchId,PayrollAccountingDocumentTypes.ContributionPayment);
+        var entry=await accounting.GetEntryAsync(accountingActor,request.PaymentBatchId);
+        Assert.NotNull(entry);
+        foreach(var group in liabilities)
+            Assert.Contains(entry.Lines,line=>line.PartyId==healthPartyId&&line.AccountId==group.Key.AccountId&&
+                line.CostCenterId==group.Key.CostCenterId&&line.Debit==group.Sum(original=>original.Credit));
+        Assert.Equal(health.Available,entry.Lines.Where(line=>line.AccountId==cash.AccountId).Sum(line=>line.Credit));
+        var after=await GetAsync<PayrollContributionWorkspace>(client,monthPath);
+        Assert.Equal(health.Available,after.Balances.Single(row=>row.PartyId==healthPartyId).Paid);
+        Assert.True(Assert.Single(after.Payments.Items).IsPaid);
+        await using var connection=new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command=new SqlCommand("""
+            SELECT COUNT(*) FROM dbo.Payables WHERE BusinessId=@Business AND SourceDocumentId=@Batch;
+            """,connection);
+        command.Parameters.AddWithValue("@Business",fixture.BusinessId);
+        command.Parameters.AddWithValue("@Batch",request.PaymentBatchId);
+        Assert.Equal(0,(int)(await command.ExecuteScalarAsync())!);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("EXISTING")]
@@ -252,7 +317,8 @@ public sealed partial class PayrollVerticalSliceTests
     {
         using var client=fixture.CreateAdminClient(PayrollPermissionCodes.Read,PayrollPermissionCodes.Configure,
             PayrollPermissionCodes.Manage,PayrollPermissionCodes.Calculate,PayrollPermissionCodes.Approve,
-            PayrollPermissionCodes.Pay,AccountingPermissionCodes.Read,AccountingPermissionCodes.Configure);
+            PayrollPermissionCodes.Pay,AccountingPermissionCodes.Read,AccountingPermissionCodes.Configure,
+            CatalogPermissionCodes.Read,CatalogPermissionCodes.Update);
         var options=await GetAsync<PayrollWorkspaceOptions>(client,"/api/commerce/v1/payroll/options");
         Guid Option(string catalog,string code)=>options.Catalogs[catalog].Single(row=>row.Code==code).OptionId;
         var concepts=await EnsureCalculationConceptsAsync(client,options);var family="PROFILE-"+Guid.NewGuid().ToString("N");
@@ -530,6 +596,7 @@ public sealed partial class PayrollVerticalSliceTests
         Assert.DoesNotContain(entry.Lines,line=>line.AccountId==firstExpense.AccountId);
         Assert.Contains(entry.Lines,line=>line.AccountId==firstNet.AccountId&&line.PartyId==person&&line.Credit==firstRun.NetPayable);
         Assert.Contains(entry.Lines,line=>line.PartyId==configuration.HealthPartyId&&line.Credit==120_000);
+        await AssertContributionPaymentAsync(client,accounting,accountingActor,entry,configuration.HealthPartyId!.Value);
         mappings[1]=mappings[1] with{CreditAccountId=changedNet.AccountId};
         await PutAsync<PayrollProfileView>(client,$"/api/commerce/v1/payroll/profiles/{profile.ProfileId}",Update(profile,mappings));
         var batch=Guid.NewGuid();var paymentRequest=new CreatePayrollPaymentBatchRequest(batch,firstRun.PayrollRunId,

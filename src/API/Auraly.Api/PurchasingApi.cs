@@ -227,15 +227,22 @@ public static class PurchasingApi
             .RequireAuthorization("purchasing.user");
 
         endpoints.MapGet("/api/commerce/v1/purchase-returns/notes",
-                (HttpContext context, string? search, int? page, int? pageSize,
+                (HttpContext context, string? search, Guid? supplierId, DateOnly? from, DateOnly? to,
+                    int? page, int? pageSize, string? sortBy, string? sortDirection,
                     PurchaseReturnService service, CancellationToken token) =>
                     ExecuteAsync(() => service.ListNotesAsync(context.User.ToPurchasingIdentity(),
-                        search, page ?? 1, pageSize ?? 25, token)))
+                        new(search, supplierId, from, to, page ?? 1, pageSize ?? 25,
+                            sortBy ?? "returnedAt", sortDirection ?? "desc"), token)))
             .RequireAuthorization("purchasing.user");
 
         endpoints.MapGet("/api/commerce/v1/purchase-returns/notes/{returnId:guid}",
                 (HttpContext context, Guid returnId, PurchaseReturnService service, CancellationToken token) =>
                     ExecuteAsync(() => service.GetNoteAsync(context.User.ToPurchasingIdentity(), returnId, token)))
+            .RequireAuthorization("purchasing.user");
+
+        endpoints.MapGet("/api/commerce/v1/purchase-returns/options",
+                (HttpContext context, PurchaseReturnService service, CancellationToken token) =>
+                    ExecuteAsync(() => service.GetFormOptionsAsync(context.User.ToPurchasingIdentity(), token)))
             .RequireAuthorization("purchasing.user");
 
         endpoints.MapGet(

@@ -197,7 +197,7 @@ public sealed class HalfLetterDocumentRenderer
                 : string.Empty;
         if (isReturn)
             fiscalDetails = $"<section class=\"fiscal-compliance\"><div>Documento original: {Encode(returnDetails!.OriginalDocumentNumber)} · Motivo: {Encode(returnDetails.Reason)}</div><div>Estado fiscal: {Encode(receipt.FiscalStatus ?? "No aplica")}</div></section>";
-        var documentName = isReturn ? "Devolución de venta" : isOrder
+        var documentName = isReturn ? returnDetails!.DocumentTitle : isOrder
             ? "Pedido"
             : isInvoice
             ? "Factura electrónica de venta"
@@ -284,7 +284,7 @@ public sealed class HalfLetterDocumentRenderer
             <header class="top"><div><div class="brand-lockup">{{companyLogo}}{{(showLogoInsteadOfName ? string.Empty : $"<h1>{companyName}</h1>")}}</div><h2>{{documentName}}</h2></div><div class="number"><span>{{(isCreditNote ? "Número de nota" : "N.º de ticket")}}</span><br><strong>{{Encode(receipt.DocumentNumber)}}</strong><br>{{issuedAt}}</div></header>
             <section class="meta"{{(receipt.DocumentType == PosSaleDocumentTypes.Receipt && template.Version >= 5 ? " style=\"border-bottom:.2mm solid #cbd5e1;padding-bottom:1mm\"" : string.Empty)}}>{{customerDetails}}{{fiscalNumber}}</section>
             {{fiscalDetails}}
-            <table><thead><tr><th>Producto</th><th class="numeric">{{(isCreditNote ? "Cantidad devuelta" : "Cant.")}}</th><th class="numeric">Precio</th><th class="numeric">Total</th></tr></thead><tbody>{{rows}}</tbody></table>
+            <table><thead><tr><th>Producto</th><th class="numeric">{{(isCreditNote && receipt.CreditNotePrintDetails?.IsValueAdjustment != true ? "Cantidad devuelta" : "Cant.")}}</th><th class="numeric">Precio</th><th class="numeric">Total</th></tr></thead><tbody>{{rows}}</tbody></table>
             {{detailSection}}
             <footer class="footer"><span>{{representationName}}</span><span class="platform">{{issuedBy}} · <strong>www.auralyapp.co</strong><br>Emitido: {{issuedAt}}</span><span class="page-number">Página 1 de 1</span></footer>
           </div></article>

@@ -589,14 +589,22 @@ public static class GoodsReceiptContractSerializer
 public sealed record PurchaseReturnLineRequest(int OriginalLineNumber, decimal Quantity);
 
 public sealed record PurchaseReturnDiscount(Guid SupplierId, Guid PartySiteId,
-    Guid AccountId, Guid CostCenterId, decimal Amount);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? AccountId,
+    Guid CostCenterId, decimal Amount,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PayableId = null);
+
+public sealed record PurchaseReturnUnlinkedLine(Guid ProductId, decimal Quantity, decimal UnitValue);
+public sealed record PurchaseReturnUnlinked(Guid SupplierId, Guid PartySiteId, Guid WarehouseId, Guid CostCenterId,
+    IReadOnlyList<PurchaseReturnUnlinkedLine> Lines);
 
 public sealed record ConfirmPurchaseReturnRequest(
     Guid ReturnId, Guid BusinessId, Guid? OriginalGoodsReceiptId,
     DateTimeOffset ReturnedAt, string ReasonCode, string? Notes,
     IReadOnlyCollection<PurchaseReturnLineRequest> Lines,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PurchaseReturnDiscount? Discount = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ReplacesReturnId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ReplacesReturnId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PurchaseReturnUnlinked? Unlinked = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? SupplierCreditAccountId = null);
 
 public sealed record PurchaseReturnLineSnapshot(
     int LineNumber, int OriginalLineNumber, Guid ProductId, string Description,
@@ -617,13 +625,26 @@ public sealed record PurchaseReturnDocumentPayload(
     decimal TaxAmount, decimal TotalAmount, IReadOnlyList<PurchaseReturnLineSnapshot> Lines,
     string? SupplierNameSnapshot = null,string? WarehouseNameSnapshot = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PurchaseReturnDiscount? Discount = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ReplacesReturnId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ReplacesReturnId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? UnlinkedPartySiteId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? UnlinkedCostCenterId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WithholdingCalculationSnapshot? Withholding = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? SupplierCreditAccountId = null);
 
+public sealed record SupplierNoteQuery(string? Search, Guid? SupplierId, DateOnly? From, DateOnly? To,
+    int Page, int PageSize, string SortBy, string SortDirection);
 public sealed record SupplierNoteSummary(Guid ReturnId, string DocumentNumber, string SupplierName,
-    DateTimeOffset ReturnedAt, decimal TotalAmount, Guid? OriginalGoodsReceiptId, bool Posted, bool IsFiscal);
+    DateTimeOffset ReturnedAt, decimal TotalAmount, Guid? OriginalGoodsReceiptId, bool Posted, bool IsFiscal,
+    string? OriginalDocumentNumber, string? SupplierInvoiceNumber, string Status, string? FiscalStatus,
+    string? AccountingStatus, bool IsUnlinked);
 public sealed record SupplierNotePage(IReadOnlyList<SupplierNoteSummary> Items, int Page, int PageSize, int TotalCount);
+public sealed record SupplierNoteLine(int OriginalLineNumber, decimal Quantity, string Description, decimal LineTotal);
 public sealed record SupplierNoteDetail(string ReasonCode, string? Notes, PurchaseReturnDiscount? Discount,
-    IReadOnlyList<PurchaseReturnLineRequest> Lines);
+    IReadOnlyList<SupplierNoteLine> Lines, string ReasonName, decimal NetAmount, decimal TaxAmount,
+    decimal? PayableCreditAmount, decimal? SupplierCreditAmount, PurchaseReturnUnlinked? Unlinked,
+    decimal WithholdingAmount, PurchaseReturnAccount? SupplierCreditAccount, string? AdjustedPayableNumber);
+public sealed record PurchaseReturnAccount(Guid AccountId, string Code, string Name);
+public sealed record PurchaseReturnFormOptions(PurchaseReturnAccount? Account, IReadOnlyList<GoodsReceiptWarehouseOption> Warehouses);
 public sealed record PurchaseReturnAcceptance(
     Guid ReturnId, Guid MovementId, string DocumentNumber, string Status,
     long ProcessingSequence, bool IdempotentReplay);
@@ -637,7 +658,9 @@ public sealed record ReturnableGoodsReceipt(
     Guid GoodsReceiptId, string DocumentNumber, Guid WarehouseId, string WarehouseName,
     Guid SupplierId, string SupplierName, string? SupplierInvoiceNumber,
     DateTimeOffset ReceivedAt, string CurrencyCode, decimal GrandTotal,
-    IReadOnlyList<ReturnableGoodsReceiptLine> Lines);
+    IReadOnlyList<ReturnableGoodsReceiptLine> Lines, string? CostCenterLabel = null,
+    string? PurchaseEvidenceType = null, Guid? CostCenterId = null,
+    decimal? AvailablePayable = null, bool HasSettlementAdjustments = false);
 
 public sealed record ReturnableGoodsReceiptListItem(
     Guid GoodsReceiptId, string DocumentNumber, string SupplierName, string WarehouseName,

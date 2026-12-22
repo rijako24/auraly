@@ -280,6 +280,14 @@ public sealed class SqlTenantProvisioningStore(
                 accounting.Parameters.AddWithValue("@Now", now);
                 await accounting.ExecuteNonQueryAsync(cancellationToken);
             }
+            await using (var payroll = new SqlCommand("payroll.InstitutionsProvision",connection,transaction)
+            {
+                CommandType=CommandType.StoredProcedure
+            })
+            {
+                payroll.Parameters.AddWithValue("@TenantId",tenantId);
+                await payroll.ExecuteNonQueryAsync(cancellationToken);
+            }
             await ProvisionCommercialSubscriptionAsync(connection, transaction, tenantId,
                 request, commercialQuote, now, cancellationToken);
             await transaction.CommitAsync(cancellationToken);

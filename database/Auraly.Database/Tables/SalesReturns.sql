@@ -78,9 +78,11 @@
     CONSTRAINT [CK_SalesReturns_ReceivableReversal] CHECK
       ((EconomicResolution=N'ReverseUncollected' AND ReceivableReversalAmount IS NOT NULL
           AND ReceivableReversalAmount>=0 AND ReceivableReversalAmount<=TotalAmount)
+       OR (EconomicResolution=N'Refund' AND ReceivableReversalAmount IS NOT NULL
+          AND ReceivableReversalAmount>0 AND ReceivableReversalAmount<TotalAmount)
        OR (EconomicResolution<>N'ReverseUncollected' AND ReceivableReversalAmount IS NULL)),
     CONSTRAINT [CK_SalesReturns_ReturnScope] CHECK ([ReturnScopeCode] IN(N'FullCancellation',N'Partial')),
-    CONSTRAINT [CK_SalesReturns_Correction] CHECK ([CorrectionCode]=N'1'),
+    CONSTRAINT [CK_SalesReturns_Correction] CHECK ([CorrectionCode] IN(N'1',N'3')),
     CONSTRAINT [CK_SalesReturns_Amounts] CHECK
       ([UntaxedAmount]>=0 AND [TaxAmount]>=0 AND [TotalAmount]>0),
     CONSTRAINT [CK_SalesReturns_Status] CHECK ([Status] IN (N'Accepted',N'Processed'))
@@ -128,11 +130,13 @@ CREATE TABLE [dbo].[SalesReturnLines]
       REFERENCES [dbo].[SalesDocumentLines] ([DocumentId],[LineNumber]),
     CONSTRAINT [FK_SalesReturnLines_Products] FOREIGN KEY ([ProductId]) REFERENCES [dbo].[Products] ([ProductId]),
     CONSTRAINT [CK_SalesReturnLines_Values] CHECK
-      ([LineNumber]>0 AND [OriginalLineNumber]>0 AND [Quantity]>0 AND [UnitPrice]>=0 AND
+      ([LineNumber]>0 AND [OriginalLineNumber]>0 AND [UnitPrice]>=0 AND
+       (([InventoryDisposition]=N'ValueAdjustment' AND [Quantity]=0 AND [RecognizedUnitCost]=0)
+        OR ([InventoryDisposition]<>N'ValueAdjustment' AND [Quantity]>0)) AND
        [DiscountAmount]>=0 AND [TaxRate]>=0 AND [UntaxedAmount]>=0 AND [TaxAmount]>=0 AND
        [LineTotal]>0 AND [RecognizedUnitCost]>=0),
     CONSTRAINT [CK_SalesReturnLines_Disposition] CHECK
-      ([InventoryDisposition] IN (N'Sellable',N'Inspection',N'Damaged',N'NotReturned'))
+      ([InventoryDisposition] IN (N'Sellable',N'Inspection',N'Damaged',N'NotReturned',N'ValueAdjustment'))
 );
 GO
 CREATE INDEX [IX_SalesReturnLines_Original]

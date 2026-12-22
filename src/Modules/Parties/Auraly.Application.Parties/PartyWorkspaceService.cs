@@ -3,6 +3,7 @@ using Auraly.BuildingBlocks.Application.Synchronization;
 using Auraly.BuildingBlocks.Domain.Identifiers;
 using Auraly.Contracts.Parties;
 using Auraly.Contracts.Expenses;
+using Auraly.Contracts.Purchasing;
 using Auraly.Contracts.Sales;
 using Auraly.Domain.Parties;
 
@@ -81,6 +82,7 @@ public sealed class PartyWorkspaceService(
         if (!accountingParty && !payrollParty && !returnCustomer && !dispatchCarrier && !dispatchFilter && !salesSeller && !invoiceFilter && !chargeHistoryFilter && (query.Role?.Trim() != "Supplier" ||
             (!actor.Permissions.Contains(ExpensePermissionCodes.Create) &&
              !actor.Permissions.Contains(ExpensePermissionCodes.Read) &&
+             !actor.Permissions.Contains(PurchasingPermissionCodes.ReadPurchaseReturns) &&
              !actor.Permissions.Contains(InvoiceChargePermissions.Configure))))
             Require(actor, PartyWorkspacePermissionCodes.Read, PartyPermissionCodes.CustomerRead, PartyWorkspacePermissionCodes.SupplierRead);
         // Explicit key resolution is bounded by its requested keys, rather

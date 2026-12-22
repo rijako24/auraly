@@ -62,6 +62,8 @@ public sealed partial class SqlInventoryLedgerWriter(IAuralyIdGenerator ids, Tim
             var posting = postings[target.Position];
             if (!target.ManageStock)
             {
+                if (posting.RequireStockOnHand)
+                    throw new InvalidOperationException("El producto ya no maneja existencias.");
                 if (posting.ValuationMode == InventoryValuationMode.ValueAdjustment)
                     throw new InvalidOperationException("Only stock-managed products can receive an inventory value adjustment.");
                 results[target.Position] = InventoryLedgerPostingResult.NotManaged;
@@ -114,6 +116,8 @@ public sealed partial class SqlInventoryLedgerWriter(IAuralyIdGenerator ids, Tim
             var valuation = InventoryValuationCalculator.Calculate(
                 new(balance.QuantityOnHand, initialCost, poolQuantity, poolValue),
                 quantityChange, specifiedCost, posting.ValuationMode, valueAdjustment);
+            if (posting.RequireStockOnHand && (quantityChange >= 0 || valuation.QuantityAfter < 0 || valuation.RecognizedUnitCost <= 0))
+                throw new InvalidOperationException("La devolución requiere existencias suficientes y valorizadas en la bodega.");
             if (posting.MovementType == "Sale" && valuation.RecognizedUnitCost <= 0m)
                 throw new InvalidOperationException(
                     "El producto inventariable no tiene una valorización contable positiva. Registra o corrige su costo antes de venderlo.");
@@ -364,7 +368,8 @@ public sealed record InventoryLedgerPosting(
     decimal? ValueAdjustmentAmount = null,
     int? OriginSourcePosition = null,
     InventoryOriginReference? OriginReference = null,
-    bool AllowPartialValueAdjustment = false);
+    bool AllowPartialValueAdjustment = false,
+    bool RequireStockOnHand = false);
 
 // A null type resolves the original sale's canonical type in the same batch
 // read, covering both fiscal invoices and non-fiscal sales receipts.

@@ -327,6 +327,12 @@ consulta el resultado, pero no duplica ni suplanta ese pipeline.
   PaymentBatchPostingStatus deriva el resultado pagado del job Posted para
   historial, replay y reportes; no se persiste otro estado ni se confunde
   Confirmed con un pago contabilizado. Captura exige contabilidad Ready.
+- El pago de aportes usa el mismo lote, outbox y procesador. La dimensión
+  `ContributionPeriod` distingue el egreso de los pagos de sueldos.
+  `payroll.ContributionLedger` es la lectura común de los aportes contabilizados
+  y `payroll.ContributionBalances` resta los egresos aceptados por entidad,
+  auxiliar y centro. `payroll.InstitutionsProvision` precarga los terceros
+  por NIT desde el alta de empresa y las migraciones del esquema.
 
 ## Reporting
 

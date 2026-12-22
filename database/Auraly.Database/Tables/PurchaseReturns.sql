@@ -11,9 +11,14 @@
     [DiscountPartySiteId] UNIQUEIDENTIFIER NULL REFERENCES [dbo].[PartySites]([PartySiteId]),
     CONSTRAINT [CK_PurchaseReturns_Origin] CHECK (
       ([OriginalGoodsReceiptId] IS NOT NULL AND [WarehouseId] IS NOT NULL AND
-       [DiscountAccountId] IS NULL AND [DiscountCostCenterId] IS NULL AND [DiscountPartySiteId] IS NULL)
+       [DiscountAccountId] IS NULL AND [DiscountCostCenterId] IS NULL AND [DiscountPartySiteId] IS NULL AND [DiscountPayableId] IS NULL
+       AND [UnlinkedCostCenterId] IS NULL AND [UnlinkedPartySiteId] IS NULL)
       OR ([OriginalGoodsReceiptId] IS NULL AND [WarehouseId] IS NULL AND [TaxAmount]=0 AND
-       [DiscountAccountId] IS NOT NULL AND [DiscountCostCenterId] IS NOT NULL AND [DiscountPartySiteId] IS NOT NULL)),
+       [DiscountCostCenterId] IS NOT NULL AND [DiscountPartySiteId] IS NOT NULL
+       AND [UnlinkedCostCenterId] IS NULL AND [UnlinkedPartySiteId] IS NULL)
+      OR ([OriginalGoodsReceiptId] IS NULL AND [WarehouseId] IS NOT NULL AND [TaxAmount]=0 AND
+       [DiscountAccountId] IS NULL AND [DiscountCostCenterId] IS NULL AND [DiscountPartySiteId] IS NULL AND [DiscountPayableId] IS NULL
+       AND [UnlinkedCostCenterId] IS NOT NULL AND [UnlinkedPartySiteId] IS NOT NULL)),
     [SupplierId] UNIQUEIDENTIFIER NOT NULL,
     [DocumentSeriesId] UNIQUEIDENTIFIER NOT NULL,
     [DocumentNumber] NVARCHAR(40) NOT NULL,
@@ -34,6 +39,10 @@
     [AcceptedAt] DATETIMEOFFSET(7) NOT NULL,
     [ProcessedAt] DATETIMEOFFSET(7) NULL,
     [RowVersion] ROWVERSION NOT NULL,
+    [DiscountPayableId] UNIQUEIDENTIFIER NULL,
+    [UnlinkedCostCenterId] UNIQUEIDENTIFIER NULL,
+    [UnlinkedPartySiteId] UNIQUEIDENTIFIER NULL,
+    [SupplierCreditAccountId] UNIQUEIDENTIFIER NULL,
     CONSTRAINT [PK_PurchaseReturns] PRIMARY KEY CLUSTERED ([PurchaseReturnId]),
     CONSTRAINT [FK_PurchaseReturns_Businesses] FOREIGN KEY ([BusinessId]) REFERENCES [dbo].[Businesses] ([BusinessId]),
     CONSTRAINT [FK_PurchaseReturns_Receipt] FOREIGN KEY ([OriginalGoodsReceiptId]) REFERENCES [dbo].[GoodsReceipts] ([GoodsReceiptId]),
@@ -41,6 +50,10 @@
     CONSTRAINT [FK_PurchaseReturns_Supplier] FOREIGN KEY ([SupplierId]) REFERENCES [dbo].[Suppliers] ([SupplierId]),
     CONSTRAINT [FK_PurchaseReturns_Series] FOREIGN KEY ([DocumentSeriesId]) REFERENCES [dbo].[DocumentSeries] ([DocumentSeriesId]),
     CONSTRAINT [FK_PurchaseReturns_User] FOREIGN KEY ([ConfirmedByUserId]) REFERENCES [dbo].[AppUsers] ([UserId]),
+    CONSTRAINT [FK_PurchaseReturns_DiscountPayable] FOREIGN KEY ([DiscountPayableId]) REFERENCES [dbo].[Payables]([PayableId]),
+    CONSTRAINT [FK_PurchaseReturns_UnlinkedCostCenter] FOREIGN KEY ([UnlinkedCostCenterId]) REFERENCES [dbo].[AccountingCostCenters]([CostCenterId]),
+    CONSTRAINT [FK_PurchaseReturns_UnlinkedPartySite] FOREIGN KEY ([UnlinkedPartySiteId]) REFERENCES [dbo].[PartySites]([PartySiteId]),
+    CONSTRAINT [FK_PurchaseReturns_SupplierCreditAccount] FOREIGN KEY ([SupplierCreditAccountId]) REFERENCES [dbo].[AccountingAccounts]([AccountId]),
     CONSTRAINT [UQ_PurchaseReturns_Business_Number] UNIQUE ([BusinessId], [DocumentNumber]),
     CONSTRAINT [UQ_PurchaseReturns_Business_Idempotency] UNIQUE ([BusinessId], [IdempotencyKey]),
     CONSTRAINT [CK_PurchaseReturns_Amounts] CHECK ([NetAmount] >= 0 AND [TaxAmount] >= 0 AND [TotalAmount] > 0 AND [TotalAmount] = [NetAmount] + [TaxAmount]),
@@ -59,8 +72,8 @@ CREATE TABLE [dbo].[PurchaseReturnLines]
 (
     [PurchaseReturnId] UNIQUEIDENTIFIER NOT NULL,
     [LineNumber] INT NOT NULL,
-    [OriginalGoodsReceiptId] UNIQUEIDENTIFIER NOT NULL,
-    [OriginalLineNumber] INT NOT NULL,
+    [OriginalGoodsReceiptId] UNIQUEIDENTIFIER NULL,
+    [OriginalLineNumber] INT NULL,
     [ProductId] UNIQUEIDENTIFIER NOT NULL,
     [DescriptionSnapshot] NVARCHAR(250) NOT NULL,
     [Quantity] DECIMAL(19,6) NOT NULL,
@@ -78,9 +91,16 @@ CREATE TABLE [dbo].[PurchaseReturnLines]
     CONSTRAINT [FK_PurchaseReturnLines_Return] FOREIGN KEY ([PurchaseReturnId]) REFERENCES [dbo].[PurchaseReturns] ([PurchaseReturnId]),
     CONSTRAINT [FK_PurchaseReturnLines_OriginalLine] FOREIGN KEY ([OriginalGoodsReceiptId], [OriginalLineNumber]) REFERENCES [dbo].[GoodsReceiptLines] ([GoodsReceiptId], [LineNumber]),
     CONSTRAINT [FK_PurchaseReturnLines_Product] FOREIGN KEY ([ProductId]) REFERENCES [dbo].[Products] ([ProductId]),
-    CONSTRAINT [UQ_PurchaseReturnLines_Original] UNIQUE ([PurchaseReturnId], [OriginalGoodsReceiptId], [OriginalLineNumber]),
-    CONSTRAINT [CK_PurchaseReturnLines_Amounts] CHECK ([LineNumber] > 0 AND [OriginalLineNumber] > 0 AND [Quantity] > 0 AND [UnitCost] >= 0 AND [DiscountAmount] >= 0 AND [TaxRate] BETWEEN 0 AND 100 AND [RecognizedUnitCost] >= 0 AND [FinancialDiscountAmount] >= 0 AND ([FinancialDiscountAmount] = 0 OR [FinancialDiscountAmount] <= [NetAmount]) AND [LineTotal] = [NetAmount] + [TaxAmount])
+    CONSTRAINT [CK_PurchaseReturnLines_Origin] CHECK (([OriginalGoodsReceiptId] IS NULL AND [OriginalLineNumber] IS NULL)
+      OR ([OriginalGoodsReceiptId] IS NOT NULL AND [OriginalLineNumber] IS NOT NULL AND [OriginalLineNumber]>0)),
+    CONSTRAINT [CK_PurchaseReturnLines_Amounts] CHECK ([LineNumber] > 0 AND [Quantity] > 0 AND [UnitCost] >= 0 AND [DiscountAmount] >= 0 AND [TaxRate] BETWEEN 0 AND 100 AND [RecognizedUnitCost] >= 0 AND [FinancialDiscountAmount] >= 0 AND ([FinancialDiscountAmount] = 0 OR [FinancialDiscountAmount] <= [NetAmount]) AND [LineTotal] = [NetAmount] + [TaxAmount])
 );
+GO
+CREATE UNIQUE INDEX [UX_PurchaseReturnLines_Original] ON [dbo].[PurchaseReturnLines] ([PurchaseReturnId], [OriginalGoodsReceiptId], [OriginalLineNumber])
+    WHERE [OriginalGoodsReceiptId] IS NOT NULL;
+GO
+CREATE UNIQUE INDEX [UX_PurchaseReturnLines_UnlinkedProduct] ON [dbo].[PurchaseReturnLines] ([PurchaseReturnId], [ProductId])
+    WHERE [OriginalGoodsReceiptId] IS NULL;
 GO
 CREATE INDEX [IX_PurchaseReturnLines_OriginalLine]
     ON [dbo].[PurchaseReturnLines] ([OriginalGoodsReceiptId], [OriginalLineNumber])

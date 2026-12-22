@@ -6,10 +6,10 @@ public static class InventoryApi
 {
     public static IEndpointRouteBuilder MapInventoryApi(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/api/commerce/v1/inventory/products", async (ClaimsPrincipal principal, Guid warehouseId, Guid? productCategoryId, string? search, int page, int pageSize, InventoryQueryService service, CancellationToken token) =>
+        endpoints.MapGet("/api/commerce/v1/inventory/products", async (ClaimsPrincipal principal, Guid warehouseId, Guid? productCategoryId, string? search, int page, int pageSize, bool? forPurchaseReturn, InventoryQueryService service, CancellationToken token) =>
         {
             var identity = principal.ToInventoryIdentity();
-            return await ExecuteAsync(() => service.GetProductsAsync(identity, new(identity.BusinessId, warehouseId, search, page == 0 ? 1 : page, pageSize == 0 ? 50 : pageSize, productCategoryId), token), Results.Ok);
+            return await ExecuteAsync(() => service.GetProductsAsync(identity, new(identity.BusinessId, warehouseId, search, page == 0 ? 1 : page, pageSize == 0 ? 50 : pageSize, productCategoryId, forPurchaseReturn == true), token), Results.Ok);
         }).RequireAuthorization("inventory.user");
         endpoints.MapGet("/api/commerce/v1/inventory/conversion-products", async (ClaimsPrincipal principal, Guid warehouseId, Guid? familyRootProductId, string? search, int page, int pageSize, InventoryQueryService service, CancellationToken token) =>
         {

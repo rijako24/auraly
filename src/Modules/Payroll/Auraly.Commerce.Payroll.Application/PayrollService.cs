@@ -29,6 +29,9 @@ public interface IPayrollStore
     Task<PayrollProfileView> SaveProfileAsync(PayrollUserIdentity user,SavePayrollProfileRequest request,CancellationToken ct);
     Task<PayrollHistoryPage<PayrollInstitution>> PageInstitutionsAsync(PayrollUserIdentity user,
         string kind, int page, int pageSize, string? search, bool? isActive, CancellationToken ct);
+    Task<PayrollInstitutionIdentity> FindInstitutionIdentityAsync(PayrollUserIdentity user, string kind, string nit, CancellationToken ct);
+    Task<PayrollInstitution> RegisterInstitutionAsync(PayrollUserIdentity user, string kind,
+        RegisterPayrollInstitutionRequest request, string verificationDigit, CancellationToken ct);
     Task<PayrollInstitution> SaveInstitutionAsync(PayrollUserIdentity user, string kind, Guid partyId,
         SavePayrollInstitutionRequest request, CancellationToken ct);
     Task<PayrollWorkspaceOptions> GetOptionsAsync(PayrollUserIdentity user, CancellationToken ct);
@@ -57,6 +60,8 @@ public interface IPayrollStore
         byte[] rowVersion, CancellationToken ct);
     Task<PayrollPaymentBatchView> CreatePaymentBatchAsync(PayrollUserIdentity user,
         CreatePayrollPaymentBatchRequest request, CancellationToken ct);
+    Task<PayrollContributionWorkspace> GetContributionWorkspaceAsync(PayrollUserIdentity user,DateOnly period,int page,CancellationToken ct);
+    Task<PayrollContributionPaymentAcceptance> PayContributionsAsync(PayrollUserIdentity user,PayPayrollContributionsRequest request,CancellationToken ct);
     Task<PayrollRunView> CreateRunAsync(PayrollUserIdentity user,
         CreatePayrollRunRequest request, CancellationToken ct);
     Task<PayrollRunView> GetRunAsync(PayrollUserIdentity user, Guid runId,
@@ -100,6 +105,36 @@ public sealed class PayrollService(
             throw new PayrollValidationException("Revisa el tipo de afiliación, la búsqueda y la página.");
         return store.PageInstitutionsAsync(user, kind, page, pageSize,
             string.IsNullOrWhiteSpace(search) ? null : search.Trim(), isActive, ct);
+    }
+
+    public Task<PayrollInstitutionIdentity> FindInstitutionIdentityAsync(PayrollUserIdentity user, string kind, string nit, CancellationToken ct)
+    {
+        Demand(user, PayrollPermissionCodes.Configure);
+        if (!IsInstitutionKind(kind))
+            throw new PayrollValidationException("Selecciona un tipo de afiliación válido.");
+        var (identification, _) = ValidateInstitutionNit(nit);
+        return store.FindInstitutionIdentityAsync(user, kind, identification, ct);
+    }
+
+    public Task<PayrollInstitution> RegisterInstitutionAsync(PayrollUserIdentity user, string kind,
+        RegisterPayrollInstitutionRequest request, CancellationToken ct)
+    {
+        Demand(user, PayrollPermissionCodes.Configure);
+        var name = request.Name?.Trim();
+        if (!IsInstitutionKind(kind) || request.RegistrationId == Guid.Empty ||
+            name is not { Length: > 0 and <= 200 } || request.RowVersion is { Length: not 8 })
+            throw new PayrollValidationException("Indica un tipo y una razón social válida para la entidad.");
+        var (nit, digit) = ValidateInstitutionNit(request.Nit);
+        return store.RegisterInstitutionAsync(user, kind, request with { Name = name, Nit = nit }, digit, ct);
+    }
+
+    private static (string Nit, string VerificationDigit) ValidateInstitutionNit(string? value)
+    {
+        var nit = value?.Trim();
+        if (nit is not { Length: 9 } || nit[0] == '0' || nit.Any(character => character is < '0' or > '9') ||
+            !Auraly.BuildingBlocks.Domain.Identity.ColombianNit.TryCalculateVerificationDigit(nit, out var verificationDigit))
+            throw new PayrollValidationException("Escribe el NIT colombiano de 9 dígitos sin puntos ni dígito de verificación.");
+        return (nit, verificationDigit.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     public Task<PayrollInstitution> SaveInstitutionAsync(PayrollUserIdentity user, string kind, Guid partyId,
@@ -354,6 +389,43 @@ public sealed class PayrollService(
         if (noveltyId == Guid.Empty || rowVersion is null || rowVersion.Length != 8)
             throw new PayrollValidationException("La novedad y su versión son obligatorias.");
         return store.VoidNoveltyAsync(user, noveltyId, rowVersion, ct);
+    }
+
+    public Task<PayrollContributionWorkspace> GetContributionWorkspaceAsync(PayrollUserIdentity user, DateOnly period,
+        int page, CancellationToken ct)
+    {
+        Demand(user, PayrollPermissionCodes.Read);
+        ValidateContributionPeriod(period);
+        ValidateHistoryPage(page, 20);
+        return store.GetContributionWorkspaceAsync(user, period, page, ct);
+    }
+
+    public async Task<PayrollContributionPaymentAcceptance> PayContributionsAsync(PayrollUserIdentity user,
+        PayPayrollContributionsRequest request, CancellationToken ct)
+    {
+        Demand(user, PayrollPermissionCodes.Pay);
+        ValidateContributionPeriod(request.Period);
+        var reference = request.Reference?.Trim();
+        if (request.PaymentBatchId == Guid.Empty || request.PaymentMethodId == Guid.Empty ||
+            request.PaymentDate < request.Period || reference is not { Length: > 0 and <= 100 } ||
+            request.ExpectedTotal <= 0 || decimal.Round(request.ExpectedTotal, 4) != request.ExpectedTotal ||
+            request.PartyIds is not { Count: > 0 and <= PayrollPaymentLimits.MaximumContributionEntities } ||
+            request.PartyIds.Any(id => id == Guid.Empty) || request.PartyIds.Distinct().Count() != request.PartyIds.Count)
+            throw new PayrollValidationException("Revisa las entidades, el importe, la fecha, la forma de pago y la referencia de la planilla.");
+        var result = await store.PayContributionsAsync(user, request with { Reference = reference }, ct);
+        if (!result.SignalPublished)
+        {
+            await accounting.RequestPostingAsync(user.BusinessId, result.Payment.PaymentBatchId,
+                PayrollAccountingDocumentTypes.ContributionPayment, ct);
+            await store.MarkAccountingSignalPublishedAsync(result.Payment.PaymentBatchId, ct);
+        }
+        return result;
+    }
+
+    private static void ValidateContributionPeriod(DateOnly period)
+    {
+        if (period.Year is < 2000 or > 9998 || period.Day != 1)
+            throw new PayrollValidationException("Selecciona un período mensual de aportes.");
     }
 
     public async Task<PayrollPaymentBatchView> CreatePaymentBatchAsync(

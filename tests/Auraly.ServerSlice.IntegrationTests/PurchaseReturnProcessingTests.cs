@@ -9,6 +9,8 @@ using Auraly.Contracts.Payables;
 using Auraly.Domain.Payables;
 using Auraly.BuildingBlocks.Domain.Payments;
 using Auraly.Commerce.Accounting.Infrastructure;
+using Auraly.Commerce.Taxation.Application;
+using Auraly.Commerce.Taxation.Contracts;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
@@ -19,6 +21,68 @@ namespace Auraly.ServerSlice.IntegrationTests;
 [Trait("EngineCertification", "Operational")]
 public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, ITestOutputHelper output)
 {
+    [Fact]
+    public async Task Supplier_history_keeps_page_reads_bounded_with_a_thousand_returns()
+    {
+        var receipt = await CreateReceiptAsync(10m);
+        var seed = CreateReturn(receipt.Acceptance.DocumentId, 1m);
+        using var writer = CreateReturnClient();
+        using (var response = await SendAsync(writer, seed, seed.ReturnId.ToString("N")))
+            response.EnsureSuccessStatusCode();
+
+        var prefix = $"QA{Guid.NewGuid():N}";
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var insert = new SqlCommand("""
+            WITH copies AS (
+              SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) n
+              FROM sys.all_objects a CROSS JOIN sys.all_objects b
+            )
+            INSERT dbo.PurchaseReturns(PurchaseReturnId,BusinessId,OriginalGoodsReceiptId,WarehouseId,SupplierId,
+              DocumentSeriesId,DocumentNumber,DocumentPrefix,DocumentSeriesCode,DocumentConsecutive,IdempotencyKey,
+              PayloadHash,ReturnedAt,ReasonCode,CurrencyCode,NetAmount,TaxAmount,TotalAmount,Status,ConfirmedByUserId,AcceptedAt)
+            SELECT NEWID(),r.BusinessId,r.OriginalGoodsReceiptId,r.WarehouseId,r.SupplierId,r.DocumentSeriesId,
+              CONCAT(@Prefix,n),r.DocumentPrefix,r.DocumentSeriesCode,n,CONCAT(@Prefix,n),r.PayloadHash,r.ReturnedAt,
+              r.ReasonCode,r.CurrencyCode,r.NetAmount,r.TaxAmount,r.TotalAmount,r.Status,r.ConfirmedByUserId,r.AcceptedAt
+            FROM dbo.PurchaseReturns r CROSS JOIN copies WHERE r.PurchaseReturnId=@Seed;
+            """, connection);
+        insert.Parameters.AddWithValue("@Seed", seed.ReturnId);
+        insert.Parameters.AddWithValue("@Prefix", prefix);
+        Assert.Equal(1000, await insert.ExecuteNonQueryAsync());
+        try
+        {
+            using var scope = fixture.CreateScope();
+            var store = scope.ServiceProvider.GetRequiredService<IPurchaseReturnStore>();
+            var user = new PurchasingUserIdentity(fixture.UserId, fixture.TenantId, fixture.BusinessId,
+                new HashSet<string> { PurchasingPermissionCodes.ReadPurchaseReturns });
+            var query = new SupplierNoteQuery(prefix, fixture.SupplierId, null, null, 1, 25, "returnedAt", "desc");
+            _ = await store.ListNotesAsync(user, query, default);
+            var database = connection.Database;
+            var seen = new HashSet<Guid>();
+            for (var page = 1; page <= 2; page++)
+            {
+                using var activity = new Activity("supplier-return-history-page").SetIdFormat(ActivityIdFormat.W3C).Start();
+                using var commands = new InventoryBalanceProcessingTests.CommandCounter(database, activity.TraceId);
+                var clock = Stopwatch.StartNew();
+                var result = await store.ListNotesAsync(user, query with { Page = page }, default);
+                clock.Stop();
+                Assert.Equal(1000, result.TotalCount);
+                Assert.Equal(25, result.Items.Count);
+                Assert.All(result.Items, item => Assert.True(seen.Add(item.ReturnId)));
+                Assert.Equal(1, commands.Count);
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"History page {page}: {clock.Elapsed}.");
+                output.WriteLine($"Supplier return history page {page}: {clock.Elapsed.TotalMilliseconds:F1} ms, {commands.Count} SQL command.");
+            }
+        }
+        finally
+        {
+            await using var cleanup = new SqlCommand("DELETE dbo.PurchaseReturns WHERE BusinessId=@Business AND DocumentNumber LIKE @Pattern;", connection);
+            cleanup.Parameters.AddWithValue("@Business", fixture.BusinessId);
+            cleanup.Parameters.AddWithValue("@Pattern", prefix + "%");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task Anticipated_financial_discount_reduces_each_return_settlement_without_creating_a_supplier_credit()
     {
@@ -60,6 +124,39 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         Assert.Equal(0m, await InventoryAsync(receipt.ProductId, "InventoryValue"));
         Assert.Equal(0, await CountAsync("SupplierCredits", "SourcePurchaseReturnId", first.ReturnId));
         Assert.Equal(0, await CountAsync("SupplierCredits", "SourcePurchaseReturnId", second.ReturnId));
+
+        var history = $"/api/commerce/v1/purchase-returns/notes?supplierId={fixture.SupplierId:D}" +
+            $"&search={Uri.EscapeDataString(receipt.Acceptance.DocumentNumber)}&from=2026-08-02&to=2026-08-02" +
+            "&pageSize=1&sortBy=totalAmount&sortDirection=asc";
+        using var reader = fixture.CreateAdminClient(PurchasingPermissionCodes.ReadPurchaseReturns);
+        var firstPage = await reader.GetFromJsonAsync<SupplierNotePage>(history + "&page=1");
+        Assert.NotNull(firstPage);
+        Assert.Equal(2, firstPage.TotalCount);
+        var summary = Assert.Single(firstPage.Items);
+        Assert.Equal(first.ReturnId, summary.ReturnId);
+        Assert.Equal(receipt.Acceptance.DocumentNumber, summary.OriginalDocumentNumber);
+        Assert.Equal("Processed", summary.Status);
+        Assert.Equal("Posted", summary.AccountingStatus);
+        var secondPage = await reader.GetFromJsonAsync<SupplierNotePage>(history + "&page=2");
+        Assert.Equal(second.ReturnId, Assert.Single(secondPage!.Items).ReturnId);
+        var emptyPage = await reader.GetFromJsonAsync<SupplierNotePage>(history + "&page=3");
+        Assert.Empty(emptyPage!.Items);
+        Assert.Equal(2, emptyPage.TotalCount);
+        var mismatchedSupplier = await reader.GetFromJsonAsync<SupplierNotePage>(history.Replace(fixture.SupplierId.ToString("D"), Guid.NewGuid().ToString("D")));
+        Assert.Equal(0, mismatchedSupplier!.TotalCount);
+        var excludedDate = await reader.GetFromJsonAsync<SupplierNotePage>(history.Replace("from=2026-08-02&to=2026-08-02", "from=2026-08-03"));
+        Assert.Equal(0, excludedDate!.TotalCount);
+        using var rejectedSort = await reader.GetAsync(history.Replace("sortBy=totalAmount", "sortBy=status"));
+        Assert.Equal(HttpStatusCode.BadRequest, rejectedSort.StatusCode);
+        var detail = await reader.GetFromJsonAsync<SupplierNoteDetail>($"/api/commerce/v1/purchase-returns/notes/{first.ReturnId:D}");
+        Assert.NotNull(detail);
+        Assert.Equal(21_800m, detail.PayableCreditAmount);
+        var line = Assert.Single(detail.Lines);
+        Assert.Equal(4m, line.Quantity);
+        Assert.Equal(summary.TotalAmount, line.LineTotal);
+        Assert.False(string.IsNullOrWhiteSpace(line.Description));
+        using var suppliers = await reader.GetAsync("/api/commerce/v1/parties/role-options?role=Supplier&page=1&pageSize=10");
+        Assert.True(suppliers.IsSuccessStatusCode, await suppliers.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -283,9 +380,22 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
     {
         _ = await CreateReceiptAsync(5m);
         var site = await ScalarAsync<Guid>("SELECT TOP(1) PartySiteId FROM dbo.PartySites WHERE PartyId=@Id AND IsActive=1 ORDER BY IsPrimary DESC,PartySiteId",fixture.SupplierPartyId);
-        var account = await ScalarAsync<Guid>("SELECT TOP(1) AccountId FROM dbo.AccountingAccounts WHERE TenantId=@Id AND AccountType=N'Expense' AND IsActive=1 AND AllowsPosting=1 AND ISNULL(FinancialFunction,N'General')=N'General' ORDER BY Code", fixture.TenantId);
+        await ExecuteAsync("""
+            INSERT dbo.AccountingAccountMappings
+              (MappingId,TenantId,BusinessId,Category,AccountId,EffectiveFrom,CreatedAt)
+            SELECT NEWID(),business.TenantId,business.BusinessId,N'SupplierCommercialDiscount',
+              auxiliary.AccountId,'20000101',SYSDATETIMEOFFSET()
+            FROM dbo.Businesses business
+            CROSS APPLY (
+              SELECT TOP(1) AccountId FROM dbo.AccountingAccounts
+              WHERE TenantId=business.TenantId AND AccountType=N'Expense' AND IsActive=1
+                AND AllowsPosting=1 AND ISNULL(FinancialFunction,N'General')=N'General'
+              ORDER BY Code
+            ) auxiliary
+            WHERE business.BusinessId=@Id;
+            """, fixture.BusinessId);
         var note = CreateReturn(Guid.NewGuid(), 1m) with { OriginalGoodsReceiptId = null, Lines = [],
-            Discount = new(fixture.SupplierId,site,account,fixture.BusinessId,55_000m) };
+            Discount = new(fixture.SupplierId,site,null,fixture.BusinessId,55_000m) };
         using var client = CreateReturnClient();
         foreach (var invalid in new[] {
             note with { Lines = [new(1, 1m)] }, note with { OriginalGoodsReceiptId = Guid.NewGuid() },
@@ -308,7 +418,9 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
             SELECT SUM(line.Credit) FROM dbo.AccountingEntries entry
             JOIN dbo.AccountingEntryLines line ON line.EntryId=entry.EntryId
             JOIN dbo.PurchaseReturns r ON r.PurchaseReturnId=entry.SourceDocumentId
-                AND line.AccountId=r.DiscountAccountId AND line.CostCenterId=r.DiscountCostCenterId
+                AND r.DiscountAccountId IS NULL AND line.CostCenterId=r.DiscountCostCenterId
+            JOIN dbo.AccountingAccountMappings mapping ON mapping.BusinessId=r.BusinessId
+              AND mapping.Category=N'SupplierCommercialDiscount' AND line.AccountId=mapping.AccountId
             WHERE entry.SourceDocumentId=@Id AND r.OriginalGoodsReceiptId IS NULL AND r.WarehouseId IS NULL
             """,note.ReturnId));
         Assert.Equal(-55_000m,await ScalarAsync<decimal>("SELECT TotalAmount FROM reporting.PurchaseReportDocuments WHERE SourceDocumentId=@Id",note.ReturnId));
@@ -324,6 +436,9 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         Assert.Single(listed.Items);
         var details = await client.GetFromJsonAsync<SupplierNoteDetail>($"/api/commerce/v1/purchase-returns/notes/{corrected.ReturnId}");
         Assert.Equal(27_000m,details?.Discount?.Amount);
+        Assert.Null(details?.Discount?.AccountId);
+        Assert.Equal(27_000m, details?.SupplierCreditAmount);
+        Assert.Empty(details!.Lines);
         Assert.Equal(82_000m,await ScalarAsync<decimal>("SELECT DebitTotal FROM dbo.AccountingEntries WHERE SourceDocumentId=@Id",corrected.ReturnId));
         Assert.Equal(0,await ScalarAsync<int>("SELECT COUNT(*) FROM reporting.PurchaseReportDocuments WHERE SourceDocumentId=@Id",note.ReturnId));
 
@@ -362,6 +477,126 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
                 UPDATE dbo.SupplierCredits SET AvailableAmount=OriginalAmount, Status=N'Open'
                 WHERE SourcePurchaseReturnId=@Id;
                 """, corrected.ReturnId);
+        }
+    }
+
+    [Fact]
+    public async Task Unlinked_goods_use_ledger_cost_and_only_open_the_agreed_supplier_credit()
+    {
+        var receipt = await CreateReceiptAsync(5m);
+        var site = await ScalarAsync<Guid>("SELECT TOP(1) PartySiteId FROM dbo.PartySites WHERE PartyId=@Id AND IsActive=1 ORDER BY IsPrimary DESC,PartySiteId", fixture.SupplierPartyId);
+        using var client = CreateReturnClient();
+        var options = await client.GetFromJsonAsync<PurchaseReturnFormOptions>("/api/commerce/v1/purchase-returns/options");
+        Assert.NotNull(options?.Account);
+        Assert.Contains(options!.Warehouses, warehouse => warehouse.WarehouseId == fixture.WarehouseId);
+        var unlinked = new PurchaseReturnUnlinked(fixture.SupplierId, site, fixture.WarehouseId, fixture.BusinessId,
+            [new(receipt.ProductId, 2m, 4_000m)]);
+        var creditAccount = Guid.NewGuid();
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var setup = new SqlCommand("""
+                INSERT dbo.AccountingAccounts
+                  (AccountId,TenantId,Code,Name,AccountType,AllowsPosting,RequiresParty,IsActive,CreatedAt,FinancialFunction,BalanceSide)
+                VALUES(@Id,@Tenant,@Code,N'Saldo a favor elegido en la nota',N'Asset',1,1,1,SYSDATETIMEOFFSET(),N'SupplierAdvance',N'Debit');
+                """, connection);
+            setup.Parameters.AddWithValue("@Id",creditAccount);
+            setup.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+            setup.Parameters.AddWithValue("@Code",$"1389{Random.Shared.Next(100000,999999)}");
+            await setup.ExecuteNonQueryAsync();
+        }
+        var command = CreateReturn(receipt.Acceptance.DocumentId, 1m) with
+        {
+            OriginalGoodsReceiptId = null, Lines = [], Unlinked = unlinked, SupplierCreditAccountId = creditAccount
+        };
+        var invalidAccount = command with { ReturnId = Guid.NewGuid(), SupplierCreditAccountId = Guid.NewGuid() };
+        using (var rejected = await SendAsync(client, invalidAccount, invalidAccount.ReturnId.ToString("N")))
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        var excess = command with { ReturnId = Guid.NewGuid(), Unlinked = unlinked with { Lines = [new(receipt.ProductId, 6m, 4_000m)] } };
+        using (var rejected = await SendAsync(client, excess, excess.ReturnId.ToString("N")))
+            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var response = await SendAsync(client, command, command.ReturnId.ToString("N"));
+            Assert.True(response.StatusCode == HttpStatusCode.Accepted, await response.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(3m, await InventoryAsync(receipt.ProductId, "QuantityOnHand"));
+        Assert.Equal(8_000m, await ScalarAsync<decimal>("SELECT AvailableAmount FROM dbo.SupplierCredits WHERE SourcePurchaseReturnId=@Id", command.ReturnId));
+        Assert.Equal(creditAccount,await ScalarAsync<Guid>("""
+            SELECT opening.AccountId FROM dbo.SupplierCredits credit
+            JOIN dbo.AccountingEntryLines opening ON opening.EntryId=credit.OpeningEntryId AND opening.LineNumber=credit.OpeningEntryLineNumber
+            WHERE credit.SourcePurchaseReturnId=@Id;
+            """,command.ReturnId));
+        Assert.Equal(10_000m, await ScalarAsync<decimal>("SELECT DebitTotal FROM dbo.AccountingEntries WHERE SourceDocumentId=@Id", command.ReturnId));
+        Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.PayableTransactions WHERE SourceDocumentId=@Id", command.ReturnId));
+        Assert.Equal(1, await CountAsync("InventoryMovements", "DocumentId", command.ReturnId));
+
+        var corrected = command with { ReturnId = Guid.NewGuid(), ReplacesReturnId = command.ReturnId,
+            Unlinked = unlinked with { Lines = [new(receipt.ProductId, 4m, 6_000m)] } };
+        using (var response = await SendAsync(client, corrected, corrected.ReturnId.ToString("N")))
+            Assert.True(response.StatusCode == HttpStatusCode.Accepted, await response.Content.ReadAsStringAsync());
+        Assert.Equal(1m, await InventoryAsync(receipt.ProductId, "QuantityOnHand"));
+        Assert.Equal(0m, await ScalarAsync<decimal>("SELECT AvailableAmount FROM dbo.SupplierCredits WHERE SourcePurchaseReturnId=@Id", command.ReturnId));
+        var detail = await client.GetFromJsonAsync<SupplierNoteDetail>($"/api/commerce/v1/purchase-returns/notes/{corrected.ReturnId}");
+        Assert.Equal(24_000m, detail?.SupplierCreditAmount);
+        Assert.Equal(creditAccount, detail?.SupplierCreditAccount?.AccountId);
+        Assert.Equal(4m, Assert.Single(detail!.Unlinked!.Lines).Quantity);
+    }
+
+    [Fact]
+    public async Task Discount_note_uses_the_existing_payable_and_opens_only_the_excess_as_supplier_credit()
+    {
+        var receipt = await CreateReceiptAsync(2m);
+        var payable = await ScalarAsync<Guid>("SELECT PayableId FROM dbo.Payables WHERE SourceDocumentId=@Id", receipt.Acceptance.DocumentId);
+        var site = await ScalarAsync<Guid>("SELECT PartySiteId FROM dbo.Payables WHERE PayableId=@Id", payable);
+        var account = await ScalarAsync<Guid>("SELECT TOP(1) AccountId FROM dbo.AccountingAccounts WHERE TenantId=@Id AND AccountType=N'Expense' AND IsActive=1 AND AllowsPosting=1 AND FinancialFunction=N'General' ORDER BY Code", fixture.TenantId);
+        var request = CreateReturn(receipt.Acceptance.DocumentId,1m) with
+        {
+            OriginalGoodsReceiptId = null, Lines = [],
+            Discount = new(fixture.SupplierId,site,account,fixture.BusinessId,13_000m,payable)
+        };
+        using var client = CreateReturnClient();
+        using var response = await SendAsync(client,request,request.ReturnId.ToString("N"));
+        Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
+        var detail = await client.GetFromJsonAsync<SupplierNoteDetail>($"/api/commerce/v1/purchase-returns/notes/{request.ReturnId}");
+        Assert.Equal(11_900m,detail?.PayableCreditAmount);
+        Assert.Equal(1_100m,detail?.SupplierCreditAmount);
+        Assert.Equal(payable,detail?.Discount?.PayableId);
+        Assert.Equal(0m,await ScalarAsync<decimal>("SELECT OutstandingAmount FROM dbo.Payables WHERE PayableId=@Id",payable));
+        Assert.Equal(0,await CountAsync("InventoryMovements","DocumentId",request.ReturnId));
+    }
+
+    [Fact]
+    public async Task Linked_returns_reverse_the_frozen_withholding_in_proportion_to_each_partial_return()
+    {
+        var account = await ScalarAsync<Guid>("SELECT AccountId FROM dbo.AccountingAccounts WHERE TenantId=@Id AND Code=N'236805'",fixture.TenantId);
+        using var settings = fixture.CreateAdminClient(TaxationPermissionCodes.ManageWithholdingRules, TaxationPermissionCodes.ViewWithholdingRules);
+        using var saved = await settings.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules",
+            new SaveWithholdingRuleRequest(fixture.BusinessId, "DEV-" + Guid.NewGuid().ToString("N")[..12],
+                "ReteICA de prueba", WithholdingKinds.IndustryCommerce, "11001", 2m, 0m, true, account, null));
+        Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+        var rule = (await saved.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
+        var receipt = await CreateReceiptAsync(5m, withholding: new(rule.RuleId, rule.Version, Guid.NewGuid(),
+            25_000m, 500m, "Retención de la compra original"));
+        using var client = CreateReturnClient();
+        var origin = await client.GetFromJsonAsync<ReturnableGoodsReceipt>(
+            $"/api/commerce/v1/purchase-returns/receipts/{receipt.Acceptance.DocumentId:D}");
+        Assert.True(origin!.HasSettlementAdjustments);
+        foreach (var item in new[] {(Units: 2m, Tax: 200m), (Units: 3m, Tax: 300m)})
+        {
+            var returned = CreateReturn(receipt.Acceptance.DocumentId,item.Units);
+            using var response = await SendAsync(client,returned,returned.ReturnId.ToString("N"));
+            Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
+            var note = await client.GetFromJsonAsync<SupplierNoteDetail>($"/api/commerce/v1/purchase-returns/notes/{returned.ReturnId}");
+            Assert.Equal(item.Tax,note?.WithholdingAmount);
+            Assert.Equal(item.Units*5_950m-item.Tax,note?.PayableCreditAmount);
+            Assert.Equal(item.Tax,await ScalarAsync<decimal>("""
+                SELECT SUM(line.Debit) FROM dbo.AccountingEntries entry
+                JOIN dbo.AccountingEntryLines line ON line.EntryId=entry.EntryId
+                JOIN dbo.AccountingAccounts account ON account.AccountId=line.AccountId AND account.Code=N'236805'
+                WHERE entry.SourceDocumentId=@Id AND entry.SourceDocumentType=N'PurchaseReturn';
+                """,returned.ReturnId));
         }
     }
 
@@ -458,6 +693,8 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         Assert.Equal(HttpStatusCode.OK,detail.StatusCode);
         var original=await detail.Content.ReadFromJsonAsync<ReturnableGoodsReceipt>();
         Assert.NotNull(original);Assert.Equal(6m,original.Lines.Single().AvailableQuantity);
+        Assert.False(original.HasSettlementAdjustments);
+        Assert.Equal(35_700m, original.AvailablePayable);
     }
 
     [Fact]
@@ -528,9 +765,11 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         Assert.Equal(returned, item.ReturnedAmount);
         Assert.Equal(credit, item.ReturnCreditAmount);
         Assert.Equal(returned - credit, item.OtherImpact);
+        Assert.Equal(returned - credit, item.ReturnAppliedAmount);
         Assert.Equal(Math.Max(0, cutoff.DayNumber - DateOnly.FromDateTime(item.DueDate!.Value.Date).DayNumber), item.DaysPastDue);
         var summary = await client.GetFromJsonAsync<PayablesReportPage>(url + "&consolidated=true");
         Assert.Equal(returned, summary!.Items.Sum(row => row.ReturnedAmount));
+        Assert.Equal(returned - credit, summary.Items.Sum(row => row.ReturnAppliedAmount));
     }
 
     [Fact]
@@ -591,7 +830,7 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         PurchasingPermissionCodes.ConfirmPurchaseReturns);
 
     private async Task<ReceiptContext> CreateReceiptAsync(decimal quantity, int lineCount = 1,
-        GoodsReceiptFinancialDiscountRequest? financialDiscount = null)
+        GoodsReceiptFinancialDiscountRequest? financialDiscount = null, WithholdingAdjustmentRequest? withholding = null)
     {
         var productId=Guid.NewGuid();await CreateProductAsync(productId);
         var now=new DateTimeOffset(2026,8,1,10,0,0,TimeSpan.FromHours(-5));
@@ -604,7 +843,18 @@ public sealed class PurchaseReturnProcessingTests(ServerSliceFixture fixture, IT
         { FinancialDiscount = financialDiscount };
         using var client=fixture.CreateAdminClient(
             PurchasingPermissionCodes.CreateGoodsReceipts,
-            PurchasingPermissionCodes.ConfirmGoodsReceipts);
+            PurchasingPermissionCodes.ConfirmGoodsReceipts,
+            TaxationPermissionCodes.ManageWithholdingRules);
+        if (withholding is not null)
+        {
+            using var preview = await client.PostAsJsonAsync("/api/commerce/v1/goods-receipts/withholding-preview",
+                new PreviewGoodsReceiptWithholdingRequest(fixture.BusinessId,fixture.SupplierId,request.SupplierInvoiceDate!.Value,
+                    request.Lines,PurchaseEvidenceType:PurchaseEvidenceTypes.SupplierElectronicInvoice,WithholdingAdjustments:[withholding]));
+            Assert.True(preview.IsSuccessStatusCode,await preview.Content.ReadAsStringAsync());
+            var calculation = (await preview.Content.ReadFromJsonAsync<WithholdingCalculationSnapshot>())!;
+            request = request with { PurchaseEvidenceType = PurchaseEvidenceTypes.SupplierElectronicInvoice,
+                WithholdingAdjustments = [withholding], WithholdingReviewHash = calculation.ReviewHash };
+        }
         using var message=new HttpRequestMessage(HttpMethod.Post,
             "/api/commerce/v1/goods-receipts/confirm") { Content=JsonContent.Create(request) };
         message.Headers.Add("Idempotency-Key",$"receipt-return-{request.DocumentId:N}");

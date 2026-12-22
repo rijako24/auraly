@@ -29,6 +29,7 @@ export function ProductPicker({
   conversionFamilyRootProductId,
   inputId = "product-picker-search",
   showAddButton = true,
+  forPurchaseReturn = false,
 }: {
   businessId: string;
   warehouseId?: string;
@@ -44,6 +45,7 @@ export function ProductPicker({
   conversionFamilyRootProductId?: string;
   inputId?: string;
   showAddButton?: boolean;
+  forPurchaseReturn?: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -58,7 +60,7 @@ export function ProductPicker({
   }, [search]);
 
   const query = useInfiniteQuery({
-    queryKey: ["product-picker", businessId, warehouseId ?? "catalog", conversionOnly, ingredientOnly, compositionKind, excludeIngredients, conversionFamilyRootProductId ?? "all-families", debouncedSearch],
+    queryKey: ["product-picker", businessId, warehouseId ?? "catalog", conversionOnly, ingredientOnly, compositionKind, excludeIngredients, conversionFamilyRootProductId ?? "all-families", debouncedSearch, forPurchaseReturn],
     queryFn: async ({ pageParam }): Promise<{ items: PickerProduct[]; page: number; totalPages: number; totalCount: number }> => {
       if (ingredientOnly) {
         const page = await productRecipesApi.ingredientOptions(debouncedSearch, pageParam, PRODUCT_PAGE_SIZE, compositionKind);
@@ -70,7 +72,7 @@ export function ProductPicker({
         })) };
       }
       if (warehouseId && conversionOnly) return inventoryApi.conversionProducts({ warehouseId, familyRootProductId: conversionFamilyRootProductId, search: debouncedSearch || undefined, page: pageParam, pageSize: PRODUCT_PAGE_SIZE });
-      if (warehouseId) return inventoryApi.products({ warehouseId, search: debouncedSearch || undefined, page: pageParam, pageSize: PRODUCT_PAGE_SIZE });
+      if (warehouseId) return inventoryApi.products({ warehouseId, search: debouncedSearch || undefined, page: pageParam, pageSize: PRODUCT_PAGE_SIZE, forPurchaseReturn: forPurchaseReturn || undefined });
       const page = await productsApi.list(businessId, { page: pageParam, pageSize: PRODUCT_PAGE_SIZE, search: debouncedSearch || undefined, includeInactive: false, isIngredient: excludeIngredients ? false : undefined });
       return { ...page, items: page.items.map((product) => ({ productId: product.productId, productCode: product.productCode ?? product.sku ?? "", reference: product.reference ?? null, productName: product.name, unitCode: "EA", quantityOnHand: product.stockQuantity ?? 0, averageUnitCost: null, saleUnitPrice: product.unitPrice })) };
     },

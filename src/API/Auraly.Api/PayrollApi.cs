@@ -18,6 +18,14 @@ public static class PayrollApi
             string? search, bool? isActive, PayrollService service, CancellationToken ct) =>
             Execute(() => service.PageInstitutionsAsync(context.User.Identity(), kind, page ?? 1, pageSize ?? 20, search, isActive, ct)));
 
+        group.MapGet("/institutions/{kind}/identity", (HttpContext context, string kind, string nit,
+            PayrollService service, CancellationToken ct) =>
+            Execute(() => service.FindInstitutionIdentityAsync(context.User.Identity(), kind, nit, ct)));
+
+        group.MapPost("/institutions/{kind}", (HttpContext context, string kind,
+            RegisterPayrollInstitutionRequest request, PayrollService service, CancellationToken ct) =>
+            Execute(() => service.RegisterInstitutionAsync(context.User.Identity(), kind, request, ct)));
+
         group.MapPut("/institutions/{kind}/{partyId:guid}", (HttpContext context, string kind, Guid partyId,
             SavePayrollInstitutionRequest request, PayrollService service, CancellationToken ct) =>
             Execute(() => service.SaveInstitutionAsync(context.User.Identity(), kind, partyId, request, ct)));
@@ -106,6 +114,11 @@ public static class PayrollApi
         group.MapPost("/novelties/{id:guid}/void", (HttpContext context, Guid id,
             PayrollVersionRequest request, PayrollService service, CancellationToken ct) =>
             Execute(() => service.VoidNoveltyAsync(context.User.Identity(), id, request.RowVersion, ct)));
+
+        group.MapGet("/contribution-payments", (HttpContext context,DateOnly period,int? page,PayrollService service,CancellationToken ct) =>
+            Execute(() => service.GetContributionWorkspaceAsync(context.User.Identity(),period,page??1,ct)));
+        group.MapPost("/contribution-payments", (HttpContext context,PayPayrollContributionsRequest request,PayrollService service,CancellationToken ct) =>
+            Execute(() => service.PayContributionsAsync(context.User.Identity(),request,ct)));
 
         group.MapPost("/payments", (HttpContext context,
             CreatePayrollPaymentBatchRequest request, PayrollService service,

@@ -121,7 +121,8 @@ public sealed class DianInvoicePdfRenderer
         var creditDetails = isCreditNote ? new CreditNotePrintDetails(
             Identification(supplier), Address(supplier),
             Required(root.Element(Cac + "BillingReference")?.Element(Cac + "InvoiceDocumentReference")?.Element(Cbc + "ID"), "factura original"),
-            Required(root.Element(Cac + "DiscrepancyResponse")?.Element(Cbc + "Description"), "motivo de nota crédito")) : null;
+            Required(root.Element(Cac + "DiscrepancyResponse")?.Element(Cbc + "Description"), "motivo de nota crédito"),
+            root.Element(Cac + "DiscrepancyResponse")?.Element(Cbc + "ResponseCode")?.Value == "3") : null;
         return new OnlineSalesReceipt(
             Guid.Empty, isCreditNote ? "SalesReturn" : PosSaleDocumentTypes.Invoice, number, number,
             DateTimeOffset.Parse(Required(root.Element(Cbc + "IssueDate"), "IssueDate") + "T" +

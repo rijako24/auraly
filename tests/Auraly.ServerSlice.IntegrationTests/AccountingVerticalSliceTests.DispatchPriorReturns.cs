@@ -17,7 +17,8 @@ public sealed partial class AccountingVerticalSliceTests
     [InlineData(false,.333333,.666667,7933.3373)]
     [InlineData(false,.25,.75,8925,true)]
     [InlineData(true,.25,.75,8925,true)]
-    public async Task Dispatch_assignment_uses_only_the_remaining_sale_after_a_prior_return(bool credit,decimal priorQuantity,decimal remainingQuantity,decimal remainingAmount,bool raceAssignment=false)
+    [InlineData(true,0,1,9520,false,true)]
+    public async Task Dispatch_assignment_uses_only_the_remaining_sale_after_a_prior_return(bool credit,decimal priorQuantity,decimal remainingQuantity,decimal remainingAmount,bool raceAssignment=false,bool valueOnly=false)
     {
         using var admin=fixture.CreateAdminClient(AccountingPermissionCodes.Read,AccountingPermissionCodes.Configure,AccountingPermissionCodes.Activate);
         using(var defaults=await admin.PutAsync("/api/commerce/v1/accounting/defaults",null))defaults.EnsureSuccessStatusCode();
@@ -40,7 +41,8 @@ public sealed partial class AccountingVerticalSliceTests
         var priorRequest=new ConfirmSalesReturnRequest(
             Guid.NewGuid(),fixture.BusinessId,fixture.WarehouseId,request.DocumentId,DateTimeOffset.UtcNow,
             credit?ReturnEconomicResolutions.CustomerCredit:ReturnEconomicResolutions.Refund,credit?null:"Cash","Devolución anterior al despacho",
-            [new(1,priorQuantity,"Sellable")],WorkSessionId:refundSession,ReasonCode:reason);
+            valueOnly ? [] : [new(1,priorQuantity,"Sellable")],WorkSessionId:refundSession,ReasonCode:reason,
+            ValueAdjustmentAmount: valueOnly ? 11900m - remainingAmount : null);
         var actor=new DispatchActorIdentity(fixture.UserId,fixture.TenantId,fixture.BusinessId,new HashSet<string>{
             DispatchPermissionCodes.Create,DispatchPermissionCodes.Read,DispatchPermissionCodes.ReadAll,DispatchPermissionCodes.AttachDocuments},true);
         var store=scope.ServiceProvider.GetRequiredService<IDispatchStore>();
@@ -85,6 +87,7 @@ public sealed partial class AccountingVerticalSliceTests
         Assert.NotNull(execution);
         var document=Assert.Single(execution.Documents);
         Assert.Equal(credit?remainingAmount:0m,document.CreditAmount);
+        Assert.Equal(valueOnly, Assert.Single(document.Lines).HasValueAdjustment);
         await Assert.ThrowsAsync<SalesReturnConflictException>(()=>returns.ConfirmAsync(returnUser,$"uncoordinated:{draft.DispatchId:N}",new ConfirmSalesReturnRequest(
             Guid.NewGuid(),fixture.BusinessId,fixture.WarehouseId,request.DocumentId,DateTimeOffset.UtcNow,
             credit?ReturnEconomicResolutions.CustomerCredit:ReturnEconomicResolutions.Refund,credit?null:"Cash","Devolución sin entrega",

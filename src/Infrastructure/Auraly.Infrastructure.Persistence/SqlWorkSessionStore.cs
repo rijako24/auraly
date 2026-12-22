@@ -774,13 +774,15 @@ public sealed partial class SqlWorkSessionStore(
                 WHERE d.CreditAmount>0
                 UNION ALL
                 SELECT COALESCE(mapping.ClosureMethodCode,r.RefundMethodCode),
-                       N'Refund',-r.TotalAmount
+                       N'Refund',-(COALESCE(withholding.NetAmount,r.TotalAmount)-COALESCE(r.ReceivableReversalAmount,0))
                 FROM dbo.SalesReturns r
                 INNER JOIN SessionScope session
                   ON session.WorkSessionId=r.WorkSessionId
                  AND session.BusinessId=r.BusinessId
                 LEFT JOIN worksessions.CashClosurePaymentMethodMappings mapping
                   ON mapping.PaymentMethodCode=r.RefundMethodCode
+                LEFT JOIN dbo.DocumentWithholdingSnapshots withholding ON withholding.DocumentId=r.ReturnId
+                  AND withholding.DocumentType=N'SalesReturn' AND withholding.BusinessId=r.BusinessId
                 WHERE r.EconomicResolution=N'Refund'
                   AND r.Status IN(N'Accepted',N'Processed')
                 UNION ALL

@@ -102,6 +102,7 @@ export interface CustomerPaymentHistoryPage {
 export interface CustomerPortfolioPage {items:Array<{customerId:string;customerName:string;identification:string;invoiceCount:number;originalAmount:number;paidAmount:number;outstandingAmount:number;overdueAmount:number;partySiteId:string|null;partySiteName:string|null}>;page:number;pageSize:number;totalCount:number;totalPages:number;totalOutstanding:number;totalOverdue:number;totalInvoiceCount:number;totalOriginal:number;totalPaid:number}
 export interface AvailableCreditAmounts { availableAdvances?: number; availableCredits?: number; netAmount?: number }
 export interface ReceivablesReportItem extends AvailableCreditAmounts {
+  returnAppliedAmount?: number;
   fiscalNumber?:string|null;
   internalDocumentNumber?: string | null;
   isCreditBalance?: boolean;

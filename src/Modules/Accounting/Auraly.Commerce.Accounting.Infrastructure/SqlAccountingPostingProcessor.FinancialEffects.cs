@@ -518,12 +518,15 @@ public sealed partial class SqlAccountingPostingProcessor
         SqlConnection connection, SqlTransaction transaction,
         SalesReturnDocumentPayload value, CancellationToken token)
     {
+        var settlementAmount = value.SettlementAmount ?? value.TotalAmount;
+        var creditApplicationAmount = value.EconomicResolution == ReturnEconomicResolutions.CustomerCredit
+            ? settlementAmount : value.ReceivableReversalAmount ?? 0;
         if (value.EconomicResolution == ReturnEconomicResolutions.ReverseUncollected)
         {
             var reversals = value.UncollectedPaymentReversals;
             if (value.DispatchId is null || value.WorkSessionId is not null ||
                 value.ReceivableReversalAmount is null or < 0 || reversals is null ||
-                reversals.Sum(item => item.Amount)+value.ReceivableReversalAmount != value.TotalAmount ||
+                reversals.Sum(item => item.Amount)+value.ReceivableReversalAmount != settlementAmount ||
                 reversals.Any(item => item.Amount <= 0 || item.OriginalPaymentNumber <= 0) ||
                 reversals.Select(item => item.OriginalPaymentNumber).Distinct().Count() != reversals.Count)
                 throw new InvalidOperationException("La devolución no conserva su reversión de recaudo pendiente.");
@@ -554,6 +557,9 @@ public sealed partial class SqlAccountingPostingProcessor
                OriginalPaymentNumber,Amount,Reference,Notes,CardFranchiseCode,ApprovalNumber,BankAccountId,OccurredAt,OriginalDispatchPaymentId)
             VALUES(@ReturnId,1,@Type,@Method,@OriginalId,@PaymentNumber,@Amount,@Reference,
                @Notes,@CardFranchiseCode,@ApprovalNumber,@BankAccountId,@At,@DispatchPayment);
+            INSERT dbo.SalesReturnSettlements
+              (ReturnId,SettlementNumber,SettlementType,OriginalDocumentId,Amount,Reference,OccurredAt)
+            SELECT @ReturnId,2,N'CustomerCredit',@OriginalId,@CreditAmount,@Number,@At WHERE @CreditAmount>0;
             """, connection, transaction))
         {
             settlement.Parameters.AddWithValue("@ReturnId", value.ReturnId);
@@ -562,7 +568,11 @@ public sealed partial class SqlAccountingPostingProcessor
             settlement.Parameters.AddWithValue("@OriginalId", value.OriginalDocumentId);
             settlement.Parameters.AddWithValue("@PaymentNumber", (object?)value.OriginalPaymentNumber ?? DBNull.Value);
             settlement.Parameters.AddWithValue("@DispatchPayment",(object?)value.OriginalDispatchPaymentId??DBNull.Value);
-            AddMoney(settlement, "@Amount", value.TotalAmount);
+            AddMoney(settlement, "@Amount", value.EconomicResolution == ReturnEconomicResolutions.Refund
+                ? value.RefundAmount : settlementAmount);
+            AddMoney(settlement, "@CreditAmount", value.EconomicResolution == ReturnEconomicResolutions.Refund
+                ? creditApplicationAmount : 0m);
+            settlement.Parameters.AddWithValue("@Number", value.DocumentNumber);
             settlement.Parameters.AddWithValue("@Reference",
                 (object?)value.SettlementReference ?? value.DocumentNumber);
             settlement.Parameters.AddWithValue("@Notes", (object?)value.SettlementNotes ?? DBNull.Value);
@@ -575,17 +585,12 @@ public sealed partial class SqlAccountingPostingProcessor
 
         await ApplySalesReturnChargeFinancialEffectsAsync(
             connection, transaction, value, token);
-        var creditApplicationAmount=value.EconomicResolution==ReturnEconomicResolutions.ReverseUncollected
-            ? value.ReceivableReversalAmount!.Value : value.TotalAmount;
-        if(value.EconomicResolution==ReturnEconomicResolutions.ReverseUncollected && creditApplicationAmount==0) return;
-
-        if (value.EconomicResolution == ReturnEconomicResolutions.Refund)
+        if (value.EconomicResolution == ReturnEconomicResolutions.Refund &&
+            value.RefundMethodCode == SalesReturnRefundMethods.Cash && value.WorkSessionId is not null)
         {
-            if (value.RefundMethodCode != SalesReturnRefundMethods.Cash) return;
             // A cash refund created from administration is a treasury/accounting
             // settlement, not a cashier drawer movement. POS cash refunds carry
             // their immutable work session and are included in that closure.
-            if (value.WorkSessionId is null) return;
             await using var refund = new SqlCommand("""
                 INSERT dbo.WorkSessionMovements
                   (WorkSessionMovementId,WorkSessionId,DocumentId,PaymentNumber,BusinessDate,
@@ -596,14 +601,14 @@ public sealed partial class SqlAccountingPostingProcessor
             refund.Parameters.AddWithValue("@Id", ids.NewId());
             refund.Parameters.AddWithValue("@SessionId", value.WorkSessionId.Value);
             refund.Parameters.AddWithValue("@Date", value.ReturnedAt.Date);
-            AddMoney(refund, "@Amount", -value.TotalAmount);
+            AddMoney(refund, "@Amount", -value.RefundAmount);
             refund.Parameters.AddWithValue("@Reference", value.DocumentNumber);
             refund.Parameters.AddWithValue("@SourceKey", $"sales-return:{value.ReturnId:N}");
             refund.Parameters.AddWithValue("@At", value.ReturnedAt);
             refund.Parameters.AddWithValue("@UserId", value.CreatedByUserId);
             await refund.ExecuteNonQueryAsync(token);
-            return;
         }
+        if (creditApplicationAmount == 0) return;
 
         if (value.CustomerId is null)
             throw new InvalidOperationException("Customer credit requires an identified customer.");
@@ -638,8 +643,8 @@ public sealed partial class SqlAccountingPostingProcessor
         if (availableAmount < 0)
             throw new InvalidOperationException("La cartera y sus reservas requieren conciliación antes de aplicar la devolución.");
         var applied = decimal.Min(creditApplicationAmount, availableAmount);
-        if(value.EconomicResolution==ReturnEconomicResolutions.ReverseUncollected && applied!=creditApplicationAmount)
-            throw new DBConcurrencyException("La cuenta por cobrar cambió después de aceptar la devolución del despacho.");
+        if (value.ReceivableReversalAmount is not null && applied != creditApplicationAmount)
+            throw new DBConcurrencyException("La cuenta por cobrar cambió después de aceptar la devolución.");
         var credit = creditApplicationAmount - applied;
         var now = timeProvider.GetUtcNow();
         if (receivableId is not null && applied > 0)
@@ -1066,9 +1071,9 @@ public sealed partial class SqlAccountingPostingProcessor
             await ReversePurchaseReturnEffectsAsync(connection, transaction, value, previous, token);
         var settlementAmount = PurchaseReturnSupplierSettlement(value);
         Guid? payableId = null;
-        Guid? partySiteId = value.Discount?.PartySiteId;
+        Guid? partySiteId = value.Discount?.PartySiteId ?? value.UnlinkedPartySiteId;
         decimal availableAmount = 0;
-        if (value.Discount is null)
+        if (value.OriginalGoodsReceiptId is not null || value.Discount?.PayableId is not null)
         await using (var load = new SqlCommand("""
             SELECT payable.PayableId,
               COALESCE(payable.PartySiteId,receipt.PartySiteId,primarySite.PartySiteId),available.AvailableAmount
@@ -1081,11 +1086,20 @@ public sealed partial class SqlAccountingPostingProcessor
               ON payable.BusinessId=receipt.BusinessId AND payable.SourceDocumentId=receipt.GoodsReceiptId
               AND payable.SourceDocumentType=N'GoodsReceipt'
             CROSS APPLY accounting.ObligationAvailability(payable.BusinessId,N'Payable',payable.PayableId,payable.OutstandingAmount,NULL) available
-            WHERE receipt.BusinessId=@BusinessId AND receipt.GoodsReceiptId=@OriginalId;
+            WHERE receipt.BusinessId=@BusinessId AND receipt.GoodsReceiptId=@OriginalId
+            UNION ALL
+            SELECT debt.PayableId,debt.PartySiteId,available.AvailableAmount
+            FROM dbo.Payables debt WITH(UPDLOCK,HOLDLOCK)
+            CROSS APPLY accounting.ObligationAvailability(debt.BusinessId,N'Payable',debt.PayableId,debt.OutstandingAmount,NULL) available
+            WHERE debt.PayableId=@ExplicitPayable AND debt.BusinessId=@BusinessId AND debt.SupplierId=@SupplierId
+              AND debt.PartySiteId=@Site AND debt.CurrencyCode=N'COP' AND debt.Status<>N'Cancelled';
             """, connection, transaction))
         {
             load.Parameters.AddWithValue("@BusinessId", value.BusinessId);
-            load.Parameters.AddWithValue("@OriginalId", value.OriginalGoodsReceiptId);
+            load.Parameters.Add("@OriginalId", SqlDbType.UniqueIdentifier).Value = (object?)value.OriginalGoodsReceiptId ?? DBNull.Value;
+            load.Parameters.Add("@ExplicitPayable", SqlDbType.UniqueIdentifier).Value = (object?)value.Discount?.PayableId ?? DBNull.Value;
+            load.Parameters.Add("@Site", SqlDbType.UniqueIdentifier).Value = (object?)value.Discount?.PartySiteId ?? DBNull.Value;
+            load.Parameters.AddWithValue("@SupplierId", value.SupplierId);
             await using var reader = await load.ExecuteReaderAsync(token);
             if (await reader.ReadAsync(token))
             {
@@ -1094,6 +1108,8 @@ public sealed partial class SqlAccountingPostingProcessor
                 availableAmount = reader.IsDBNull(2) && payableId is null ? 0 : reader.GetDecimal(2);
             }
         }
+        if (value.Discount?.PayableId is not null && payableId is null)
+            throw new InvalidOperationException("La obligación seleccionada en la nota ya no está disponible para el proveedor y la sede.");
         if (availableAmount < 0)
             throw new InvalidOperationException("La cuenta por pagar y sus reservas requieren conciliación antes de aplicar la devolución.");
         var payableCredit = decimal.Min(settlementAmount, availableAmount);
@@ -1165,7 +1181,7 @@ public sealed partial class SqlAccountingPostingProcessor
                 line.FinancialDiscountAmount + line.FinancialDiscountAdjustment < 0 ||
                 line.FinancialDiscountAmount + line.FinancialDiscountAdjustment > line.NetAmount))
             throw new InvalidOperationException("The returned financial discount is invalid.");
-        var amount = value.TotalAmount - value.Lines.Sum(line =>
+        var amount = (value.Withholding?.NetAmount ?? value.TotalAmount) - value.Lines.Sum(line =>
             line.FinancialDiscountAmount + line.FinancialDiscountAdjustment);
         if (amount <= 0)
             throw new InvalidOperationException("The returned purchase has no net supplier settlement.");

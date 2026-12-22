@@ -42,6 +42,23 @@ export interface PayrollReportDefinition { code:string;name:string;description:s
 export interface PayrollReportResult { definition:PayrollReportDefinition;from:string;to:string;rows:Array<Record<string,string|number|null>> }
 export interface PayrollOptions {catalogs:Record<string,PayrollCatalogOption[]>;concepts:PayrollConcept[];settings:PayrollSettings|null;electronicConfiguration:ElectronicPayrollConfiguration|null;fiscalIssuers:FiscalIssuerOption[]}
 export interface PayrollHistoryPage<T> {items:T[];page:number;pageSize:number;totalCount:number;totalPages:number}
+
+export interface PayrollContributionBalance {
+  partyId: string; name: string; nit: string | null; accrued: number;
+  inProcess: number; paid: number; available: number; canPay: boolean;
+}
+export interface PayrollContributionPayment {
+  paymentBatchId: string; paymentDate: string; reference: string; paymentMethodName: string;
+  total: number; accountingStatus: string | null; isPaid: boolean;
+}
+export interface PayrollContributionWorkspace {
+  period: string; balances: PayrollContributionBalance[];
+  payments: PayrollHistoryPage<PayrollContributionPayment>;
+}
+export interface PayPayrollContributionsRequest {
+  paymentBatchId: string; period: string; paymentDate: string; paymentMethodId: string;
+  reference: string; partyIds: string[]; expectedTotal: number;
+}
 export interface PayrollRunPage {items:PayrollRunSummary[];page:number;pageSize:number;totalCount:number;totalPages:number}
 export interface PayrollRunSummary { payrollRunId:string;runKind:string;periodStart:string;periodEnd:string;paymentDate:string;status:string;employeeCount:number;payFrequencyOptionId?:string;payFrequencyName?:string|null;totalEarnings:number;totalDeductions:number;netPayable:number;rowVersion:string }
 export interface PayrollRunLine { costCenterName?:string|null;costCenterId?:string|null;notes?:string|null;evidenceUrl?:string|null;payrollRunLineId?:string;noveltyId?:string|null;deductionAgreementId?:string|null; lineNumber:number;conceptId:string;conceptCode:string;conceptName:string;natureCode:string;dianConceptCode:string|null;accountingCategoryCode:string;quantity:number;rate:number|null;baseAmount:number|null;amount:number;isEmployerCost:boolean;isSalaryBase:boolean }
@@ -66,8 +83,17 @@ export interface PayrollRunEmploymentPage { items:PayrollRunEmploymentCandidate[
 export interface CalculatePayrollRun { recalculateEmploymentIds?:string[]; rowVersion?:string;selectAll?:boolean;selectionChanges?:Array<{employmentId:string;isSelected:boolean}>;workedDaysChanges?:Array<{employmentId:string;workedDays:number;conceptId?:string}> }
 
 export const payrollApi = {
+  contributionPayments: (period: string, page: number) =>
+    apiClient.get<PayrollContributionWorkspace>("/commerce/v1/payroll/contribution-payments", { period, page }),
+  payContributions: (request: PayPayrollContributionsRequest) =>
+    apiClient.post<{payment: PayrollContributionPayment; workspace: PayrollContributionWorkspace}>(
+      "/commerce/v1/payroll/contribution-payments", request),
   institutions: (kind: PayrollInstitutionKind, params: {page:number;pageSize:number;search?:string;isActive?:boolean}) =>
     apiClient.get<PayrollHistoryPage<PayrollInstitution>>(`/commerce/v1/payroll/institutions/${kind}`, params),
+  institutionIdentity: (kind: PayrollInstitutionKind, nit: string) =>
+    apiClient.get<{name:string|null;isActive:boolean|null;rowVersion:string|null}>(`/commerce/v1/payroll/institutions/${kind}/identity`, {nit}),
+  registerInstitution: (kind: PayrollInstitutionKind, request: {registrationId:string;name:string;nit:string;isActive:boolean;rowVersion:string|null}) =>
+    apiClient.post<PayrollInstitution>(`/commerce/v1/payroll/institutions/${kind}`, request),
   saveInstitution: (kind: PayrollInstitutionKind, partyId: string, request: {isActive:boolean;rowVersion:string|null}) =>
     apiClient.put<PayrollInstitution>(`/commerce/v1/payroll/institutions/${kind}/${partyId}`, request),
   profileRuleSets:(id:string,page:number,pageSize=20)=>apiClient.get<{items:PayrollRuleSet[];page:number;pageSize:number;totalCount:number}>(`/commerce/v1/payroll/profiles/${id}/rule-sets`,{page,pageSize}),

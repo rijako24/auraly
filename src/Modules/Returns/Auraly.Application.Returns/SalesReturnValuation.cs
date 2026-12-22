@@ -10,11 +10,11 @@ public static class SalesReturnValuation
         decimal originalQuantity, decimal originalDiscount, decimal originalUntaxed,
         decimal originalTax, decimal originalTotal, decimal returnedQuantity,
         decimal returnedDiscount, decimal returnedUntaxed, decimal returnedTax,
-        decimal returnedTotal, decimal requestedQuantity) =>
+        decimal returnedTotal, decimal requestedQuantity, bool hasValueAdjustment = false) =>
         SalesReturnAmountCalculator.Calculate(
             originalQuantity, originalDiscount, originalUntaxed, originalTax,
             originalTotal, returnedQuantity, returnedDiscount, returnedUntaxed,
-            returnedTax, returnedTotal, requestedQuantity).LineTotal;
+            returnedTax, returnedTotal, requestedQuantity, hasValueAdjustment).LineTotal;
 
     public static decimal PaymentRounding(
         decimal originalUnrounded, decimal originalRounding,

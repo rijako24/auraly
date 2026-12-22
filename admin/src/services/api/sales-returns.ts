@@ -44,6 +44,9 @@ export interface ReturnableSale {
   totalAmount: number;
   returnedAmount: number;
   receivableOutstanding: number;
+  refundAvailable?: number;
+  hasWithholdings?: boolean;
+  costCenterLabel?: string | null;
   originalUnrounded: number;
   originalRounding: number;
   unroundedOutstanding: number;
@@ -75,6 +78,8 @@ export interface ReturnableSale {
     untaxedAmount: number;
     taxAmount: number;
     lineTotal: number;
+    returnedLineTotal?: number;
+    hasValueAdjustment?: boolean;
     barcodes: string;
   }>;
   charges: Array<{
@@ -94,6 +99,8 @@ export interface ConfirmSalesReturnRequest {
   businessId: string;
   warehouseId: string;
   originalDocumentId: string;
+  valueAdjustmentAmount?: number;
+  expectedReceivableOutstanding?: number;
   returnedAt: string;
   returnScopeCode: SalesReturnScope;
   economicResolution: SalesReturnResolution;
@@ -149,6 +156,7 @@ export interface SalesReturnHistoryQuery {
   originalDocumentId?:string; status?:"Accepted"|"Processed";
 }
 export interface SalesReturnListItem {
+  correctionCode?: string;
   originalFiscalNumber?:string|null;
   returnId: string; documentNumber: string; originalDocumentId: string; originalDocumentNumber: string;
   customerName: string; returnedAt: string; economicResolution: SalesReturnResolution;
@@ -161,6 +169,8 @@ export interface SalesReturnDetail extends SalesReturnListItem {
   customerIdentification: string; warehouseId: string; warehouseName: string; businessName: string;
   refundMethodCode: string | null; untaxedAmount: number; taxAmount: number; roundingAmount: number;
   reasonDescription: string; notes: string | null;
+  receivableReversalAmount?: number | null;
+  netSettlementAmount?: number;
   receipt: import("@/services/pos/pos-edge-client").PosPrintableReceipt;
 }
 

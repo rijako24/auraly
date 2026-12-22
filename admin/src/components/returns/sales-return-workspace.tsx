@@ -24,7 +24,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useConfirmSalesReturn, useReturnableSales, type PosSalesReturnRuntime } from "@/hooks/use-sales-returns";
 import { calculateSalesReturnSelection, estimateSalesReturnTotal, salesReturnPurchasedUnitPrice } from "./sales-return-calculation";
-import { salesReturnsApi, type ReturnableSale, type ReturnableSaleListItem, type SalesReturnRefundMethod, type SalesReturnResolution, type SalesReturnScope } from "@/services/api/sales-returns";
+import { salesReturnsApi, type ReturnableSale, type ReturnableSaleListItem, type SalesReturnRefundMethod, type SalesReturnResolution } from "@/services/api/sales-returns";
 import { workSessionsApi } from "@/services/api/work-sessions";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
@@ -124,8 +124,6 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
   const [notes, setNotes] = useState("");
   const resolutionMethods = useReferenceOptions("sales-return-resolution-method", open&&!runtime);
   const settlementConfiguration = useQuery({queryKey:["sales-settlement-configuration"],queryFn:salesReturnsApi.settlementConfiguration,enabled:open&&!runtime});
-  const returnScopes = useReferenceOptions("sales-return-scope", open&&!runtime);
-  const [returnScopeCode, setReturnScopeCode] = useState<SalesReturnScope>("Partial");
   const [lineSearch, setLineSearch] = useState("");
   const [resolutionMethod, setResolutionMethod] = useState<string>(sale?.receivableOutstanding ? "CustomerCredit" : "Cash");
   const [originalPaymentNumber, setOriginalPaymentNumber] = useState("");
@@ -135,6 +133,8 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [returnCharges, setReturnCharges] = useState(false);
+  const [valueOnly, setValueOnly] = useState(false);
+  const [valueAmount, setValueAmount] = useState(0);
   const retry = useRef<{ fingerprint: string; request: import("@/services/api/sales-returns").ConfirmSalesReturnRequest } | null>(null);
   if (!sale || !businessId) return null;
   const selection = calculateSalesReturnSelection(sale.lines, quantities);
@@ -142,25 +142,36 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
   const chosen = sale.lines.filter((line) => selectedLineNumbers.has(line.originalLineNumber));
   const availableCharges = sale.charges.filter((charge) => !charge.isReturned &&
     (charge.expenseStatus === "Processed" || (charge.expenseStatus === "Cancelled" && charge.invoicedAmount > 0)));
-  const returnedChargeAmount = returnCharges
+  const returnedChargeAmount = !valueOnly && returnCharges
     ? availableCharges.reduce((sum, charge) => sum + charge.invoicedAmount, 0)
     : 0;
-  const unroundedEstimate = selection.estimatedTotal + returnedChargeAmount;
+  const valueAvailable = Math.round(sale.lines.reduce((sum, line) =>
+    sum + Math.max(0, line.lineTotal - (line.returnedLineTotal ?? 0)), 0) * 10_000) / 10_000;
+  const hasValidSelection = valueOnly
+    ? valueAmount > 0 && valueAmount <= valueAvailable
+    : chosen.length > 0 && selection.isValid;
+  const unroundedEstimate = valueOnly ? valueAmount : selection.estimatedTotal + returnedChargeAmount;
   const hasRoundingSnapshot = [sale.originalUnrounded, sale.originalRounding,
     sale.unroundedOutstanding, sale.remainingRounding].every(Number.isFinite);
-  const estimated = hasRoundingSnapshot ? estimateSalesReturnTotal(sale.originalUnrounded,
+  const estimated = hasRoundingSnapshot ? Math.round(estimateSalesReturnTotal(sale.originalUnrounded,
     sale.originalRounding, sale.unroundedOutstanding,
-    sale.remainingRounding, unroundedEstimate) : 0;
+    sale.remainingRounding, unroundedEstimate) * 10_000) / 10_000 : 0;
   const economicResolution: SalesReturnResolution = resolutionMethod === "CustomerCredit" ? "CustomerCredit" : "Refund";
+  const receivableEstimate = Math.min(estimated, Math.max(0, sale.receivableOutstanding));
+  const refundEstimate = Math.max(0, Math.round((estimated - receivableEstimate) * 10_000) / 10_000);
+  const refundUnavailable = economicResolution === "Refund" && hasValidSelection &&
+    (refundEstimate <= 0 || (sale.refundAvailable !== undefined &&
+      (sale.refundAvailable <= 0 || (!sale.hasWithholdings && refundEstimate > sale.refundAvailable))));
+  const creditUnavailable = economicResolution === "CustomerCredit" &&
+    (sale.receivableOutstanding <= 0 || (!sale.hasWithholdings && refundEstimate > 0));
   const reversibleCardMethods = new Set(sale.payments
     .filter(payment => ["DebitCard","CreditCard"].includes(payment.methodCode) && payment.availableAmount > 0)
     .map(payment => payment.methodCode));
   const configuredReasons = runtime ? bootstrap.data?.reasons : reasonsQuery.data;
   const visibleReasons = (configuredReasons ?? []).filter((reason) =>
-    reason.code !== "RESTAURANT_PREPARED_CANCEL" || (!runtime && sale.isRestaurant));
+    reason.code !== "RESTAURANT_PREPARED_CANCEL" || (!valueOnly && !runtime && sale.isRestaurant));
   const preparedCancellation = reasonCode === "RESTAURANT_PREPARED_CANCEL";
   const configuredResolutionMethods = runtime ? bootstrap.data?.resolutionMethods : resolutionMethods.data;
-  const configuredScopes = runtime ? bootstrap.data?.scopes : returnScopes.data;
   const configuredSettlement = runtime ? bootstrap.data?.settlementConfiguration : settlementConfiguration.data;
   const resolutionMethodsLoading = runtime ? bootstrap.isLoading : resolutionMethods.isLoading;
   const availableMethods = (configuredResolutionMethods ?? []).filter((method) =>
@@ -179,17 +190,9 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
         .some((value) => value.toLocaleLowerCase("es-CO").includes(normalizedLineSearch)))
     : sale.lines;
 
-  const changeReturnScope = (value: string) => {
-    const scope = value as SalesReturnScope;
-    setReturnScopeCode(scope);
-    if (scope === "FullCancellation") {
-      setQuantities(Object.fromEntries(sale.lines
-        .filter((line) => line.availableQuantity > 0)
-        .map((line) => [line.originalLineNumber, line.availableQuantity])));
-    } else {
-      setQuantities({});
-    }
-  };
+  const fillAvailableQuantities = () => setQuantities(Object.fromEntries(sale.lines
+    .filter((line) => line.availableQuantity > 0)
+    .map((line) => [line.originalLineNumber, line.availableQuantity])));
 
   const changeResolutionMethod = (value: string) => {
     setOriginalPaymentNumber("");
@@ -214,12 +217,12 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
   const submit = async () => {
     if (runtime && !runtime.context.workSessionId) { toast.error("Abre una sesión de caja antes de registrar la devolución."); return; }
     if (!reasonCode) { toast.error("Selecciona un motivo de devolución."); return; }
-    if (chosen.length === 0) { toast.error("Indica al menos una cantidad por devolver."); return; }
-    if (!selection.isValid) { toast.error("Una cantidad supera el saldo disponible."); return; }
-    if (economicResolution === "CustomerCredit" && (!sale.customerId || sale.receivableOutstanding <= 0 || estimated > sale.receivableOutstanding)) { toast.error("El abono no puede superar el saldo pendiente de la cuenta por cobrar."); return; }
+    if (!hasValidSelection) { toast.error(valueOnly ? "Revisa el valor disponible para la nota." : "Revisa las cantidades por devolver."); return; }
+    if (refundUnavailable) { toast.error("El reembolso supera el valor efectivamente cobrado y disponible."); return; }
+    if (economicResolution === "CustomerCredit" && (!sale.customerId || creditUnavailable)) { toast.error("El abono no puede superar el saldo pendiente de la cuenta por cobrar."); return; }
     const workSessionId: string | null = runtime?.context.workSessionId ?? null;
     if (cardRefund && !selectedCardPayment) { toast.error("Selecciona la transacción de tarjeta que se va a reversar."); return; }
-    if (cardRefund && estimated > (selectedCardPayment?.availableAmount ?? 0)) { toast.error("El valor supera el saldo de la transacción seleccionada."); return; }
+    if (cardRefund && !sale.hasWithholdings && refundEstimate > (selectedCardPayment?.availableAmount ?? 0)) { toast.error("El valor supera el saldo de la transacción seleccionada."); return; }
     const selectedBankAccountId = bankAccountId || principalBankAccountId;
     if (transferRefund && !settlementReference.trim()) { toast.error("Registra la referencia de la transferencia."); setTransferDialogOpen(true); return; }
     if (transferRefund && accountingEnabled && !selectedBankAccountId) { toast.error("Configura o selecciona la cuenta bancaria de salida."); return; }
@@ -227,9 +230,11 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
       const draft: import("@/services/api/sales-returns").ConfirmSalesReturnRequest = {
         returnId: "", businessId, warehouseId: sale.warehouseId,
         originalDocumentId: sale.documentId, returnedAt: "",
-        returnScopeCode,
+        returnScopeCode: "Partial" as const,
         economicResolution, refundMethodCode: economicResolution === "Refund" ? resolutionMethod as SalesReturnRefundMethod : null,
-        localRefundAmount: runtime?.client.mode === "edge" ? estimated : undefined,
+        valueAdjustmentAmount: valueOnly ? valueAmount : undefined,
+        expectedReceivableOutstanding: sale.receivableOutstanding,
+        localRefundAmount: runtime?.client.mode === "edge" && economicResolution === "Refund" ? refundEstimate : undefined,
         reasonDescription: configuredReasons?.find(reason => reason.code === reasonCode)?.name ?? reasonCode,
         reasonCode, notes: notes.trim() || null,
         workSessionId, originalPaymentNumber: cardRefund && !selectedCardPayment?.originalDispatchPaymentId ? selectedCardPayment?.paymentNumber ?? null : null,
@@ -237,10 +242,10 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
         bankAccountId: transferRefund && accountingEnabled ? selectedBankAccountId : null,
         settlementReference: transferRefund ? settlementReference.trim() : null,
         settlementNotes: transferRefund ? settlementNotes.trim() || null : null,
-        returnedChargeIds: returnCharges
+        returnedChargeIds: !valueOnly && returnCharges
           ? availableCharges.map((charge) => charge.appliedChargeId)
           : [],
-        lines: chosen.map((line) => ({ originalLineNumber: line.originalLineNumber,
+        lines: valueOnly ? [] : chosen.map((line) => ({ originalLineNumber: line.originalLineNumber,
           quantity: quantities[line.originalLineNumber],
           inventoryDisposition: preparedCancellation ? "NotReturned" as const : "Sellable" as const })),
       };
@@ -259,32 +264,64 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
       retry.current = { fingerprint, request };
       const result = await confirm.mutateAsync(request);
       retry.current = null;
-      toast.success(`Devolución ${result.documentNumber} aceptada por el motor documental.`);
+      toast.success(`${valueOnly ? "Nota crédito" : "Devolución"} ${result.documentNumber} registrada.`);
       if (resolutionMethod === "Cash") await onCashRefundConfirmed?.();
       onClose();
     } catch (error) { toast.error(error instanceof Error ? error.message : "No fue posible confirmar la devolución."); }
   };
 
   return <Dialog open={open} onOpenChange={(value) => { if (!value) onClose(); }}>
-    <DialogContent className="flex max-h-[94dvh] w-[96vw] max-w-6xl flex-col overflow-hidden p-0">
-      <DialogHeader className="shrink-0 border-b px-6 py-5">
-        <DialogTitle className="flex items-center gap-2"><RotateCcw className="h-5 w-5 text-primary" /> Nueva devolución</DialogTitle>
-        <DialogDescription>{sale.documentNumber} · DIAN {sale.fiscalNumber} · {sale.customerName} · {sale.warehouseName}</DialogDescription>
+    <DialogContent className="flex max-h-[94dvh] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0">
+      <DialogHeader className="shrink-0 border-b px-4 py-4 text-left sm:px-6">
+        <DialogTitle className="flex items-center gap-2"><RotateCcw className="h-5 w-5 text-primary" /> {valueOnly ? "Nueva nota crédito por valor" : "Nueva devolución"}</DialogTitle>
+        <DialogDescription>{sale.documentNumber}{sale.fiscalNumber ? ` · DIAN ${sale.fiscalNumber}` : ""} · {sale.customerName} · {sale.warehouseName}</DialogDescription>
+        <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted-foreground">
+          <p>Tratamiento fiscal <strong className="text-foreground">{sale.fiscalNumber ? "Nota crédito electrónica" : valueOnly ? "Nota crédito interna" : "Devolución interna"}</strong></p>
+        </div>
       </DialogHeader>
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
-        <section className="grid gap-4 rounded-2xl border bg-muted/20 p-4 md:grid-cols-2 xl:grid-cols-3">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+        <section className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Field label="Tipo"><Select value={valueOnly ? "Value" : "Products"} onValueChange={(value) => {
+            setValueOnly(value === "Value");
+            if (preparedCancellation) setReasonCode("");
+          }}><SelectTrigger aria-label="Tipo de devolución"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Products">Devolución de productos</SelectItem><SelectItem value="Value" disabled={valueAvailable <= 0}>Nota crédito por valor</SelectItem></SelectContent></Select></Field>
           <Field label="Motivo"><Select value={reasonCode} onValueChange={setReasonCode}><SelectTrigger><SelectValue placeholder="Selecciona un motivo" /></SelectTrigger><SelectContent>{visibleReasons.map(item => <SelectItem key={item.inventoryReasonId} value={item.code}>{item.name}</SelectItem>)}</SelectContent></Select></Field>
-          <Field label="Cómo devolver el valor"><Select value={resolutionMethod} onValueChange={changeResolutionMethod}><SelectTrigger><SelectValue placeholder={resolutionMethodsLoading ? "Cargando opciones…" : "Selecciona"} /></SelectTrigger><SelectContent>{availableMethods.map(method => <SelectItem key={method.id} value={method.code} disabled={method.code === "CustomerCredit" && sale.receivableOutstanding <= 0}>{method.label}{method.code === "CustomerCredit" && sale.receivableOutstanding <= 0 ? " · sin saldo" : ""}</SelectItem>)}</SelectContent></Select>{resolutionMethod === "CustomerCredit" && <p className="text-xs text-muted-foreground">Máximo disponible para abonar: {formatCurrency(sale.receivableOutstanding)}. Si la devolución es mayor, registra operaciones separadas.</p>}</Field>
+          <Field label="Centro de costo de la venta">
+            <Select disabled>
+              <SelectTrigger aria-label="Centro de costo de la venta" className="w-full">
+                <SelectValue placeholder={sale.costCenterLabel ?? "Sin centro registrado"} />
+              </SelectTrigger>
+            </Select>
+          </Field>
+          <Field label="Cómo devolver el valor"><Select value={resolutionMethod} onValueChange={changeResolutionMethod}><SelectTrigger><SelectValue placeholder={resolutionMethodsLoading ? "Cargando opciones…" : "Selecciona"} /></SelectTrigger><SelectContent>{availableMethods.map(method => <SelectItem key={method.id} value={method.code} disabled={method.code === "CustomerCredit" && sale.receivableOutstanding <= 0}>{method.label}{method.code === "CustomerCredit" && sale.receivableOutstanding <= 0 ? " · sin saldo" : ""}</SelectItem>)}</SelectContent></Select></Field>
           {cardRefund && <Field label="Pago de tarjeta por reversar"><Select value={originalPaymentNumber} onValueChange={setOriginalPaymentNumber}><SelectTrigger><SelectValue placeholder="Selecciona la transacción original" /></SelectTrigger><SelectContent>{cardPayments.map(payment => <SelectItem key={payment.originalDispatchPaymentId??payment.paymentNumber} value={payment.originalDispatchPaymentId??String(payment.paymentNumber)}>{payment.cardFranchiseCode ?? payment.methodCode} · {payment.approvalNumber ?? `pago ${payment.paymentNumber}`} · disponible {formatCurrency(payment.availableAmount)}</SelectItem>)}</SelectContent></Select></Field>}
           {transferRefund && <Field label="Transferencia"><Button type="button" variant="outline" className="w-full justify-start" onClick={() => setTransferDialogOpen(true)}><Landmark className="mr-2 h-4 w-4"/>{settlementReference ? `${accountingEnabled ? `${bankAccounts.find(account => account.bankAccountId === (bankAccountId || principalBankAccountId))?.displayName ?? "Cuenta"} · ` : ""}${settlementReference}` : "Registrar cuenta y soporte"}</Button></Field>}
-          <Field label="Alcance"><Select value={returnScopeCode} onValueChange={changeReturnScope}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(configuredScopes ?? []).map((scope) => <SelectItem key={scope.id} value={scope.code}>{scope.label}</SelectItem>)}</SelectContent></Select></Field>
         </section>
+        {valueOnly ? <div className="max-w-sm space-y-2">
+          <Field label="Valor de la nota crédito"><FormattedNumberInput ariaLabel="Valor de la nota crédito" maximumFractionDigits={2} value={valueAmount || ""} onValueChange={(amount) => setValueAmount(amount ?? 0)} /></Field>
+          <p className="text-sm text-muted-foreground">Disponible {formatCurrency(valueAvailable)}, con impuestos incluidos.</p>
+          {valueAmount > valueAvailable && <p role="alert" className="text-sm text-destructive">El valor supera el importe disponible de la venta.</p>}
+        </div> : <>
         {preparedCancellation && <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">Los productos seleccionados ya se prepararon y se descartaron. La devolución corrige el cobro y reclasifica su costo como pérdida; no devuelve ingredientes ni producto terminado al inventario.</p>}
-        <Field label="Buscar producto en la factura"><div className="relative"><Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" /><Input className="pl-9" value={lineSearch} onChange={(event) => setLineSearch(event.target.value)} placeholder="Nombre, código, referencia o código de barras" /></div></Field>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="min-w-0 flex-1">
+            <Field label="Buscar producto en la factura"><div className="relative"><Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" /><Input className="pl-9" value={lineSearch} onChange={(event) => setLineSearch(event.target.value)} placeholder="Nombre, código, referencia o código de barras" /></div></Field>
+          </div>
+          <Button type="button" variant="outline" onClick={fillAvailableQuantities}>Devolver todo lo disponible</Button>
+        </div>
         <div className="overflow-auto rounded-2xl border" style={{ maxHeight: `${PRODUCT_GRID_HEADER_HEIGHT_REM + DEFAULT_VISIBLE_PRODUCT_LINES * PRODUCT_GRID_LINE_HEIGHT_REM}rem` }}>
-          <div className="min-w-[980px]">
-            <div className="sticky top-0 z-10 grid grid-cols-[minmax(18rem,1fr)_6rem_7rem_9rem_8rem_10rem] gap-3 bg-muted px-4 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><span>Producto</span><span>Vendido</span><span>Disponible</span><span className="text-right">Precio comprado</span><span>Devolver</span><span className="text-right">Total</span></div>
-            {visibleLines.map((line) => <div key={line.originalLineNumber} className="grid min-h-[4.25rem] grid-cols-[minmax(18rem,1fr)_6rem_7rem_9rem_8rem_10rem] items-center gap-3 border-t px-4 py-3"><div><p className="font-medium">{line.description}</p><p className="text-xs text-muted-foreground">{line.productCode}{line.reference ? ` · ${line.reference}` : ""} · IVA {line.taxRate}%</p></div><span>{line.soldQuantity}</span><span className="font-semibold text-primary">{line.availableQuantity}</span><span className="text-right font-medium tabular-nums">{formatCurrency(salesReturnPurchasedUnitPrice(line))}</span><FormattedNumberInput ariaLabel={`Cantidad a devolver de ${line.description}`} maximumFractionDigits={6} disabled={returnScopeCode === "FullCancellation" || line.availableQuantity <= 0} value={quantities[line.originalLineNumber] || ""} onValueChange={(amount) => setQuantities((current) => ({ ...current, [line.originalLineNumber]: amount ?? 0 }))} /><span className="text-right font-semibold tabular-nums">{formatCurrency(selection.lineTotals[line.originalLineNumber] ?? 0)}</span></div>)}
+          <div>
+            <div className="sticky top-0 z-10 hidden grid-cols-[minmax(12rem,1fr)_4rem_5rem_7rem_7rem_7rem] gap-3 bg-muted px-4 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground lg:grid">
+              <span>Producto</span><span>Vendido</span><span>Disponible</span><span className="text-right">Precio comprado</span><span>Devolver</span><span className="text-right">Total</span>
+            </div>
+            {visibleLines.map((line) => <article key={line.originalLineNumber} aria-label={line.description} className="grid min-h-[4.25rem] grid-cols-2 items-center gap-3 border-b px-4 py-3 last:border-b-0 lg:grid-cols-[minmax(12rem,1fr)_4rem_5rem_7rem_7rem_7rem]">
+              <div className="col-span-2 lg:col-span-1"><p className="font-medium">{line.description}</p><p className="text-xs text-muted-foreground">{line.productCode}{line.reference ? ` · ${line.reference}` : ""} · IVA {line.taxRate}%</p></div>
+              <div><span className="block text-xs text-muted-foreground lg:sr-only">Vendido</span>{line.soldQuantity}</div>
+              <div><span className="block text-xs text-muted-foreground lg:sr-only">Disponible</span><span className="font-semibold text-primary">{line.availableQuantity}</span></div>
+              <div className="lg:text-right"><span className="block text-xs text-muted-foreground lg:sr-only">Precio comprado</span><span className="font-medium tabular-nums">{formatCurrency(salesReturnPurchasedUnitPrice(line))}</span></div>
+              <div><span className="block text-xs text-muted-foreground lg:sr-only">Devolver</span><FormattedNumberInput ariaLabel={`Cantidad a devolver de ${line.description}`} maximumFractionDigits={6} disabled={line.availableQuantity <= 0} value={quantities[line.originalLineNumber] || ""} onValueChange={(amount) => setQuantities((current) => ({ ...current, [line.originalLineNumber]: amount ?? 0 }))} /></div>
+              <div className="col-span-2 text-right lg:col-span-1"><span className="mr-2 text-xs text-muted-foreground lg:sr-only">Total</span><span className="font-semibold tabular-nums">{formatCurrency(selection.lineTotals[line.originalLineNumber] ?? 0)}</span></div>
+            </article>)}
             {visibleLines.length === 0 && <p className="border-t p-8 text-center text-sm text-muted-foreground">No hay productos de esta factura que coincidan con la búsqueda.</p>}
           </div>
         </div>
@@ -298,11 +335,21 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
             {sale.charges.map((charge) => <div key={charge.appliedChargeId} className="grid min-w-[36rem] grid-cols-[1fr_8rem_13rem] gap-3 border-t px-3 py-2 text-sm"><span><b>{charge.name}</b><small className="block text-muted-foreground">{charge.code} · costo proveedor {formatCurrency(charge.amount)}</small></span><span className="text-right tabular-nums">{formatCurrency(charge.invoicedAmount)}</span><span className="text-right">{charge.isReturned ? "Devuelto" : charge.expenseStatus === "Cancelled" ? charge.invoicedAmount > 0 ? "Gasto anulado; cobro disponible" : "Gasto anulado" : charge.expenseStatus === "CancellationPending" ? "Anulación en curso" : charge.expenseStatus === "Processed" ? "Disponible" : "Gasto en proceso"}</span></div>)}
           </div>
         </section>}
-        <Card className="ml-auto w-full border-primary/20 bg-primary/5 sm:max-w-sm"><CardContent className="flex items-center justify-between gap-6 p-4"><div><p className="text-xs uppercase tracking-wide text-muted-foreground">Valor estimado</p><p className="text-xs text-muted-foreground">{hasRoundingSnapshot ? "El servidor conserva el redondeo original." : "Actualiza la aplicación para consultar el valor exacto."}</p></div><p className="shrink-0 text-right text-2xl font-semibold tabular-nums">{hasRoundingSnapshot ? formatCurrency(estimated) : "—"}</p></CardContent></Card>
+        </>}
+        <Card className="ml-auto w-full border-primary/20 bg-primary/5 sm:max-w-sm"><CardContent className="space-y-2 p-4">
+          <div className="flex items-center justify-between gap-6"><div><p className="text-xs uppercase tracking-wide text-muted-foreground">Valor estimado</p><p className="text-xs text-muted-foreground">{sale.hasWithholdings ? "El neto se calcula con las retenciones de la venta original." : hasRoundingSnapshot ? "El servidor conserva el redondeo original." : "Actualiza la aplicación para consultar el valor exacto."}</p></div><p className="shrink-0 text-right text-2xl font-semibold tabular-nums">{hasRoundingSnapshot ? formatCurrency(estimated) : "—"}</p></div>
+          {economicResolution === "Refund" && sale.refundAvailable !== undefined && <p className="text-sm">Disponible para reembolsar <strong>{formatCurrency(sale.refundAvailable)}</strong></p>}
+          {hasValidSelection && !sale.hasWithholdings && <>
+            <div className="flex justify-between gap-3 text-sm"><span>A cartera</span><strong>{formatCurrency(receivableEstimate)}</strong></div>
+            <div className="flex justify-between gap-3 text-sm"><span>A reembolsar</span><strong>{formatCurrency(refundEstimate)}</strong></div>
+          </>}
+          {refundUnavailable && <p role="alert" className="text-sm text-destructive">{refundEstimate <= 0 ? "Todo el importe aplica a cartera. Selecciona Abono a cartera." : "El reembolso supera lo cobrado y disponible."}</p>}
+          {creditUnavailable && hasValidSelection && <p role="alert" className="text-sm text-destructive">Selecciona un medio para reembolsar la parte que excede el saldo de cartera.</p>}
+        </CardContent></Card>
         {!runtime && <Field label="Centro de costo de la sesión de caja"><CostCenterSelect value={center??null} onChange={setSelectedCenter} selected={selectedCenter?undefined:sole} ariaLabel="Centro de costo de la sesión de caja"/></Field>}
         <Field label="Notas internas (opcional)"><Textarea className="min-h-24" maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} /></Field>
       </div>
-      <DialogFooter className="shrink-0 border-t bg-background px-6 py-4"><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={(!runtime && !center) || !hasRoundingSnapshot || !canConfirm || !reasonCode || chosen.length === 0 || confirm.isPending} onClick={submit}><RotateCcw className="mr-2 h-4 w-4" /> {confirm.isPending ? "Confirmando..." : "Confirmar devolución"}</Button></DialogFooter>
+      <DialogFooter className="shrink-0 border-t bg-background px-6 py-4"><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={(!runtime && !center) || !hasRoundingSnapshot || !canConfirm || !reasonCode || !hasValidSelection || refundUnavailable || creditUnavailable || confirm.isPending} onClick={submit}><RotateCcw className="mr-2 h-4 w-4" /> {confirm.isPending ? "Confirmando..." : valueOnly ? "Confirmar nota crédito" : "Confirmar devolución"}</Button></DialogFooter>
     </DialogContent>
     <Dialog open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
       <DialogContent className="max-w-md">

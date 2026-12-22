@@ -159,6 +159,7 @@ public static class AccountingProcessingPolicy
         Auraly.Contracts.WorkSessions.WorkSessionAccountingDocumentTypes.ClosureReconciliation,
         PayrollAccountingDocumentTypes.Accrual,
         PayrollAccountingDocumentTypes.Payment,
+        PayrollAccountingDocumentTypes.ContributionPayment,
         PayrollAccountingDocumentTypes.Adjustment,
         InventoryDocumentTypes.StockCount,
         InventoryDocumentTypes.Adjustment,

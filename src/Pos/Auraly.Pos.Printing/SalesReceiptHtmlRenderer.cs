@@ -68,7 +68,7 @@ public sealed class SalesReceiptHtmlRenderer
         var ticketNumber = $"<div class=\"ticket-number\">N.º de ticket: <strong>{displayNumber}</strong></div>";
         var documentHeader = isFiscal
             ? (template.Version >= 3 ? "<div class=\"title\">Factura electrónica de venta</div>" : string.Empty) + ticketNumber
-            : $"<div class=\"title\">{Encode((isReturn ? "Devolución de venta" : isOrder ? "Pedido" : "Comprobante de venta"))}</div>{ticketNumber}";
+            : $"<div class=\"title\">{Encode(returnDetails?.DocumentTitle ?? (isOrder ? "Pedido" : "Comprobante de venta"))}</div>{ticketNumber}";
         var qrSvg = string.Empty;
         if (isFiscal)
         {

@@ -20,7 +20,8 @@ public sealed partial class SqlWithholdingRuleStore(
         await using var command = new SqlCommand("""
             -- The tax snapshot owns the scoped facts. Resolve source metadata,
             -- including the potentially large fiscal JSON, only for this page.
-            SELECT s.DocumentId,s.DocumentType,s.RecognizedAt
+            SELECT s.DocumentId,s.DocumentId LineDocumentId,s.DocumentType,s.RecognizedAt,
+              CASE WHEN s.DocumentType IN(N'PurchaseReturn',N'SalesReturn') THEN -1 ELSE 1 END Direction
             INTO #AppliedDocuments
             FROM dbo.DocumentWithholdingSnapshots s
             JOIN dbo.Businesses b ON b.BusinessId=s.BusinessId AND b.TenantId=@TenantId
@@ -32,8 +33,8 @@ public sealed partial class SqlWithholdingRuleStore(
               AND source.SourceDocumentType=N'ManualAccountingVoucher' AND source.SourceDocumentId=s.DocumentId
               AND source.BusinessId=@BusinessId AND source.TenantId=@TenantId
             WHERE s.BusinessId=@BusinessId AND s.WithholdingTotal>0 AND s.RecognizedAt>=@From AND s.RecognizedAt<@ToExclusive
-              AND ((@Sales=0 AND s.DocumentType IN (N'Expense',N'GoodsReceipt',N'GoodsReceiptCostDocument'))
-                OR (@Sales=1 AND s.DocumentType IN (N'SalesReceipt',N'SalesInvoice'))
+              AND ((@Sales=0 AND s.DocumentType IN (N'Expense',N'GoodsReceipt',N'GoodsReceiptCostDocument',N'PurchaseReturn'))
+                OR (@Sales=1 AND s.DocumentType IN (N'SalesReceipt',N'SalesInvoice',N'SalesReturn'))
                 OR (s.DocumentType=N'ManualAccountingVoucher'
                     AND @Sales=CASE WHEN source.VoucherTypeCode=N'CashReceipt' THEN 1 ELSE 0 END))
               AND (s.DocumentType<>N'ManualAccountingVoucher'
@@ -51,6 +52,10 @@ public sealed partial class SqlWithholdingRuleStore(
                   WHERE reversal.TenantId=@TenantId AND reversal.BusinessId=@BusinessId
                     AND reversal.ReversesDocumentId=s.DocumentId AND reversal.OccurredAt<@ToExclusive)))
               AND (e.ExpenseId IS NULL OR e.CancelledAt IS NULL OR e.CancelledAt>=@ToExclusive)
+              AND (s.DocumentType NOT IN(N'PurchaseReturn',N'SalesReturn') OR EXISTS(
+                SELECT 1 FROM dbo.AccountingPostingJobs completed
+                WHERE completed.SourceDocumentId=s.DocumentId AND completed.SourceDocumentType=s.DocumentType
+                  AND completed.BusinessId=@BusinessId AND completed.Status IN(N'Posted',N'CommercialEffectsApplied')))
               AND NOT EXISTS(SELECT 1 FROM dbo.Payables payable
                 JOIN accounting.SourcePositionIndex target ON target.BusinessId=payable.BusinessId
                   AND target.SubledgerKind=N'Payable' AND target.SubledgerId=payable.PayableId AND target.EffectKind=N'Cancellation'
@@ -61,24 +66,36 @@ public sealed partial class SqlWithholdingRuleStore(
                   AND payable.SourceDocumentType=s.DocumentType AND payable.BusinessId=@BusinessId
                   AND applied.OccurredAt<@ToExclusive);
 
+            -- The correction reverses the original note on the correction date.
+            -- Preserve the original signed rows in their own reporting period.
+            IF @Sales=0
+              INSERT #AppliedDocuments(DocumentId,LineDocumentId,DocumentType,RecognizedAt,Direction)
+              SELECT r.PurchaseReturnId,r.ReplacesReturnId,N'PurchaseReturn',r.ReturnedAt,1
+              FROM dbo.PurchaseReturns r
+              JOIN dbo.DocumentWithholdingSnapshots prior ON prior.DocumentId=r.ReplacesReturnId
+                AND prior.DocumentType=N'PurchaseReturn' AND prior.BusinessId=r.BusinessId AND prior.WithholdingTotal>0
+              JOIN dbo.AccountingPostingJobs job ON job.SourceDocumentId=r.PurchaseReturnId AND job.SourceDocumentType=N'PurchaseReturn'
+                AND job.BusinessId=r.BusinessId AND job.TenantId=@TenantId AND job.Status=N'Posted'
+              WHERE r.BusinessId=@BusinessId AND r.ReturnedAt>=@From AND r.ReturnedAt<@ToExclusive;
+
             SELECT COUNT_BIG(*),
-                   COALESCE(SUM(CASE WHEN l.Kind=N'IncomeTax' THEN l.Amount ELSE 0 END),0),
-                   COALESCE(SUM(CASE WHEN l.Kind=N'Vat' THEN l.Amount ELSE 0 END),0),
-                   COALESCE(SUM(CASE WHEN l.Kind=N'IndustryCommerce' THEN l.Amount ELSE 0 END),0)
+                   COALESCE(SUM(CASE WHEN l.Kind=N'IncomeTax' THEN l.Amount*d.Direction ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN l.Kind=N'Vat' THEN l.Amount*d.Direction ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN l.Kind=N'IndustryCommerce' THEN l.Amount*d.Direction ELSE 0 END),0)
             FROM #AppliedDocuments d JOIN dbo.DocumentWithholdingLines l
-              ON l.DocumentId=d.DocumentId AND l.DocumentType=d.DocumentType;
+              ON l.DocumentId=d.LineDocumentId AND l.DocumentType=d.DocumentType;
 
             WITH page AS (
-                SELECT d.DocumentId,d.DocumentType,l.LineNumber,d.RecognizedAt,
-                       l.ManualLineId,l.Kind,l.Name,l.RuleCode,l.JurisdictionCode,l.TaxableBase,l.Rate,l.Amount,
+                SELECT d.DocumentId,d.DocumentType,CASE WHEN d.LineDocumentId<>d.DocumentId THEN -l.LineNumber ELSE l.LineNumber END LineNumber,d.RecognizedAt,
+                       l.ManualLineId,l.Kind,l.Name,l.RuleCode,l.JurisdictionCode,l.TaxableBase*d.Direction TaxableBase,l.Rate,l.Amount*d.Direction Amount,
                        CONVERT(bit,CASE WHEN l.ManualLineId IS NULL THEN 0 ELSE 1 END) AS IsManual
                 FROM #AppliedDocuments d JOIN dbo.DocumentWithholdingLines l
-                  ON l.DocumentId=d.DocumentId AND l.DocumentType=d.DocumentType
-                ORDER BY d.RecognizedAt DESC,d.DocumentId DESC,l.LineNumber DESC
+                  ON l.DocumentId=d.LineDocumentId AND l.DocumentType=d.DocumentType
+                ORDER BY d.RecognizedAt DESC,d.DocumentId DESC,d.Direction,l.LineNumber DESC
                 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
             )
             SELECT page.DocumentId,page.DocumentType,page.LineNumber,page.RecognizedAt,
-                   COALESCE(e.DocumentNumber,g.DocumentNumber,c.DocumentNumber,manual.FiscalNumber,
+                   COALESCE(purchaseReturn.DocumentNumber,salesReturn.DocumentNumber,e.DocumentNumber,g.DocumentNumber,c.DocumentNumber,manual.FiscalNumber,
                        sale.FiscalNumber,sale.DocumentNumber,entry.EntryNumber),
                    COALESCE(supplier.Name,sale.CustomerNameSnapshot,journalLine.PartyNameSnapshot,payee.Name),
                    COALESCE(supplier.Identification,sale.CustomerIdentification,journalLine.PartyIdentificationSnapshot,payee.Identification),
@@ -95,8 +112,12 @@ public sealed partial class SqlWithholdingRuleStore(
               AND c.SourceEntryId IS NULL
               AND EXISTS(SELECT 1 FROM dbo.GoodsReceipts parent
                 WHERE parent.GoodsReceiptId=c.GoodsReceiptId AND parent.BusinessId=@BusinessId)
-            LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=page.DocumentId
-              AND sale.DocumentType=page.DocumentType AND sale.BusinessId=@BusinessId
+            LEFT JOIN dbo.PurchaseReturns purchaseReturn ON page.DocumentType=N'PurchaseReturn'
+              AND purchaseReturn.PurchaseReturnId=page.DocumentId AND purchaseReturn.BusinessId=@BusinessId
+            LEFT JOIN dbo.SalesReturns salesReturn ON page.DocumentType=N'SalesReturn'
+              AND salesReturn.ReturnId=page.DocumentId AND salesReturn.BusinessId=@BusinessId
+            LEFT JOIN dbo.SalesDocuments sale ON sale.DocumentId=COALESCE(salesReturn.OriginalDocumentId,page.DocumentId)
+              AND (salesReturn.ReturnId IS NOT NULL OR sale.DocumentType=page.DocumentType) AND sale.BusinessId=@BusinessId
             LEFT JOIN dbo.AccountingEntries entry ON page.DocumentType=N'ManualAccountingVoucher'
               AND entry.SourceDocumentId=page.DocumentId AND entry.SourceDocumentType=page.DocumentType
               AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId
@@ -108,7 +129,7 @@ public sealed partial class SqlWithholdingRuleStore(
               AND manual.DocumentId=page.DocumentId AND manual.BusinessId=@BusinessId
               AND manual.SourceDocumentType=page.DocumentType AND manual.FiscalDocumentType=N'SupportDocument'
             LEFT JOIN fiscal.PurchaseSupportFiscalSnapshots manualSnapshot ON manualSnapshot.DocumentId=manual.DocumentId
-            LEFT JOIN dbo.Suppliers supplier ON supplier.SupplierId=COALESCE(e.SupplierId,g.SupplierId,c.SupplierId,
+            LEFT JOIN dbo.Suppliers supplier ON supplier.SupplierId=COALESCE(purchaseReturn.SupplierId,e.SupplierId,g.SupplierId,c.SupplierId,
                 TRY_CONVERT(uniqueidentifier,JSON_VALUE(manualSnapshot.SnapshotJson,'$.manualAcquisition.supplierId')))
               AND supplier.TenantId=@TenantId
             LEFT JOIN reference.Options documentType ON documentType.CatalogCode=N'accounting-document-type'

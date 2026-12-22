@@ -197,7 +197,7 @@ public sealed partial class SqlAccountingStore
     // posting-line parties. Payroll uses the web serializer's camel case.
     private static string PendingLinePartySourceScopeSql(int dateRangeVersion) => $"""
             source.TenantId=@TenantId AND source.BusinessId=@BusinessId
-              AND source.SourceDocumentType IN(N'AccountingOpeningBalance',N'PayrollAccrual',N'PayrollPayment',N'PayrollAdjustment')
+              AND source.SourceDocumentType IN(N'AccountingOpeningBalance',N'PayrollAccrual',N'PayrollPayment',N'PayrollAdjustment',N'PayrollContributionPayment')
               AND {SqlBusinessLocalDates.SourceCalendarPredicate("source.OccurredAt", dateRangeVersion)}
               AND NOT EXISTS(SELECT 1 FROM dbo.AccountingEntries entry
                 WHERE entry.SourceDocumentId=source.SourceDocumentId AND entry.SourceDocumentType=source.SourceDocumentType

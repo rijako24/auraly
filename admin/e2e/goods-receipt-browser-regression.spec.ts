@@ -8,6 +8,7 @@ import type { PurchaseOrderDetail } from "../src/services/api/purchase-orders";
 import type { ConfirmExpense, ExpenseDetail, ExpenseOptions } from "../src/services/api/expenses";
 import type { SupplierAcceptance } from "../src/services/api/parties";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
+import { formatCurrency } from "../src/lib/utils";
 import type { PayablePage } from "../src/services/api/payables";
 import type { WarehouseMasterItem } from "../src/services/api/inventory";
 import type { PurchaseReturnAcceptance, ReturnableReceipt } from "../src/services/api/purchase-returns";
@@ -325,9 +326,14 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await costsToggle.click();
   await expect(costsToggle).toHaveAttribute("aria-expanded", "true");
   await expect(dialog.getByRole("button", { name: "Agregar factura", exact: true })).toBeVisible();
+  const loadingCostVouchers = page.waitForResponse(response => response.request().method() === "GET" &&
+    new URL(response.url()).pathname === "/api/commerce/v1/goods-receipts/cost-vouchers", { timeout: 45_000 });
   await dialog.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
+  const costVouchers = await loadingCostVouchers;
+  expect(costVouchers.ok(), await costVouchers.text()).toBe(true);
   const costDialog = page.getByRole("dialog", { name: "Agregar comprobante a la compra" });
-  await expect(costDialog.getByRole("combobox", { name: "Tercero de los comprobantes de compra" })).toContainText(supplierName);
+  await expect(costDialog.getByRole("combobox", { name: "Tercero de los comprobantes de compra" }))
+    .toContainText(supplierName, { timeout: 25_000 });
   const sourceChoice = costDialog.getByRole("row").filter({ hasText: sourceAccountCode });
   await expect(sourceChoice).toContainText(sourceAccountName);
   await sourceChoice.getByRole("button", { name: /Seleccionar documento/ }).click();
@@ -403,7 +409,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   const returning = page.getByRole("dialog", { name: "Nueva devolución", exact: true });
   await expect(returning).toContainText(productName);
   await returning.getByRole("textbox", { name: `Cantidad a devolver de ${productName}`, exact: true }).fill("4");
-  await returning.getByRole("combobox").click();
+  await returning.getByRole("combobox", { name: "Motivo" }).click();
   await page.getByRole("option").first().click();
   const submissions: unknown[] = [];
   let acceptedReturn: PurchaseReturnAcceptance | undefined;
@@ -445,6 +451,16 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   expect(remaining.items[0]).toMatchObject({ originalAmount: 90000, outstandingAmount: 54000 });
   expect(await originalDebt()).toMatchObject({ originalAmount: 5000, outstandingAmount: 5000 });
   await page.screenshot({ path: "../work/devolucion-compra-real.png", fullPage: true });
+  await page.goto("/dashboard/payables");
+  await page.getByText("Filtros", { exact: true }).click();
+  const filteredPortfolio = page.waitForResponse(response => new URL(response.url()).searchParams.get("search") === documentNumber);
+  await page.getByPlaceholder("Número de documento o identificación").fill(documentNumber);
+  await filteredPortfolio;
+  await page.getByRole("main").getByRole("button", { name: "Reportes", exact: true }).click();
+  const portfolio = page.getByRole("dialog", { name: "Informe de cuentas por pagar" });
+  await expect(portfolio.getByRole("columnheader", { name: "Notas y ajustes" })).toBeVisible();
+  await expect(portfolio.getByRole("row").filter({ hasText: documentNumber })
+    .getByText(`Devuelto ${formatCurrency(36_000, "COP", 4)}`, { exact: true })).toBeVisible();
 
   let receiptReads = 0;
   const detailPath = `/api/commerce/v1/goods-receipts/${accepted.documentId}`;
@@ -524,8 +540,8 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   expect(manualReplay.row.entryId).toBe(manualEntry.entryId);
 
   await page.goto("/dashboard/purchasing/purchase-returns");
-  await page.getByRole("button", { name: "Notas crédito", exact: true }).click();
-  await page.getByPlaceholder("Nota o proveedor").fill(returned.documentNumber);
+  await page.getByRole("tab", { name: "Devoluciones realizadas", exact: true }).click();
+  await page.getByPlaceholder("Devolución, entrada o factura").fill(returned.documentNumber);
   const note = page.getByRole("row").filter({ hasText: returned.documentNumber });
   await note.getByRole("button", { name: "Editar nota" }).click();
   const correction = page.getByRole("dialog", { name: `Editar nota ${returned.documentNumber}` });
@@ -534,12 +550,27 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await correctedQuantity.fill("2");
   const correcting = page.waitForResponse(response => response.request().method() === "POST"
     && response.url().endsWith("/purchase-returns/confirm"));
+  const correctionStarted = performance.now();
   await correction.getByRole("button", { name: "Guardar corrección" }).click();
   const replacement = await correcting;
-  expect(replacement.ok(), await replacement.text()).toBe(true);
-  expect(replacement.request().postDataJSON().replacesReturnId).toBe(returned.returnId);
+  const correctionMs = Math.round(performance.now() - correctionStarted);
+  expect(replacement.status(), await replacement.text()).toBe(202);
+  const correctionBody = replacement.request().postDataJSON();
+  expect(correctionBody.replacesReturnId).toBe(returned.returnId);
   const revision = await replacement.json() as PurchaseReturnAcceptance;
+  await expect(correction).toBeHidden();
+  console.log(`Corrección de proveedor ${revision.documentNumber} aceptada en ${correctionMs} ms.`);
   await waitForRealPosting(context, revision.returnId);
+  const accountingPath = `/api/commerce/v1/accounting/entries/by-document/${revision.returnId}`;
+  const correctionEntry = await scopedJson<AccountingEntry>("GET", accountingPath);
+  const correctionKey = replacement.request().headers()["idempotency-key"];
+  expect(correctionKey).toBeTruthy();
+  const correctionReplay = await scopedJson<PurchaseReturnAcceptance>("POST", "/api/commerce/v1/purchase-returns/confirm",
+    correctionBody, { "Idempotency-Key": correctionKey });
+  expect(correctionReplay).toMatchObject({
+    returnId: revision.returnId, documentNumber: revision.documentNumber, idempotentReplay: true, status: "Processed",
+  });
+  expect(await scopedJson<AccountingEntry>("GET", accountingPath)).toEqual(correctionEntry);
   const revised = await scopedJson<ReturnableReceipt>("GET", `/api/commerce/v1/purchase-returns/receipts/${accepted.documentId}`);
   expect(revised.lines).toEqual([expect.objectContaining({ receivedQuantity: 10, returnedQuantity: 2, availableQuantity: 8 })]);
   const remainingAfterEdit = await scopedJson<PayablePage>("GET", `/api/commerce/v1/payables?page=1&pageSize=25&search=${encodeURIComponent(documentNumber)}`);
@@ -558,21 +589,24 @@ test("nota crédito de proveedor por valor y corrección real", async ({ page },
     purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: 0,
   });
   const account = await realAccountingAuxiliary(context, "5195", "Expense", "General", "Debit");
+  await scopedJson("PUT", "/api/commerce/v1/accounting/account-mappings", {
+    tenantId: process.env.AURALY_E2E_TENANT_ID, businessId: context.businessId, category: "SupplierCommercialDiscount",
+    accountId: account.accountId, effectiveFrom: "2000-01-01", effectiveTo: null,
+  });
   await page.goto("/dashboard/purchasing/purchase-returns");
-  await page.getByRole("button", { name: "Nota crédito por valor", exact: true }).click();
-  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Nueva devolución", exact: true }).click();
+  let dialog = page.getByRole("dialog", { name: "Nueva devolución" });
+  await dialog.getByRole("combobox", { name: "Tipo de devolución" }).click();
+  await page.getByRole("option", { name: "Nota crédito por valor" }).click();
   await dialog.getByRole("combobox", { name: "Seleccionar proveedor y sede" }).click();
   await page.getByPlaceholder("Buscar por nombre o identificación…").fill(supplierName);
   await page.getByRole("option").filter({ hasText: supplierName }).click();
   await dialog.getByRole("combobox", { name: "Centro de costo del descuento" }).click();
   await page.getByRole("option").first().click();
-  const auxiliary = dialog.getByRole("combobox", { name: "Cuenta del descuento" });
-  await auxiliary.click();
-  await page.getByPlaceholder("Buscar por código o nombre…").fill(account.code);
-  await page.getByRole("option").filter({ hasText: account.code }).click();
+  await expect(dialog.getByRole("combobox", { name: "Cuenta del descuento" })).toHaveCount(0);
   const amount = dialog.getByLabel("Valor del descuento", { exact: true });
   await amount.fill("55000");
-  await dialog.getByRole("combobox").last().click();
+  await dialog.getByRole("combobox", { name: "Motivo" }).click();
   await page.getByRole("option").first().click();
   async function confirm(button: string) {
     await dialog.screenshot({ path: info.outputPath(button + ".png") });
@@ -586,16 +620,20 @@ test("nota crédito de proveedor por valor y corrección real", async ({ page },
     return result;
   }
   const original = await confirm("Confirmar nota crédito");
-  await page.getByRole("button", { name: "Notas crédito", exact: true }).click();
-  await page.getByPlaceholder("Nota o proveedor").fill(original.documentNumber);
+  await page.getByRole("tab", { name: "Devoluciones realizadas", exact: true }).click();
+  await page.getByPlaceholder("Devolución, entrada o factura").fill(original.documentNumber);
   const row = page.getByRole("row").filter({ hasText: original.documentNumber });
   await row.getByRole("button", { name: "Editar nota" }).click();
-  await expect(amount).toHaveValue("55 000");
-  await expect(auxiliary).toContainText(account.code);
-  await amount.fill("27000");
+  dialog = page.getByRole("dialog", { name: `Editar nota ${original.documentNumber}` });
+  const revisedAmount = dialog.getByLabel("Valor del descuento", { exact: true });
+  await expect(revisedAmount).toHaveValue("55 000");
+  await expect(dialog.getByRole("combobox", { name: "Centro de costo del descuento" })).toBeEnabled();
+  await revisedAmount.fill("27000");
   const corrected = await confirm("Guardar corrección");
   expect(corrected.returnId).not.toEqual(original.returnId);
-  await page.getByPlaceholder("Nota o proveedor").fill(supplierName);
-  await expect(page.getByRole("row").filter({ hasText: supplierName })).toHaveCount(1);
-  await expect(page.getByText(corrected.documentNumber, { exact: true })).toBeVisible();
+  await page.getByPlaceholder("Devolución, entrada o factura").fill(supplierName);
+  const visibleNote = page.getByRole("row").filter({ hasText: supplierName });
+  await expect(visibleNote).toHaveCount(1);
+  await expect(visibleNote).toContainText(corrected.documentNumber);
+  await expect(visibleNote.getByRole("cell", { name: "Contabilizada" })).toBeVisible();
 });

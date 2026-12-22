@@ -276,7 +276,8 @@ public sealed record InventoryOperationAcceptance(
     long ProcessingSequence,
     bool IdempotentReplay);
 
-public sealed record InventoryProductQuery(Guid BusinessId, Guid WarehouseId, string? Search, int Page = 1, int PageSize = 50, Guid? ProductCategoryId = null);
+public sealed record InventoryProductQuery(Guid BusinessId, Guid WarehouseId, string? Search, int Page = 1, int PageSize = 50,
+    Guid? ProductCategoryId = null, bool ForPurchaseReturn = false);
 public sealed record InventoryProductItem(Guid ProductId, string ProductCode, string? Reference, string ProductName, string UnitCode, decimal QuantityOnHand, decimal? AverageUnitCost, decimal? SaleUnitPrice, Guid? ProductCategoryId = null, string? ProductCategoryName = null);
 public sealed record InventoryProductPage(IReadOnlyList<InventoryProductItem> Items, int Page, int PageSize, int TotalCount, int TotalPages);
 public sealed record ProductConversionProductQuery(Guid BusinessId, Guid WarehouseId, Guid? FamilyRootProductId, string? Search, int Page = 1, int PageSize = 50);

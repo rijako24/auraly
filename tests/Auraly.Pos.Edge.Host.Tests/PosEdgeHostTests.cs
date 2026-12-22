@@ -43,6 +43,40 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         _client ?? throw new InvalidOperationException("The test host has not started.");
 
     [Fact]
+    public async Task Fiscal_readiness_uses_the_series_downloaded_by_the_running_host()
+    {
+        var runtime = _factory!.Services.GetRequiredService<PosFiscalRuntimeSettings>();
+        runtime.Clear();
+        var fiscalSync = _factory.Services.GetRequiredService<PosFiscalProvisioningSynchronizer>();
+
+        async Task<bool> IsReadyAsync() =>
+            (await Client.GetFromJsonAsync<JsonElement>("/edge/v1/health")).GetProperty("fiscalReady").GetBoolean();
+
+        Assert.False(await IsReadyAsync());
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var provision = new PosFiscalSeriesProvisioning(Guid.NewGuid(), Guid.NewGuid(), "QA", "QA-RES",
+            101, 200, today.AddMonths(1), 1, "9001234567", "TEST-TECHNICAL-KEY", "v1",
+            "https://catalogo-vpfe.dian.gov.co/document/searchqr", today.AddDays(-1), ProductionActive: true);
+        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == "/api/pos/v1/fiscal/provisioning-bundle"
+            ? new(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { provision }) }
+            : null;
+
+        await fiscalSync.SynchronizeAsync(CancellationToken.None);
+        Assert.True(await IsReadyAsync());
+        var device = _factory.Services.GetRequiredService<PosEdgeRuntimeContext>().DeviceId;
+        var cursor = await _factory.Services.GetRequiredService<PosEdgeSaleStore>().GetFiscalCursorStateAsync(device);
+        Assert.Equal(provision.SeriesId, cursor!.SeriesId);
+        Assert.Equal(provision.RangeStart, cursor.NextConsecutive);
+
+        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == "/api/pos/v1/fiscal/provisioning-bundle"
+            ? new(HttpStatusCode.NoContent)
+            : null;
+        await fiscalSync.SynchronizeAsync(CancellationToken.None);
+        Assert.False(await IsReadyAsync());
+    }
+
+    [Fact]
     public async Task Cost_center_configuration_is_protected_and_offline_receipt_does_not_reload_configuration()
     {
         var runtime=_factory!.Services.GetRequiredService<PosEdgeRuntimeContext>();
@@ -1008,19 +1042,26 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         var orderId = Guid.NewGuid();
         var customerId = Guid.NewGuid();
         var partySiteId = Guid.NewGuid();
+        var claimId = Guid.NewGuid();
         var route = $"/api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery";
-        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == route
-            ? new(HttpStatusCode.OK) { Content = JsonContent.Create(new EdgePreparedOrderRecovery(
+        var checkoutRoute = $"/api/commerce/v1/orders/{orderId:D}/claim/prepare-checkout";
+        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath switch
+        {
+            var path when path == route => new(HttpStatusCode.OK) { Content = JsonContent.Create(new EdgePreparedOrderRecovery(
                 new OrderDetail(orderId, active.Scope.BusinessId.Value, "PED-1", "Available", 1,
                     customerId, "Cliente", null, null, null, null, null, "COP", 38_800m, 10_000m,
-                    28_800m, null, null, DateTimeOffset.UtcNow, true, null, null,
+                    28_800m, null, null, DateTimeOffset.UtcNow, true, null,
+                    new(claimId, active.Scope.WorkSessionId.Value, null, active.Scope.UserId.Value,
+                        DateTimeOffset.UtcNow.AddMinutes(5), IsOwnedByCurrentActor: true, GuardedCheckout: true),
                     [new(Guid.NewGuid(), generic.ProductId, generic.ProductCode, null, generic.Name,
                         "EA", 2m, 11_900m, 0m, 23_800m, 7_000m, PriceSource: "Manual",
                         TaxRate: 19m, IsGenericProductSnapshot: true),
                      new(Guid.NewGuid(), ordinary.ProductId, ordinary.ProductCode, null, ordinary.Name,
                         "EA", 2m, 7_500m, 10_000m, 5_000m, 4_000m)],
-                    active.Scope.WarehouseId.Value, partySiteId), true)) }
-            : null;
+                    active.Scope.WarehouseId.Value, partySiteId), true)) },
+            var path when path == checkoutRoute => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { }) },
+            _ => null
+        };
 
         using var response = await Client.PostAsync($"/edge/v1/orders/{orderId:D}/recover", null);
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
@@ -1058,6 +1099,24 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Equal(HttpStatusCode.BadRequest, invalidQuantity.StatusCode);
         Assert.Equal(3m, Assert.Single((await Client.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!.Lines,
             line => line.LineId == ordinaryLine.LineId).Quantity);
+
+        using var completion = await Client.PostAsJsonAsync($"/edge/v1/drafts/{recovered.DraftId.Value:D}/complete",
+            new CompleteDraftRequest(null, [new("Cash", ordinaryChange.PayableAmount, null)],
+                DocumentType: PosSaleDocumentTypes.Invoice));
+        Assert.True(completion.IsSuccessStatusCode, await completion.Content.ReadAsStringAsync());
+        var issued = (await completion.Content.ReadFromJsonAsync<CompletePosSaleResult>())!;
+        var savedSale = PosSaleContractSerializer.Deserialize(Assert.Single(await _factory.Services
+            .GetRequiredService<PosEdgeSaleStore>().GetPendingOutboxAsync()).Payload);
+        Assert.Equal(issued.IssuedSale.DocumentId.Value, savedSale.DocumentId);
+        Assert.Equal(orderId, savedSale.SourceOrderId);
+        Assert.Equal(claimId, savedSale.OrderRecoveryClaimId);
+        Assert.NotNull(issued.Receipt.FiscalNumber);
+        Assert.Equal(48_200m, issued.IssuedSale.Total);
+        var savedGeneric = Assert.Single(savedSale.Lines, line => line.ProductId == generic.ProductId);
+        Assert.Equal(3m, savedGeneric.Quantity);
+        Assert.Equal(35_700m, savedGeneric.LineTotal);
+        Assert.Equal(7_000m, savedGeneric.DocumentUnitCost);
+        Assert.Empty(issued.NextDraft.Lines);
     }
 
     [Fact]
