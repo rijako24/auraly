@@ -43,6 +43,40 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         _client ?? throw new InvalidOperationException("The test host has not started.");
 
     [Fact]
+    public async Task Fiscal_readiness_uses_the_series_downloaded_by_the_running_host()
+    {
+        var runtime = _factory!.Services.GetRequiredService<PosFiscalRuntimeSettings>();
+        runtime.Clear();
+        var fiscalSync = _factory.Services.GetRequiredService<PosFiscalProvisioningSynchronizer>();
+
+        async Task<bool> IsReadyAsync() =>
+            (await Client.GetFromJsonAsync<JsonElement>("/edge/v1/health")).GetProperty("fiscalReady").GetBoolean();
+
+        Assert.False(await IsReadyAsync());
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var provision = new PosFiscalSeriesProvisioning(Guid.NewGuid(), Guid.NewGuid(), "QA", "QA-RES",
+            101, 200, today.AddMonths(1), 1, "9001234567", "TEST-TECHNICAL-KEY", "v1",
+            "https://catalogo-vpfe.dian.gov.co/document/searchqr", today.AddDays(-1), ProductionActive: true);
+        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == "/api/pos/v1/fiscal/provisioning-bundle"
+            ? new(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { provision }) }
+            : null;
+
+        await fiscalSync.SynchronizeAsync(CancellationToken.None);
+        Assert.True(await IsReadyAsync());
+        var device = _factory.Services.GetRequiredService<PosEdgeRuntimeContext>().DeviceId;
+        var cursor = await _factory.Services.GetRequiredService<PosEdgeSaleStore>().GetFiscalCursorStateAsync(device);
+        Assert.Equal(provision.SeriesId, cursor!.SeriesId);
+        Assert.Equal(provision.RangeStart, cursor.NextConsecutive);
+
+        _serverHandler.Reply = request => request.RequestUri!.AbsolutePath == "/api/pos/v1/fiscal/provisioning-bundle"
+            ? new(HttpStatusCode.NoContent)
+            : null;
+        await fiscalSync.SynchronizeAsync(CancellationToken.None);
+        Assert.False(await IsReadyAsync());
+    }
+
+    [Fact]
     public async Task Cost_center_configuration_is_protected_and_offline_receipt_does_not_reload_configuration()
     {
         var runtime=_factory!.Services.GetRequiredService<PosEdgeRuntimeContext>();

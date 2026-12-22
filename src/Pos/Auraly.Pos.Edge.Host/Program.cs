@@ -674,7 +674,7 @@ public static class PosEdgeHostApplication
             PosCashMovementStore cashMovements,
             PosOfflineWorkSessionClosureStore closures,
             PosCustomerOutboxStore customers,
-            PosSaleHostSettings saleSettings,
+            PosFiscalRuntimeSettings fiscalRuntime,
             PosSynchronizationState synchronizationState,
             TimeProvider timeProvider,
             CancellationToken ct) =>
@@ -745,7 +745,7 @@ public static class PosEdgeHostApplication
                     ? (Guid?)null
                     : user.WorkSessionId,
                 deviceId = runtime.DeviceId.Value,
-                fiscalReady = saleSettings.Fiscal is not null && fiscalPreview.IsAvailable,
+                fiscalReady = fiscalPreview.IsAvailable && fiscalRuntime.Current?.Series.SeriesId == fiscalPreview.SeriesId,
                 fiscalWarnings,
                 permissions = user?.Permissions ?? Array.Empty<string>(),
                 identityReady,

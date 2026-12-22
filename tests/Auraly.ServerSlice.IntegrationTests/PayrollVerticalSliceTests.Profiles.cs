@@ -27,7 +27,9 @@ public sealed partial class PayrollVerticalSliceTests
         var before=await GetAsync<PayrollContributionWorkspace>(client,monthPath);
         var database=new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog;
         using(var scope=fixture.CreateScope())
-        using(var queryCount=new InventoryBalanceProcessingTests.CommandCounter(database))
+        using(var activity=new System.Diagnostics.Activity("Read payroll contribution workspace")
+            .SetIdFormat(System.Diagnostics.ActivityIdFormat.W3C).Start())
+        using(var queryCount=new InventoryBalanceProcessingTests.CommandCounter(database,activity.TraceId))
         {
             var store=scope.ServiceProvider.GetRequiredService<IPayrollStore>();
             var payrollActor=new PayrollUserIdentity(fixture.UserId,fixture.TenantId,fixture.BusinessId,

@@ -69,8 +69,7 @@ internal sealed record PosSaleHostSettings(
     string DefaultCustomerIdentification,
     int PaperWidthMillimeters,
     PosEdgeDocumentSeriesProvision DocumentSeries,
-    PosEdgeDocumentSeriesProvision ReceiptDocumentSeries,
-    PosFiscalHostSettings? Fiscal)
+    PosEdgeDocumentSeriesProvision ReceiptDocumentSeries)
 {
     public SalesExecutionContext ContextFor(PosLocalUserSession session) => new(
         TenantId,
@@ -119,8 +118,7 @@ internal static class PosSaleHostModule
                 Required(configuration, "PosEdge:Documents:SalesReceipt:SeriesCode"),
                 RequiredInt(configuration, "PosEdge:Documents:SalesReceipt:Padding"),
                 RequiredLong(configuration, "PosEdge:Documents:SalesReceipt:RangeStart"),
-                RequiredLong(configuration, "PosEdge:Documents:SalesReceipt:RangeEnd")),
-            fiscal);
+                RequiredLong(configuration, "PosEdge:Documents:SalesReceipt:RangeEnd")));
         services.AddSingleton(settings);
         services.AddSingleton(new PosFiscalRuntimeSettings(fiscal));
         services.AddSingleton(sp => new PosEdgeSaleStore(
