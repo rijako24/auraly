@@ -6331,7 +6331,13 @@ seleccionadas en el lote de dimensiones. La regla desactivada de promoción
 implícita y sus objetos SQL se retiran con el corte.
 
 Una apertura manual de proveedor conserva plazo, referencia opcional y número
-del asiento como soporte. Las compras, ventas, nómina, saldos iniciales y demás
+del asiento como soporte. Los datos de la partida muestran referencia y vencimiento
+solo al abrir una cuenta por pagar o por cobrar. La referencia se conserva como
+número del documento en la consulta de obligaciones disponibles para pagar o recaudar.
+El comprobante manual muestra el plazo del proveedor y la fecha que se usará
+si no se indica otra. Para una cuenta por cobrar se puede aplicar el vencimiento
+sugerido por el perfil de crédito activo del cliente.
+Las compras, ventas, nómina, saldos iniciales y demás
 orígenes generan sus propios efectos en el motor existente. Los anticipos
 requieren selección explícita para aplicarlos. La obligación o el anticipo
 conserva el auxiliar de su apertura al pagar, aplicar, corregir o anular.
