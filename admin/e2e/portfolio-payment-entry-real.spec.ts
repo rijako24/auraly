@@ -227,6 +227,7 @@ for (const supplier of [true, false]) {
     await page.goto(supplier ? `/dashboard/financial-traceability?new=1&supplier=${roleId}&fromPayables=1`
       : `/dashboard/cash-receipts?new=1&customer=${roleId}&fromReceivables=1`);
     await expect(form.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(name);
+    await form.getByLabel("Descripción", { exact: true }).fill(`Liquidación QA de ${reference}`);
     await form.getByRole("button", { name: "Ver documentos", exact: true }).click();
     const documents = form.getByRole("region", { name: "Documentos pendientes del tercero" });
     await documents.getByText("Filtros", { exact: true }).click();

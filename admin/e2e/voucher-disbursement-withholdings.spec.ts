@@ -83,6 +83,7 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
   async function openEgreso(documents: Array<[number, number]>) {
     await page.goto(`/dashboard/financial-traceability?new=1&supplier=${supplier.supplierId}&fromPayables=1`);
     await expect(main.getByRole("combobox", { name: "Seleccionar tercero principal" })).toContainText(supplierName);
+    await main.getByLabel("Descripción", { exact: true }).fill(`Egreso QA de retenciones ${suffix}`);
     await main.getByRole("button", { name: "Ver documentos", exact: true }).click();
     for (const [index, amount] of documents) {
       const number = documentLabel(index);
@@ -125,6 +126,8 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
     await page.getByPlaceholder("Buscar por código o nombre…").fill(cash.code);
     await page.getByRole("option", { name: new RegExp(`^${cash.code} · `) }).click();
     await row.getByRole("textbox", { name: "Crédito de la partida", exact: true }).fill(String(amount));
+    const copyCenter = row.getByRole("button", { name: /Copiar centro de costo de los documentos/ });
+    if (await copyCenter.isVisible()) await copyCenter.click();
   }
 
   async function confirm() {
