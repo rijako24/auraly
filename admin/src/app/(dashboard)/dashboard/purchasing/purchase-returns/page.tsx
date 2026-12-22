@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowDownLeft, PackageCheck, RotateCcw, WalletCards } from "lucide-react";
+import { ArrowDownLeft, PackageCheck, RotateCcw, Trash2, WalletCards } from "lucide-react";
 import { toast } from "sonner";
 import { DataTable } from "@/components/tables/data-table";
 import { ServerSearchInput } from "@/components/tables/server-search-input";
@@ -16,16 +16,23 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PurchaseReturnHistory } from "@/components/returns/purchase-return-history";
 import { useConfirmPurchaseReturn, useReturnableReceipts } from "@/hooks/use-purchase-returns";
-import { purchaseReturnsApi, type ReturnableReceipt, type ReturnableReceiptListItem, type SupplierNoteDetail, type SupplierNoteSummary } from "@/services/api/purchase-returns";
+import { purchaseReturnsApi, type PurchaseReturnUnlinked, type ReturnableReceipt, type ReturnableReceiptListItem, type SupplierNoteDetail, type SupplierNoteSummary } from "@/services/api/purchase-returns";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
-import { AccountSelect } from "@/components/accounting/account-select";
 import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { SupplierSiteSelect } from "@/components/parties/supplier-site-select";
 import { inventoryApi } from "@/services/api/inventory";
+import { ProductPicker } from "@/components/products/product-picker";
+import { PagedEntitySelect, type PagedEntityOption } from "@/components/forms/paged-entity-select";
+import { payablesApi, type PayableListItem } from "@/services/api/payables";
+
+type ReturnKind = "products" | "unlinked" | "discount";
+type UnlinkedLine = PurchaseReturnUnlinked["lines"][number] & { name: string };
 
 export default function PurchaseReturnsPage() {
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
@@ -34,21 +41,27 @@ export default function PurchaseReturnsPage() {
 }
 
 function PurchaseReturnsWorkspace() {
-  const permissions = useAuthStore((state) => new Set(state.user?.permissions ?? []));
-  const canCreate = permissions.has("purchasing.purchase-returns.create");
+  const permissions = useAuthStore((state) => state.user?.permissions);
+  const canRead = permissions?.includes("purchasing.purchase-returns.read") ?? false;
+  const canCreate = canRead && !!permissions?.includes("purchasing.purchase-returns.create");
+  const canConfirm = canCreate && !!permissions?.includes("purchasing.purchase-returns.confirm");
+  const [tab, setTab] = useState("new");
+  const activeTab = canCreate ? tab : "history";
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [onlyAvailable, setOnlyAvailable] = useState(true);
-  const [notesVisible, setNotesVisible] = useState(false);
   const [editing, setEditing] = useState<SupplierNoteDetail & SupplierNoteSummary>();
-  const [discountOpen, setDiscountOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [kind, setKind] = useState<ReturnKind>("products");
   const [selected, setSelected] = useState<ReturnableReceipt>();
+  const [loadingReceipt, setLoadingReceipt] = useState(false);
   const list = useReturnableReceipts({ page, pageSize, search: search.trim() || undefined,
     from: from || undefined, to: to || undefined,
-    withAvailableQuantity: onlyAvailable || undefined }, !notesVisible);
+    withAvailableQuantity: onlyAvailable || undefined }, canCreate &&
+    (editorOpen ? !editing && kind === "products" && !selected : activeTab === "new"));
 
   const columns = useMemo<ColumnDef<ReturnableReceiptListItem>[]>(() => [
     {
@@ -86,13 +99,34 @@ function PurchaseReturnsWorkspace() {
   ], []);
 
   const open = async (item: ReturnableReceiptListItem) => {
+    if (loadingReceipt) return;
     if (!item.hasAvailableQuantity) {
       toast.info("Esta entrada ya no tiene cantidades disponibles para devolver.");
       return;
     }
-    try { setSelected(await purchaseReturnsApi.getReceipt(item.goodsReceiptId)); }
+    setLoadingReceipt(true);
+    try {
+      setSelected(await purchaseReturnsApi.getReceipt(item.goodsReceiptId));
+      setKind("products");
+      setEditorOpen(true);
+    }
     catch { toast.error("No fue posible consultar la entrada y sus cantidades disponibles."); }
+    finally { setLoadingReceipt(false); }
   };
+
+  const receiptPicker = <div className="min-w-0 space-y-4" aria-busy={loadingReceipt}>
+    <section className="grid gap-3 rounded-2xl border bg-card p-4 sm:grid-cols-2 xl:grid-cols-[minmax(13rem,1fr)_11rem_11rem_auto] xl:items-end">
+      <ServerSearchInput value={search} onSearch={(value) => { setSearch(value); setPage(1); }} isSearching={list.isFetching} placeholder="Entrada, factura, proveedor, bodega o producto" />
+      <div className="space-y-2"><Label>Desde</Label><DatePicker value={from} onChange={(value) => { setFrom(value); setPage(1); }} /></div>
+      <div className="space-y-2"><Label>Hasta</Label><DatePicker value={to} onChange={(value) => { setTo(value); setPage(1); }} /></div>
+      <Button variant={onlyAvailable ? "secondary" : "outline"} onClick={() => { setOnlyAvailable((value) => !value); setPage(1); }}>Solo con saldo</Button>
+    </section>
+    <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading || loadingReceipt}
+      page={list.data?.page} pageSize={list.data?.pageSize} pageCount={list.data?.totalPages}
+      totalItems={list.data?.totalCount} enableRowSelection={false}
+      onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }}
+      onRowClick={open} />
+  </div>;
 
   return <div className="space-y-6">
     <header className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
@@ -100,123 +134,89 @@ function PurchaseReturnsWorkspace() {
         <p className="text-sm font-medium text-primary">Compras e inventario</p>
         <h1 className="text-3xl font-semibold tracking-tight">Devoluciones a proveedores</h1>
         <p className="mt-1 max-w-3xl text-muted-foreground">
-          Selecciona una entrada procesada. Auraly conserva el costo original y compensa
-          inventario, cuenta por pagar y contabilidad sin alterar el documento recibido.
+          Registra devoluciones de compra y consulta las notas crédito de tus proveedores.
         </p>
       </div>
-      {canCreate && permissions.has("purchasing.purchase-returns.confirm") &&
-        <Button onClick={() => setDiscountOpen(true)}>Nota crédito por valor</Button>}
+      {canCreate && <Button disabled={loadingReceipt} onClick={() => { setKind("products"); setEditorOpen(true); }}>Nueva devolución</Button>}
     </header>
 
-    <div className="flex flex-wrap gap-2">
-      <Button variant={notesVisible ? "outline" : "secondary"} aria-pressed={!notesVisible} onClick={() => setNotesVisible(false)}>Compras</Button>
-      <Button variant={notesVisible ? "secondary" : "outline"} aria-pressed={notesVisible} onClick={() => setNotesVisible(true)}>Notas crédito</Button>
-    </div>
-    {notesVisible ? <SupplierNotes canEdit={canCreate && permissions.has("purchasing.purchase-returns.confirm")}
-      onEdit={(note, receipt) => { setEditing(note); setSelected(receipt); setDiscountOpen(!!note.discount); }} /> : <>
+    {!canRead && <p role="alert">No tienes permiso para consultar devoluciones a proveedores.</p>}
+    {canRead && <Tabs value={activeTab} onValueChange={setTab} className="min-w-0 space-y-4">
+      <TabsList aria-label="Devoluciones a proveedores">
+        {canCreate && <TabsTrigger value="new">Nueva devolución</TabsTrigger>}
+        <TabsTrigger value="history">Devoluciones realizadas</TabsTrigger>
+      </TabsList>
+      <TabsContent value="history" forceMount hidden={activeTab !== "history"}>
+        <PurchaseReturnHistory active={activeTab === "history"} canEdit={canConfirm}
+          onEdit={(note, receipt) => { setEditing(note); setSelected(receipt); setKind(receipt ? "products" : note.unlinked ? "unlinked" : "discount"); setEditorOpen(true); }} />
+      </TabsContent>
+      {canCreate && <TabsContent value="new" className="space-y-4">
     <section className="grid gap-3 md:grid-cols-3">
       <Summary icon={PackageCheck} label="Entradas encontradas" value={String(list.data?.totalCount ?? 0)} />
       <Summary icon={ArrowDownLeft} label="Efecto físico" value="Salida al costo original" />
       <Summary icon={WalletCards} label="Efecto financiero" value="CxP o saldo a favor" />
     </section>
 
-    <section className="grid gap-3 rounded-2xl border bg-card p-4 md:grid-cols-[minmax(16rem,1fr)_11rem_11rem_auto] md:items-end">
-      <ServerSearchInput value={search} onSearch={(value) => { setSearch(value); setPage(1); }} isSearching={list.isFetching} placeholder="Entrada, factura, proveedor, bodega o producto" />
-      <div className="space-y-2"><Label>Desde</Label><DatePicker value={from} onChange={(value) => { setFrom(value); setPage(1); }} /></div>
-      <div className="space-y-2"><Label>Hasta</Label><DatePicker value={to} onChange={(value) => { setTo(value); setPage(1); }} /></div>
-      <Button variant={onlyAvailable ? "secondary" : "outline"} onClick={() => { setOnlyAvailable((value) => !value); setPage(1); }}>Solo con saldo</Button>
-    </section>
+    {!editorOpen && receiptPicker}
 
-    <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading}
-      page={list.data?.page} pageSize={list.data?.pageSize} pageCount={list.data?.totalPages}
-      totalItems={list.data?.totalCount} enableRowSelection={false}
-      onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }}
-      onRowClick={canCreate ? open : undefined} />
-
-    </>}
-    <ReturnEditor editing={editing} key={editing?.returnId ?? selected?.goodsReceiptId ?? String(discountOpen)} receipt={selected} open={!!selected || discountOpen} canConfirm={permissions.has("purchasing.purchase-returns.confirm")} canManageReasons={permissions.has("inventory.reasons.manage")}
-      onClose={() => { setSelected(undefined); setDiscountOpen(false); setEditing(undefined); }} />
+      </TabsContent>}
+    </Tabs>}
+    {canCreate && editorOpen && <ReturnEditor editing={editing} key={editing?.returnId ?? "new"} receipt={selected}
+      kind={kind} onKindChange={(value) => { setKind(value); setSelected(undefined); }} receiptPicker={receiptPicker}
+      loadingReceipt={loadingReceipt} canConfirm={canConfirm} canManageReasons={!!permissions?.includes("inventory.reasons.manage")}
+      onClose={() => { setSelected(undefined); setEditorOpen(false); setEditing(undefined); }} />}
   </div>;
 }
 
-function SupplierNotes({ canEdit, onEdit }: {
-  canEdit: boolean;
-  onEdit: (note: SupplierNoteDetail & SupplierNoteSummary, receipt?: ReturnableReceipt) => void;
-}) {
-  const tenant = useTenantContextStore(state => state.selectedTenantId);
-  const business = useBusinessContextStore(state => state.selectedBusinessId);
-  const [params, setParams] = useState({ page: 1, pageSize: 25, search: "" });
-  const [loading, setLoading] = useState<string>();
-  const notes = useQuery({
-    queryKey: ["supplier-notes", tenant, business, params],
-    queryFn: () => purchaseReturnsApi.listNotes(params),
-    enabled: !!tenant && !!business,
-  });
-  const edit = async (row: SupplierNoteSummary) => {
-    setLoading(row.returnId);
-    try {
-      const [detail, receipt] = await Promise.all([
-        purchaseReturnsApi.getNote(row.returnId),
-        row.originalGoodsReceiptId ? purchaseReturnsApi.getReceipt(row.originalGoodsReceiptId) : undefined,
-      ]);
-      if (!detail || (!receipt && !detail.discount)) {
-        toast.error("Esta nota ya no está disponible para edición."); return;
-      }
-      const prior = new Map(detail.lines.map(line => [line.originalLineNumber, line.quantity]));
-      onEdit({ ...row, ...detail }, receipt && { ...receipt, lines: receipt.lines.map(line => {
-        const own = prior.get(line.originalLineNumber) ?? 0;
-        return { ...line, availableQuantity: line.availableQuantity + own, returnedQuantity: line.returnedQuantity - own };
-      }) });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo abrir la nota.");
-    } finally { setLoading(undefined); }
-  };
-  const columns: ColumnDef<SupplierNoteSummary>[] = [
-    { accessorKey: "documentNumber", header: "Nota crédito", cell: ({ row }) => <>
-      <p className="font-medium">{row.original.documentNumber}</p>
-      <span className="text-xs text-muted-foreground">{formatDateTime(row.original.returnedAt)}</span></> },
-    { accessorKey: "supplierName", header: "Proveedor" },
-    { id: "type", header: "Tipo", cell: ({ row }) => row.original.originalGoodsReceiptId ? "Devolución" : "Por valor" },
-    { accessorKey: "totalAmount", header: "Total", cell: ({ row }) => formatCurrency(row.original.totalAmount) },
-    { id: "actions", header: "Estado", cell: ({ row }) => row.original.isFiscal ? "Nota de ajuste DIAN" :
-      !row.original.posted ? "Sin contabilizar" : !canEdit ? "Contabilizada" :
-        <Button variant="outline" size="sm" disabled={!!loading} onClick={() => edit(row.original)}>
-          {loading === row.original.returnId ? "Abriendo…" : "Editar nota"}</Button> },
-  ];
-  return <>
-    <ServerSearchInput value={params.search} isSearching={notes.isFetching} placeholder="Nota o proveedor"
-      onSearch={search => setParams(prev => ({ ...prev, search, page: 1 }))} />
-    {notes.isError ? <p role="alert">No se pudieron consultar las notas crédito.</p> :
-      <DataTable columns={columns} data={notes.data?.items ?? []} isLoading={notes.isLoading}
-        page={params.page} pageSize={params.pageSize} totalItems={notes.data?.totalCount}
-        pageCount={Math.ceil((notes.data?.totalCount ?? 0) / params.pageSize)} enableRowSelection={false}
-        onPaginationChange={(page, pageSize) => setParams(prev => ({ ...prev, page, pageSize }))} />}
-  </>;
-}
 
-function ReturnEditor({ receipt, editing, open, canConfirm, canManageReasons, onClose }: {
+function ReturnEditor({ receipt, editing, kind, onKindChange, receiptPicker, loadingReceipt, canConfirm, canManageReasons, onClose }: {
   editing?: SupplierNoteDetail & SupplierNoteSummary;
   canManageReasons: boolean;
-  receipt?: ReturnableReceipt; open: boolean; canConfirm: boolean; onClose: () => void;
+  receipt?: ReturnableReceipt; canConfirm: boolean; onClose: () => void;
+  kind: ReturnKind; onKindChange: (kind: ReturnKind) => void; receiptPicker: React.ReactNode; loadingReceipt: boolean;
 }) {
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const tenantId = useTenantContextStore((state) => state.selectedTenantId);
   const confirm = useConfirmPurchaseReturn();
   const [returnId] = useState(() => crypto.randomUUID());
   const returnedAt = useRef<string | null>(null);
-  const reasonsQuery = useQuery({queryKey:["business-reasons",tenantId,businessId,"PurchaseReturn"],queryFn:()=>inventoryApi.businessReasons("PurchaseReturn"),enabled:open&&!!tenantId&&!!businessId});
+  const reasonsQuery = useQuery({queryKey:["business-reasons",tenantId,businessId,"PurchaseReturn"],queryFn:()=>inventoryApi.businessReasons("PurchaseReturn"),enabled:!!tenantId&&!!businessId});
+  const options = useQuery({ queryKey: ["purchase-return-options", tenantId, businessId],
+    queryFn: purchaseReturnsApi.options, enabled: (kind !== "products" || !!receipt) && !!tenantId && !!businessId,
+    refetchOnWindowFocus: false });
   const [reason, setReason] = useState(editing?.reasonCode ?? "");
   const [notes, setNotes] = useState(editing?.notes ?? "");
   const [quantities, setQuantities] = useState<Record<number, number>>(() => Object.fromEntries(editing?.lines.map(line => [line.originalLineNumber, line.quantity]) ?? []));
-  const { sole } = useSingleActiveCostCenter(tenantId, open && !receipt);
-  const [discount, setDiscount] = useState(editing?.discount ?? { supplierId: "", partySiteId: "", accountId: "", costCenterId: "", amount: 0 });
+  const { sole } = useSingleActiveCostCenter(tenantId, kind !== "products");
+  const [discount, setDiscount] = useState(editing?.discount ?? { supplierId: editing?.unlinked?.supplierId ?? "",
+    partySiteId: editing?.unlinked?.partySiteId ?? "", costCenterId: editing?.unlinked?.costCenterId ?? "", amount: 0, payableId: null });
+  const [payableOption, setPayableOption] = useState<(PagedEntityOption & { outstanding?: number }) | null>(() =>
+    editing?.discount?.payableId && editing.adjustedPayableNumber
+      ? { value: editing.discount.payableId, label: editing.adjustedPayableNumber } : null);
+  const [warehouseId, setWarehouseId] = useState(editing?.unlinked?.warehouseId ?? "");
+  const [unlinkedLines, setUnlinkedLines] = useState<UnlinkedLine[]>(() => editing?.unlinked?.lines.map((line, index) =>
+    ({ ...line, name: editing.lines[index]?.description ?? line.productId })) ?? []);
   const centerId = discount.costCenterId || sole?.costCenterId || "";
-  if (!open || !businessId) return null;
+  if (!businessId) return null;
   const chosen = (receipt?.lines ?? []).filter((line) => (quantities[line.originalLineNumber] ?? 0) > 0);
-  const estimatedTotal = !receipt ? discount.amount : chosen.reduce((total, line) => total +
-    line.lineTotal * (quantities[line.originalLineNumber] ?? 0) / line.receivedQuantity, 0);
+  const estimatedTotal = kind === "discount" ? discount.amount : kind === "unlinked"
+    ? unlinkedLines.reduce((total, line) => total + line.quantity * line.unitValue, 0)
+    : chosen.reduce((total, line) => total + line.lineTotal * (quantities[line.originalLineNumber] ?? 0) / line.receivedQuantity, 0);
+  // An edit first reverses the previous application. Do not quote the current
+  // balance as the restored balance, or gross as net for discounted receipts.
+  const availablePayable = editing ? null : kind === "discount" ? payableOption?.outstanding
+    : kind === "products" && !receipt?.hasSettlementAdjustments ? receipt?.availablePayable : null;
+  const estimatedPayableCredit = availablePayable != null && availablePayable >= 0
+    ? Math.min(estimatedTotal, availablePayable) : null;
+  const showsSupplierCredit = estimatedPayableCredit != null ? estimatedTotal > estimatedPayableCredit
+    : kind === "unlinked" || (kind === "discount" && !discount.payableId);
 
-  const complete = receipt ? chosen.length > 0 : !!(discount.supplierId && discount.partySiteId && discount.accountId && centerId && discount.amount > 0);
+  const supplierReady = !!(discount.supplierId && discount.partySiteId && centerId);
+  const complete = kind === "products" ? chosen.length > 0 : supplierReady && (kind === "unlinked"
+    ? !!warehouseId && unlinkedLines.length > 0 && unlinkedLines.length <= 200 && unlinkedLines.every(line => line.quantity > 0 && line.unitValue > 0)
+    : discount.amount > 0);
+  const updateUnlinkedLine = (productId: string, change: Partial<Pick<UnlinkedLine, "quantity" | "unitValue">>) =>
+    setUnlinkedLines(current => current.map(line => line.productId === productId ? { ...line, ...change } : line));
   const submit = async () => {
     if (!reason) { toast.error("Selecciona un motivo de devolución."); return; }
     if (!complete) return;
@@ -227,7 +227,12 @@ function ReturnEditor({ receipt, editing, open, canConfirm, canManageReasons, on
       const result = await confirm.mutateAsync({
         returnId, businessId, replacesReturnId: editing?.returnId,
         originalGoodsReceiptId: receipt?.goodsReceiptId ?? null,
-        discount: receipt ? undefined : { ...discount, costCenterId: centerId },
+        discount: kind === "discount" ? {
+          supplierId: discount.supplierId, partySiteId: discount.partySiteId, costCenterId: centerId,
+          amount: discount.amount, payableId: discount.payableId,
+        } : undefined,
+        unlinked: kind === "unlinked" ? { supplierId: discount.supplierId, partySiteId: discount.partySiteId,
+          warehouseId, costCenterId: centerId, lines: unlinkedLines.map(({ productId, quantity, unitValue }) => ({ productId, quantity, unitValue })) } : undefined,
         returnedAt: returnedAt.current ??= new Date().toISOString(), reasonCode: reason,
         notes: notes.trim() || null,
         lines: chosen.map((line) => ({
@@ -240,21 +245,64 @@ function ReturnEditor({ receipt, editing, open, canConfirm, canManageReasons, on
     } catch (error) { toast.error(error instanceof Error ? error.message : "No fue posible confirmar la devolución."); }
   };
 
-  return <Dialog open={open} onOpenChange={(value) => { if (!value && !confirm.isPending) onClose(); }}>
-    <DialogContent showClose={!confirm.isPending} className="max-h-[92vh] max-w-5xl overflow-y-auto">
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2"><RotateCcw className="h-5 w-5 text-primary" /> {editing ? `Editar nota ${editing.documentNumber}` : receipt ? "Nueva devolución" : "Nota crédito por valor"}</DialogTitle>
+  const locked = confirm.isPending || loadingReceipt;
+  return <Dialog open onOpenChange={(value) => { if (!value && !locked) onClose(); }}>
+    <DialogContent showClose={!locked} className="flex max-h-[94dvh] w-[96vw] max-w-5xl flex-col gap-0 overflow-hidden p-0">
+      <DialogHeader className="shrink-0 border-b px-4 py-4 sm:px-6">
+        <DialogTitle className="flex items-center gap-2"><RotateCcw className="h-5 w-5 text-primary" /> {editing ? `Editar nota ${editing.documentNumber}` : "Nueva devolución"}</DialogTitle>
         <DialogDescription>
           {receipt ? `${receipt.documentNumber} · ${receipt.supplierName} · ${receipt.warehouseName}`
-            : "Descuento general sin compra asociada. Genera saldo a favor de la empresa con este proveedor."}
+            : "Registra una devolución o una nota crédito del proveedor."}
         </DialogDescription>
       </DialogHeader>
+      <div className="min-h-0 space-y-5 overflow-y-auto px-4 py-4 sm:px-6">
+        <section className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="min-w-0 space-y-2"><Label className="flex min-h-5 items-center" htmlFor="purchase-return-kind">Tipo de devolución</Label>
+            <Select value={kind} disabled={locked || !!editing} onValueChange={(value: ReturnKind) => {
+              setQuantities({});
+              onKindChange(value);
+            }}>
+              <SelectTrigger id="purchase-return-kind" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="products">Productos de una compra</SelectItem>
+                <SelectItem value="unlinked">Productos sin compra asociada</SelectItem>
+                <SelectItem value="discount">Nota crédito por valor</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-0 space-y-2"><div className="flex min-h-5 items-center justify-between gap-2"><Label htmlFor="purchase-return-reason">Motivo</Label>
+            {canManageReasons && <a className="text-xs text-primary underline" href="/dashboard/settings/masters?reasonOperation=PurchaseReturn"
+              target="_blank" rel="noopener noreferrer">Administrar motivos</a>}</div><Select value={reason} onValueChange={setReason} disabled={locked}>
+            <SelectTrigger id="purchase-return-reason" className="w-full"><SelectValue placeholder="Selecciona un motivo" /></SelectTrigger><SelectContent>
+              {(reasonsQuery.data ?? []).map(item => <SelectItem key={item.inventoryReasonId} value={item.code}>{item.name}</SelectItem>)}
+            </SelectContent></Select>
+          </div>
+          <div className="min-w-0 space-y-2">
+            <Label className="flex min-h-5 items-center">Centro de costo</Label>
+            <CostCenterSelect
+              ariaLabel={kind === "products" ? "Centro de costo de la compra" :
+                kind === "discount" ? "Centro de costo del descuento" : "Centro de costo de la devolución"}
+              value={kind === "products" ? receipt?.costCenterId ?? null : centerId || null}
+              selected={kind !== "products" && sole?.costCenterId === centerId ? sole : undefined}
+              selectedName={kind === "products" ? receipt?.costCenterLabel : undefined}
+              emptyLabel={kind === "products" && !receipt?.costCenterId
+                ? receipt ? "Sin centro registrado" : "Selecciona la compra" : undefined}
+              disabled={locked || kind === "products"}
+              onChange={costCenterId => setDiscount({ ...discount, costCenterId: costCenterId ?? "" })}
+            />
+          </div>
+        </section>
 
-      {receipt ? <>
-      <div className="grid gap-4 rounded-2xl border bg-muted/30 p-4 md:grid-cols-3">
+      {kind === "products" ? receipt ? <>
+      <div className="grid gap-3 border-y py-3 sm:grid-cols-2 lg:grid-cols-4">
         <Info label="Factura del proveedor" value={receipt.supplierInvoiceNumber ?? "Sin referencia"} />
         <Info label="Fecha de entrada" value={formatDateTime(receipt.receivedAt)} />
         <Info label="Total recibido" value={formatCurrency(receipt.grandTotal)} />
+        {receipt.purchaseEvidenceType && <Info label="Tratamiento fiscal" value={
+          receipt.purchaseEvidenceType === "BuyerElectronicSupportDocument" ? "Nota de ajuste electrónica" :
+            receipt.purchaseEvidenceType === "SupplierElectronicInvoice" ? "Nota crédito emitida por el proveedor" :
+              "Devolución interna"
+        } />}
       </div>
 
       <div className="flex justify-end">
@@ -287,43 +335,88 @@ function ReturnEditor({ receipt, editing, open, canConfirm, canManageReasons, on
         </div>)}
       </div>
 
-      </> : <fieldset disabled={confirm.isPending} className="grid gap-4 md:grid-cols-2">
+      </> : <section className="space-y-3" aria-label="Seleccionar compra"><h3 className="font-semibold">Selecciona la entrada de compra</h3>{receiptPicker}</section> :
+      <fieldset disabled={confirm.isPending} className="grid gap-4 md:grid-cols-2">
         <div className="space-y-2"><Label>Proveedor y sede</Label>
           <SupplierSiteSelect disabled={!!editing} sourceKey="purchase-return-supplier-sites" value={discount.partySiteId}
-            onChange={(partySiteId, item) => setDiscount({ ...discount, partySiteId, supplierId: item?.supplierId ?? "" })}/></div>
-        <div className="space-y-2"><Label>Centro de costo</Label><CostCenterSelect value={centerId || null} selected={sole?.costCenterId === centerId ? sole : undefined}
-          onChange={costCenterId => setDiscount({ ...discount, costCenterId: costCenterId ?? "" })} ariaLabel="Centro de costo del descuento"/></div>
-        <div className="space-y-2"><Label>Cuenta del descuento</Label>
-          <AccountSelect ariaLabel="Cuenta del descuento" value={discount.accountId} onChange={(accountId, account) => {
-            if (account && !["Expense", "Revenue", "Cost"].includes(account.accountType)) {
-              toast.error("Selecciona un auxiliar de ingreso, gasto o costo."); return;
-            }
-            setDiscount({ ...discount, accountId });
-          }}/></div>
-        <div className="space-y-2"><Label>Valor del descuento (COP)</Label>
+            onChange={(partySiteId, item) => {
+              setDiscount({ ...discount, partySiteId, supplierId: item?.supplierId ?? "", payableId: null });
+              setPayableOption(null);
+            }}/></div>
+        {kind === "discount" ? <><div className="space-y-2"><Label>Valor del descuento (COP)</Label>
           <FormattedNumberInput maximumFractionDigits={4} ariaLabel="Valor del descuento" value={discount.amount || ""}
             onValueChange={amount => setDiscount({ ...discount, amount: amount ?? 0 })}/></div>
+        <div className="space-y-2 md:col-span-2">
+          <p className="text-sm font-medium">Obligación a descontar</p>
+          <PagedEntitySelect<PayableListItem>
+            value={discount.payableId ?? ""} selectedOption={payableOption}
+            disabled={locked || !!editing || !discount.supplierId || !discount.partySiteId}
+            queryKey={["purchase-return-payables", tenantId, businessId, discount.supplierId, discount.partySiteId]}
+            ariaLabel="Obligación a descontar" placeholder="Seleccionar obligación (opcional)" searchPlaceholder="Buscar documento"
+            loadPage={(search, page, pageSize) => payablesApi.list({ page, pageSize, search,
+              supplierId: discount.supplierId, partySiteId: discount.partySiteId, outstandingOnly: true })}
+            getOption={item => ({ value: item.payableId, label: item.documentNumber,
+              description: `Pendiente ${formatCurrency(item.outstandingAmount, item.currencyCode)}` })}
+            onChange={(payableId, option, item) => {
+              setDiscount({ ...discount, payableId });
+              setPayableOption({ ...option, outstanding: item?.outstandingAmount });
+            }}
+            onClear={discount.payableId && !editing ? () => { setDiscount({ ...discount, payableId: null }); setPayableOption(null); } : undefined}
+          />
+          <p className="text-xs text-muted-foreground">Se descuenta del saldo pendiente. El excedente queda a favor con el proveedor.</p>
+        </div></> :
+          <div className="space-y-2"><Label htmlFor="purchase-return-warehouse">Bodega</Label>
+            <Select value={warehouseId} onValueChange={setWarehouseId} disabled={locked || !!editing}>
+              <SelectTrigger id="purchase-return-warehouse" className="w-full"><SelectValue placeholder="Selecciona una bodega" /></SelectTrigger>
+              <SelectContent>{options.data?.warehouses.map(warehouse => <SelectItem key={warehouse.warehouseId}
+                value={warehouse.warehouseId}>{warehouse.code} · {warehouse.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>}
       </fieldset>}
-      <div className="grid gap-4 lg:grid-cols-[18rem_minmax(0,1fr)_14rem] lg:items-end">
-        <div className="space-y-2"><div className="flex items-center justify-between gap-2"><Label>Motivo</Label>
-          {canManageReasons && <a className="text-xs text-primary underline" href="/dashboard/settings/masters?reasonOperation=PurchaseReturn"
-            target="_blank" rel="noopener noreferrer">Administrar motivos</a>}</div><Select value={reason} onValueChange={setReason} disabled={confirm.isPending}>
-          <SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
-            {(reasonsQuery.data??[]).map(item => <SelectItem key={item.inventoryReasonId} value={item.code}>{item.name}</SelectItem>)}
-          </SelectContent></Select></div>
-        <div className="space-y-2"><Label>Observación</Label><Textarea value={notes} disabled={confirm.isPending}
-          onChange={(event) => setNotes(event.target.value)} placeholder="Evidencia o acuerdo con el proveedor" /></div>
+      {kind === "unlinked" && <section className="space-y-3" aria-label="Productos a devolver">
+        <ProductPicker businessId={businessId} warehouseId={warehouseId || undefined} selectedProductIds={new Set(unlinkedLines.map(line => line.productId))} forPurchaseReturn
+          disabled={!warehouseId || locked || unlinkedLines.length >= 200} onSelect={(product) => {
+            setUnlinkedLines(current => current.some(line => line.productId === product.productId) ? current : [
+              ...current, { productId: product.productId, name: product.productName, quantity: 1, unitValue: 0 },
+            ]);
+          }} />
+        {unlinkedLines.length > 0 && <div className="divide-y rounded-xl border">{unlinkedLines.map(line =>
+          <div key={line.productId} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3 p-3 md:grid-cols-[minmax(0,1fr)_8rem_11rem_auto]">
+            <p className="col-span-full font-medium wrap-anywhere md:col-span-1 md:self-center">{line.name}</p>
+            <div className="space-y-1"><span className="text-xs text-muted-foreground">Cantidad</span>
+              <FormattedNumberInput ariaLabel={`Cantidad de ${line.name}`} maximumFractionDigits={6} value={line.quantity || ""}
+                disabled={locked} onValueChange={value => updateUnlinkedLine(line.productId, { quantity: value ?? 0 })} /></div>
+            <div className="space-y-1"><span className="text-xs text-muted-foreground">Valor unitario</span>
+              <FormattedNumberInput ariaLabel={`Valor unitario de ${line.name}`} maximumFractionDigits={6} value={line.unitValue || ""}
+                disabled={locked} onValueChange={value => updateUnlinkedLine(line.productId, { unitValue: value ?? 0 })} /></div>
+            <Button type="button" size="icon" variant="ghost" aria-label={`Quitar ${line.name}`} disabled={locked}
+              onClick={() => setUnlinkedLines(current => current.filter(item => item.productId !== line.productId))}><Trash2 /></Button>
+          </div>)}</div>}
+      </section>}
+      {(receipt || kind !== "products") && <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(17rem,35%)]">
+        <div className="space-y-2"><Label htmlFor="purchase-return-notes">Observación</Label><Textarea id="purchase-return-notes" value={notes} disabled={confirm.isPending}
+          maxLength={1000} onChange={(event) => setNotes(event.target.value)} placeholder="Evidencia o acuerdo con el proveedor" /></div>
         <Card className="border-primary/20 bg-primary/5"><CardContent className="p-4">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{receipt ? "Total estimado" : "Saldo a favor"}</p>
+          <p className="text-xs uppercase tracking-wide text-muted-foreground">{receipt || kind === "discount" && discount.payableId ? "Total estimado" : "Saldo a favor"}</p>
           <p className="text-2xl font-semibold">{formatCurrency(estimatedTotal)}</p>
-          <p className="text-xs text-muted-foreground">{receipt ? "Se conserva el redondeo original." : "Sin movimiento de inventario."}</p>
+          {estimatedPayableCredit !== null && <dl className="mt-2 space-y-1 text-sm">
+            <div className="flex justify-between gap-2"><dt>A la obligación</dt><dd>{formatCurrency(estimatedPayableCredit)}</dd></div>
+            <div className="flex justify-between gap-2"><dt>Saldo a favor</dt><dd>{formatCurrency(estimatedTotal - estimatedPayableCredit)}</dd></div>
+          </dl>}
+          {showsSupplierCredit && options.data?.account && <p className="mt-2 break-words text-xs text-muted-foreground">
+            Auxiliar de saldo a favor · {options.data.account.code} · {options.data.account.name}
+          </p>}
+          <p className="mt-2 text-xs text-muted-foreground">{receipt?.hasSettlementAdjustments
+            ? "Valor bruto. La liquidación conserva las retenciones y descuentos de la compra."
+            : receipt ? "Se conserva el redondeo original." : kind === "discount" ? "Sin movimiento de inventario." : "Valor reconocido por el proveedor."}</p>
         </CardContent></Card>
+      </div>}
       </div>
 
-      <DialogFooter>
-        <Button variant="outline" disabled={confirm.isPending} onClick={onClose}>Cancelar</Button>
-        <Button disabled={!canConfirm || !reason || !complete || confirm.isPending} onClick={submit}>
-          <RotateCcw className="mr-2 h-4 w-4" /> {editing ? "Guardar corrección" : receipt ? "Confirmar devolución" : "Confirmar nota crédito"}
+      <DialogFooter className="shrink-0 border-t bg-background px-4 py-3 sm:px-6">
+        <Button variant="outline" disabled={locked} onClick={onClose}>Cancelar</Button>
+        <Button disabled={!canConfirm || !reason || !complete || locked} onClick={submit}>
+          <RotateCcw className="mr-2 h-4 w-4" /> {editing ? "Guardar corrección" : kind === "discount" ? "Confirmar nota crédito" : "Confirmar devolución"}
         </Button>
       </DialogFooter>
     </DialogContent>

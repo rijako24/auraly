@@ -91,8 +91,20 @@ public sealed class SalesReturnService(
         if (string.IsNullOrWhiteSpace(request.ReasonDescription) ||
             request.ReasonDescription.Trim().Length > 300)
             throw new SalesReturnValidationException("Indica un motivo de devolución de máximo 300 caracteres.");
-        if (request.Lines.Count == 0 || request.Lines.Count > 500)
+        if (request.Lines is null)
+            throw new SalesReturnValidationException("Indica las líneas de la devolución.");
+        var valueOnly = request.ValueAdjustmentAmount.HasValue;
+        if (request.ValueAdjustmentAmount is { } value && (value is <= 0 or >= 1_000_000_000_000_000m ||
+            decimal.Round(value, 4) != value ||
+            request.Lines.Count != 0 || request.ReturnedChargeIds is { Count: > 0 } ||
+            request.DispatchId is not null || request.ReturnScopeCode != SalesReturnScopes.Partial ||
+            request.ReasonCode == SalesReturnReasonCodes.RestaurantPreparedCancellation))
+            throw new SalesReturnValidationException("La nota por valor requiere un importe positivo y una venta de origen sin cantidades ni cargos seleccionados.");
+        if ((!valueOnly && request.Lines.Count == 0) || request.Lines.Count > 500)
             throw new SalesReturnValidationException("La devolución debe contener entre 1 y 500 líneas.");
+        if (request.ExpectedReceivableOutstanding is { } expected &&
+            (expected < 0 || request.EconomicResolution == ReturnEconomicResolutions.ReverseUncollected || request.DispatchId is not null))
+            throw new SalesReturnValidationException("El saldo de cartera indicado para la devolución no es válido.");
         if (request.Lines.Select(line => line.OriginalLineNumber).Distinct().Count() != request.Lines.Count)
             throw new SalesReturnValidationException("Una línea de la venta original no puede repetirse.");
         foreach (var line in request.Lines)

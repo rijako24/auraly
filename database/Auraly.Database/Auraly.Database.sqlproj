@@ -85,6 +85,8 @@
     <Build Include="Functions\ConfiguredPostingAccount.sql" />
     <Build Include="Functions\PaymentPostingCategory.sql" />
     <Build Include="Functions\SalePaymentPostingFacts.sql" />
+    <Build Include="Functions\SaleRefundAvailability.sql" />
+    <Build Include="Functions\ReturnSourceCostCenter.sql" />
     <Build Include="Functions\SaleCreditCollectionFacts.sql" />
     <Build Include="Functions\PaymentMethodCandidateReadiness.sql" />
     <Build Include="Functions\PaymentMethodAccountReadiness.sql" />
@@ -191,7 +193,11 @@
     <Build Include="Schemas\Compliance.sql" />
     <Build Include="Schemas\Reporting.sql" />
     <Build Include="Schemas\Payroll.sql" />
+    <Build Include="StoredProcedures\PayrollContributionReportDefaults.sql" />
+    <Build Include="StoredProcedures\PayrollInstitutionsProvision.sql" />
     <Build Include="Functions\PayrollPayableRunEmployees.sql" />
+    <Build Include="Functions\PayrollContributionLedger.sql" />
+    <Build Include="Functions\PayrollContributionBalances.sql" />
     <Build Include="Functions\PayrollEligibleRunEmployments.sql" />
     <Build Include="Functions\PayrollCalculationSourceVersions.sql" />
     <Build Include="Functions\PayrollProfileRuleConfiguration.sql" />
@@ -292,6 +298,7 @@
     <Build Include="Tables\AuditLogs.sql" />
     <Build Include="Tables\Warehouses.sql" />
 
+    <Build Include="StoredProcedures\PartyIdentityResolve.sql" />
     <Build Include="Tables\EnrolledDevices.sql" />
     <Build Include="Tables\PosDevicePermissions.sql" />
     <Build Include="Tables\PosEnrollmentSessions.sql" />

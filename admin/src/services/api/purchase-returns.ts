@@ -1,4 +1,5 @@
 import { apiClient, withPagedDefaults } from "./client";
+import type { PurchaseEvidenceType } from "./goods-receipts";
 
 export interface ReturnableReceiptLine {
   originalLineNumber: number;
@@ -25,6 +26,11 @@ export interface ReturnableReceipt {
   currencyCode: string;
   grandTotal: number;
   lines: ReturnableReceiptLine[];
+  costCenterLabel?: string | null;
+  costCenterId?: string | null;
+  purchaseEvidenceType?: PurchaseEvidenceType | null;
+  availablePayable?: number | null;
+  hasSettlementAdjustments?: boolean;
 }
 
 export interface ReturnableReceiptListItem {
@@ -65,15 +71,48 @@ export interface SupplierNoteSummary {
   originalGoodsReceiptId: string | null;
   posted: boolean;
   isFiscal: boolean;
+  originalDocumentNumber: string | null;
+  supplierInvoiceNumber: string | null;
+  status: "Accepted" | "Processed";
+  fiscalStatus: string | null;
+  accountingStatus: string | null;
+  isUnlinked: boolean;
 }
-export type SupplierNoteDetail = Pick<ConfirmPurchaseReturnRequest, "reasonCode" | "notes" | "lines" | "discount">;
+export type SupplierNoteDetail = Pick<ConfirmPurchaseReturnRequest, "reasonCode" | "notes" | "discount"> & {
+  reasonName: string;
+  netAmount: number;
+  taxAmount: number;
+  payableCreditAmount: number | null;
+  supplierCreditAmount: number | null;
+  withholdingAmount: number;
+  supplierCreditAccount?: PurchaseReturnAccount | null;
+  adjustedPayableNumber?: string | null;
+  unlinked: PurchaseReturnUnlinked | null;
+  lines: Array<{ originalLineNumber: number; quantity: number; description: string; lineTotal: number }>;
+};
+
+export type PurchaseReturnUnlinked = {
+  supplierId: string;
+  partySiteId: string;
+  warehouseId: string;
+  costCenterId: string;
+  lines: Array<{ productId: string; quantity: number; unitValue: number }>;
+};
+type PurchaseReturnAccount = { accountId: string; code: string; name: string };
+
+type SupplierNoteQuery = {
+  search?: string; supplierId?: string; from?: string; to?: string; page: number; pageSize: number;
+  sortBy?: string; sortDirection?: "asc" | "desc";
+};
 
 export interface ConfirmPurchaseReturnRequest {
   replacesReturnId?: string;
   returnId: string;
   businessId: string;
   originalGoodsReceiptId: string | null;
-  discount?: { supplierId: string; partySiteId: string; accountId: string; costCenterId: string; amount: number };
+  discount?: { supplierId: string; partySiteId: string; accountId?: string | null; costCenterId: string; amount: number; payableId?: string | null };
+  unlinked?: PurchaseReturnUnlinked;
+  supplierCreditAccountId?: string;
   returnedAt: string;
   reasonCode: string;
   notes: string | null;
@@ -81,7 +120,9 @@ export interface ConfirmPurchaseReturnRequest {
 }
 
 export const purchaseReturnsApi = {
-  listNotes: (params: { search?: string; page: number; pageSize: number }) =>
+  options: () => apiClient.get<{ account: PurchaseReturnAccount | null;
+    warehouses: Array<{ warehouseId: string; code: string; name: string }> }>("/commerce/v1/purchase-returns/options"),
+  listNotes: (params: SupplierNoteQuery) =>
     apiClient.get<{ items: SupplierNoteSummary[]; totalCount: number; page: number; pageSize: number }>(
       "/commerce/v1/purchase-returns/notes", withPagedDefaults(params),
     ),

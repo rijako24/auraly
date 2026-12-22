@@ -73,7 +73,7 @@ public sealed record ReturnableSaleLine(
     decimal UntaxedAmount,
     decimal TaxAmount,
     decimal LineTotal,
-    string Barcodes);
+    string Barcodes, decimal ReturnedLineTotal = 0m, bool HasValueAdjustment = false);
 
 public sealed record ReturnableSaleCharge(
     Guid AppliedChargeId,
@@ -107,7 +107,10 @@ public sealed record ReturnableSale(
     decimal OriginalRounding = 0m,
     decimal UnroundedOutstanding = 0m,
     decimal RemainingRounding = 0m,
-    bool IsRestaurant = false);
+    bool IsRestaurant = false,
+    decimal? RefundAvailable = null,
+    bool HasWithholdings = false,
+    string? CostCenterLabel = null);
 
 public sealed record SalesReturnQuery(
     int Page,
@@ -130,7 +133,7 @@ public sealed record SalesReturnListItem(
     decimal TotalAmount,
     string Status,
     string? FiscalStatus,
-    string ReasonCode,string? OriginalFiscalNumber = null);
+    string ReasonCode, string? OriginalFiscalNumber = null, string? CorrectionCode = null);
 
 public sealed record SalesReturnPage(
     IReadOnlyList<SalesReturnListItem> Items,
@@ -169,5 +172,8 @@ public sealed record SalesReturnDetail(
     int PrintTemplateVersion = 1)
 {
     public string? OriginalFiscalNumber { get; init; }
+    public string? CorrectionCode { get; init; }
+    public decimal? ReceivableReversalAmount { get; init; }
+    public decimal? NetSettlementAmount { get; init; }
     public decimal RoundingAmount => TotalAmount - UntaxedAmount - TaxAmount;
 }

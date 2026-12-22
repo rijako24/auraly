@@ -552,8 +552,10 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
         Assert.Equal(HttpStatusCode.OK, deniedResponse.StatusCode);
     }
 
-    [Fact]
-    public async Task Processed_return_generates_signs_and_submits_credit_note_once()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Processed_return_generates_signs_and_submits_credit_note_once(bool valueOnly)
     {
         await using var inventory = await InventoryCheckpoint.CaptureAsync(
             fixture.ConnectionString, fixture.BusinessId, fixture.WarehouseId, fixture.ProductId);
@@ -624,7 +626,7 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
             customerId = selected.GetGuid(0);
             siteId = selected.GetGuid(1);
         }
-        var source = fixture.CreateValidRequest(903);
+        var source = fixture.CreateValidRequest(valueOnly ? 904 : 903);
         var fiscal = source.FiscalSnapshot!;
         const decimal rounding = .4m;
         var payable = fiscal.PayableAmount + rounding;
@@ -661,10 +663,44 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
             returnId, fixture.BusinessId, fixture.WarehouseId, original.DocumentId,
             new DateTimeOffset(2026, 8, 1, 11, 0, 0, TimeSpan.FromHours(-5)),
             ReturnEconomicResolutions.Refund, "Cash", "Devolución parcial de bienes",
-            [new ConfirmSalesReturnLineRequest(1, .5m, ReturnInventoryDispositions.Sellable)],
-            webSessionId, null, "Other");
+            valueOnly ? [] : [new ConfirmSalesReturnLineRequest(1, .5m, ReturnInventoryDispositions.Sellable)],
+            webSessionId, null, "Other", ValueAdjustmentAmount: valueOnly ? 5_950m : null);
         using var user = fixture.CreateAdminClient(
             SalesReturnPermissionCodes.Create, SalesReturnPermissionCodes.Confirm);
+        var unavailableRequest = returnRequest with { ReturnId = Guid.NewGuid() };
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var issuer = connection.CreateCommand();
+            issuer.CommandText = """
+                UPDATE dbo.FiscalIssuerConfigurations SET IsActive=@Active
+                WHERE FiscalIssuerConfigurationId=@IssuerId;
+                """;
+            issuer.Parameters.AddWithValue("@IssuerId", fixture.FiscalIssuerConfigurationId);
+            issuer.Parameters.AddWithValue("@Active", false);
+            Assert.Equal(1, await issuer.ExecuteNonQueryAsync());
+            try
+            {
+                using var message = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/sales-returns/confirm")
+                {
+                    Content = JsonContent.Create(unavailableRequest)
+                };
+                message.Headers.Add("Idempotency-Key", unavailableRequest.ReturnId.ToString("N"));
+                using var rejected = await user.SendAsync(message);
+                Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+                Assert.Contains("configuración vigente del emisor",
+                    (await rejected.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ProblemDetails>())!.Detail);
+                Assert.Equal(0, await ScalarIntAsync(
+                    "SELECT COUNT(*) FROM dbo.SalesReturns WHERE ReturnId=@DocumentId", unavailableRequest.ReturnId));
+                Assert.Equal(0, await ScalarIntAsync(
+                    "SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@DocumentId", unavailableRequest.ReturnId));
+            }
+            finally
+            {
+                issuer.Parameters["@Active"].Value = true;
+                await issuer.ExecuteNonQueryAsync();
+            }
+        }
         using var returnMessage = new HttpRequestMessage(
             HttpMethod.Post, "/api/commerce/v1/sales-returns/confirm")
         {
@@ -721,21 +757,25 @@ public sealed class FiscalGenerationSqlTests(ServerSliceFixture fixture)
         Assert.Equal(5_950m, (decimal)totals.Element(cbc + "TaxInclusiveAmount")!);
         Assert.Equal(.2m, (decimal)totals.Element(cbc + "PayableRoundingAmount")!);
         Assert.Equal(5_950.2m, (decimal)totals.Element(cbc + "PayableAmount")!);
-        Assert.Equal("1", xml.Descendants().Single(element =>
+        Assert.Equal(valueOnly ? "3" : "1", xml.Descendants().Single(element =>
             element.Name.LocalName == "ResponseCode").Value);
         var creditReceipt = new DianInvoicePdfRenderer().ReadReceipt(
             await ArtifactAsync(returnId, FiscalArtifactTypeCodes.SignedXml));
-        Assert.Equal(.5m, Assert.Single(creditReceipt.Lines).Quantity);
-        Assert.Contains("Cantidad devuelta", new DianInvoicePdfRenderer().RenderHtml(creditReceipt));
+        Assert.Equal(valueOnly ? 1m : .5m, Assert.Single(creditReceipt.Lines).Quantity);
+        Assert.Equal(valueOnly ? 0 : 1, await ScalarIntAsync(
+            "SELECT COUNT(*) FROM dbo.InventoryMovements WHERE DocumentId=@DocumentId", returnId));
+        var rendered = new DianInvoicePdfRenderer().RenderHtml(creditReceipt);
+        Assert.Contains(valueOnly ? "Descuento" : "Cantidad devuelta", rendered);
         Assert.Equal(2, await ScalarIntAsync(
             "SELECT COUNT(*) FROM dbo.FiscalArtifacts WHERE DocumentId=@DocumentId", returnId));
 
+        var trackId = $"credit-track-{returnId:N}";
         var transport = new SequenceTransport(
             new DianSubmissionResult(
-                DianSubmissionDisposition.Received, "credit-track-903", "Received", "Queued",
+                DianSubmissionDisposition.Received, trackId, "Received", "Queued",
                 null, Encoding.UTF8.GetBytes("received"), true),
             new DianSubmissionResult(
-                DianSubmissionDisposition.Accepted, "credit-track-903", "2",
+                DianSubmissionDisposition.Accepted, trackId, "2",
                 "Set de prueba se encuentra Aceptado.",
                 Encoding.UTF8.GetBytes("<ApplicationResponse />"),
                 Encoding.UTF8.GetBytes("accepted"), true));

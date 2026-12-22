@@ -602,6 +602,12 @@ public sealed class SalesReturnProcessingTests(ServerSliceFixture fixture)
         Assert.Equal(-2_975m, await ScalarAsync<decimal>(
             "SELECT Amount FROM dbo.WorkSessionMovements WHERE SourceKey=CONCAT(N'sales-return:',REPLACE(CONVERT(nvarchar(36),@Id),N'-',N''))",
             request.ReturnId));
+        Assert.Equal(8_925m, await ScalarAsync<decimal>("""
+            SELECT refundable.AvailableAmount FROM dbo.SalesDocuments sale
+            JOIN dbo.Businesses business ON business.BusinessId=sale.BusinessId
+            CROSS APPLY accounting.SaleRefundAvailability(business.TenantId,sale.BusinessId,sale.DocumentId) refundable
+            WHERE sale.DocumentId=@Id;
+            """, original.DocumentId));
     }
 
     [Fact]
@@ -687,6 +693,61 @@ public sealed class SalesReturnProcessingTests(ServerSliceFixture fixture)
         Assert.Equal(0, await ScalarAsync<int>(
             "SELECT COUNT(*) FROM dbo.WorkSessionMovements WHERE SourceKey=CONCAT(N'sales-return:',REPLACE(CONVERT(nvarchar(36),@Id),N'-',N''))",
             request.ReturnId));
+    }
+
+    [Fact]
+    public async Task Value_note_preserves_stock_and_leaves_only_the_remaining_value_for_a_physical_return()
+    {
+        var sale = WithUblSnapshot(fixture.CreateValidRequest(9_507));
+        using (var pos = fixture.CreateClient())
+        using (var upload = fixture.CreateUploadMessage(sale))
+        using (var response = await pos.SendAsync(upload))
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var stockAfterSale = await QuantityAsync();
+        var session = await fixture.OpenWebWorkSessionAsync();
+        using var admin = fixture.CreateAdminClient(SalesReturnPermissionCodes.Read,
+            SalesReturnPermissionCodes.Create, SalesReturnPermissionCodes.Confirm);
+        var note = new ConfirmSalesReturnRequest(Guid.NewGuid(), fixture.BusinessId, fixture.WarehouseId,
+            sale.DocumentId, new DateTimeOffset(2026, 8, 2, 15, 0, 0, TimeSpan.Zero),
+            ReturnEconomicResolutions.Refund, SalesReturnRefundMethods.Cash, "Descuento comercial",
+            [], session, null, "Other", ValueAdjustmentAmount: 2_380m, ExpectedReceivableOutstanding: 0m);
+
+        using (var invalid = Message(note with { ValueAdjustmentAmount = 12_000m }, "value-note-over-limit"))
+        using (var rejected = await admin.SendAsync(invalid))
+            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var message = Message(note, "value-note-with-idempotency");
+            using var response = await admin.SendAsync(message);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            Assert.Equal(attempt == 1, (await response.Content.ReadFromJsonAsync<SalesReturnAcceptance>())!.IdempotentReplay);
+        }
+        Assert.Equal("Completed", await JobStatusAsync(note.ReturnId));
+        Assert.Equal(stockAfterSale, await QuantityAsync());
+        Assert.Equal(0, await CountAsync("InventoryMovements", "DocumentId", note.ReturnId));
+        Assert.Equal(2_000m, await ScalarAsync<decimal>(
+            "SELECT UntaxedAmount FROM dbo.SalesReturns WHERE ReturnId=@Id", note.ReturnId));
+        Assert.Equal(380m, await ScalarAsync<decimal>(
+            "SELECT TaxAmount FROM dbo.SalesReturns WHERE ReturnId=@Id", note.ReturnId));
+        Assert.Equal(0m, await ScalarAsync<decimal>(
+            "SELECT Quantity FROM reporting.SalesReportLineFacts WHERE SourceDocumentId=@Id", note.ReturnId));
+        var history = await admin.GetFromJsonAsync<SalesReturnDetail>($"/api/commerce/v1/sales-returns/{note.ReturnId:D}");
+        Assert.Equal(SalesReturnCorrectionCodes.ValueAdjustment, history!.CorrectionCode);
+        Assert.Equal(2_380m, history.NetSettlementAmount);
+        var detail = await admin.GetFromJsonAsync<ReturnableSale>($"/api/commerce/v1/sales-returns/sales/{sale.DocumentId:D}");
+        Assert.Equal(1m, Assert.Single(detail!.Lines).AvailableQuantity);
+        Assert.Equal(2_380m, Assert.Single(detail.Lines).ReturnedLineTotal);
+        Assert.True(Assert.Single(detail.Lines).HasValueAdjustment);
+
+        var returned = note with { ReturnId = Guid.NewGuid(), ValueAdjustmentAmount = null,
+            Lines = [new(1, 1m, ReturnInventoryDispositions.Sellable)] };
+        using var returnMessage = Message(returned, "products-after-value-note");
+        using var returnResponse = await admin.SendAsync(returnMessage);
+        Assert.True(returnResponse.IsSuccessStatusCode, await returnResponse.Content.ReadAsStringAsync());
+        Assert.Equal("Completed", await JobStatusAsync(returned.ReturnId));
+        Assert.Equal(stockAfterSale + 1m, await QuantityAsync());
+        Assert.Equal(9_520m, await ScalarAsync<decimal>(
+            "SELECT Amount FROM dbo.SalesReturnSettlements WHERE ReturnId=@Id", returned.ReturnId));
     }
 
     [Fact]

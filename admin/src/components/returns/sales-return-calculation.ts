@@ -4,6 +4,7 @@ export interface SalesReturnCalculationLine {
   availableQuantity: number;
   lineTotal: number;
   returnedLineTotal?: number;
+  hasValueAdjustment?: boolean;
 }
 
 export interface SalesReturnSelection {
@@ -35,7 +36,9 @@ export function calculateSalesReturnSelection(
     }
     if (quantity === 0) continue;
     selectedLineNumbers.push(line.originalLineNumber);
-    const proportional = salesReturnPurchasedUnitPrice(line) * quantity;
+    const proportional = line.hasValueAdjustment && line.returnedLineTotal !== undefined
+      ? (line.lineTotal - line.returnedLineTotal) * quantity / line.availableQuantity
+      : salesReturnPurchasedUnitPrice(line) * quantity;
     const lineTotal = quantity === line.availableQuantity && line.returnedLineTotal !== undefined
       ? line.lineTotal - line.returnedLineTotal
       : Math.round(proportional * 10000) / 10000;

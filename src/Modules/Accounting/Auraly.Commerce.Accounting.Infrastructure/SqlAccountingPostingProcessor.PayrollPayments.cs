@@ -1,10 +1,46 @@
 using Auraly.Commerce.Payroll.Contracts;
 using Microsoft.Data.SqlClient;
+using System.Text.Json;
 
 namespace Auraly.Commerce.Accounting.Infrastructure;
 
 public sealed partial class SqlAccountingPostingProcessor
 {
+    private static async Task<FinancialFactsResult> LoadPayrollContributionPaymentFactsAsync(
+        SqlConnection connection,SqlTransaction transaction,SourceEnvelope source,CancellationToken token)
+    {
+        var payload=JsonSerializer.Deserialize<PayrollContributionPaymentSource>(source.PayloadJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        if (payload is null || payload.PaymentBatchId!=source.DocumentId ||
+            payload.Liabilities is not { Count: >0 and <=2000 } ||
+            payload.Liabilities.Any(line=>line.Amount<=0 || line.PartyId==Guid.Empty ||
+                line.AccountId==Guid.Empty || line.CostCenterId==Guid.Empty))
+            throw new InvalidOperationException("El soporte contable del egreso de aportes es inválido.");
+        await using var command=new SqlCommand("""
+            SELECT AccountId,TotalAmount
+            FROM payroll.PaymentBatches
+            WHERE PaymentBatchId=@DocumentId AND TenantId=@TenantId AND BusinessId=@BusinessId
+              AND ContributionPeriod=@Period AND Status=N'Confirmed' AND PaymentMethodId=@FormId
+              AND PaymentMethodTypeCode=@FormType AND ReferenceNumber=@Reference;
+            """,connection,transaction);
+        AddSource(command,source);
+        command.Parameters.AddWithValue("@Period",payload.Period.ToDateTime(TimeOnly.MinValue));
+        command.Parameters.AddWithValue("@FormId",payload.PaymentMethodId);
+        command.Parameters.AddWithValue("@FormType",payload.PaymentMethodTypeCode);
+        command.Parameters.AddWithValue("@Reference",payload.Reference);
+        await using var reader=await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token) || reader.IsDBNull(0) || reader.GetDecimal(1)!=payload.Liabilities.Sum(line=>line.Amount))
+            throw new InvalidOperationException("El egreso de aportes no coincide con el soporte aceptado.");
+        var settlement=reader.GetGuid(0);
+        var description=$"Egreso de aportes · {payload.Reference}";
+        var paymentLines=payload.Liabilities.Select(line=>
+            new ManualLineSpec(line.AccountId,line.Amount,0,line.PartyId,line.CostCenterId,description))
+            .Concat(payload.Liabilities.GroupBy(line=>line.CostCenterId).Select(center=>
+                new ManualLineSpec(settlement,0,center.Sum(line=>line.Amount),null,center.Key,description)))
+            .ToArray();
+        return FinancialFactsResult.Ready(FinancialFacts.Manual(description,paymentLines));
+    }
+
     private static async Task<FinancialFactsResult> LoadPayrollPaymentFactsAsync(
         SqlConnection connection, SqlTransaction transaction, SourceEnvelope source, CancellationToken token)
     {

@@ -67,6 +67,8 @@ USING (SELECT initial.*,meaning.FinancialFunction FROM (VALUES
   (N'OccupationalRiskPayable',N'Riesgos laborales por pagar',N'237006',N'Riesgos laborales por pagar',N'Liability',1,42,N'Credit'),
   (N'ParafiscalContributionsPayable',N'Parafiscales por pagar',N'237010',N'Aportes parafiscales por pagar',N'Liability',1,43,N'Credit'),
   (N'InventoryDifferences',N'Diferencias de inventario',N'529595',N'Diferencias de inventario',N'Expense',0,44,N'Debit'),
+  (N'PurchaseReturnValuationDifference',N'Diferencia de valoración en devolución de proveedor',N'52959504',N'Diferencia de valoración en devolución de proveedor',N'Expense',0,66,N'Debit'),
+  (N'SupplierCommercialDiscount',N'Descuento comercial en nota crédito de proveedor',NULL,NULL,N'Expense',0,67,N'Debit'),
   (N'DamagedInventoryExpense',N'Pérdidas por averías y vencimientos',N'52959501',N'Pérdidas por averías y vencimientos',N'Expense',0,45,N'Debit'),
   (N'ConversionLossExpense',N'Mermas de conversión',N'52959502',N'Mermas de conversión',N'Expense',0,46,N'Debit'),
   (N'TransferLossExpense',N'Faltantes en traslado',N'52959503',N'Faltantes en traslado',N'Expense',0,47,N'Debit'),
@@ -86,7 +88,7 @@ WHEN NOT MATCHED THEN INSERT(ProfileCode,Category,DisplayName,AccountCode,Accoun
 -- These purposes need the tenant's actual bank/card auxiliary. No invented
 -- bank number, automatic acquiring receivable or generic corporate-card debt.
 UPDATE dbo.AccountingConfigurationProfileAccounts SET IsRequired=0
-WHERE ProfileCode=N'AURALY_CO' AND Category IN(N'SupplierDebitCard',N'SupplierCreditCard');
+WHERE ProfileCode=N'AURALY_CO' AND Category IN(N'SupplierDebitCard',N'SupplierCreditCard',N'PurchaseReturnValuationDifference',N'SupplierCommercialDiscount');
 
 -- Initial tenant forms are configuration, not another runtime payment catalog.
 -- Cards here collect money; corporate supplier cards remain explicit setup.

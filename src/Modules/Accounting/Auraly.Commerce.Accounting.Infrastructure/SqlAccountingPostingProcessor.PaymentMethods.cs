@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Auraly.Commerce.Accounting.Contracts;
+using Auraly.Commerce.Payroll.Contracts;
 using Auraly.Contracts.Sales;
 using Microsoft.Data.SqlClient;
 
@@ -28,6 +29,7 @@ public sealed partial class SqlAccountingPostingProcessor
                 ? await ResolveSinglePaymentMethodAsync(connection,transaction,source,formId,expense.Payment.MethodCode,true,processedAt,token)
                 : source;
         }
+        var isPayroll = source.DocumentType is PayrollAccountingDocumentTypes.Payment or PayrollAccountingDocumentTypes.ContributionPayment;
         var target = source.DocumentType switch
         {
             "SalesInvoice" or "SalesReceipt" or "ServiceInvoice" =>
@@ -36,7 +38,8 @@ public sealed partial class SqlAccountingPostingProcessor
                 (Schema:"dbo",Table: "CustomerPaymentTenders", Key: "PaymentId", Line: "LineNumber",Method:"MethodCode", Usage: "CustomerPaymentMethod"),
             "PayablePayment" =>
                 (Schema:"dbo",Table: "SupplierPaymentTenders", Key: "PaymentId", Line: "LineNumber",Method:"MethodCode", Usage: "SupplierPaymentMethod"),
-            "PayrollPayment" => (Schema:"payroll",Table:"PaymentBatches",Key:"PaymentBatchId",Line:(string?)null,Method:"PaymentMethodTypeCode",Usage:"SupplierPaymentMethod"),
+            PayrollAccountingDocumentTypes.Payment or PayrollAccountingDocumentTypes.ContributionPayment =>
+                (Schema:"payroll",Table:"PaymentBatches",Key:"PaymentBatchId",Line:(string?)null,Method:"PaymentMethodTypeCode",Usage:"SupplierPaymentMethod"),
             _ => default
         };
         if (target.Table is null) return source;
@@ -44,7 +47,7 @@ public sealed partial class SqlAccountingPostingProcessor
         static bool Configured(JsonElement value) => value.ValueKind == JsonValueKind.Object &&
             (value.TryGetProperty("PaymentMethodId", out var id) || value.TryGetProperty("paymentMethodId", out id)) &&
             id.ValueKind != JsonValueKind.Null;
-        var configuredCount = source.DocumentType=="PayrollPayment"&&Configured(payload.RootElement)?1:0;
+        var configuredCount = isPayroll&&Configured(payload.RootElement)?1:0;
         if (payload.RootElement.TryGetProperty("Payments", out var payments) || payload.RootElement.TryGetProperty("payments", out payments))
             configuredCount = payments.EnumerateArray().Count(Configured);
         else if (payload.RootElement.TryGetProperty("Payment", out var payment) || payload.RootElement.TryGetProperty("payment", out payment))
@@ -99,7 +102,7 @@ public sealed partial class SqlAccountingPostingProcessor
         command.Parameters.AddWithValue("@Tenant", source.TenantId);
         command.Parameters.AddWithValue("@Business", source.BusinessId);
         command.Parameters.AddWithValue("@Usage", target.Usage);
-        command.Parameters.AddWithValue("@Payroll",source.DocumentType=="PayrollPayment");
+        command.Parameters.AddWithValue("@Payroll",isPayroll);
         command.Parameters.AddWithValue("@Expected", configuredCount);
         command.Parameters.AddWithValue("@Now", processedAt);
         if(await command.ExecuteScalarAsync(token) is not string appliedBanks)return null;

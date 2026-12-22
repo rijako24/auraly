@@ -191,6 +191,7 @@ public sealed record ReceivablesReportItem(Guid? CustomerId, string CustomerName
     public string? Email { get; init; }
     public decimal? CreditLimit { get; init; }
     public ReceivablesReportGroupTotals? GroupTotals { get; init; }
+    public decimal ReturnAppliedAmount { get; init; }
     public decimal OtherImpact => OriginalAmount - PaidAmount - OutstandingAmount;
     public decimal NotDueAmount { get; init; }
     public decimal Overdue1To30Amount { get; init; }

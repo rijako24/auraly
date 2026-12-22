@@ -192,6 +192,10 @@ async function setup(page: Page, baseURL: string, granted = permissions) {
         items: employees.map(employee => ({ ...employee, identification: "123456", payFrequencyName: "Mensual", isSelected: true })),
         page: 1, pageSize: 50, totalCount: employees.length, eligibleCount: employees.length, selectedCount: employees.length, rowVersion: version };
       else if (path.includes("/payment-methods/")) body = { items: [{ paymentMethodId: "cash-form", code: "CAJA", name: "Caja nómina", methodCode: "Cash", accountId: "cash-account", accountCode: "110501", accountName: "Caja" }], page: 1, pageSize: 20, totalCount: 1 };
+      else if (path.endsWith("/accounting/cost-centers")) body = {
+        items: [{ costCenterId: "principal", code: "CC", name: "Centro de prueba", isActive: true }],
+        page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+      };
       else if (path.includes("/payroll/runs/")) {
         const run=runs.find(run => path.endsWith(run.payrollRunId));
         const worker=new URL(request.url()).searchParams.get("employmentId");
@@ -213,6 +217,168 @@ async function choose(page: Page, label: string, option: string) {
   await (label === "Empleado" ? page.getByRole("combobox", { name: "Seleccionar empleado" }) : label === "Trabajador" ? page.locator("label").filter({ has: page.locator("span", { hasText: /^Trabajador$/ }) }).getByRole("combobox") : page.getByLabel(label, { exact: true })).click();
   await page.getByRole("option", { name: option, exact: label !== "Empleado" && label !== "Trabajador" && label !== "Acuerdo de descuento (si aplica)" }).click();
 }
+
+for (const width of [1366, 390]) test(`egreso de aportes muestra saldos y actualiza el estado a ${width}`, async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 768 });
+  await setup(page, baseURL!);
+  const balances = [
+    { partyId: "eps-id", name: "EPS de prueba", nit: "800001001-2", accrued: 125000, inProcess: 0, paid: 0, available: 125000, canPay: true },
+    { partyId: "arl-id", name: "ARL de prueba", nit: "800003011-6", accrued: 45000, inProcess: 0, paid: 0, available: 45000, canPay: true },
+  ];
+  let reads = 0;
+  let confirmed = false;
+  let posted = false;
+  let postedId = "";
+  const workspace = (period: string) => ({
+    period,
+    balances: balances.map(row => confirmed
+      ? { ...row, inProcess: posted ? 0 : row.accrued, paid: posted ? row.accrued : 0, available: 0, canPay: false }
+      : row),
+    payments: {
+      items: confirmed ? [{ paymentBatchId: postedId, paymentDate: period, reference: "PILA-12345",
+        paymentMethodName: "Caja nómina", total: 170000, accountingStatus: posted ? "Posted" : "Pending", isPaid: posted }] : [],
+      page: 1, pageSize: 20, totalCount: confirmed ? 1 : 0, totalPages: confirmed ? 1 : 0,
+    },
+  });
+  await page.route("**/api/commerce/v1/payroll/contribution-payments**", async route => {
+    if (route.request().method() === "POST") {
+      const command = route.request().postDataJSON();
+      expect(command).toMatchObject({ expectedTotal: 170000, partyIds: ["eps-id", "arl-id"],
+        reference: "PILA-12345", paymentMethodId: "cash-form" });
+      postedId = command.paymentBatchId;
+      confirmed = true;
+      const result = workspace(command.period);
+      return route.fulfill({ json: { payment: result.payments.items[0], workspace: result, signalPublished: true } });
+    }
+    reads++;
+    posted = confirmed;
+    return route.fulfill({ json: workspace(new URL(route.request().url()).searchParams.get("period")!) });
+  });
+  await page.goto("/dashboard/payroll");
+  await page.getByRole("tab", { name: "Pagos", exact: true }).click();
+  expect(reads).toBe(0);
+  await page.getByRole("tab", { name: "Aportes", exact: true }).click();
+  await expect(page.getByText("Este período todavía no tiene egresos de aportes registrados.")).toBeVisible();
+  const newPayment = page.getByRole("button", { name: "Nuevo egreso", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Nuevo egreso de aportes" });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel("Referencia de la planilla")).toHaveCount(0);
+  await newPayment.click();
+  await dialog.getByLabel("Referencia de la planilla").fill("Borrador");
+  await dialog.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await expect(newPayment).toBeFocused();
+  await newPayment.click();
+  await expect(dialog.getByLabel("Referencia de la planilla")).toHaveValue("");
+  await dialog.getByRole("checkbox", { name: /EPS de prueba/ }).click();
+  await dialog.getByRole("checkbox", { name: /ARL de prueba/ }).click();
+  const submit = dialog.getByRole("button", { name: "Registrar egreso" });
+  await expect(submit).toBeDisabled();
+  await dialog.getByLabel("Referencia de la planilla").fill("PILA-12345");
+  await dialog.getByRole("combobox", { name: "Forma de pago de aportes" }).click();
+  await page.getByRole("option", { name: /Caja nómina/ }).click();
+  await expect(submit).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  await page.screenshot({ path: info.outputPath(`aportes-formulario-${width}.png`), fullPage: true });
+  await submit.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("PILA-12345", { exact: true })).toBeVisible();
+  await expect(page.getByText("Este período todavía no tiene egresos de aportes registrados.")).toHaveCount(0);
+  await expect(page.getByText("Contabilizado", { exact: true })).toHaveCount(0);
+  expect(reads).toBe(1);
+  await page.getByRole("button", { name: "Actualizar", exact: true }).click();
+  await expect(page.getByText("Contabilizado", { exact: true })).toBeVisible();
+  expect(reads).toBe(2);
+  await page.screenshot({ path: info.outputPath(`aportes-contabilizados-${width}.png`), fullPage: true });
+});
+
+test("actualiza Aportes y conserva el egreso de transferencia ante un cambio de saldo", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page, baseURL!);
+  let reads = 0;
+  let changed = false;
+  let posted = false;
+  const commands: { paymentBatchId: string; paymentDate: string; partyIds: string[]; expectedTotal: number }[] = [];
+  const workspace = (period: string) => ({
+    period,
+    balances: [
+      { partyId: "eps", name: "EPS de prueba", nit: null, accrued: changed ? 120000 : 100000,
+        inProcess: 0, paid: posted ? 120000 : 0, available: posted ? 0 : changed ? 120000 : 100000, canPay: !posted },
+      { partyId: "arl", name: "ARL de prueba", nit: null, accrued: 60000, inProcess: 0,
+        paid: changed ? 60000 : 0, available: changed ? 0 : 60000, canPay: !changed },
+    ],
+    payments: { items: posted ? [{ paymentBatchId: commands[1].paymentBatchId,
+      paymentDate: commands[1].paymentDate, reference: "PILA-TRANSFERENCIA", paymentMethodName: "Banco nómina",
+      total: 120000, accountingStatus: "Posted", isPaid: true }] : [],
+      page: 1, pageSize: 20, totalCount: posted ? 1 : 0, totalPages: posted ? 1 : 0 },
+  });
+  await page.route("**/api/commerce/v1/payment-methods/**", route => route.fulfill({ json: {
+    items: [{ paymentMethodId: "bank-form", code: "BANCO", name: "Banco nómina",
+      methodCode: "Transfer", accountId: "bank", accountCode: "111005", accountName: "Bancos" }],
+    page: 1, pageSize: 20, totalCount: 1,
+  } }));
+  await page.route("**/api/commerce/v1/payroll/contribution-payments**", route => {
+    if (route.request().method() === "POST") {
+      const command = route.request().postDataJSON();
+      commands.push(command);
+      expect(command).toMatchObject({ paymentMethodId: "bank-form", reference: "PILA-TRANSFERENCIA" });
+      if (!changed) {
+        changed = true;
+        return route.fulfill({ status: 409, json: { detail: "El saldo de aportes cambió. Actualiza el período." } });
+      }
+      posted = true;
+      const result = workspace(command.period);
+      return route.fulfill({ json: { workspace: result, payment: result.payments.items[0], signalPublished: true } });
+    }
+    reads++;
+    return route.fulfill({ json: workspace(new URL(route.request().url()).searchParams.get("period")!) });
+  });
+
+  await page.goto("/dashboard/payroll?section=payments");
+  await page.getByRole("tab", { name: "Aportes", exact: true }).click();
+  const newPayment = page.getByRole("button", { name: "Nuevo egreso", exact: true });
+  await expect(newPayment).toBeEnabled();
+  expect(reads).toBe(1);
+  await page.getByRole("button", { name: "Actualizar nómina", exact: true }).click();
+  await expect.poll(() => reads).toBe(2);
+  await newPayment.click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo egreso de aportes" });
+  await dialog.getByRole("checkbox", { name: "EPS de prueba" }).click();
+  await dialog.getByRole("checkbox", { name: "ARL de prueba" }).click();
+  const reference = dialog.getByLabel("Referencia de la planilla");
+  await reference.fill("PILA-TRANSFERENCIA");
+  const date = await dialog.getByLabel("Fecha del egreso").innerText();
+  const method = dialog.getByRole("combobox", { name: "Forma de pago de aportes" });
+  await method.click();
+  await page.getByRole("option", { name: /Banco nómina/ }).click();
+  const submit = dialog.getByRole("button", { name: "Registrar egreso" });
+  await submit.click();
+  await expect(dialog.getByRole("alert")).toContainText("El saldo de aportes cambió");
+  await dialog.getByRole("button", { name: "Actualizar saldos" }).click();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(reference).toHaveValue("PILA-TRANSFERENCIA");
+  await expect(dialog.getByLabel("Fecha del egreso")).toHaveText(date);
+  await expect(method).toContainText("Banco nómina");
+  await expect(dialog.getByRole("checkbox", { name: "EPS de prueba" })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: "ARL de prueba" })).toBeDisabled();
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("listitem").filter({ hasText: "PILA-TRANSFERENCIA" })).toContainText("Contabilizado");
+  expect(reads).toBe(3);
+  expect(commands[0]).toMatchObject({ expectedTotal: 160000, partyIds: ["eps", "arl"] });
+  expect(commands[1]).toMatchObject({ expectedTotal: 120000, partyIds: ["eps"],
+    paymentBatchId: commands[0].paymentBatchId, paymentDate: commands[0].paymentDate });
+});
+
+test("Aportes conserva el historial para los usuarios de solo consulta", async ({ page, baseURL }) => {
+  await setup(page, baseURL!, permissions.filter(permission => permission !== "payroll.pay"));
+  await page.route("**/api/commerce/v1/payroll/contribution-payments?**", route => route.fulfill({ json: {
+    period: "2026-12-01", balances: [], payments: { items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 },
+  } }));
+  await page.goto("/dashboard/payroll?section=payments");
+  await page.getByRole("tab", { name: "Aportes", exact: true }).click();
+  await expect(page.getByText("Este período todavía no tiene egresos de aportes registrados.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Nuevo egreso", exact: true })).toHaveCount(0);
+});
 
 for(const width of [1366,390])test(`contrato conserva el scroll al abrir y cerrar combos inferiores a ${width}`,async({page,baseURL},info)=>{
   await page.setViewportSize({width,height:width===390?844:768});
@@ -405,18 +571,23 @@ test("configuración permite crear conceptos y perfiles y enlaza centros de cost
     {optionId:"health-rate",catalogCode:"payroll-rule-parameter",code:"EmployeeHealthRate",label:"Salud del trabajador",description:null,metadataCode:"Rate",dianCode:null,isActive:true,sortOrder:20},
     {optionId:"minimum-salary",catalogCode:"payroll-rule-parameter",code:"MinimumMonthlySalary",label:"Salario mínimo mensual",description:null,metadataCode:"COP",dianCode:null,isActive:true,sortOrder:30});
   await page.goto("/dashboard/payroll?section=configuration");
+  const masters = page.getByRole("navigation", { name: "Maestros de nómina" });
+  await masters.getByRole("button", { name: "Cuentas automáticas", exact: true }).click();
   await expect(page.getByRole("link", { name: "Ver centros y asignaciones" })).toHaveAttribute("href", "/dashboard/accounting?section=centers");
-  await page.getByRole("button", { name: "Agregar", exact: true }).first().click();
+  await masters.getByRole("button", { name: "Conceptos", exact: true }).click();
+  await page.getByRole("button", { name: "Agregar concepto", exact: true }).click();
   await page.getByLabel("Código", { exact: true }).fill("OTRO");
   await page.getByLabel("Nombre", { exact: true }).fill("Otro descuento");
   for (const [label, option] of [["Naturaleza", "Deducción"], ["Método", "Valor fijo"], ["Tratamiento", "Deducción autorizada"], ["Categoría contable", "Préstamos a empleados"]]) await choose(page, label, option);
   await page.getByRole("button", { name: "Guardar concepto" }).click();
   await expect.poll(() => state.options.concepts.length).toBe(2);
   await expect(page.getByText("OTRO · Otro descuento",{exact:true})).toBeVisible();
+  await masters.getByRole("button", { name: "Parámetros del empleador", exact: true }).click();
   await page.getByRole("checkbox",{name:/^Nómina electrónica/}).check();
   await expect.poll(()=>state.options.settings?.electronicPayrollEnabled).toBe(true);
   await expect(page.getByRole("checkbox",{name:/^Nómina electrónica/})).toBeChecked();
   expect(state.reads.filter(read=>read.path.endsWith("/payroll/options"))).toHaveLength(1);
+  await masters.getByRole("button", { name: "Perfiles", exact: true }).click();
   await page.getByRole("button",{name:"Nuevo perfil",exact:true}).click();
   const profileDialog=page.getByRole("dialog",{name:"Nuevo perfil de nómina",exact:true});
   await expect(profileDialog.getByRole("combobox",{name:/Porcentajes|configuración aprobada/})).toHaveCount(0);
@@ -528,7 +699,8 @@ test("solo lectura no ofrece mutaciones y móvil conserva pestañas accesibles",
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "Trabajadores", exact: true })).toBeFocused();
   await page.getByRole("tab", { name: "Configuración", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Agregar", exact: true })).toHaveCount(0);
+  await page.getByRole("navigation", { name: "Maestros de nómina" }).getByRole("button", { name: "Conceptos", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Agregar concepto", exact: true })).toHaveCount(0);
   await expect(page.getByRole("checkbox").first()).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: "test-results/payroll-mobile.png", fullPage: true });
@@ -1000,6 +1172,99 @@ test("novedades conserva visibles los históricos sin identidad y permite abrir 
   expect(state.reads.filter(read=>read.path.includes("/payroll/runs/"))).toHaveLength(1);
 });
 
+test("EPS y fondo se registran desde su tarjeta por NIT y estado", async ({page,baseURL},info)=>{
+  await setup(page,baseURL!);
+  const registered = new Map<string,{partyId:string;kind:string;name:string;identification:string;isActive:boolean;rowVersion:string}>();
+  let identities = 0;
+  await page.route("**/payroll/institutions/*/identity?*", route => {
+    identities++;
+    const nit = new URL(route.request().url()).searchParams.get("nit");
+    return route.fulfill({json:{name:nit==="899912032"?"Entidad de prueba":null,isActive:null,rowVersion:null}});
+  });
+  await page.route("**/payroll/institutions/*", route => {
+    const kind = new URL(route.request().url()).pathname.split("/").at(-1)!;
+    if (route.request().method()==="POST") {
+      const command = route.request().postDataJSON();
+      expect(command).toMatchObject({name:"Entidad de prueba",nit:kind==="Health"?"899912031":"899912032",isActive:kind==="Health"});
+      expect(command.registrationId).toBeTruthy();
+      const item = {partyId:command.registrationId,kind,name:command.name,identification:command.nit,isActive:command.isActive===true,rowVersion:version};
+      registered.set(kind,item);
+      return route.fulfill({json:item});
+    }
+    const item=registered.get(kind);
+    return route.fulfill({json:{items:item?[item]:[],page:1,pageSize:20,totalCount:item?1:0,totalPages:item?1:0}});
+  });
+  await page.goto("/dashboard/payroll?section=configuration");
+  const navigation = page.getByRole("navigation",{name:"Maestros de nómina"});
+  for(const [kind,label,action] of [
+    ["Health","EPS","Nueva EPS"],
+    ["Pension","Fondo de pensiones","Nuevo fondo de pensiones"],
+  ]) {
+    await navigation.getByRole("button",{name:label,exact:true}).click();
+    const card=page.getByRole("region",{name:label,exact:true});
+    await card.getByRole("button",{name:action,exact:true}).click();
+    const form=page.getByRole("dialog",{name:action});
+    await expect(form.getByLabel("Razón social")).toBeDisabled();
+    await expect(form.getByRole("button",{name:"Guardar entidad"})).toBeDisabled();
+    await form.getByLabel("NIT sin dígito de verificación").fill(kind==="Health"?"899912031":"899912032");
+    if (kind==="Health") {
+      await expect(form.getByLabel("Razón social")).toHaveValue("");
+      await form.getByLabel("Razón social").fill("Entidad de prueba");
+    } else {
+      await expect(form.getByLabel("Razón social")).toHaveValue("Entidad de prueba");
+      await expect(form.getByLabel("Razón social")).toHaveAttribute("readonly","");
+      await form.getByRole("checkbox",{name:"Entidad activa"}).uncheck();
+    }
+    if (kind==="Health") {
+      for(const width of [390,820,1440]) {
+        await page.setViewportSize({width,height:820});
+        await expect(form.getByRole("button",{name:"Guardar entidad"})).toBeInViewport();
+        expect(await form.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+        await page.screenshot({path:info.outputPath(`entidad-nomina-${width}.png`)});
+      }
+    }
+    await form.getByRole("button",{name:"Guardar entidad"}).click();
+    await expect(card.getByText("Entidad de prueba",{exact:true})).toBeVisible();
+    await expect(card.getByText(kind==="Health"?"Activa":"Inactiva",{exact:true})).toBeVisible();
+  }
+  expect(registered.get("Health")?.partyId).not.toBe(registered.get("Pension")?.partyId);
+  expect(identities).toBe(2);
+});
+
+test("aportes por entidad y centro filtran el mismo resultado sin volver a consultar", async ({ page, baseURL }) => {
+  await setup(page, baseURL!);
+  let reads = 0;
+  await page.route("**/api/commerce/v1/payroll/reports/**", async route => {
+    if (route.request().url().endsWith("/definitions"))
+      return route.fulfill({ json: [{
+        code: "contribution-detail", name: "Detalle de aportes", dataset: "ContributionDetail",
+        description: "Aportes contabilizados", sortOrder: 1, columns: [
+          { key: "employeeName", label: "Trabajador" }, { key: "total", label: "Total", format: "currency" },
+        ],
+      }] });
+    reads++;
+    const rows = ["Adriana", "Beatriz", "Camilo"].map((employeeName, index) => ({
+      id: "asiento", lineNumber: index + 1, employeeName, total: 1000,
+      institutionId: index === 2 ? "dos" : "uno", institution: index === 2 ? "EPS Sur" : "EPS Norte",
+      costCenterName: index === 1 ? "Operaciones" : "Administración",
+    }));
+    await route.fulfill({ json: { rows } });
+  });
+  await page.goto("/dashboard/payroll?section=reports");
+  await page.getByRole("button", { name: "Generar reporte", exact: true }).click();
+  const report = page.locator("#auraly-report-print-area");
+  await expect(report.getByText("Camilo", { exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Entidad del aporte" }).click();
+  await page.getByRole("option", { name: "EPS Norte" }).click();
+  await expect(report.getByText("Camilo", { exact: true })).toHaveCount(0);
+  await expect(report.getByText("Adriana", { exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Centro de costo del aporte" }).click();
+  await page.getByRole("option", { name: "Operaciones" }).click();
+  await expect(report.getByText("Adriana", { exact: true })).toHaveCount(0);
+  await expect(report.getByText("Beatriz", { exact: true })).toBeVisible();
+  expect(reads).toBe(1);
+});
+
 test("desprendibles conservan el resultado, separan valores y exportan el mismo lote",async({page,baseURL},testInfo)=>{
   await setup(page,baseURL!);
   await page.route("**/api/commerce/v1/payroll/reports/**",async route=>{
@@ -1145,47 +1410,4 @@ test("autorizaciones tiene lista propia y abre evidencia sin consultas por fila"
   await page.context().route("https://evidence.example.test/**",route=>route.fulfill({body:"Soporte de prueba"}));
   const popupPromise=page.waitForEvent("popup");await link.click();const popup=await popupPromise;await popup.waitForLoadState();expect(popup.url()).toBe("https://evidence.example.test/soporte");await popup.close();
   expect(state.reads.filter(read=>read.path.endsWith("/deduction-agreements"))).toHaveLength(1);
-});
-
-
-test("el maestro de nómina incorpora y desactiva una EPS por tipo", async ({page,baseURL},info)=>{
-  await setup(page,baseURL!);
-  const capture={partyId:"health-qa",kind:"Health",name:"EPS del maestro",identification:"900001",isActive:true,rowVersion:version};
-  let registered=false;
-  let active=true;
-  const reads:string[]=[];
-  await page.route("**/payroll/institutions/Health?*",route=>{
-    reads.push(route.request().url());
-    return route.fulfill({json:{items:registered?[{...capture,isActive:active}]:[],page:1,pageSize:20,totalCount:registered?1:0,totalPages:registered?1:0}});
-  });
-  await page.route("**/payroll/institutions/Health/health-qa",route=>{
-    const command=route.request().postDataJSON();
-    expect(command).toMatchObject({rowVersion:registered?version:null,isActive:!registered});
-    registered=true;
-    active=command.isActive;
-    return route.fulfill({json:{...capture,isActive:active}});
-  });
-  await page.route("**/parties/role-options?*",route=>{
-    expect(new URL(route.request().url()).searchParams.get("partyType")).toBe("Organization");
-    return route.fulfill({json:{items:[{partyId:"health-qa",roleId:"health-qa",role:"Any",displayName:"EPS del maestro",identification:"900001"}],page:1,pageSize:10,totalCount:1,totalPages:1}});
-  });
-  await page.goto("/dashboard/payroll?section=configuration");
-  await expect(page.getByRole("button",{name:"Abrir catálogo",exact:true})).toBeVisible();
-  expect(reads).toHaveLength(0);
-  await page.getByRole("button",{name:"Abrir catálogo",exact:true}).click();
-  const master=page.getByRole("dialog",{name:"Catálogo de entidades de afiliación"});
-  await expect(master.getByText("Todavía no hay entidades",{exact:false})).toBeVisible();
-  await master.getByRole("combobox",{name:"Entidad jurídica para incorporar"}).click();
-  await page.getByRole("option",{name:/EPS del maestro/}).click();
-  await master.getByRole("button",{name:"Agregar entidad",exact:true}).click();
-  await expect(master.getByRole("button",{name:"Desactivar",exact:true})).toBeVisible();
-  for(const width of [390,820,1440]){
-    await page.setViewportSize({width,height:844});
-    await expect(master.getByRole("button",{name:"Desactivar",exact:true})).toBeInViewport();
-    expect(await master.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
-    await page.screenshot({path:info.outputPath(`entidades-nomina-${width}.png`)});
-  }
-  await master.getByRole("button",{name:"Desactivar",exact:true}).click();
-  await expect(master.getByRole("button",{name:"Activar",exact:true})).toBeVisible();
-  expect(reads).toHaveLength(2);
 });

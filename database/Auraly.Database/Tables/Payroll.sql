@@ -357,6 +357,10 @@ GO
 CREATE UNIQUE INDEX [UX_PayrollRuns_Business_Regular_Period_Frequency]
     ON [payroll].[Runs]([BusinessId],[PeriodStart],[PeriodEnd],[PayFrequencyOptionId]) WHERE [RunKind] = N'Regular' AND [Status] <> N'Voided';
 GO
+CREATE INDEX [IX_PayrollRuns_Approved_Period]
+    ON [payroll].[Runs]([TenantId],[BusinessId],[PeriodEnd],[PeriodStart])
+    INCLUDE ([PayrollRunId],[RunKind]) WHERE [Status]=N'Approved';
+GO
 
 -- Editable inputs belong to the run, independently of its replaceable calculation outputs.
 CREATE TABLE [payroll].[RunEmploymentInputs]
@@ -454,6 +458,7 @@ CREATE TABLE [payroll].[PaymentBatches]
     [PaymentDate] DATE NOT NULL,
     [PaymentMethodOptionId] UNIQUEIDENTIFIER NOT NULL,
     [ReferenceNumber] NVARCHAR(100) NOT NULL,
+    [ContributionPeriod] DATE NULL,
     [PaymentMethodId] UNIQUEIDENTIFIER NULL,
     [PaymentMethodTypeCode] NVARCHAR(32) NULL,
     [PaymentMethodCode] NVARCHAR(64) NULL,
@@ -478,8 +483,14 @@ CREATE TABLE [payroll].[PaymentBatches]
       OR ([PaymentMethodId] IS NOT NULL AND [PaymentMethodTypeCode] IS NOT NULL AND [PaymentMethodTypeCode] IN(N'Cash',N'Transfer')
           AND [PaymentMethodVersion] IS NOT NULL AND [PaymentMethodVersion]>0)),
     CONSTRAINT [CK_PayrollPaymentBatches_Status] CHECK ([Status] IN (N'Draft',N'Confirmed',N'Voided')),
-    CONSTRAINT [CK_PayrollPaymentBatches_Total] CHECK ([TotalAmount] >= 0)
+    CONSTRAINT [CK_PayrollPaymentBatches_Total] CHECK ([TotalAmount] >= 0),
+    CONSTRAINT [CK_PayrollPaymentBatches_ContributionPeriod] CHECK ([ContributionPeriod] IS NULL OR
+        (DAY([ContributionPeriod])=1 AND [PaymentDate]>=[ContributionPeriod] AND [PaymentMethodId] IS NOT NULL))
 );
+GO
+CREATE UNIQUE INDEX [UX_PayrollPaymentBatches_ContributionReference]
+    ON [payroll].[PaymentBatches]([TenantId],[BusinessId],[ContributionPeriod],[ReferenceNumber])
+    WHERE [ContributionPeriod] IS NOT NULL;
 GO
 
 CREATE INDEX [IX_PayrollPaymentBatches_Form]

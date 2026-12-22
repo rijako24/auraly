@@ -56,9 +56,9 @@ public sealed partial class SqlPayrollStore
         await using var connection=connections.Create();await connection.OpenAsync(ct);
         await using var command=new SqlCommand("""
             DECLARE @Page TABLE(Id uniqueidentifier PRIMARY KEY);
-            INSERT @Page SELECT PaymentBatchId FROM payroll.PaymentBatches WHERE TenantId=@TenantId AND BusinessId=@BusinessId
+            INSERT @Page SELECT PaymentBatchId FROM payroll.PaymentBatches WHERE TenantId=@TenantId AND BusinessId=@BusinessId AND ContributionPeriod IS NULL
               ORDER BY PaymentDate DESC,CreatedAt DESC,PaymentBatchId OFFSET @Offset ROWS FETCH NEXT @Size ROWS ONLY;
-            SELECT COUNT(*) FROM payroll.PaymentBatches WHERE TenantId=@TenantId AND BusinessId=@BusinessId;
+            SELECT COUNT(*) FROM payroll.PaymentBatches WHERE TenantId=@TenantId AND BusinessId=@BusinessId AND ContributionPeriod IS NULL;
             SELECT b.PaymentBatchId,
                    (SELECT TOP(1) re.PayrollRunId FROM payroll.PaymentLines pl
                     JOIN payroll.RunEmployees re ON re.PayrollRunEmployeeId=pl.PayrollRunEmployeeId

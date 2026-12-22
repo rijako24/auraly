@@ -5,6 +5,8 @@ using System.Text.Json;
 using Auraly.Application.Purchasing;
 using Auraly.BuildingBlocks.Domain.Documents;
 using Auraly.BuildingBlocks.Domain.Identifiers;
+using Auraly.BuildingBlocks.Infrastructure.Persistence;
+using Auraly.Commerce.Accounting.Contracts;
 using Auraly.Contracts.Fiscal;
 using Auraly.Contracts.Purchasing;
 using Auraly.Domain.Purchasing;
@@ -12,42 +14,65 @@ using Microsoft.Data.SqlClient;
 
 namespace Auraly.Infrastructure.Persistence;
 
-public sealed class SqlPurchaseReturnStore(
+public sealed partial class SqlPurchaseReturnStore(
     SqlServerConnectionFactory connections,
     IAuralyIdGenerator ids,
     TimeProvider timeProvider) : IPurchaseReturnStore
 {
-    public async Task<SupplierNotePage> ListNotesAsync(PurchasingUserIdentity user, string? search, int page, int pageSize, CancellationToken token)
+    public async Task<SupplierNotePage> ListNotesAsync(PurchasingUserIdentity user, SupplierNoteQuery query, CancellationToken token)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(token);
+        var zone = query.From.HasValue || query.To.HasValue
+            ? await SqlBusinessLocalDates.ReadTimeZoneAsync(connection, user.TenantId, user.BusinessId, token)
+                ?? throw new PurchasingForbiddenException("La sede no pertenece a la empresa activa.")
+            : TimeZoneInfo.Utc;
         const string scope = """
             FROM dbo.PurchaseReturns r
             JOIN dbo.Suppliers s ON s.SupplierId=r.SupplierId AND s.TenantId=@Tenant
+            LEFT JOIN dbo.GoodsReceipts receipt ON receipt.GoodsReceiptId=r.OriginalGoodsReceiptId AND receipt.BusinessId=r.BusinessId
             WHERE r.BusinessId=@Business
               AND NOT EXISTS(SELECT 1 FROM dbo.PurchaseReturns revision WHERE revision.ReplacesReturnId=r.PurchaseReturnId)
-              AND (@Search IS NULL OR CHARINDEX(@Search,r.DocumentNumber)>0 OR CHARINDEX(@Search,s.Name)>0)
+              AND (@SupplierId IS NULL OR r.SupplierId=@SupplierId)
+              AND (@From IS NULL OR r.ReturnedAt>=@From)
+              AND (@To IS NULL OR r.ReturnedAt<@To)
+              AND (@Search IS NULL OR CHARINDEX(@Search,r.DocumentNumber)>0 OR CHARINDEX(@Search,s.Name)>0
+                OR CHARINDEX(@Search,receipt.DocumentNumber)>0 OR CHARINDEX(@Search,receipt.SupplierInvoiceNumber)>0)
             """;
+        var (sourceSort, pageSort) = query.SortBy switch
+        {
+            "documentNumber" => ("r.DocumentNumber", "DocumentNumber"),
+            "supplierName" => ("s.Name", "SupplierName"),
+            "totalAmount" => ("r.TotalAmount", "TotalAmount"),
+            _ => ("r.ReturnedAt", "ReturnedAt")
+        };
+        var direction = query.SortDirection == "asc" ? "ASC" : "DESC";
         await using var command = new SqlCommand($"""
             SELECT COUNT(*) {scope};
             WITH page AS (
-              SELECT r.PurchaseReturnId,r.DocumentNumber,s.Name,r.ReturnedAt,r.TotalAmount,r.OriginalGoodsReceiptId
+              SELECT r.PurchaseReturnId,r.DocumentNumber,s.Name SupplierName,r.ReturnedAt,r.TotalAmount,r.OriginalGoodsReceiptId,
+                receipt.DocumentNumber OriginalDocumentNumber,receipt.SupplierInvoiceNumber,r.Status,r.UnlinkedPartySiteId
               {scope}
-              ORDER BY r.ReturnedAt DESC,r.PurchaseReturnId DESC OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY
+              ORDER BY {sourceSort} {direction},r.PurchaseReturnId DESC OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY
             )
-            SELECT page.*,CONVERT(bit,CASE WHEN job.Status=N'Posted' THEN 1 ELSE 0 END),
-              CONVERT(bit,CASE WHEN fiscal.DocumentId IS NULL THEN 0 ELSE 1 END)
+            SELECT page.PurchaseReturnId,page.DocumentNumber,page.SupplierName,page.ReturnedAt,page.TotalAmount,page.OriginalGoodsReceiptId,
+              CONVERT(bit,CASE WHEN job.Status=N'Posted' THEN 1 ELSE 0 END),
+              CONVERT(bit,CASE WHEN fiscal.DocumentId IS NULL THEN 0 ELSE 1 END),
+              page.OriginalDocumentNumber,page.SupplierInvoiceNumber,page.Status,fiscal.FiscalStatus,job.Status,
+              CONVERT(bit,CASE WHEN page.UnlinkedPartySiteId IS NOT NULL THEN 1 ELSE 0 END)
             FROM page
             LEFT JOIN dbo.AccountingPostingJobs job ON job.SourceDocumentId=page.PurchaseReturnId
               AND job.SourceDocumentType=N'PurchaseReturn' AND job.BusinessId=@Business
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=page.PurchaseReturnId AND fiscal.BusinessId=@Business
-            ORDER BY page.ReturnedAt DESC,page.PurchaseReturnId DESC;
+            ORDER BY page.{pageSort} {direction},page.PurchaseReturnId DESC;
             """,connection);
         command.Parameters.AddWithValue("@Business",user.BusinessId);
         command.Parameters.AddWithValue("@Tenant",user.TenantId);
-        command.Parameters.Add("@Search",SqlDbType.NVarChar,160).Value=(object?)search ?? DBNull.Value;
-        command.Parameters.AddWithValue("@Offset",(page-1L)*pageSize);
-        command.Parameters.AddWithValue("@Limit",pageSize);
+        command.Parameters.Add("@Search",SqlDbType.NVarChar,160).Value=(object?)query.Search ?? DBNull.Value;
+        command.Parameters.Add("@SupplierId",SqlDbType.UniqueIdentifier).Value=(object?)query.SupplierId ?? DBNull.Value;
+        SqlBusinessLocalDates.BindDateRange(command, query.From, query.To, zone);
+        command.Parameters.AddWithValue("@Offset",(query.Page-1L)*query.PageSize);
+        command.Parameters.AddWithValue("@Limit",query.PageSize);
         await using var reader = await command.ExecuteReaderAsync(token);
         await reader.ReadAsync(token);
         var count = reader.GetInt32(0);
@@ -55,8 +80,10 @@ public sealed class SqlPurchaseReturnStore(
         var items = new List<SupplierNoteSummary>();
         while (await reader.ReadAsync(token))
             items.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetDateTimeOffset(3),
-                reader.GetDecimal(4),reader.IsDBNull(5) ? null : reader.GetGuid(5),reader.GetBoolean(6),reader.GetBoolean(7)));
-        return new(items,page,pageSize,count);
+                reader.GetDecimal(4),reader.IsDBNull(5) ? null : reader.GetGuid(5),reader.GetBoolean(6),reader.GetBoolean(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8),reader.IsDBNull(9) ? null : reader.GetString(9),reader.GetString(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11),reader.IsDBNull(12) ? null : reader.GetString(12),reader.GetBoolean(13)));
+        return new(items,query.Page,query.PageSize,count);
     }
 
     public async Task<SupplierNoteDetail?> GetNoteAsync(PurchasingUserIdentity user, Guid id, CancellationToken token)
@@ -65,10 +92,23 @@ public sealed class SqlPurchaseReturnStore(
         await connection.OpenAsync(token);
         await using var command = new SqlCommand("""
             SELECT r.ReasonCode,r.Notes,r.SupplierId,r.DiscountPartySiteId,r.DiscountAccountId,
-              r.DiscountCostCenterId,r.TotalAmount,l.OriginalLineNumber,l.Quantity
+              r.DiscountCostCenterId,r.TotalAmount,l.OriginalLineNumber,l.Quantity,l.DescriptionSnapshot,l.LineTotal,
+              COALESCE(reason.Name,r.ReasonCode),r.NetAmount,r.TaxAmount,effect.PayableCreditAmount,effect.SupplierCreditAmount,
+              r.UnlinkedPartySiteId,r.UnlinkedCostCenterId,r.WarehouseId,l.ProductId,l.UnitCost,l.LineNumber,
+              COALESCE(withholding.WithholdingTotal,0),creditAccount.AccountId,creditAccount.Code,creditAccount.Name,
+              debt.PayableId,debt.DocumentNumber
             FROM dbo.PurchaseReturns r
             JOIN dbo.Suppliers s ON s.SupplierId=r.SupplierId AND s.TenantId=@Tenant
             LEFT JOIN dbo.PurchaseReturnLines l ON l.PurchaseReturnId=r.PurchaseReturnId
+            LEFT JOIN dbo.BusinessReasons reason ON reason.BusinessId=r.BusinessId AND reason.ReasonType=N'PurchaseReturn' AND reason.Code=r.ReasonCode
+            LEFT JOIN dbo.PurchaseReturnFinancialEffects effect ON effect.PurchaseReturnId=r.PurchaseReturnId
+            LEFT JOIN dbo.Payables debt ON debt.PayableId=r.DiscountPayableId AND debt.BusinessId=r.BusinessId
+            LEFT JOIN dbo.DocumentWithholdingSnapshots withholding ON withholding.DocumentId=r.PurchaseReturnId
+              AND withholding.DocumentType=N'PurchaseReturn' AND withholding.BusinessId=r.BusinessId
+            LEFT JOIN dbo.SupplierCredits credit ON credit.SourcePurchaseReturnId=r.PurchaseReturnId AND credit.BusinessId=r.BusinessId
+            LEFT JOIN dbo.AccountingEntryLines opening ON opening.EntryId=credit.OpeningEntryId AND opening.LineNumber=credit.OpeningEntryLineNumber
+            LEFT JOIN dbo.AccountingAccounts creditAccount ON creditAccount.AccountId=COALESCE(opening.AccountId,r.SupplierCreditAccountId)
+              AND creditAccount.TenantId=@Tenant
             WHERE r.BusinessId=@Business AND r.PurchaseReturnId=@Id
               AND NOT EXISTS(SELECT 1 FROM dbo.PurchaseReturns revision WHERE revision.ReplacesReturnId=r.PurchaseReturnId)
             ORDER BY l.LineNumber;
@@ -78,12 +118,24 @@ public sealed class SqlPurchaseReturnStore(
         command.Parameters.AddWithValue("@Id",id);
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) return null;
-        var lines = new List<PurchaseReturnLineRequest>();
+        var lines = new List<SupplierNoteLine>();
+        var unlinkedLines = new List<PurchaseReturnUnlinkedLine>();
+        var unlinked = reader.IsDBNull(16) ? null : new PurchaseReturnUnlinked(reader.GetGuid(2),reader.GetGuid(16),
+            reader.GetGuid(18),reader.GetGuid(17),unlinkedLines);
         var detail = new SupplierNoteDetail(reader.GetString(0),reader.IsDBNull(1) ? null : reader.GetString(1),
-            reader.IsDBNull(3) ? null : new(reader.GetGuid(2),reader.GetGuid(3),reader.GetGuid(4),reader.GetGuid(5),reader.GetDecimal(6)),lines);
+            reader.IsDBNull(3) ? null : new(reader.GetGuid(2),reader.GetGuid(3),
+                reader.IsDBNull(4) ? null : reader.GetGuid(4),reader.GetGuid(5),reader.GetDecimal(6),
+                reader.IsDBNull(26) ? null : reader.GetGuid(26)),lines,
+            reader.GetString(11),reader.GetDecimal(12),reader.GetDecimal(13),
+            reader.IsDBNull(14) ? null : reader.GetDecimal(14),reader.IsDBNull(15) ? null : reader.GetDecimal(15),
+            unlinked, reader.GetDecimal(22), reader.IsDBNull(23) ? null : new(reader.GetGuid(23), reader.GetString(24), reader.GetString(25)),
+            reader.IsDBNull(27) ? null : reader.GetString(27));
         do
         {
-            if (!reader.IsDBNull(7)) lines.Add(new(reader.GetInt32(7),reader.GetDecimal(8)));
+            if (reader.IsDBNull(21)) continue;
+            lines.Add(new(reader.IsDBNull(7) ? reader.GetInt32(21) : reader.GetInt32(7),
+                reader.GetDecimal(8),reader.GetString(9),reader.GetDecimal(10)));
+            if (unlinked is not null) unlinkedLines.Add(new(reader.GetGuid(19),reader.GetDecimal(8),reader.GetDecimal(20)));
         } while (await reader.ReadAsync(token));
         return detail;
     }
@@ -173,16 +225,29 @@ public sealed class SqlPurchaseReturnStore(
         await connection.OpenAsync(cancellationToken);
         const string headerSql = """
             SELECT r.DocumentNumber,r.WarehouseId,w.Name,r.SupplierId,s.Name,
-                   r.SupplierInvoiceNumber,r.ReceivedAt,r.CurrencyCode,r.GrandTotal
+                   r.SupplierInvoiceNumber,r.ReceivedAt,r.CurrencyCode,r.GrandTotal,
+                   CASE WHEN center.CostCenterId IS NOT NULL THEN CONCAT(center.Code,N' · ',center.Name) END,
+                   r.PurchaseEvidenceType,center.CostCenterId,available.AvailableAmount,
+                   CONVERT(bit,CASE WHEN withholding.WithholdingTotal>0 OR
+                       JSON_QUERY(payload.PayloadJson,'$.financialDiscount') IS NOT NULL THEN 1 ELSE 0 END)
             FROM dbo.GoodsReceipts r
             INNER JOIN dbo.Warehouses w ON w.WarehouseId=r.WarehouseId
             INNER JOIN dbo.Suppliers s ON s.SupplierId=r.SupplierId
             INNER JOIN dbo.Businesses b ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
+            OUTER APPLY accounting.ReturnSourceCostCenter(@TenantId,@BusinessId,r.GoodsReceiptId,N'GoodsReceipt') center
+            LEFT JOIN dbo.Payables debt ON debt.BusinessId=r.BusinessId AND debt.SourceDocumentId=r.GoodsReceiptId
+              AND debt.SourceDocumentType=N'GoodsReceipt' AND debt.SourceLineId IS NULL AND debt.Status<>N'Cancelled'
+            OUTER APPLY accounting.ObligationAvailability(debt.BusinessId,N'Payable',debt.PayableId,debt.OutstandingAmount,NULL) available
+            LEFT JOIN dbo.DocumentWithholdingSnapshots withholding ON withholding.BusinessId=r.BusinessId
+              AND withholding.DocumentType=N'GoodsReceipt' AND withholding.DocumentId=r.GoodsReceiptId
+            LEFT JOIN dbo.DocumentProcessingPayloads payload ON payload.BusinessId=r.BusinessId
+              AND payload.DocumentType=N'GoodsReceipt' AND payload.DocumentId=r.GoodsReceiptId
             WHERE r.GoodsReceiptId=@Id AND r.BusinessId=@BusinessId AND r.Status=N'Processed';
             """;
         string number; Guid warehouseId; string warehouse; Guid supplierId;
         string supplier; string? supplierInvoice; DateTimeOffset receivedAt;
-        string currency; decimal total;
+        decimal? availablePayable; bool hasSettlementAdjustments;
+        string currency; decimal total; string? costCenterLabel; string evidenceType; Guid? costCenterId;
         await using (var command = new SqlCommand(headerSql, connection))
         {
             command.Parameters.AddWithValue("@Id", goodsReceiptId);
@@ -194,6 +259,11 @@ public sealed class SqlPurchaseReturnStore(
             supplierId=reader.GetGuid(3); supplier=reader.GetString(4);
             supplierInvoice=reader.IsDBNull(5)?null:reader.GetString(5);
             receivedAt=reader.GetDateTimeOffset(6); currency=reader.GetString(7); total=reader.GetDecimal(8);
+            costCenterLabel=reader.IsDBNull(9)?null:reader.GetString(9);
+            evidenceType=reader.GetString(10);
+            costCenterId=reader.IsDBNull(11)?null:reader.GetGuid(11);
+            availablePayable=reader.IsDBNull(12)?null:reader.GetDecimal(12);
+            hasSettlementAdjustments=reader.GetBoolean(13);
         }
         const string linesSql = """
             SELECT l.LineNumber,l.ProductId,l.DescriptionSnapshot,l.Quantity,
@@ -224,7 +294,8 @@ public sealed class SqlPurchaseReturnStore(
             }
         }
         return new ReturnableGoodsReceipt(goodsReceiptId,number,warehouseId,warehouse,
-            supplierId,supplier,supplierInvoice,receivedAt,currency,total,lines);
+            supplierId,supplier,supplierInvoice,receivedAt,currency,total,lines,costCenterLabel,evidenceType,costCenterId,
+            availablePayable,hasSettlementAdjustments);
     }
 
     public async Task<PurchaseReturnAcceptance> AcceptAsync(
@@ -276,9 +347,11 @@ public sealed class SqlPurchaseReturnStore(
                 if (Convert.ToInt64(await reason.ExecuteScalarAsync(cancellationToken)) != 1)
                     throw new PurchasingValidationException("The return reason is not active for this business.");
             }
-            var original = request.Discount is { } discount
-                ? await ValidateDiscountAsync(connection, transaction, user, discount, request.ReturnedAt, cancellationToken)
-                : await LoadOriginalAsync(connection, transaction, user, request, cancellationToken);
+            var original = request.Unlinked is { } unlinked
+                ? await ValidateUnlinkedAsync(connection, transaction, user, unlinked, request.ReturnedAt, cancellationToken)
+                : request.Discount is { } discount
+                    ? await ValidateDiscountAsync(connection, transaction, user, discount, request.ReturnedAt, cancellationToken)
+                    : await LoadOriginalAsync(connection, transaction, user, request, cancellationToken);
             if (request.ReplacesReturnId is { } previous)
             {
                 if (original.Support is not null)
@@ -288,12 +361,30 @@ public sealed class SqlPurchaseReturnStore(
             if (request.ReturnedAt < original.ReceivedAt)
                 throw new PurchasingValidationException(
                     "ReturnedAt cannot be earlier than the original receipt.");
-            var lines = request.Discount is null
-                ? await AllocateLinesAsync(connection, transaction, request, original, cancellationToken)
-                : [];
+            if (request.SupplierCreditAccountId is { } creditAccount)
+            {
+                await using var eligibility = new SqlCommand("""
+                    SELECT 1 FROM accounting.PostingAccountEligibility(@Tenant,@Category,@Account);
+                    """, connection, transaction);
+                eligibility.Parameters.AddWithValue("@Tenant",user.TenantId);
+                eligibility.Parameters.AddWithValue("@Category",AccountingCategories.SupplierCreditsReceivable);
+                eligibility.Parameters.AddWithValue("@Account",creditAccount);
+                if (await eligibility.ExecuteScalarAsync(cancellationToken) is null)
+                    throw new PurchasingValidationException("Selecciona un auxiliar activo para saldos a favor con proveedores.");
+            }
+            var lines = request.Unlinked is { } standalone
+                ? await LoadUnlinkedLinesAsync(connection, transaction, user, standalone, request.ReplacesReturnId, cancellationToken)
+                : request.Discount is null ? await AllocateLinesAsync(connection, transaction, request, original, cancellationToken) : [];
             var net=request.Discount?.Amount ?? lines.Sum(line=>line.NetAmount);
             var tax=lines.Sum(line=>line.TaxAmount);
             var total=request.Discount?.Amount ?? lines.Sum(line=>line.LineTotal);
+            var withholding = request.OriginalGoodsReceiptId is { } originalId
+                ? await SqlWithholdingRuleStore.AllocateReturnAsync(connection, transaction, user.BusinessId, originalId,
+                    PurchasingDocumentTypes.GoodsReceipt, request.ReplacesReturnId, net, tax, total, cancellationToken)
+                : null;
+            if (withholding is not null && withholding.NetAmount <= lines.Sum(line =>
+                line.FinancialDiscountAmount + line.FinancialDiscountAdjustment))
+                throw new PurchasingValidationException("El valor neto de la devolución debe ser mayor que cero.");
             var now=timeProvider.GetUtcNow();
             SqlGoodsReceiptStore.SupportFiscalAllocation? supportAdjustment = null;
             if (original.Support is not null &&
@@ -314,13 +405,18 @@ public sealed class SqlPurchaseReturnStore(
                 original.WarehouseId,original.SupplierId,user.UserId,number.FullNumber,
                 number.SeriesId,number.Prefix,number.SeriesCode,number.Consecutive,
                 request.ReturnedAt,request.ReasonCode,request.Notes,original.CurrencyCode,
-                net,tax,total,lines,Discount: request.Discount,ReplacesReturnId: request.ReplacesReturnId);
+                net,tax,total,lines,Discount: request.Discount,ReplacesReturnId: request.ReplacesReturnId,
+                UnlinkedPartySiteId: request.Unlinked?.PartySiteId, UnlinkedCostCenterId: request.Unlinked?.CostCenterId,
+                Withholding: withholding, SupplierCreditAccountId: request.SupplierCreditAccountId);
             var payloadJson=PurchaseReturnContractSerializer.Serialize(payload);
             var payloadHash=SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson));
             var jobId=ids.NewId();
             await InsertAsync(connection,transaction,request,user,original,number,
                 idempotencyKey,requestHash,net,tax,total,lines,jobId,sequence,
                 payloadJson,payloadHash,now,cancellationToken);
+            if (withholding is not null)
+                await SqlWithholdingRuleStore.InsertDocumentSnapshotsAsync(connection, transaction, user.BusinessId,
+                    [new(request.ReturnId, PurchasingDocumentTypes.PurchaseReturn, request.ReturnedAt, withholding)], cancellationToken);
             if (original.Support is not null)
                 await InsertSupportAdjustmentFiscalAsync(connection, transaction,
                     payload, original.Support, supportAdjustment!, now, cancellationToken);
@@ -383,7 +479,7 @@ public sealed class SqlPurchaseReturnStore(
                        WHERE revision.GoodsReceiptId=r.GoodsReceiptId AND revision.BusinessId=r.BusinessId
                          AND (revision.Status=N'Accepted' OR posting.Status IS NULL
                               OR posting.Status NOT IN(N'Posted',N'CommercialEffectsApplied'))
-                   ) THEN 1 ELSE 0 END)
+                   ) THEN 1 ELSE 0 END),r.PurchaseEvidenceType
             FROM dbo.GoodsReceipts r WITH (UPDLOCK,HOLDLOCK)
             INNER JOIN dbo.Businesses b ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
             LEFT JOIN dbo.Payables originalBalance WITH(UPDLOCK,HOLDLOCK)
@@ -418,9 +514,9 @@ public sealed class SqlPurchaseReturnStore(
             throw new PurchasingConflictException(
                 "La compra tiene una corrección pendiente. Espera a que termine antes de devolver mercancía.");
         SupportDocumentReference? support = null;
-        if (!reader.IsDBNull(4))
+        if (reader.GetString(13) == PurchaseEvidenceTypes.BuyerElectronicSupportDocument)
         {
-            if (reader.IsDBNull(5) || reader.IsDBNull(8))
+            if (reader.IsDBNull(4) || reader.IsDBNull(5) || reader.IsDBNull(8))
                 throw new PurchasingValidationException(
                     "El documento soporte original todavía no termina su generación fiscal. Reintenta cuando tenga CUDS.");
             var status = reader.GetString(7);
@@ -596,15 +692,17 @@ public sealed class SqlPurchaseReturnStore(
                DocumentSeriesId,DocumentNumber,DocumentPrefix,DocumentSeriesCode,
                DocumentConsecutive,IdempotencyKey,PayloadHash,ReturnedAt,ReasonCode,
                Notes,CurrencyCode,NetAmount,TaxAmount,TotalAmount,Status,
-               ConfirmedByUserId,AcceptedAt,DiscountAccountId,DiscountCostCenterId,DiscountPartySiteId,ReplacesReturnId)
+               ConfirmedByUserId,AcceptedAt,DiscountAccountId,DiscountCostCenterId,DiscountPartySiteId,ReplacesReturnId,
+               UnlinkedPartySiteId,UnlinkedCostCenterId,SupplierCreditAccountId,DiscountPayableId)
             VALUES(@Id,@BusinessId,@OriginalId,@WarehouseId,@SupplierId,@SeriesId,
                @Number,@Prefix,@SeriesCode,@Consecutive,@Key,@Hash,@ReturnedAt,@Reason,
-               @Notes,@Currency,@Net,@Tax,@Total,N'Accepted',@UserId,@Now,@DiscountAccount,@DiscountCenter,@DiscountSite,@Previous);
+               @Notes,@Currency,@Net,@Tax,@Total,N'Accepted',@UserId,@Now,@DiscountAccount,@DiscountCenter,@DiscountSite,@Previous,
+               @UnlinkedSite,@UnlinkedCenter,@CreditAccount,@DiscountPayable);
             INSERT dbo.PurchaseReturnLines
               (PurchaseReturnId,LineNumber,OriginalGoodsReceiptId,OriginalLineNumber,
                ProductId,DescriptionSnapshot,Quantity,UnitCost,DiscountAmount,TaxCode,
                TaxRate,TaxTreatment,NetAmount,TaxAmount,LineTotal,RecognizedUnitCost,FinancialDiscountAmount)
-            SELECT @Id,LineNumber,@OriginalId,OriginalLineNumber,ProductId,Description,
+            SELECT @Id,LineNumber,@OriginalId,NULLIF(OriginalLineNumber,0),ProductId,Description,
               Quantity,UnitCost,DiscountAmount,TaxCode,TaxRate,TaxTreatment,
               NetAmount,TaxAmount,LineTotal,RecognizedUnitCost,COALESCE(FinancialDiscountAmount,0)
             FROM OPENJSON(@Lines) WITH(LineNumber int,OriginalLineNumber int,ProductId uniqueidentifier,
@@ -622,6 +720,10 @@ public sealed class SqlPurchaseReturnStore(
             command.Parameters.Add("@DiscountAccount",SqlDbType.UniqueIdentifier).Value=(object?)request.Discount?.AccountId ?? DBNull.Value;
             command.Parameters.Add("@DiscountCenter",SqlDbType.UniqueIdentifier).Value=(object?)request.Discount?.CostCenterId ?? DBNull.Value;
             command.Parameters.Add("@DiscountSite",SqlDbType.UniqueIdentifier).Value=(object?)request.Discount?.PartySiteId ?? DBNull.Value;
+            command.Parameters.Add("@DiscountPayable",SqlDbType.UniqueIdentifier).Value=(object?)request.Discount?.PayableId ?? DBNull.Value;
+            command.Parameters.Add("@UnlinkedSite",SqlDbType.UniqueIdentifier).Value=(object?)request.Unlinked?.PartySiteId ?? DBNull.Value;
+            command.Parameters.Add("@UnlinkedCenter",SqlDbType.UniqueIdentifier).Value=(object?)request.Unlinked?.CostCenterId ?? DBNull.Value;
+            command.Parameters.Add("@CreditAccount",SqlDbType.UniqueIdentifier).Value=(object?)request.SupplierCreditAccountId ?? DBNull.Value;
             command.Parameters.Add("@WarehouseId",SqlDbType.UniqueIdentifier).Value=(object?)original.WarehouseId ?? DBNull.Value;
             command.Parameters.AddWithValue("@SupplierId",original.SupplierId);
             command.Parameters.AddWithValue("@SeriesId",number.SeriesId);
@@ -702,8 +804,10 @@ public sealed class SqlPurchaseReturnStore(
         await using var command = new SqlCommand("""
             SELECT CASE
               WHEN r.SupplierId<>@Supplier OR ISNULL(r.OriginalGoodsReceiptId,@Empty)<>ISNULL(@Original,@Empty)
-                OR ISNULL(r.DiscountPartySiteId,@Empty)<>ISNULL(@Site,@Empty)
-                THEN N'Conserva el proveedor, la sede del tercero y la compra originales.'
+                OR ISNULL(COALESCE(r.DiscountPartySiteId,r.UnlinkedPartySiteId),@Empty)<>ISNULL(@Site,@Empty)
+                OR ISNULL(r.WarehouseId,@Empty)<>ISNULL(@Warehouse,@Empty)
+                OR ISNULL(r.DiscountPayableId,@Empty)<>ISNULL(@DiscountPayable,@Empty)
+                THEN N'Conserva el proveedor, la sede, la bodega y el documento originales.'
               WHEN r.Status<>N'Processed' OR effects.PurchaseReturnId IS NULL
                 OR NOT EXISTS(SELECT 1 FROM dbo.AccountingPostingJobs job
                   WHERE job.BusinessId=r.BusinessId AND job.SourceDocumentId=r.PurchaseReturnId
@@ -742,7 +846,9 @@ public sealed class SqlPurchaseReturnStore(
         command.Parameters.AddWithValue("@Empty", Guid.Empty);
         command.Parameters.AddWithValue("@At", request.ReturnedAt);
         command.Parameters.Add("@Original", SqlDbType.UniqueIdentifier).Value = (object?)request.OriginalGoodsReceiptId ?? DBNull.Value;
-        command.Parameters.Add("@Site", SqlDbType.UniqueIdentifier).Value = (object?)request.Discount?.PartySiteId ?? DBNull.Value;
+        command.Parameters.Add("@Site", SqlDbType.UniqueIdentifier).Value = (object?)(request.Discount?.PartySiteId ?? request.Unlinked?.PartySiteId) ?? DBNull.Value;
+        command.Parameters.Add("@Warehouse", SqlDbType.UniqueIdentifier).Value = (object?)original.WarehouseId ?? DBNull.Value;
+        command.Parameters.Add("@DiscountPayable", SqlDbType.UniqueIdentifier).Value = (object?)request.Discount?.PayableId ?? DBNull.Value;
         var error = await command.ExecuteScalarAsync(token) as string;
         if (error != string.Empty)
             throw new PurchasingConflictException(error ?? "La nota crédito no está disponible para esta sede.");
@@ -755,21 +861,28 @@ public sealed class SqlPurchaseReturnStore(
             SELECT 1 FROM dbo.Suppliers s
             JOIN dbo.Parties party ON party.PartyId=s.PartyId AND party.TenantId=s.TenantId AND party.IsActive=1
             JOIN dbo.PartySites site ON site.PartyId=s.PartyId AND site.IsActive=1 AND site.PartySiteId=@Site
-            JOIN dbo.AccountingAccounts a ON a.TenantId=s.TenantId AND a.AccountId=@Account
-                AND a.IsActive=1 AND a.AllowsPosting=1 AND a.AccountType IN(N'Revenue',N'Expense',N'Cost')
-                AND (a.FinancialFunction IS NULL OR a.FinancialFunction=N'General')
             JOIN dbo.AccountingCostCenters c ON c.TenantId=s.TenantId AND c.CostCenterId=@Center AND c.IsActive=1
             JOIN dbo.Businesses b ON b.BusinessId=@Business AND b.TenantId=s.TenantId
-            WHERE s.TenantId=@Tenant AND s.SupplierId=@Supplier AND s.IsActive=1;
+            WHERE s.TenantId=@Tenant AND s.SupplierId=@Supplier AND s.IsActive=1
+              AND (@Account IS NULL OR EXISTS(
+                SELECT 1 FROM dbo.AccountingAccounts a
+                WHERE a.TenantId=s.TenantId AND a.AccountId=@Account AND a.IsActive=1 AND a.AllowsPosting=1
+                  AND a.AccountType IN(N'Revenue',N'Expense',N'Cost')
+                  AND (a.FinancialFunction IS NULL OR a.FinancialFunction=N'General')))
+              AND (@Payable IS NULL OR EXISTS(
+                SELECT 1 FROM dbo.Payables debt WITH(UPDLOCK,HOLDLOCK)
+                WHERE debt.PayableId=@Payable AND debt.BusinessId=b.BusinessId AND debt.SupplierId=s.SupplierId
+                  AND debt.PartySiteId=site.PartySiteId AND debt.CurrencyCode=N'COP' AND debt.Status<>N'Cancelled'));
             """, connection, transaction);
         command.Parameters.AddWithValue("@Supplier", discount.SupplierId);
         command.Parameters.AddWithValue("@Site", discount.PartySiteId);
         command.Parameters.AddWithValue("@Business", user.BusinessId);
         command.Parameters.AddWithValue("@Tenant", user.TenantId);
-        command.Parameters.AddWithValue("@Account", discount.AccountId);
+        command.Parameters.Add("@Account",SqlDbType.UniqueIdentifier).Value=(object?)discount.AccountId ?? DBNull.Value;
         command.Parameters.AddWithValue("@Center", discount.CostCenterId);
+        command.Parameters.Add("@Payable", SqlDbType.UniqueIdentifier).Value = (object?)discount.PayableId ?? DBNull.Value;
         if (await command.ExecuteScalarAsync(token) is null)
-            throw new PurchasingValidationException("Selecciona un proveedor y sede activos, un centro y un auxiliar de ingreso, gasto o costo de la empresa.");
+            throw new PurchasingValidationException("Verifica el proveedor, la sede, el centro de costo, el auxiliar y la obligación de la nota.");
         return new(null, discount.SupplierId, at, "COP", null, null, null);
     }
 

@@ -104,6 +104,16 @@ public sealed class SqlPayrollReportingStore(PayrollSqlConnectionFactory connect
         PayrollReportDataset.Payments => PaymentsSql,
         PayrollReportDataset.ElectronicStatus => ElectronicSql,
         PayrollReportDataset.IncomeAndWithholding => IncomeWithholdingSql,
+        PayrollReportDataset.ContributionSummary => ContributionSql + """
+            SELECT periodStart,periodEnd,institutionId,institution,nit,SUM(employeeAmount) employeeAmount,
+                   SUM(employerAmount) employerAmount,SUM(withholding) withholding,SUM(total) total
+            FROM Contributions
+            GROUP BY periodStart,periodEnd,institutionId,institution,nit
+            ORDER BY periodEnd DESC,institution,nit;
+            """,
+        PayrollReportDataset.ContributionDetail => ContributionSql + """
+            SELECT * FROM Contributions ORDER BY periodEnd DESC,institution,employeeName,conceptName,id,lineNumber;
+            """,
         _ => throw new PayrollConflictException("El dataset de reporte no está soportado.")
     };
 
@@ -127,6 +137,29 @@ public sealed class SqlPayrollReportingStore(PayrollSqlConnectionFactory connect
           AND r.PeriodEnd>=@From AND r.PeriodStart<=@To AND (@PartyId IS NULL OR re.PartyId=@PartyId)
         ORDER BY r.PeriodEnd DESC,[employeeName];
         """;
+
+    // Use the same signed posted lines that back the contribution payment balance.
+    private const string ContributionSql = """
+        WITH Contributions AS (
+          SELECT fact.EntryId id,fact.LineNumber lineNumber,fact.PeriodStart periodStart,fact.PeriodEnd periodEnd,
+             CASE WHEN fact.Category<>@TaxWithholdingCategory AND fact.PartyId<>fact.EmployeePartyId THEN fact.PartyId END institutionId,
+             CASE WHEN fact.Category=@TaxWithholdingCategory THEN N'Retención laboral'
+                  WHEN fact.PartyId=fact.EmployeePartyId OR fact.PartyId IS NULL THEN N'Sin entidad en el asiento'
+                  ELSE fact.PartyName END institution,
+             CASE WHEN fact.Category<>@TaxWithholdingCategory AND fact.PartyId<>fact.EmployeePartyId
+                  THEN fact.Identification END nit,
+             fact.EmployeeName employeeName,fact.ConceptName conceptName,
+             COALESCE(fact.CostCenterNameSnapshot,cc.Name) costCenterName,a.Code account,
+             CASE WHEN fact.Category=N'EmployeeContributionsPayable' THEN fact.Amount ELSE 0 END employeeAmount,
+             CASE WHEN fact.Category NOT IN (N'EmployeeContributionsPayable',@TaxWithholdingCategory)
+                  THEN fact.Amount ELSE 0 END employerAmount,
+             CASE WHEN fact.Category=@TaxWithholdingCategory THEN fact.Amount ELSE 0 END withholding,fact.Amount total
+          FROM payroll.ContributionLedger(@TenantId,@BusinessId,@From,@To) fact
+          JOIN dbo.AccountingAccounts a ON a.AccountId=fact.AccountId AND a.TenantId=@TenantId
+          LEFT JOIN dbo.AccountingCostCenters cc ON cc.CostCenterId=fact.CostCenterId AND cc.TenantId=@TenantId
+          WHERE @PartyId IS NULL OR fact.EmployeePartyId=@PartyId
+        )
+        """ + "\n";
 
     private const string ConceptSql = """
         SELECT l.PayrollRunLineId [id],re.PartyId [partyId],

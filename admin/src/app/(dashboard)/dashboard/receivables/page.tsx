@@ -3,8 +3,9 @@
 import { DocumentNumbers } from "@/components/documents/document-numbers";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
-import { CalendarClock, Download, FileUp, FilePenLine, Files } from "lucide-react";
+import { CalendarClock, Download, FileUp, Files } from "lucide-react";
 import { useReceivableDetail, useReceivables } from "@/hooks/use-receivables";
 import { useAuthStore } from "@/stores/auth-store";
 import { useBusinessContextStore } from "@/stores/business-context-store";
@@ -22,7 +23,6 @@ import { PortfolioUnapplicationDialog, type PortfolioUnapplicationTarget } from 
 import { PortfolioPaymentWizard } from "@/components/payments/portfolio-payment-wizard";
 import { useQueryClient } from "@tanstack/react-query";
 import { PortfolioPaymentActions, PortfolioLedgerTabs, type PortfolioLedgerTab, type PartyRow } from "@/components/payments/portfolio-ledger-tabs";
-import { PortfolioAdjustmentDialog } from "@/components/payments/portfolio-adjustment-dialog";
 import { type PartyRoleSelection } from "@/components/parties/party-role-select";
 import { DatePicker } from "@/components/ui/date-picker";
 import { PagedEntitySelect, type PagedEntityOption } from "@/components/forms/paged-entity-select";
@@ -39,6 +39,7 @@ const statusLabels: Record<ReceivableStatus, string> = {
 export default function ReceivablesPage() {
   const { formatDate, today } = useBusinessDates();
   const queryClient = useQueryClient();
+  const router = useRouter();
   const businessId = useBusinessContextStore((state) => state.selectedBusinessId);
   const permissions = useAuthStore((state) => state.user?.permissions);
   const canReceive = permissions?.includes("receivables.payments.create") ?? false;
@@ -59,10 +60,7 @@ export default function ReceivablesPage() {
   const [paymentPartySiteId, setPaymentPartySiteId] = useState<string>();
   const [selectedId, setSelectedId] = useState<string>();
   const [unapplicationTarget, setUnapplicationTarget] = useState<PortfolioUnapplicationTarget | null>(null);
-  const [adjustmentOpen, setAdjustmentOpen] = useState(false);
-  const [adjustmentObligationId, setAdjustmentObligationId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [voucherMode,setVoucherMode]=useState(false);
   const canVoucher = !!permissions?.includes("accounting.read") && permissions.includes("accounting.manual.create");
   const [portfolioPaymentOpen,setPortfolioPaymentOpen]=useState(false);
   const [reportOpen, setReportOpen] = useState(false);
@@ -91,14 +89,17 @@ export default function ReceivablesPage() {
     { accessorKey: "status", header: "Estado", cell: ({ row }) => <Badge variant={row.original.status === "Paid" ? "secondary" : row.original.isOverdue ? "destructive" : "outline"}>{row.original.isOverdue ? "Vencida" : statusLabels[row.original.status]}</Badge> },
   ], [formatDate]);
 
+  function openCashReceipt(target?: { receivable: string } | { customer: string }) {
+    router.push(`/dashboard/cash-receipts?${new URLSearchParams({ new: "1", fromReceivables: "1", ...target })}`);
+  }
   const openPayment = (voucher: boolean) => {
-    setVoucherMode(voucher);
     if (!detail?.customerId || detail.outstandingAmount <= 0) return;
+    if (voucher) return openCashReceipt({ receivable: detail.receivableId });
     setPaymentTarget(detail); setPaymentPartySiteId(detail.partySiteId??undefined); setSelectedId(undefined); setPortfolioPaymentOpen(true);
   };
   const openPartyPayment = (item: PartyRow, voucher = false) => {
-    setVoucherMode(voucher);
     if (!canReceive) return;
+    if (voucher) return openCashReceipt({ customer: item.id });
     setPaymentTarget(undefined);
     setPaymentParty({partyId:"",roleId:item.id,role:"Customer",displayName:item.name,identification:item.identification,supplierPurchaseEvidencePolicy:null,supplierDefaultPaymentDueDays:null,customerId:item.id,supplierId:null,sellerId:null,carrierId:null,employeeId:null,userId:null});
     setPaymentPartySiteId(item.partySiteId??undefined);
@@ -106,7 +107,10 @@ export default function ReceivablesPage() {
   };
 
   return <div className="space-y-6">
-    <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><h1 className="text-2xl font-semibold tracking-tight">Cuentas por cobrar</h1><p className="text-muted-foreground">Facturas financiadas, saldos de empleados, vencimientos y recaudos.</p></div><div className="ml-auto flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setReportOpen(true)}><Files className="mr-2 h-4 w-4"/>Reportes</Button><Button variant="outline" onClick={downloadPreexistingReceivablesTemplate}><Download className="mr-2 h-4 w-4"/>Descargar plantilla</Button>{canImport&&<Button variant="outline" onClick={()=>setImportOpen(true)}><FileUp className="mr-2 h-4 w-4"/>Importar cartera</Button>}{permissions?.includes("accounting.manual.create")&&<Button variant="outline" onClick={()=>{setAdjustmentObligationId(null);setAdjustmentOpen(true)}}><FilePenLine className="mr-2 h-4 w-4"/>Ajuste de cartera</Button>}{canReceive&&<PortfolioPaymentActions direction="receivable" canVoucher={canVoucher} onOpen={voucher=>{setVoucherMode(voucher);setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined);setPortfolioPaymentOpen(true)}}/>}</div></header>
+    <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end"><div><h1 className="text-2xl font-semibold tracking-tight">Cuentas por cobrar</h1><p className="text-muted-foreground">Facturas financiadas, saldos de empleados, vencimientos y recaudos.</p></div><div className="ml-auto flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setReportOpen(true)}><Files className="mr-2 h-4 w-4"/>Reportes</Button><Button variant="outline" onClick={downloadPreexistingReceivablesTemplate}><Download className="mr-2 h-4 w-4"/>Descargar plantilla</Button>{canImport&&<Button variant="outline" onClick={()=>setImportOpen(true)}><FileUp className="mr-2 h-4 w-4"/>Importar cartera</Button>}{canReceive&&<PortfolioPaymentActions direction="receivable" canVoucher={canVoucher} onOpen={voucher=>{
+      if (voucher) return openCashReceipt(customerId ? { customer: customerId } : undefined);
+      setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined);setPortfolioPaymentOpen(true);
+    }}/>}</div></header>
     <PortfolioLedgerTabs direction="receivable" value={activeTab} onValueChange={setActiveTab} search={search.trim()||undefined} partyId={customerId} partySiteId={partySiteId} status={status==="all"?undefined:status} overdue={overdue} from={from||undefined} to={to||undefined} onRefreshInvoices={()=>void query.refetch()} onPartyClick={openPartyPayment} canPay={canReceive} canVoucher={canVoucher} onInvoiceClick={setSelectedId} invoiceSummary={query.isError ? undefined : query.data} invoiceLoading={query.isFetching} filters={
     <details className="rounded-xl border bg-card p-4"><summary className="cursor-pointer font-medium">Filtros</summary><div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-4">
       <PagedEntitySelect<PartySiteRoleOption> queryKey={["receivable-customer-site-options",businessId]} value={partySiteId??""} selectedOption={customerFilter} placeholder="Filtrar por cliente y sede" ariaLabel="Filtrar cliente y sede" loadPage={(term,page,pageSize)=>partiesApi.portfolioSiteOptions({role:"Customer",search:term||undefined,page,pageSize})} getOption={item=>({value:item.partySiteId,label:`${item.displayName} · ${item.siteName}`,description:item.identification})} onChange={(_,option,item)=>{if(!item)return;setCustomerId(item.roleId);setPartySiteId(item.partySiteId);setCustomerFilter(option);setPage(1)}} onClear={()=>{setCustomerId(undefined);setPartySiteId(undefined);setCustomerFilter(null);setPage(1)}}/>
@@ -121,11 +125,10 @@ export default function ReceivablesPage() {
       {query.isError ? <div className="rounded-xl border border-destructive/30 p-6 text-sm">No se pudo cargar la cartera. <Button variant="link" onClick={() => query.refetch()}>Reintentar</Button></div> : <><div className="mb-3 flex items-center justify-between">{customerId?<Badge variant="secondary">Cartera de la sede seleccionada</Badge>:<span/>}{customerId&&<Button size="sm" variant="ghost" onClick={()=>{setCustomerId(undefined);setPartySiteId(undefined);setCustomerFilter(null);setPage(1)}}>Ver todos</Button>}</div><DataTable columns={columns} data={query.data?.items ?? []} isLoading={query.isLoading} page={query.data?.page} pageSize={query.data?.pageSize} pageCount={query.data?.totalPages} totalItems={query.data?.totalCount} onPaginationChange={(nextPage, nextSize) => { setPage(nextPage); setPageSize(nextSize); }} onRowClick={(item) => setSelectedId(item.receivableId)} enableRowSelection={false} sorting={invoiceSorting} onSortingChange={updater => { setInvoiceSorting(current => (typeof updater === "function" ? updater(current) : updater).slice(0, 1)); setPage(1); }} /></>}
     </PortfolioLedgerTabs>
 
-    <Dialog open={!!selectedId} onOpenChange={(open) => !open && setSelectedId(undefined)}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{detail?<DocumentNumbers internalNumber={detail.documentNumber} fiscalNumber={detail.fiscalNumber}/>:"Detalle de cartera"}</DialogTitle><DialogDescription>{detail ? `${receivableCustomerLabel(detail)}${detail.customerIdentification ? ` · ${detail.customerIdentification}` : ""}` : "Cargando información..."}</DialogDescription></DialogHeader>{detailQuery.isLoading ? <p className="py-8 text-center text-muted-foreground">Cargando trazabilidad...</p> : detail ? <div className="space-y-5"><dl className="grid gap-3 rounded-xl border bg-muted/20 p-4 sm:grid-cols-3"><Metric label="Valor original" value={formatCurrency(detail.originalAmount, detail.currencyCode,4)} /><Metric label="Saldo actual" value={formatCurrency(detail.outstandingAmount, detail.currencyCode,4)} emphasized /><Metric label="Vence" value={formatDate(detail.dueDate)} /></dl>{detail.sourceNote && <p className="rounded-xl border bg-amber-50 p-3 text-sm"><strong>Observación del cierre:</strong> {detail.sourceNote}</p>}<PortfolioTransactions transactions={detail.transactions} currencyCode={detail.currencyCode} direction="receivable" onUnapply={canReceive && permissions?.includes("accounting.read") && permissions.includes("accounting.manual.create") ? transactionId => { setUnapplicationTarget({ subledgerKind: "Receivable", subledgerId: detail.receivableId, transactionId }); setSelectedId(undefined); } : undefined} /><DialogFooter><Button variant="outline" onClick={() => setSelectedId(undefined)}>Cerrar</Button>{permissions?.includes("accounting.manual.create") && <Button variant="outline" onClick={() => { setAdjustmentObligationId(detail.receivableId); setSelectedId(undefined); setAdjustmentOpen(true); }}>Ajuste de cartera</Button>}{detail.sourceDocumentType === "WorkSessionClosureReconciliation" && <p className="mr-auto text-xs text-muted-foreground">Cargo al empleado vinculado al cierre.</p>}{canReceive && !!detail.customerId && detail.outstandingAmount > 0 && <PortfolioPaymentActions direction="receivable" canVoucher={canVoucher} onOpen={openPayment}/>}</DialogFooter></div> : <p className="py-8 text-center text-destructive">No fue posible cargar la cuenta por cobrar.</p>}</DialogContent></Dialog>
+    <Dialog open={!!selectedId} onOpenChange={(open) => !open && setSelectedId(undefined)}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{detail?<DocumentNumbers internalNumber={detail.documentNumber} fiscalNumber={detail.fiscalNumber}/>:"Detalle de cartera"}</DialogTitle><DialogDescription>{detail ? `${receivableCustomerLabel(detail)}${detail.customerIdentification ? ` · ${detail.customerIdentification}` : ""}` : "Cargando información..."}</DialogDescription></DialogHeader>{detailQuery.isLoading ? <p className="py-8 text-center text-muted-foreground">Cargando trazabilidad...</p> : detail ? <div className="space-y-5"><dl className="grid gap-3 rounded-xl border bg-muted/20 p-4 sm:grid-cols-3"><Metric label="Valor original" value={formatCurrency(detail.originalAmount, detail.currencyCode,4)} /><Metric label="Saldo actual" value={formatCurrency(detail.outstandingAmount, detail.currencyCode,4)} emphasized /><Metric label="Vence" value={formatDate(detail.dueDate)} /></dl>{detail.sourceNote && <p className="rounded-xl border bg-amber-50 p-3 text-sm"><strong>Observación del cierre:</strong> {detail.sourceNote}</p>}<PortfolioTransactions transactions={detail.transactions} currencyCode={detail.currencyCode} direction="receivable" onUnapply={canReceive && permissions?.includes("accounting.read") && permissions.includes("accounting.manual.create") ? transactionId => { setUnapplicationTarget({ subledgerKind: "Receivable", subledgerId: detail.receivableId, transactionId }); setSelectedId(undefined); } : undefined} /><DialogFooter><Button variant="outline" onClick={() => setSelectedId(undefined)}>Cerrar</Button>{detail.sourceDocumentType === "WorkSessionClosureReconciliation" && <p className="mr-auto text-xs text-muted-foreground">Cargo al empleado vinculado al cierre.</p>}{canReceive && !!detail.customerId && detail.outstandingAmount > 0 && <PortfolioPaymentActions direction="receivable" canVoucher={canVoucher} onOpen={openPayment}/>}</DialogFooter></div> : <p className="py-8 text-center text-destructive">No fue posible cargar la cuenta por cobrar.</p>}</DialogContent></Dialog>
 
-    {businessId && <PortfolioAdjustmentDialog direction="Receivable" businessId={businessId} open={adjustmentOpen} obligationId={adjustmentObligationId} onClose={() => setAdjustmentOpen(false)} />}
     {businessId && unapplicationTarget && <PortfolioUnapplicationDialog businessId={businessId} target={unapplicationTarget} onClose={() => setUnapplicationTarget(null)} />}
-    <PortfolioPaymentWizard voucherMode={voucherMode} direction="receivable" open={portfolioPaymentOpen} onOpenChange={open=>{setPortfolioPaymentOpen(open);if(!open){setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined)}}} onCompleted={()=>{for(const key of ["receivables","receivable-customers","receivable-payments","receivable"]){void queryClient.invalidateQueries({queryKey:[key,businessId]});}}} initialInvoice={paymentTarget?{id:paymentTarget.receivableId,number:paymentTarget.documentNumber,dueDate:paymentTarget.dueDate,outstanding:paymentTarget.outstandingAmount,currency:paymentTarget.currencyCode,overdue:false}:null} initialPartySiteId={paymentPartySiteId} initialParty={paymentTarget?.customerId?{partyId:"",roleId:paymentTarget.customerId,role:"Customer",displayName:paymentTarget.customerName,identification:paymentTarget.customerIdentification,supplierPurchaseEvidencePolicy:null,supplierDefaultPaymentDueDays:null,customerId:paymentTarget.customerId,supplierId:null,sellerId:null,carrierId:null,employeeId:null,userId:null}:paymentParty}/>
+    <PortfolioPaymentWizard direction="receivable" open={portfolioPaymentOpen} onOpenChange={open=>{setPortfolioPaymentOpen(open);if(!open){setPaymentTarget(undefined);setPaymentParty(null);setPaymentPartySiteId(undefined)}}} onCompleted={()=>{for(const key of ["receivables","receivable-customers","receivable-payments","receivable"]){void queryClient.invalidateQueries({queryKey:[key,businessId]});}}} initialInvoice={paymentTarget?{id:paymentTarget.receivableId,number:paymentTarget.documentNumber,dueDate:paymentTarget.dueDate,outstanding:paymentTarget.outstandingAmount,currency:paymentTarget.currencyCode,overdue:false}:null} initialPartySiteId={paymentPartySiteId} initialParty={paymentTarget?.customerId?{partyId:"",roleId:paymentTarget.customerId,role:"Customer",displayName:paymentTarget.customerName,identification:paymentTarget.customerIdentification,supplierPurchaseEvidencePolicy:null,supplierDefaultPaymentDueDays:null,customerId:paymentTarget.customerId,supplierId:null,sellerId:null,carrierId:null,employeeId:null,userId:null}:paymentParty}/>
     {businessId && <PreexistingReceivablesImport
       businessId={businessId}
       open={importOpen}

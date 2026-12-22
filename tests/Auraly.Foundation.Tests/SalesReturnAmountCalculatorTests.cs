@@ -31,6 +31,18 @@ public sealed class SalesReturnAmountCalculatorTests
     }
 
     [Fact]
+    public void Partial_quantity_after_a_value_note_uses_the_remaining_price_and_tax()
+    {
+        var partial = SalesReturnAmountCalculator.Calculate(
+            2m, 0m, 100m, 19m, 119m, 0m, 0m, 20m, 3.8m, 23.8m, 1m, hasValueAdjustment: true);
+        var final = SalesReturnAmountCalculator.Calculate(
+            2m, 0m, 100m, 19m, 119m, 1m, 0m, 60m, 11.4m, 71.4m, 1m, hasValueAdjustment: true);
+
+        Assert.Equal(new SalesReturnAmounts(0m, 40m, 7.6m, 47.6m), partial);
+        Assert.Equal(partial, final);
+    }
+
+    [Fact]
     public void Cumulative_quantity_cannot_exceed_the_original_sale()
     {
         var exception = Assert.Throws<ArgumentException>(() =>

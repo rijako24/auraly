@@ -6,6 +6,7 @@ public static class DianCreditNoteCodes
     public const string ReferencesInvoiceOperation = "20";
     public const string PartialReturn = "1";
     public const string FullCancellation = "2";
+    public const string CommercialDiscount = "3";
     public const string SupportAdjustmentProfileId =
         "DIAN 2.1: Nota de ajuste al documento soporte en adquisiciones efectuadas a sujetos no obligados a expedir factura o documento equivalente";
 }
@@ -65,7 +66,7 @@ public sealed record DianCreditNote(
         if (DocumentTypeCode == DianCreditNoteCodes.DocumentType &&
             (OperationCode != DianCreditNoteCodes.ReferencesInvoiceOperation ||
              CorrectionCode is not (DianCreditNoteCodes.PartialReturn or
-                 DianCreditNoteCodes.FullCancellation) || BuyerGenerated))
+                 DianCreditNoteCodes.FullCancellation or DianCreditNoteCodes.CommercialDiscount) || BuyerGenerated))
             throw new ArgumentException("La nota crédito debe referenciar la factura electrónica y tener un motivo DIAN válido.");
         if (DocumentTypeCode == "95" &&
             (!BuyerGenerated || CustomizationId is not ("10" or "11") ||

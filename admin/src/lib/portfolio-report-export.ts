@@ -73,6 +73,8 @@ export function buildPortfolioReportExport(data: ReceivablesReportPage | Payable
     ]),
     moneyColumn("originalAmount", "Original"), moneyColumn("paidAmount", "Abonado / pagado"),
     moneyColumn("otherImpact", "Notas y ajustes"),
+    ...(data.items.some(item => (item.returnAppliedAmount ?? 0) > 0 && item.returnAppliedAmount !== item.otherImpact)
+      ? [moneyColumn("returnAppliedAmount", "Notas aplicadas")] : []),
     ...(!customerReport && data.items.some(item => !!item.returnedAmount) ? [
       moneyColumn("returnedAmount", "Total devuelto"), moneyColumn("returnCreditAmount", "Devolución a favor"),
     ] : []),
@@ -137,6 +139,7 @@ export function buildPortfolioReportExport(data: ReceivablesReportPage | Payable
         legalName:item.legalName,address:item.address,city:item.city,phone:item.phone,email:item.email,creditLimit:item.creditLimit,
         ...(options.consolidated ? {availableAdvances:item.availableAdvances,availableCredits:item.availableCredits,netAmount:item.netAmount} : {})} : {returnedAmount:item.returnedAmount, returnCreditAmount:item.returnCreditAmount}),
       originalAmount: item.originalAmount, paidAmount: item.paidAmount, otherImpact: item.otherImpact,
+      returnAppliedAmount: item.returnAppliedAmount,
       outstandingAmount: item.outstandingAmount, overdueAmount: item.overdueAmount,
       notDueAmount: item.notDueAmount, overdue1To30Amount: item.overdue1To30Amount,
       overdue31To60Amount: item.overdue31To60Amount, overdue61To90Amount: item.overdue61To90Amount,

@@ -50,31 +50,37 @@ public sealed class SqlSalesReturnDocumentHandler(
         await MarkProcessedAsync(session, value, cancellationToken);
     }
 
-    private static async Task InsertFiscalWorkAsync(
+    internal const string FiscalSourceJoins = """
+        LEFT JOIN dbo.FiscalSnapshots original ON original.DocumentId=sale.DocumentId
+        LEFT JOIN dbo.FiscalAuthorizations fiscalAuthorization
+          ON fiscalAuthorization.FiscalAuthorizationId=sale.FiscalAuthorizationId
+         AND fiscalAuthorization.BusinessId=sale.BusinessId
+        OUTER APPLY
+        (
+          SELECT TOP (1) configuration.FiscalIssuerConfigurationId,configuration.Environment
+          FROM dbo.FiscalIssuerConfigurations configuration
+          WHERE configuration.BusinessId=sale.BusinessId
+            AND configuration.IsActive=1
+            AND configuration.ValidFrom<=@IssuedAt
+            AND (configuration.ValidTo IS NULL OR configuration.ValidTo>@IssuedAt)
+          ORDER BY configuration.Version DESC
+        ) c
+        """;
+
+    internal const string MissingFiscalSourceMessage =
+        "La factura electrónica requiere sus datos fiscales originales y una configuración vigente del emisor para generar la nota crédito.";
+
+    private async Task InsertFiscalWorkAsync(
         SqlDocumentProcessingSessionAccessor.Session session,
         SalesReturnDocumentPayload value,
         CancellationToken cancellationToken)
     {
-        const string loadSql = """
-            SELECT original.SnapshotJson,c.FiscalIssuerConfigurationId,c.Environment,
+        const string loadSql = $"""
+            SELECT sale.DocumentType,original.SnapshotJson,c.FiscalIssuerConfigurationId,c.Environment,
                    fiscalAuthorization.QrValidationUrl
-            FROM dbo.FiscalSnapshots original
-            INNER JOIN dbo.SalesDocuments sale
-              ON sale.DocumentId=original.DocumentId AND sale.BusinessId=@BusinessId
-            INNER JOIN dbo.FiscalAuthorizations fiscalAuthorization
-              ON fiscalAuthorization.FiscalAuthorizationId=sale.FiscalAuthorizationId
-            CROSS APPLY
-            (
-              SELECT TOP (1) configuration.FiscalIssuerConfigurationId,
-                     configuration.Environment
-              FROM dbo.FiscalIssuerConfigurations configuration
-              WHERE configuration.BusinessId=@BusinessId
-                AND configuration.IsActive=1
-                AND configuration.ValidFrom<=@IssuedAt
-                AND (configuration.ValidTo IS NULL OR configuration.ValidTo>@IssuedAt)
-              ORDER BY configuration.Version DESC
-            ) c
-            WHERE original.DocumentId=@OriginalDocumentId;
+            FROM dbo.SalesDocuments sale
+            {FiscalSourceJoins}
+            WHERE sale.DocumentId=@OriginalDocumentId AND sale.BusinessId=@BusinessId;
             """;
         string originalJson;
         Guid issuerConfigurationId;
@@ -87,13 +93,15 @@ public sealed class SqlSalesReturnDocumentHandler(
             load.Parameters.AddWithValue("@OriginalDocumentId", value.OriginalDocumentId);
             load.Parameters.AddWithValue("@IssuedAt", value.ReturnedAt);
             await using var reader = await load.ExecuteReaderAsync(cancellationToken);
-            // Sales receipts are deliberately non-fiscal. Their return still applies inventory
-            // and the economic resolution, but it must not try to create a DIAN credit note.
-            if (!await reader.ReadAsync(cancellationToken)) return;
-            originalJson = reader.GetString(0);
-            issuerConfigurationId = reader.GetGuid(1);
-            environment = reader.GetByte(2);
-            qrValidationUrl = reader.GetString(3);
+            if (!await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("No se encontró la venta original para procesar la devolución.");
+            if (reader.GetString(0) == "SalesReceipt") return;
+            if (reader.IsDBNull(1) || reader.IsDBNull(2) || reader.IsDBNull(4))
+                throw new InvalidOperationException(MissingFiscalSourceMessage);
+            originalJson = reader.GetString(1);
+            issuerConfigurationId = reader.GetGuid(2);
+            environment = reader.GetByte(3);
+            qrValidationUrl = reader.GetString(4);
         }
 
         var original = PosSaleContractSerializer.Deserialize(originalJson);
@@ -121,7 +129,7 @@ public sealed class SqlSalesReturnDocumentHandler(
             lineMetadata);
         var snapshotJson = SalesReturnCreditNoteSnapshotSerializer.Serialize(snapshot);
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(snapshotJson));
-        var now = DateTimeOffset.UtcNow;
+        var now = timeProvider.GetUtcNow();
 
         const string insertSql = """
             INSERT dbo.FiscalDocuments

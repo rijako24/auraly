@@ -184,15 +184,12 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
       <DialogHeader className="shrink-0 border-b p-5 text-left"><DialogTitle>{form?.rowVersion?"Editar perfil de nómina":"Nuevo perfil de nómina"}</DialogTitle><DialogDescription>Configura los porcentajes y las cuentas por concepto.</DialogDescription></DialogHeader>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
     {form&&<fieldset disabled={busy||!canConfigure} className="min-w-0 space-y-4">
-      <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
-        <label className="min-w-0 space-y-2 md:col-span-2"><span className="text-sm">Nombre</span><Input maxLength={160} value={form.name} onChange={event=>setForm({...form,name:event.target.value})}/></label>
-        <label className="flex items-center gap-2"><Checkbox disabled={busy||!canConfigure} checked={form.isActive} onCheckedChange={checked=>setForm({...form,isActive:checked===true})}/>Perfil activo</label>
+      <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-end sm:gap-5">
+        <label className="w-full min-w-0 max-w-md space-y-2"><span className="text-sm font-medium">Nombre</span><Input maxLength={160} value={form.name} onChange={event=>setForm({...form,name:event.target.value})}/></label>
+        <label className="flex min-h-9 shrink-0 items-center gap-2 text-sm"><Checkbox disabled={busy||!canConfigure} checked={form.isActive} onCheckedChange={checked=>setForm({...form,isActive:checked===true})}/>Perfil activo</label>
       </div>
       <section className="space-y-4 rounded-xl border p-4"><h3 className="font-semibold">Configuración del perfil</h3>
         {baseConfiguration?.status==="Retired"&&<p role="status" className="text-sm text-amber-800">Configuración retirada. Para volver a aplicarla, revisa sus valores y guarda el perfil.</p>}
-        <label className="block min-w-0 space-y-2"><span className="text-sm">Fuente normativa</span>
-          <Input maxLength={500} value={source} onChange={event=>{setSource(event.target.value);setConfigurationChanged(true);}}/>
-        </label>
         {grouped.length > 0 && <div className="space-y-3">
           <h4 className="font-medium">Provisiones y aportes</h4>
           {grouped.map(({concept, definition}) => {
@@ -214,6 +211,12 @@ export function PayrollProfiles({ options, canConfigure, canReadAccounting }: {
           {grouped.length > 0 && <h4 className="font-medium">Otros parámetros de liquidación</h4>}
           <PayrollRuleParameterFields definitions={otherParameters} values={parameters} onChange={changeParameter} disabled={disabled}/>
         </div>}
+        <details open={form.rowVersion ? undefined : true} className="rounded-lg border p-3">
+          <summary className="cursor-pointer text-sm font-medium">Referencia de las reglas</summary>
+          <label className="mt-3 block min-w-0 max-w-lg space-y-2"><span className="text-sm">Fuente normativa</span>
+            <Input maxLength={500} value={source} onChange={event=>{setSource(event.target.value);setConfigurationChanged(true);}}/>
+          </label>
+        </details>
       </section>
       <p className="text-sm text-muted-foreground">Un lado sin cuenta conserva la asignación general del concepto.</p>
       <section className="space-y-3">

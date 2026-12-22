@@ -101,15 +101,17 @@ AS RETURN
       -- Native returns reserve their accepted credit application before the
       -- document worker reaches financial posting. They already own this state;
       -- no second position index or balance is introduced for them.
-      SELECT CASE WHEN returned.EconomicResolution=N'CustomerCredit' THEN returned.TotalAmount
+      SELECT CASE WHEN returned.EconomicResolution=N'CustomerCredit' THEN COALESCE(tax.NetAmount,returned.TotalAmount)
           ELSE returned.ReceivableReversalAmount END,N'CreditApplication'
       FROM dbo.Receivables receivable
       JOIN dbo.SalesDocuments original ON original.DocumentId=receivable.SourceDocumentId
         AND original.DocumentType=receivable.SourceDocumentType AND original.BusinessId=receivable.BusinessId
       JOIN dbo.SalesReturns returned ON returned.OriginalDocumentId=original.DocumentId
         AND returned.BusinessId=receivable.BusinessId
+      LEFT JOIN dbo.DocumentWithholdingSnapshots tax ON tax.DocumentId=returned.ReturnId
+        AND tax.DocumentType=N'SalesReturn' AND tax.BusinessId=returned.BusinessId
       WHERE @SubledgerKind=N'Receivable' AND receivable.ReceivableId=@SubledgerId AND receivable.BusinessId=@BusinessId
-        AND returned.EconomicResolution IN(N'CustomerCredit',N'ReverseUncollected')
+        AND returned.EconomicResolution IN(N'CustomerCredit',N'ReverseUncollected',N'Refund')
         AND (returned.EconomicResolution=N'CustomerCredit' OR returned.ReceivableReversalAmount>0)
         AND (@ExcludedAdjustmentId IS NULL OR returned.ReturnId<>@ExcludedAdjustmentId)
         AND NOT EXISTS(SELECT 1 FROM dbo.AccountingPostingJobs posting WHERE posting.SourceDocumentId=returned.ReturnId

@@ -22,6 +22,7 @@ public static class ReturnInventoryDispositions
     public const string Inspection = "Inspection";
     public const string Damaged = "Damaged";
     public const string NotReturned = "NotReturned";
+    public const string ValueAdjustment = "ValueAdjustment";
     public static readonly IReadOnlySet<string> All = new HashSet<string>(
         [Sellable, Inspection, Damaged, NotReturned], StringComparer.Ordinal);
 }
@@ -46,6 +47,12 @@ public static class SalesReturnScopes
     public const string Partial = "Partial";
     public static readonly IReadOnlySet<string> All = new HashSet<string>(
         [FullCancellation, Partial], StringComparer.Ordinal);
+}
+
+public static class SalesReturnCorrectionCodes
+{
+    public const string ProductReturn = "1";
+    public const string ValueAdjustment = "3";
 }
 
 public sealed record ConfirmSalesReturnLineRequest(
@@ -73,7 +80,9 @@ public sealed record ConfirmSalesReturnRequest(
     string? SettlementNotes = null,
     IReadOnlyCollection<Guid>? ReturnedChargeIds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DispatchId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? OriginalDispatchPaymentId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? OriginalDispatchPaymentId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? ValueAdjustmentAmount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? ExpectedReceivableOutstanding = null);
 
 public sealed record UncollectedPaymentReversal(int OriginalPaymentNumber, decimal Amount);
 
@@ -109,7 +118,8 @@ public sealed record SalesReturnLineSnapshot(
     decimal TaxAmount,
     decimal LineTotal,
     decimal RecognizedUnitCost,
-    string InventoryDisposition);
+    string InventoryDisposition,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FollowsValueAdjustment = false);
 
 public sealed record SalesReturnDocumentPayload(
     Guid TenantId,
@@ -150,7 +160,13 @@ public sealed record SalesReturnDocumentPayload(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     IReadOnlyList<UncollectedPaymentReversal>? UncollectedPaymentReversals = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? ReceivableReversalAmount = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? OriginalDispatchPaymentId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? OriginalDispatchPaymentId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? SettlementAmount = null)
+{
+    [JsonIgnore]
+    public decimal RefundAmount => EconomicResolution == ReturnEconomicResolutions.Refund
+        ? (SettlementAmount ?? TotalAmount) - (ReceivableReversalAmount ?? 0) : 0;
+}
 
 public sealed record SalesReturnAcceptance(
     Guid ReturnId,
@@ -161,7 +177,9 @@ public sealed record SalesReturnAcceptance(
     bool IdempotentReplay,
     decimal TotalAmount = 0,
     string? RefundMethodCode = null,
-    Guid? WorkSessionId = null);
+    Guid? WorkSessionId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? SettlementAmount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? ReceivableReversalAmount = null);
 
 public sealed record SalesReturnUserIdentity(
     Guid UserId,

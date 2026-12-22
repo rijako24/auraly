@@ -110,6 +110,9 @@ GO
 :r .\Migrations\MigrateBabySpaServiceKeywords2026.sql
 :r .\Seeds\SeedPayrollCatalogs.sql
 :r .\Seeds\SeedPayrollReports.sql
+GO
+EXEC reporting.PayrollContributionReportDefaults;
+GO
 :r .\Seeds\SeedBillingPlans.sql
 :r .\Seeds\SeedRadaConcept.sql
 :r .\Seeds\SeedAuraly.sql
@@ -191,6 +194,9 @@ GO
 :r .\Seeds\SeedAuralyBillingAccounting.sql
 :r .\Seeds\SeedComplianceReportDefinitions.sql
 :r .\Seeds\SeedDispatchReasons.sql
+GO
+EXEC payroll.InstitutionsProvision;
+GO
 :r .\Migrations\BackfillCanonicalInventoryBalances.sql
 :r .\Migrations\BackfillGoodsReceiptFunctionalCurrency.sql
 :r .\Migrations\20261002_BackfillPayableSupplierSites.sql

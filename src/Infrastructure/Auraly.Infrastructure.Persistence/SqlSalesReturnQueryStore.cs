@@ -127,8 +127,14 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
                    CAST(CASE WHEN d.TableId IS NOT NULL AND EXISTS(
                      SELECT 1 FROM sales.RestaurantCheckoutLines restaurant
                      WHERE restaurant.DocumentId=d.DocumentId)
-                     THEN 1 ELSE 0 END AS bit)
+                     THEN 1 ELSE 0 END AS bit),COALESCE(refund.AvailableAmount,0),
+                   CONVERT(bit,CASE WHEN originalTax.WithholdingTotal>0 THEN 1 ELSE 0 END),
+                   CASE WHEN center.CostCenterId IS NOT NULL THEN CONCAT(center.Code,N' · ',center.Name) END
             FROM dbo.SalesDocuments d
+            OUTER APPLY accounting.SaleRefundAvailability(@TenantId,@BusinessId,d.DocumentId) refund
+            OUTER APPLY accounting.ReturnSourceCostCenter(@TenantId,@BusinessId,d.DocumentId,d.DocumentType) center
+            LEFT JOIN dbo.DocumentWithholdingSnapshots originalTax ON originalTax.DocumentId=d.DocumentId
+              AND originalTax.DocumentType=d.DocumentType AND originalTax.BusinessId=d.BusinessId
             OUTER APPLY (
               SELECT SUM(r.TotalAmount) Total,
                      SUM(r.UntaxedAmount+r.TaxAmount) Unrounded,
@@ -148,7 +154,7 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
         decimal total; decimal returned; decimal receivable; string fiscalStatus;
         decimal originalUnrounded; decimal originalRounding;
         decimal unroundedOutstanding; decimal remainingRounding;
-        bool isRestaurant;
+        bool isRestaurant; decimal refundAvailable; bool hasWithholdings; string? costCenterLabel;
         await using (var command = new SqlCommand(headerSql, connection))
         {
             Scope(command, user); command.Parameters.AddWithValue("@Id", documentId);
@@ -163,6 +169,8 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             originalUnrounded=reader.GetDecimal(13); originalRounding=reader.GetDecimal(14);
             unroundedOutstanding=reader.GetDecimal(15); remainingRounding=reader.GetDecimal(16);
             isRestaurant=reader.GetBoolean(17);
+            refundAvailable=reader.GetDecimal(18); hasWithholdings=reader.GetBoolean(19);
+            costCenterLabel=reader.IsDBNull(20)?null:reader.GetString(20);
         }
         var payments = await LoadPaymentsAsync(connection, user, documentId, cancellationToken);
         var lines = await LoadLinesAsync(connection, documentId, cancellationToken);
@@ -171,18 +179,14 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             customerName, identification, warehouseId, warehouseName, total, returned,
             receivable, fiscalStatus, payments, lines, charges,
             originalUnrounded, originalRounding, unroundedOutstanding,
-            remainingRounding, isRestaurant);
+            remainingRounding, isRestaurant, refundAvailable, hasWithholdings, costCenterLabel);
     }
 
     public async Task<SalesReturnPage> ListReturnsAsync(
         SalesReturnUserIdentity user, SalesReturnQuery query, CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT r.ReturnId,r.DocumentNumber,r.OriginalDocumentId,d.DocumentNumber OriginalDocumentNumber,
-                   COALESCE(NULLIF(p.DisplayName,N''),NULLIF(p.LegalName,N''),
-                     NULLIF(r.CustomerIdentification,N''),N'Consumidor final') CustomerName,
-                   r.ReturnedAt,r.EconomicResolution,r.TotalAmount,r.Status,r.FiscalStatus,
-                   r.ReasonCode,d.FiscalNumber OriginalFiscalNumber
+            SELECT r.ReturnId,r.ReturnedAt
             INTO #MatchedReturns FROM dbo.SalesReturns r
             INNER JOIN dbo.Businesses b ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
             INNER JOIN dbo.SalesDocuments d ON d.DocumentId=r.OriginalDocumentId
@@ -198,9 +202,23 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
                 OR d.DocumentNumber LIKE N'%'+@Search+N'%'
                 OR r.CustomerIdentification LIKE N'%'+@Search+N'%'
                 OR p.DisplayName LIKE N'%'+@Search+N'%' OR p.LegalName LIKE N'%'+@Search+N'%');
-            SELECT * FROM #MatchedReturns
-            ORDER BY ReturnedAt DESC,ReturnId
-            OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+            WITH Page AS
+            (
+                SELECT ReturnId,ReturnedAt FROM #MatchedReturns
+                ORDER BY ReturnedAt DESC,ReturnId
+                OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
+            )
+            SELECT r.ReturnId,r.DocumentNumber,r.OriginalDocumentId,d.DocumentNumber OriginalDocumentNumber,
+                   COALESCE(NULLIF(p.DisplayName,N''),NULLIF(p.LegalName,N''),
+                     NULLIF(r.CustomerIdentification,N''),N'Consumidor final') CustomerName,
+                   r.ReturnedAt,r.EconomicResolution,r.TotalAmount,r.Status,r.FiscalStatus,
+                   r.ReasonCode,d.FiscalNumber OriginalFiscalNumber,r.CorrectionCode
+            FROM Page page
+            JOIN dbo.SalesReturns r ON r.ReturnId=page.ReturnId
+            JOIN dbo.SalesDocuments d ON d.DocumentId=r.OriginalDocumentId
+            LEFT JOIN dbo.Customers c ON c.CustomerId=r.CustomerId
+            LEFT JOIN dbo.Parties p ON p.PartyId=c.PartyId
+            ORDER BY page.ReturnedAt DESC,page.ReturnId;
             SELECT COUNT(*) FROM #MatchedReturns;
             """;
         await using var connection=connections.Create(); await connection.OpenAsync(cancellationToken);
@@ -219,7 +237,8 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
         {
             items.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetGuid(2),reader.GetString(3),
                 reader.GetString(4),reader.GetDateTimeOffset(5),reader.GetString(6),reader.GetDecimal(7),
-                reader.GetString(8),reader.IsDBNull(9)?null:reader.GetString(9),reader.GetString(10),reader.IsDBNull(11)?null:reader.GetString(11)));
+                reader.GetString(8),reader.IsDBNull(9)?null:reader.GetString(9),reader.GetString(10),
+                reader.IsDBNull(11)?null:reader.GetString(11),reader.GetString(12)));
         }
         await reader.NextResultAsync(cancellationToken);
         if (await reader.ReadAsync(cancellationToken)) total=reader.GetInt32(0);
@@ -237,7 +256,8 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
                    r.CustomerIdentification,r.WarehouseId,w.Name,r.ReturnedAt,r.EconomicResolution,
                    r.RefundMethodCode,r.UntaxedAmount,r.TaxAmount,r.TotalAmount,r.Status,r.FiscalStatus,
                    r.ReasonCode,r.ReasonDescription,r.Notes,b.Name,t.Name,
-                   COALESCE(CONVERT(int,JSON_VALUE(returnPayload.PayloadJson,'$.printTemplateVersion')),1),d.FiscalNumber
+                   COALESCE(CONVERT(int,JSON_VALUE(returnPayload.PayloadJson,'$.printTemplateVersion')),1),d.FiscalNumber,
+                   r.CorrectionCode,r.ReceivableReversalAmount,COALESCE(withholding.NetAmount,r.TotalAmount)
             FROM dbo.SalesReturns r
             INNER JOIN dbo.Businesses b ON b.BusinessId=r.BusinessId AND b.TenantId=@TenantId
             INNER JOIN dbo.Tenants t ON t.TenantId=b.TenantId
@@ -247,12 +267,15 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
               ON originalPayload.DocumentId=d.DocumentId AND originalPayload.BusinessId=d.BusinessId
             LEFT JOIN dbo.DocumentProcessingPayloads returnPayload
               ON returnPayload.DocumentId=r.ReturnId AND returnPayload.BusinessId=r.BusinessId
+            LEFT JOIN dbo.DocumentWithholdingSnapshots withholding ON withholding.DocumentId=r.ReturnId
+              AND withholding.DocumentType=N'SalesReturn' AND withholding.BusinessId=r.BusinessId
             WHERE r.ReturnId=@Id AND r.BusinessId=@BusinessId;
             """;
         string? originalFiscalNumber;string number;Guid originalId;string originalNumber;string customer;string identification;
         Guid warehouseId;string warehouse;DateTimeOffset returnedAt;string resolution;string? method;
         decimal untaxed;decimal tax;decimal total;string status;string? fiscalStatus;string reason;
         string description;string? notes;string businessName;string companyName;int templateVersion;
+        string correctionCode; decimal? receivableReversalAmount; decimal netSettlementAmount;
         await using(var command=new SqlCommand(headerSql,connection))
         {
             Scope(command,user);command.Parameters.AddWithValue("@Id",returnId);
@@ -265,6 +288,9 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             tax=reader.GetDecimal(11);total=reader.GetDecimal(12);status=reader.GetString(13);
             fiscalStatus=reader.IsDBNull(14)?null:reader.GetString(14);reason=reader.GetString(15);
             description=reader.GetString(16);notes=reader.IsDBNull(17)?null:reader.GetString(17);businessName=reader.GetString(18);companyName=reader.GetString(19);templateVersion=reader.GetInt32(20);originalFiscalNumber=reader.IsDBNull(21)?null:reader.GetString(21);
+            correctionCode=reader.GetString(22);
+            receivableReversalAmount=reader.IsDBNull(23)?null:reader.GetDecimal(23);
+            netSettlementAmount=reader.GetDecimal(24);
         }
         var lines=new List<SalesReturnLineSnapshot>();
         var charges=new List<SalesReturnChargeSnapshot>();
@@ -295,7 +321,12 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
         return new(returnId,number,originalId,originalNumber,customer,identification,warehouseId,
             warehouse,returnedAt,resolution,method,untaxed,tax,total,status,fiscalStatus,reason,
             description,notes,lines,charges,businessName,companyName,PrintTemplateVersion:templateVersion)
-            { OriginalFiscalNumber = originalFiscalNumber };
+            {
+                OriginalFiscalNumber = originalFiscalNumber,
+                CorrectionCode = correctionCode,
+                ReceivableReversalAmount = receivableReversalAmount,
+                NetSettlementAmount = netSettlementAmount
+            };
     }
 
     private static async Task<IReadOnlyList<ReturnableSalePayment>> LoadPaymentsAsync(
@@ -306,7 +337,9 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
                    p.EffectiveCardFranchiseCode,p.EffectiveApprovalNumber,CONVERT(uniqueidentifier,NULL) DispatchPaymentId
             FROM dbo.SalesDocuments sale
             CROSS APPLY accounting.SalePaymentPostingFacts(@TenantId,@BusinessId,sale.DocumentId) p
-            OUTER APPLY(SELECT SUM(returned.TotalAmount) Amount FROM dbo.SalesReturns returned
+            OUTER APPLY(SELECT SUM(COALESCE(withholding.NetAmount,returned.TotalAmount)-COALESCE(returned.ReceivableReversalAmount,0)) Amount FROM dbo.SalesReturns returned
+              LEFT JOIN dbo.DocumentWithholdingSnapshots withholding ON withholding.DocumentId=returned.ReturnId
+                AND withholding.DocumentType=N'SalesReturn' AND withholding.BusinessId=returned.BusinessId
               WHERE returned.OriginalDocumentId=p.DocumentId AND returned.OriginalPaymentNumber=p.PaymentNumber
                 AND returned.EconomicResolution=N'Refund') prior
             WHERE sale.DocumentId=@Id AND p.CollectedOutsideDispatch=1 AND p.EffectivePaymentReady=1
@@ -319,7 +352,9 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
               AND posted.SourceDocumentType=N'DispatchCashDifference' AND posted.BusinessId=sale.BusinessId
               AND posted.Status IN(N'Posted',N'CommercialEffectsApplied')
             CROSS APPLY dispatch.EffectivePayments(source.DispatchId) payment
-            OUTER APPLY(SELECT SUM(returned.TotalAmount) Amount FROM dbo.SalesReturns returned
+            OUTER APPLY(SELECT SUM(COALESCE(withholding.NetAmount,returned.TotalAmount)-COALESCE(returned.ReceivableReversalAmount,0)) Amount FROM dbo.SalesReturns returned
+              LEFT JOIN dbo.DocumentWithholdingSnapshots withholding ON withholding.DocumentId=returned.ReturnId
+                AND withholding.DocumentType=N'SalesReturn' AND withholding.BusinessId=returned.BusinessId
               WHERE returned.OriginalDispatchPaymentId=payment.PaymentId AND returned.EconomicResolution=N'Refund') prior
             WHERE sale.DocumentId=@Id AND sale.CollectionMode=N'Dispatch'
               AND payment.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND payment.ApplicationType=N'InvoicePayment'
@@ -342,7 +377,9 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
                    l.TaxRate,l.UntaxedAmount,l.TaxAmount,l.LineTotal,
                    COALESCE((SELECT STRING_AGG(pb.Barcode,N' ')
                              FROM dbo.ProductBarcodes pb
-                             WHERE pb.ProductId=l.ProductId AND pb.IsActive=1),N'')
+                             WHERE pb.ProductId=l.ProductId AND pb.IsActive=1),N''),
+                   COALESCE(SUM(r.LineTotal),0),
+                   CAST(MAX(CASE WHEN r.InventoryDisposition=N'ValueAdjustment' THEN 1 ELSE 0 END) AS bit)
             FROM dbo.SalesDocumentLines l
             INNER JOIN dbo.Products p ON p.ProductId=l.ProductId
             LEFT JOIN dbo.SalesReturnLines r ON r.OriginalDocumentId=l.DocumentId
@@ -355,7 +392,7 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
         command.Parameters.AddWithValue("@Id",documentId);var values=new List<ReturnableSaleLine>();
         await using var reader=await command.ExecuteReaderAsync(cancellationToken);
         while(await reader.ReadAsync(cancellationToken))
-        {var sold=reader.GetDecimal(5);var returned=reader.GetDecimal(6);values.Add(new(reader.GetInt32(0),reader.GetGuid(1),reader.GetString(2),reader.IsDBNull(3)?null:reader.GetString(3),reader.GetString(4),sold,returned,decimal.Max(0,sold-returned),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetString(9),reader.GetDecimal(10),reader.GetDecimal(11),reader.GetDecimal(12),reader.GetDecimal(13),reader.GetString(14)));}
+        {var sold=reader.GetDecimal(5);var returned=reader.GetDecimal(6);values.Add(new(reader.GetInt32(0),reader.GetGuid(1),reader.GetString(2),reader.IsDBNull(3)?null:reader.GetString(3),reader.GetString(4),sold,returned,decimal.Max(0,sold-returned),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetString(9),reader.GetDecimal(10),reader.GetDecimal(11),reader.GetDecimal(12),reader.GetDecimal(13),reader.GetString(14),reader.GetDecimal(15),reader.GetBoolean(16)));}
         return values;
     }
 

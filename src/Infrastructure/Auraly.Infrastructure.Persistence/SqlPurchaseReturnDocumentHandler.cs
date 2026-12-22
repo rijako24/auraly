@@ -27,8 +27,10 @@ public sealed class SqlPurchaseReturnDocumentHandler(
         var session=sessions.Current;
         if (value.Discount is null)
         {
-            if (value.WarehouseId is not { } warehouseId || value.OriginalGoodsReceiptId is not { } receiptId || value.Lines.Count == 0)
-                throw new InvalidOperationException("La devolución física requiere recepción, bodega y productos.");
+            var receiptId = value.OriginalGoodsReceiptId;
+            var unlinked = value.UnlinkedPartySiteId.HasValue && value.UnlinkedCostCenterId.HasValue;
+            if (value.WarehouseId is not { } warehouseId || receiptId.HasValue == unlinked || value.Lines.Count == 0)
+                throw new InvalidOperationException("La devolución física requiere bodega y productos y un origen válido.");
             var movements = new List<InventoryLedgerPosting>();
             if (value.ReplacesReturnId is { } previous)
             {
@@ -36,11 +38,19 @@ public sealed class SqlPurchaseReturnDocumentHandler(
                     SELECT l.ProductId,l.LineNumber,l.Quantity,l.RecognizedUnitCost
                     FROM dbo.PurchaseReturns r JOIN dbo.PurchaseReturnLines l ON l.PurchaseReturnId=r.PurchaseReturnId
                     WHERE r.BusinessId=@Business AND r.PurchaseReturnId=@Previous AND r.OriginalGoodsReceiptId=@Receipt
-                      AND r.WarehouseId=@Warehouse AND r.Status=N'Processed' ORDER BY l.LineNumber;
+                      AND r.WarehouseId=@Warehouse AND r.Status=N'Processed'
+                    UNION ALL
+                    SELECT movement.ProductId,movement.LineNumber,-movement.QuantityChange,movement.RecognizedUnitCost
+                    FROM dbo.PurchaseReturns r JOIN dbo.InventoryMovements movement ON movement.DocumentId=r.PurchaseReturnId
+                      AND movement.BusinessId=r.BusinessId AND movement.WarehouseId=r.WarehouseId
+                      AND movement.DocumentType=N'PurchaseReturn' AND movement.MovementType=N'PurchaseReturn'
+                    WHERE r.BusinessId=@Business AND r.PurchaseReturnId=@Previous AND @Receipt IS NULL
+                      AND r.UnlinkedPartySiteId IS NOT NULL AND r.WarehouseId=@Warehouse AND r.Status=N'Processed'
+                    ORDER BY LineNumber;
                     """, session.Connection, session.Transaction);
                 reverse.Parameters.AddWithValue("@Business", value.BusinessId);
                 reverse.Parameters.AddWithValue("@Previous", previous);
-                reverse.Parameters.AddWithValue("@Receipt", receiptId);
+                reverse.Parameters.Add("@Receipt", SqlDbType.UniqueIdentifier).Value = (object?)receiptId ?? DBNull.Value;
                 reverse.Parameters.AddWithValue("@Warehouse", warehouseId);
                 await using var reader = await reverse.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
@@ -55,12 +65,15 @@ public sealed class SqlPurchaseReturnDocumentHandler(
             movements.AddRange(value.Lines.OrderBy(line => line.LineNumber).Select(line => new InventoryLedgerPosting(
                     value.BusinessId, warehouseId, line.ProductId, value.ReturnId,
                     PurchasingDocumentTypes.PurchaseReturn, line.LineNumber, "PurchaseReturn",
-                    -line.Quantity, line.RecognizedUnitCost, InventoryValuationMode.SpecifiedCostIssue,
-                    value.ReturnedAt, OriginReference: new(receiptId,
-                        PurchasingDocumentTypes.GoodsReceipt,line.OriginalLineNumber,"GoodsReceipt"))));
+                    -line.Quantity, unlinked ? null : line.RecognizedUnitCost,
+                    unlinked ? InventoryValuationMode.AverageCost : InventoryValuationMode.SpecifiedCostIssue,
+                    value.ReturnedAt, OriginReference: receiptId is { } receipt ? new(receipt,
+                        PurchasingDocumentTypes.GoodsReceipt,line.OriginalLineNumber,"GoodsReceipt") : null,
+                    RequireStockOnHand: unlinked)));
             _ = await inventoryWriter.PostBatchAsync(session, movements, cancellationToken);
         }
         else if (value.Lines.Count != 0 || value.WarehouseId.HasValue || value.OriginalGoodsReceiptId.HasValue ||
+            value.UnlinkedPartySiteId.HasValue || value.UnlinkedCostCenterId.HasValue ||
             value.Discount.Amount != value.TotalAmount || value.Discount.SupplierId != value.SupplierId || value.TaxAmount != 0)
             throw new InvalidOperationException("El descuento general no corresponde a la nota crédito.");
         await SqlAccountingPostingJobWriter.InsertAsync(

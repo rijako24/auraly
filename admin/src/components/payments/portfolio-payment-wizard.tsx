@@ -3,9 +3,8 @@
 import { DocumentNumbers } from "@/components/documents/document-numbers";
 
 import { useEffect,useMemo,useRef,useState } from "react";
-import dynamic from "next/dynamic";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight,CreditCard } from "lucide-react";
+import { CreditCard } from "lucide-react";
 import { toast } from "sonner";
 import { PartyRoleSelect,type PartyRoleSelection } from "@/components/parties/party-role-select";
 import { SupplierSiteSelect } from "@/components/parties/supplier-site-select";
@@ -18,8 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Select,SelectContent,SelectItem,SelectTrigger,SelectValue } from "@/components/ui/select";
 import { payablesApi,type SupplierPaymentTender } from "@/services/api/payables";
-import { accountingApi, type VoucherDraft, type VoucherDraftPreparation } from "@/services/api/accounting";
-import { prepareVoucherPayment } from "@/lib/voucher-payment-preparation";
+import { accountingApi } from "@/services/api/accounting";
 import { partiesApi } from "@/services/api/parties";
 import { referenceOptionsApi } from "@/services/api/reference-options";
 import { receivablesApi,type CustomerPaymentMethod,type CustomerPaymentTender } from "@/services/api/receivables";
@@ -38,9 +36,6 @@ import { PosEdgeClient,PosEdgeError,loadBrowserPrinterConfiguration,readEdgeToke
 import { printPortfolioPayment,type PortfolioPaymentReceipt } from "@/services/pos/pos-portfolio-payment-print";
 
 type Direction="receivable"|"payable";
-// POS shares the wizard, but never loads the administrative editor.
-const VoucherDraftEditor=dynamic(()=>import("@/components/accounting/voucher-draft-editor").then(module=>module.VoucherDraftEditor),
-  {ssr:false,loading:()=> <p role="status">Cargando editor del comprobante…</p>});
 type Invoice={observation?:string|null;id:string;number:string;internalNumber?:string|null;fiscalNumber?:string|null;dueDate:string;outstanding:number;currency:string;overdue:boolean;
   original?:number;paid?:number;adjustments?:number;overdueDays?:number;issuedAt?:string|null;agingBandCode?:string;sourceDocumentType?:string|null;dueOn?:string|null;issuedOn?:string|null;
   financialDiscountEligibleAmount?:number|null;financialDiscountAnticipated?:boolean|null;financialDiscountPendingReturn?:boolean};
@@ -53,7 +48,7 @@ type InvoiceFilters={search:string;from:string;to:string;overdue?:boolean};
 const toPortfolioMethod=(code:string):CustomerPaymentMethod|null=>
   code==="Transfer"||code==="Cash"||code==="DebitCard"||code==="CreditCard"?code:null;
 
-export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterName,direction,open,onOpenChange,initialParty,initialInvoice,initialPartySiteId,initialPartySiteName,workSessionId,onCompleted,edgeClient,receiptPrinter,businessId:businessIdOverride,printOnPos=false,businessName:posBusinessName,posTimeZone}: {voucherMode?: boolean;boxCenter?:string|null;boxCenterName?:string|null;direction:Direction;open:boolean;onOpenChange:(open:boolean)=>void;initialParty?:PartyRoleSelection|null;initialInvoice?:Invoice|null;initialPartySiteId?:string;initialPartySiteName?:string;workSessionId?:string|null;onCompleted?:()=>void;edgeClient?:PosEdgeClient|null;receiptPrinter?:Pick<PosEdgeClient,"printPortfolioPayment"|"printerConfigurationForSale">|null;businessId?:string|null;printOnPos?:boolean;businessName?:string;posTimeZone?:string}){
+export function PortfolioPaymentWizard({boxCenter,boxCenterName,direction,open,onOpenChange,initialParty,initialInvoice,initialPartySiteId,initialPartySiteName,workSessionId,onCompleted,edgeClient,receiptPrinter,businessId:businessIdOverride,printOnPos=false,businessName:posBusinessName,posTimeZone}: {boxCenter?:string|null;boxCenterName?:string|null;direction:Direction;open:boolean;onOpenChange:(open:boolean)=>void;initialParty?:PartyRoleSelection|null;initialInvoice?:Invoice|null;initialPartySiteId?:string;initialPartySiteName?:string;workSessionId?:string|null;onCompleted?:()=>void;edgeClient?:PosEdgeClient|null;receiptPrinter?:Pick<PosEdgeClient,"printPortfolioPayment"|"printerConfigurationForSale">|null;businessId?:string|null;printOnPos?:boolean;businessName?:string;posTimeZone?:string}){
   const initialPartyRef=useRef(initialParty);initialPartyRef.current=initialParty;
   const initialInvoiceRef=useRef(initialInvoice);initialInvoiceRef.current=initialInvoice;
   const initialPartySiteIdRef=useRef(initialPartySiteId);initialPartySiteIdRef.current=initialPartySiteId;
@@ -62,7 +57,7 @@ export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterNam
   const { timeZone: contextTimeZone } = useBusinessDates(businessId);
   const timeZone = posTimeZone ?? contextTimeZone;
   const atPos = printOnPos || !!edgeClient;
-  const administrativePayment = !atPos && !voucherMode;
+  const administrativePayment = !atPos;
   const hasPaymentDate = administrativePayment || atPos && direction === "receivable";
   const localToday = open && timeZone
     ? businessDateInput(new Date().toISOString(), timeZone)
@@ -77,8 +72,6 @@ export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterNam
   const attemptStorageKey=`portfolio-payment:${direction}:${businessId}:${workSessionId??userId??"anonymous"}`;
   const [paymentDate,setPaymentDate]=useState<string|null>(null);
   const paymentDay=paymentDate ?? (atPos && hasPaymentDate ? localToday ?? "" : "");
-  const [manualCapture,setManualCapture]=useState<{businessId:string;tenantId:string;value:VoucherDraftPreparation}|null>(null);
-  const [manualBusy,setManualBusy]=useState(false);
   const [party,setParty]=useState<PartyRoleSelection|null>(initialParty??null);
   const [partySiteId,setPartySiteId]=useState<string|undefined>(initialPartySiteId);
   const [partySiteName,setPartySiteName]=useState<string|undefined>(initialPartySiteName);
@@ -108,14 +101,14 @@ export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterNam
   const installedPrinter=useMemo(()=>{if(!open||receiptPrinter)return null;const token=readEdgeTokenFromLaunch();return token?new PosEdgeClient(token,readEdgeUserSession()):null;},[open,receiptPrinter]);
   const printClient=receiptPrinter??installedPrinter;
   const partyId=direction==="receivable"?party?.customerId:party?.supplierId;
-  useEffect(()=>{if(filterTimer.current)clearTimeout(filterTimer.current);if(open){const party=initialPartyRef.current;setSelectedCenter(null);setManualCapture(null);setPaymentDate(null);setParty(party??null);setPartySiteId(initialPartySiteIdRef.current);setPartySiteName(initialPartySiteNameRef.current);setInvoicePage(1);setSelected({});setSelectedLimits({});setSelectedNumbers({});setDiscountDecisions({});initialSelectionApplied.current=false;setInvoiceIdFilter(initialInvoiceRef.current?.id??null);setFilters({search:"",from:"",to:""});setFilterDraft({search:"",from:"",to:""});}},[open]);
+  useEffect(()=>{if(filterTimer.current)clearTimeout(filterTimer.current);if(open){const party=initialPartyRef.current;setSelectedCenter(null);setPaymentDate(null);setParty(party??null);setPartySiteId(initialPartySiteIdRef.current);setPartySiteName(initialPartySiteNameRef.current);setInvoicePage(1);setSelected({});setSelectedLimits({});setSelectedNumbers({});setDiscountDecisions({});initialSelectionApplied.current=false;setInvoiceIdFilter(initialInvoiceRef.current?.id??null);setFilters({search:"",from:"",to:""});setFilterDraft({search:"",from:"",to:""});}},[open]);
   useEffect(()=>{
     if(open && atPos && hasPaymentDate && localToday)setPaymentDate(current=>current??localToday);
   },[open,atPos,hasPaymentDate,localToday]);
   const requiresSupplierSite=direction==="payable"&&!edgeClient&&!printOnPos;
   const administrativeFilters=printOnPos?null:filters;
   const administrativeInvoiceId=printOnPos?null:invoiceIdFilter;
-  const invoiceKey=open&&!manualCapture&&partyId&&(!requiresSupplierSite||partySiteId)?JSON.stringify([edgeClient?"edge":printOnPos?"web-pos":"web",direction,businessId,partyId,partySiteId,invoicePage,administrativeInvoiceId,administrativeFilters,printOnPos?null:timeZone]):null;
+  const invoiceKey=open&&partyId&&(!requiresSupplierSite||partySiteId)?JSON.stringify([edgeClient?"edge":printOnPos?"web-pos":"web",direction,businessId,partyId,partySiteId,invoicePage,administrativeInvoiceId,administrativeFilters,printOnPos?null:timeZone]):null;
   const currentInvoices=invoiceLoad?.key===invoiceKey?invoiceLoad:null;
   const invoicesQuery={data:currentInvoices?.data??null,isLoading:!!invoiceKey&&(!currentInvoices||currentInvoices.status==="loading"),isError:currentInvoices?.status==="error"};
   useEffect(()=>{
@@ -159,29 +152,7 @@ export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterNam
   },[open,invoicesQuery.data,printOnPos]);
   const allocations=useMemo(()=>Object.entries(selected).map(([id,value])=>({id,amount:Number(value)})).filter(x=>Number.isFinite(x.amount)&&x.amount>0),[selected]);
   const total=allocations.reduce((sum,x)=>sum+x.amount,0);
-  const canPrepareVoucher=!edgeClient&&!printOnPos&&!!businessId&&!!tenantId&&
-    !!user?.permissions.includes("accounting.read")&&user.permissions.includes("accounting.manual.create");
   const canPayDirect=!!user?.permissions.includes(direction==="receivable"?"receivables.payments.create":"payables.payments.create");
-  const captureFingerprint=JSON.stringify({businessId,tenantId,partyId,partySiteId,allocations,discountDecisions,canPrepareVoucher,localToday});
-  const liveCapture=useRef({open,fingerprint:captureFingerprint});liveCapture.current={open,fingerprint:captureFingerprint};
-  useEffect(()=>()=>{liveCapture.current.open=false;},[]);
-  const manualPreparation=useMutation({
-    mutationFn:async(fingerprint:string)=>{
-      if(!canPrepareVoucher||!partyId||!businessId||!tenantId)throw new Error("No tienes permiso para preparar este comprobante.");
-      const kind=direction==="receivable"?"Receivable" as const:"Payable" as const;
-      const page=await accountingApi.openPositionSelection({subledgerKind:kind,counterpartyRoleId:partyId,
-        subledgerIds:allocations.map(item=>item.id),effectiveOn:localToday});
-      const value=prepareVoucherPayment(kind,partyId,allocations.map(item=>({...item,
-        financialDiscountEarned:discountDecisions[item.id]==="earned"?true:discountDecisions[item.id]==="lost"?false:null})),page.items);
-      return {fingerprint,businessId,tenantId,value};
-    },
-    onSuccess:result=>{
-      if(!liveCapture.current.open)return;
-      if(result.fingerprint!==liveCapture.current.fingerprint){toast.error("La selección cambió. Revisa las facturas y vuelve a abrir el comprobante.");return;}
-      setManualCapture(result);
-    },
-    onError:error=>toast.error(error.message),
-  });
   const chooseDiscount=(invoice:Invoice,decision:DiscountDecision|null)=>{
     const eligible=invoice.financialDiscountEligibleAmount??0;
     if(decision&&(!eligible||invoice.financialDiscountPendingReturn))return;
@@ -268,17 +239,6 @@ export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterNam
       toast.error(`El pago quedó registrado, pero no se pudo imprimir: ${error instanceof Error?error.message:"revisa la impresora."}`));
   }});
   const validateSelection=()=>{if(!partyId||allocations.length===0){toast.error("Selecciona un tercero y al menos una factura.");return false;}if(requiresSupplierSite&&!partySiteId){toast.error("Selecciona la sede del proveedor.");return false;}if(allocations.some(x=>x.amount>(selectedLimits[x.id]??0))){toast.error("Ningún abono puede superar el saldo de la factura.");return false;}return true;};
-  if(open&&manualCapture&&businessId===manualCapture.businessId&&tenantId===manualCapture.tenantId)return <Dialog open
-    onOpenChange={next=>{if(!next&&!manualBusy)closeManualCapture()}}>
-    <DialogContent showClose={false} onEscapeKeyDown={event=>event.preventDefault()} onInteractOutside={event=>event.preventDefault()}
-      className="max-h-[94dvh] w-[calc(100%-2rem)] max-w-6xl overflow-y-auto rounded-3xl p-4 sm:p-6">
-      <DialogHeader><DialogTitle>{direction==="receivable"?"Recibo de caja":"Comprobante de egreso"}</DialogTitle>
-        <DialogDescription>{manualCapture.value.mainPartyName} · Facturas e importes seleccionados. Completa las contrapartidas antes de guardar el comprobante.</DialogDescription></DialogHeader>
-      <VoucherDraftEditor businessId={businessId} preparation={manualCapture.value} voucherTypeScope={direction==="receivable"?"CashReceipt":"Disbursement"}
-        onClose={closeManualCapture} onBusyChange={setManualBusy} onSaved={savedManualCapture} onDiscarded={discardedManualCapture}
-        modal closeLabel="Volver a la selección" />
-    </DialogContent>
-  </Dialog>;
   const captureReady = !invoicesQuery.isError && !invoicesQuery.isLoading && !filtersPending && !invalidFilterDates;
   const showPayment = !!partyId && (atPos ? total > 0 : administrativePayment && canPayDirect);
   const paymentPanel = open && showPayment ? <PosPaymentDialog enablePosShortcuts={atPos}
@@ -292,11 +252,10 @@ export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterNam
     onConfirm={async (payments,_,printChoice,methodLabels)=>{if(!validateSelection())return;if(allocations.length>1&&payments.length>1&&(direction==="receivable"||!payments.every(payment=>payment.paymentMethodId))){toast.error("Para varias facturas se usa un solo medio de pago.");return;}mutation.mutate({tenders:payments,printChoice,methodLabels});}}
   /> : null;
   const outsidePage = allocations.filter(item => !invoiceItems.some(invoice => invoice.id === item.id)).length;
-  const voucherTitle = direction === "receivable" ? "Recibo de caja" : "Comprobante de egreso";
   return <Dialog open={open} onOpenChange={next=>{if(!next&&mutation.isPending)return;changeOpen(next)}}><DialogContent className="flex max-h-[92dvh] w-[calc(100%-1rem)] max-w-7xl flex-col gap-0 overflow-hidden p-0 sm:w-[96vw]">
-    <DialogHeader className="border-b border-slate-200 px-4 py-3 text-left"><DialogTitle className="flex items-center gap-2 text-xl"><CreditCard className="h-5 w-5 text-teal-700"/>{voucherMode ? voucherTitle : direction==="receivable"?"Abono a cartera":"Pago a proveedores"}</DialogTitle><DialogDescription>Selecciona las facturas y el valor de cada una.</DialogDescription></DialogHeader>
-    <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-4"><fieldset disabled={mutation.isPending||manualPreparation.isPending} className={voucherMode ? "min-w-0" : "grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]"}>
-      <div className={voucherMode ? "space-y-2" : "min-w-0 space-y-2 sm:col-span-2 lg:col-span-1"}><Label>{requiresSupplierSite?"Proveedor · sede":role==="Customer"?"Cliente":"Proveedor"}</Label>{requiresSupplierSite
+    <DialogHeader className="border-b border-slate-200 px-4 py-3 text-left"><DialogTitle className="flex items-center gap-2 text-xl"><CreditCard className="h-5 w-5 text-teal-700"/>{direction==="receivable"?"Abono a cartera":"Pago a proveedores"}</DialogTitle><DialogDescription>Selecciona las facturas y el valor de cada una.</DialogDescription></DialogHeader>
+    <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-4"><fieldset disabled={mutation.isPending} className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="min-w-0 space-y-2 sm:col-span-2 lg:col-span-1"><Label>{requiresSupplierSite?"Proveedor · sede":role==="Customer"?"Cliente":"Proveedor"}</Label>{requiresSupplierSite
       ? <SupplierSiteSelect value={partySiteId??""} preload={open}
           selectedOption={partySiteId&&partySiteName&&party?{value:partySiteId,label:`${party.displayName} · ${partySiteName}`,description:party.identification}:null}
           sourceKey="payment-supplier-sites" onChange={(siteId,supplier)=>{setParty(supplier??null);setPartySiteId(siteId||undefined);setPartySiteName(supplier?.siteName);resetInvoiceSelection();}}/>
@@ -335,26 +294,10 @@ export function PortfolioPaymentWizard({voucherMode=false,boxCenter,boxCenterNam
         {paymentPanel}
       </section>}
     </div>
-    {!paymentPanel && <DialogFooter className="border-t px-4 py-3"><Button type="button" variant="ghost" onClick={()=>changeOpen(false)}>Cancelar</Button>{voucherMode && canPrepareVoucher && <Button type="button" disabled={!captureReady || manualPreparation.isPending || !allocations.length}
-        onClick={()=>{if(validateSelection())manualPreparation.mutate(captureFingerprint);}}>
-        {manualPreparation.isPending ? "Preparando comprobante…" : "Continuar"}<ArrowRight className="ml-2 h-4 w-4" />
-      </Button>}
-    </DialogFooter>}
+    {!paymentPanel && <DialogFooter className="border-t px-4 py-3"><Button type="button" variant="ghost" onClick={()=>changeOpen(false)}>Cancelar</Button>    </DialogFooter>}
   </DialogContent></Dialog>;
   function resetInvoiceSelection(){setSelected({});setSelectedLimits({});setSelectedNumbers({});setDiscountDecisions({});setInvoicePage(1);setInvoiceIdFilter(null);initialSelectionApplied.current=false;}
-  function closeManualCapture(){setManualCapture(null);setManualBusy(false);manualPreparation.reset();}
-  function savedManualCapture(value:VoucherDraft){
-    queryClient.setQueryData(["voucher-draft",tenantId,businessId,value.documentId],value);
-    // The response owns the draft. Its rank in a filtered list is unknown;
-    // mark that inactive resource stale without issuing another GET.
-    void queryClient.invalidateQueries({queryKey:["financial-traceability",`${tenantId}:${businessId}`],refetchType:"none"});
-    if(value.sentAt){changeOpen(false);onCompleted?.();}
-  }
-  function discardedManualCapture(documentId:string){
-    queryClient.removeQueries({queryKey:["voucher-draft",tenantId,businessId,documentId]});
-    void queryClient.invalidateQueries({queryKey:["financial-traceability",`${tenantId}:${businessId}`],refetchType:"none"});
-  }
-  function changeOpen(next:boolean){if(!next){if(filterTimer.current)clearTimeout(filterTimer.current);mutation.reset();manualPreparation.reset();setManualCapture(null);invoiceRequestEpoch.current++;setParty(null);resetInvoiceSelection();setInvoiceLoad(null);}onOpenChange(next);}
+  function changeOpen(next:boolean){if(!next){if(filterTimer.current)clearTimeout(filterTimer.current);mutation.reset();invoiceRequestEpoch.current++;setParty(null);resetInvoiceSelection();setInvoiceLoad(null);}onOpenChange(next);}
 }
 function paymentSubmissionError(error:Error){
   const status=error instanceof PosEdgeError?error.status:"statusCode" in error&&typeof error.statusCode==="number"?error.statusCode:0;

@@ -16,6 +16,55 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture)
 {
     [Fact]
+    public async Task Institution_registration_reuses_NIT_and_keeps_affiliation_types_separate()
+    {
+        const string catalog = "/api/commerce/v1/payroll/institutions/";
+        using var admin = fixture.CreateAdminClient(PayrollPermissionCodes.Configure,PayrollPermissionCodes.Read);
+        using var reader = fixture.CreateAdminClient(PayrollPermissionCodes.Read);
+        var healthRequest = new RegisterPayrollInstitutionRequest(Guid.NewGuid(),"Entidad común de prueba","899912031");
+        using var forbidden = await reader.PostAsJsonAsync(catalog+"Health",healthRequest);
+        Assert.Equal(HttpStatusCode.Forbidden,forbidden.StatusCode);
+
+        using var missingNit = await admin.PostAsJsonAsync(catalog+"Health",healthRequest with { Nit="" });
+        Assert.Equal(HttpStatusCode.BadRequest,missingNit.StatusCode);
+        var health = await PostAsync<PayrollInstitution>(admin,catalog+"Health",healthRequest);
+        var replay = await PostAsync<PayrollInstitution>(admin,catalog+"Health",healthRequest);
+        var pension = await PostAsync<PayrollInstitution>(admin,catalog+"Pension",
+            healthRequest with { RegistrationId=Guid.NewGuid(), Nit="899912032", IsActive=false });
+        Assert.True(health.IsActive);
+        Assert.False(pension.IsActive);
+        var existingHealth = await GetAsync<PayrollInstitutionIdentity>(admin,
+            catalog+"Health/identity?nit="+healthRequest.Nit);
+        Assert.Equal(healthRequest.Name,existingHealth.Name);
+        Assert.True(existingHealth.IsActive);
+        Assert.Equal(health.RowVersion,existingHealth.RowVersion);
+        var samePartyOtherKind = await GetAsync<PayrollInstitutionIdentity>(admin,
+            catalog+"Severance/identity?nit="+healthRequest.Nit);
+        Assert.Equal(healthRequest.Name,samePartyOtherKind.Name);
+        Assert.Null(samePartyOtherKind.IsActive);
+        var unregistered = await GetAsync<PayrollInstitutionIdentity>(admin,catalog+"Health/identity?nit=899912039");
+        Assert.Null(unregistered.Name);
+        using var deniedIdentity = await reader.GetAsync(catalog+"Health/identity?nit="+healthRequest.Nit);
+        Assert.Equal(HttpStatusCode.Forbidden,deniedIdentity.StatusCode);
+        Assert.Equal(healthRequest.Nit,health.Identification);
+        Assert.Equal(health.PartyId,replay.PartyId);
+        Assert.Equal(health.RowVersion,replay.RowVersion);
+        Assert.NotEqual(health.PartyId,pension.PartyId);
+        var options = await GetAsync<PayrollHistoryPage<PayrollInstitution>>(reader,
+            catalog+"Health?isActive=true&search=Entidad%20com%C3%BAn%20de%20prueba");
+        Assert.Equal(health.PartyId,Assert.Single(options.Items).PartyId);
+        var activePensions = await GetAsync<PayrollHistoryPage<PayrollInstitution>>(reader,
+            catalog+"Pension?isActive=true&search=Entidad%20com%C3%BAn%20de%20prueba");
+        Assert.Empty(activePensions.Items);
+
+        var identified = new RegisterPayrollInstitutionRequest(Guid.NewGuid(),"Entidad identificada de prueba","899912030");
+        var first = await PostAsync<PayrollInstitution>(admin,catalog+"Risk",identified);
+        var second = await PostAsync<PayrollInstitution>(admin,catalog+"Compensation",identified with { RegistrationId=Guid.NewGuid() });
+        Assert.Equal(first.PartyId,second.PartyId);
+        Assert.Equal(identified.Nit,second.Identification);
+    }
+
+    [Fact]
     [Trait("EngineCertification", "EndToEnd")]
     public async Task Payroll_flows_from_employee_configuration_to_accounting_fiscal_and_reporting()
     {
@@ -387,7 +436,7 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
 
         var definitions = await GetAsync<PayrollReportDefinitionView[]>(client,
             "/api/commerce/v1/payroll/reports/definitions");
-        Assert.Equal(10, definitions.Length);
+        Assert.Equal(12, definitions.Length);
         var reports = new Dictionary<string, PayrollReportResult>(StringComparer.Ordinal);
         await using(var connection=new SqlConnection(fixture.ConnectionString))
         {
@@ -422,7 +471,9 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
                 {
                     var report=await GetAsync<PayrollReportResult>(client,
                         $"/api/commerce/v1/payroll/reports/{definition.Code}?from=2026-08-01&to=2026-08-31&partyId={partyId:D}");
-                    Assert.NotEmpty(report.Rows);Assert.All(report.Rows,row=>Assert.Equal(frozenName,Text(row,"employeeName")));
+                    Assert.NotEmpty(report.Rows);
+                    if(definition.Dataset!=PayrollReportDataset.ContributionSummary)
+                        Assert.All(report.Rows,row=>Assert.Equal(frozenName,Text(row,"employeeName")));
                     reports.Add(definition.Code,report);
                 }
                 Assert.All(reports["payroll-receipt"].Rows,row=>{
@@ -434,6 +485,15 @@ public sealed partial class PayrollVerticalSliceTests(ServerSliceFixture fixture
                 edit.Parameters["@Name"].Value=(object?)masterName??DBNull.Value;edit.Parameters["@Contract"].Value=contract;edit.Parameters["@Salary"].Value=salary;
                 await edit.ExecuteNonQueryAsync();
             }
+        }
+
+        foreach (var code in new[] { "contributions-by-institution", "contribution-detail" })
+        {
+            var credits = reports[code].Rows;
+            Assert.Equal(run.TotalEmployerContributions, credits.Sum(row => Amount(row, "employerAmount")));
+            Assert.Equal(240_000m, credits.Sum(row => Amount(row, "employeeAmount")));
+            Assert.All(credits, row => Assert.Equal(Amount(row,"total"),
+                Amount(row,"employeeAmount") + Amount(row,"employerAmount") + Amount(row,"withholding")));
         }
 
         var summary = Assert.Single(reports["payroll-summary"].Rows);

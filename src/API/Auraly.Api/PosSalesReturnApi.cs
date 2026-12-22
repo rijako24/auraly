@@ -89,7 +89,11 @@ public static class PosSalesReturnApi
                     users, token);
                 var result = await service.ConfirmAsync(identity,
                     context.Request.Headers["Idempotency-Key"].ToString(), request, token);
-                return Results.Accepted($"/api/commerce/v1/sales-returns/{result.ReturnId:D}", result);
+                // Installed POS registrars use totalAmount as the amount to
+                // reconcile in the local till, including older host versions.
+                return Results.Accepted($"/api/commerce/v1/sales-returns/{result.ReturnId:D}",
+                    result with { TotalAmount = (result.SettlementAmount ?? result.TotalAmount) -
+                        (result.RefundMethodCode is not null ? result.ReceivableReversalAmount ?? 0 : 0) });
             }));
 
         return endpoints;

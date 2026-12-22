@@ -37,7 +37,7 @@ export const inventoryApi = {
   reasons: (params:{operationType?:string;includeInactive?:boolean;search?:string}={}) => apiClient.get<InventoryReasonItem[]>("/commerce/v1/inventory/reasons",params),
   businessReasons: (reasonType:string) => apiClient.get<InventoryReasonItem[]>("/commerce/v1/reasons",{reasonType}),
   saveReason: (inventoryReasonId:string|null, request:{operationType:string;name:string;isActive:boolean;displayOrder:number;requiresReference:boolean}) => inventoryReasonId ? apiClient.put<InventoryReasonItem>(`/commerce/v1/inventory/reasons/${inventoryReasonId}`,request) : apiClient.post<InventoryReasonItem>("/commerce/v1/inventory/reasons",request),
-  products: (params:{warehouseId:string;productCategoryId?:string;search?:string;page?:number;pageSize?:number}) => apiClient.get<Page<InventoryProductItem>>("/commerce/v1/inventory/products",withPagedDefaults(params)),
+  products: (params:{warehouseId:string;productCategoryId?:string;search?:string;page?:number;pageSize?:number;forPurchaseReturn?:boolean}) => apiClient.get<Page<InventoryProductItem>>("/commerce/v1/inventory/products",withPagedDefaults(params)),
   conversionProducts: async (params:{warehouseId:string;familyRootProductId?:string;search?:string;page?:number;pageSize?:number}) => {
     const page = await apiClient.get<Page<ProductConversionProductItem>>("/commerce/v1/inventory/conversion-products",withPagedDefaults(params));
     return { ...page, items: page.items.map((item): InventoryProductItem => ({ ...item, averageUnitCost: null, saleUnitPrice: null })) };

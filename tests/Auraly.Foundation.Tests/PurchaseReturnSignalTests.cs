@@ -44,8 +44,9 @@ public sealed class PurchaseReturnSignalTests
             AcceptCalls++;
             return Task.FromResult(result);
         }
-        public Task<SupplierNotePage> ListNotesAsync(PurchasingUserIdentity user, string? search, int page, int pageSize, CancellationToken token) => throw new NotSupportedException();
+        public Task<SupplierNotePage> ListNotesAsync(PurchasingUserIdentity user, SupplierNoteQuery query, CancellationToken token) => throw new NotSupportedException();
         public Task<SupplierNoteDetail?> GetNoteAsync(PurchasingUserIdentity user, Guid id, CancellationToken token) => throw new NotSupportedException();
+        public Task<PurchaseReturnFormOptions> GetFormOptionsAsync(PurchasingUserIdentity user, CancellationToken token) => throw new NotSupportedException();
         public Task<ReturnableGoodsReceiptPage> ListReturnableReceiptsAsync(PurchasingUserIdentity user, string? search,
             DateOnly? from, DateOnly? to, bool? available, int page, int pageSize, CancellationToken token) =>
             throw new NotSupportedException();

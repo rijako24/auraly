@@ -1,4 +1,5 @@
 using Auraly.Contracts.Inventory;
+using Auraly.Contracts.Purchasing;
 using Auraly.BuildingBlocks.Application.Synchronization;
 using Auraly.BuildingBlocks.Domain.RestaurantDemand;
 
@@ -39,7 +40,9 @@ public sealed class InventoryQueryService(
 {
     public Task<InventoryProductPage> GetProductsAsync(InventoryUserIdentity user, InventoryProductQuery query, CancellationToken token = default)
     {
-        Validate(user, query.BusinessId, query.Page, query.PageSize);
+        var purchaseReturnAccess = query.ForPurchaseReturn && user.Permissions.Contains(PurchasingPermissionCodes.ReadPurchaseReturns)
+            && user.Permissions.Contains(PurchasingPermissionCodes.CreatePurchaseReturns);
+        Validate(user, query.BusinessId, query.Page, query.PageSize, purchaseReturnAccess);
         if (query.WarehouseId == Guid.Empty) throw new InventoryValidationException("Selecciona una bodega.");
         return store.GetProductsAsync(user, query with { Search = Normalize(query.Search) }, user.Permissions.Contains(InventoryPermissionCodes.ReadCosts), token);
     }
@@ -225,10 +228,10 @@ public sealed class InventoryQueryService(
         if (!user.Permissions.Contains(InventoryPermissionCodes.ManageWarehouses))
             throw new InventoryForbiddenException("No tienes permiso para administrar bodegas.");
     }
-    private static void Validate(InventoryUserIdentity user, Guid businessId, int page, int pageSize)
+    private static void Validate(InventoryUserIdentity user, Guid businessId, int page, int pageSize, bool selectableForPurchaseReturn = false)
     {
         if (user.BusinessId != businessId) throw new InventoryForbiddenException("La consulta pertenece a otra sede.");
-        if (!user.Permissions.Contains(InventoryPermissionCodes.Read)) throw new InventoryForbiddenException("No tienes permiso para consultar inventario.");
+        if (!selectableForPurchaseReturn && !user.Permissions.Contains(InventoryPermissionCodes.Read)) throw new InventoryForbiddenException("No tienes permiso para consultar inventario.");
         if (page < 1 || pageSize is < 1 or > 200) throw new InventoryValidationException("La página debe ser mayor que cero y contener entre 1 y 200 registros.");
     }
 

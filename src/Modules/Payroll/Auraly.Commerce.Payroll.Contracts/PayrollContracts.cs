@@ -40,13 +40,36 @@ public static class PayrollAccountingDocumentTypes
 {
     public const string Accrual = "PayrollAccrual";
     public const string Payment = "PayrollPayment";
+    public const string ContributionPayment = "PayrollContributionPayment";
     public const string Adjustment = "PayrollAdjustment";
 }
 
 public static class PayrollPaymentLimits
 {
     public const int MaximumEmployees = 500;
+    public const int MaximumContributionEntities = 250;
 }
+
+public sealed record PayrollContributionBalance(Guid PartyId, string Name, string? Nit,
+    decimal Accrued, decimal InProcess, decimal Paid, decimal Available, bool CanPay);
+
+public sealed record PayrollContributionPaymentView(Guid PaymentBatchId, DateOnly PaymentDate,
+    string Reference, string PaymentMethodName, decimal Total, string? AccountingStatus, bool IsPaid);
+
+public sealed record PayrollContributionWorkspace(DateOnly Period, IReadOnlyList<PayrollContributionBalance> Balances,
+    PayrollHistoryPage<PayrollContributionPaymentView> Payments);
+
+public sealed record PayPayrollContributionsRequest(Guid PaymentBatchId, DateOnly Period, DateOnly PaymentDate,
+    Guid PaymentMethodId, string Reference, IReadOnlyList<Guid> PartyIds, decimal ExpectedTotal);
+
+public sealed record PayrollContributionPaymentAcceptance(PayrollContributionPaymentView Payment,
+    PayrollContributionWorkspace Workspace, bool SignalPublished);
+
+public sealed record PayrollContributionLiability(Guid PartyId, Guid AccountId, Guid CostCenterId, decimal Amount);
+
+public sealed record PayrollContributionPaymentSource(Guid PaymentBatchId, DateOnly Period,
+    Guid PaymentMethodId, string PaymentMethodTypeCode, string Reference,
+    IReadOnlyList<PayrollContributionLiability> Liabilities);
 
 public static class PayrollAccountingCategories
 {
@@ -61,6 +84,11 @@ public static class PayrollSystemConceptRoleCodes
 
 public sealed record PayrollInstitution(Guid PartyId, string Kind, string Name, string? Identification,
     bool IsActive, byte[] RowVersion);
+
+public sealed record PayrollInstitutionIdentity(string? Name, bool? IsActive, byte[]? RowVersion);
+
+public sealed record RegisterPayrollInstitutionRequest(Guid RegistrationId, string Name, string Nit,
+    bool IsActive = true, byte[]? RowVersion = null);
 
 public sealed record SavePayrollInstitutionRequest(bool IsActive, byte[]? RowVersion);
 
@@ -653,7 +681,9 @@ public enum PayrollReportDataset
     LaborCost,
     Payments,
     ElectronicStatus,
-    IncomeAndWithholding
+    IncomeAndWithholding,
+    ContributionSummary,
+    ContributionDetail
 }
 
 public sealed record PayrollReportColumnView(
