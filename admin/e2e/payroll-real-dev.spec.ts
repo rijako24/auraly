@@ -1,11 +1,45 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { realAccountingWorkspace, realPartyRequest, waitForRealPosting } from "./support/real-accounting-workspace";
+import { realAccountingContext, realAccountingWorkspace, realPartyRequest, waitForRealPosting } from "./support/real-accounting-workspace";
 import type { PayrollEmployment, PayrollEmploymentPage, PayrollOptions, PayrollProfile, PayrollRun, PayrollRunPage, PayrollProfilePage, PayrollRuleSet, PayrollNovelty } from "../src/services/api/payroll";
 import { payrollInstitutionFields } from "../src/services/api/payroll";
 import type { AccountingEntry } from "../src/services/api/accounting";
 
 test.use({ actionTimeout: 30_000 });
+
+test("aportes reales: carga una vez el historial y permite actualizar el período", async ({ page }) => {
+  const { timeZone } = await realAccountingContext(page);
+  await page.goto("/dashboard/payroll?section=payments");
+  const isContributionWorkspace = (url: URL) =>
+    url.pathname === "/api/commerce/v1/payroll/contribution-payments";
+  const requests: string[] = [];
+  const month = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit" }).format(new Date());
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && isContributionWorkspace(url))
+      requests.push(url.searchParams.get("period") ?? "");
+  });
+  const contributions = page.getByRole("tab", { name: "Aportes", exact: true });
+  await expect(contributions).toBeVisible();
+  expect(requests).toHaveLength(0);
+  const loading = page.waitForResponse(response => response.request().method() === "GET" && isContributionWorkspace(new URL(response.url())));
+  await contributions.click();
+  const initial = await loading;
+  expect(initial.ok(), await initial.text()).toBe(true);
+  const panel = page.getByRole("tabpanel", { name: "Aportes", exact: true });
+  await expect(panel.getByRole("heading", { name: "Egresos del período", exact: true })).toBeVisible();
+  await expect(panel.getByLabel("Período de aportes")).toHaveValue(month);
+  const refreshing = page.waitForResponse(response => response.request().method() === "GET" && isContributionWorkspace(new URL(response.url())));
+  await panel.getByRole("button", { name: "Actualizar", exact: true }).click();
+  const refreshed = await refreshing;
+  expect(refreshed.ok(), await refreshed.text()).toBe(true);
+  expect(requests).toEqual([`${month}-01`, `${month}-01`]);
+  await panel.getByRole("button", { name: "Nuevo egreso", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Nuevo egreso de aportes", exact: true });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});
 
 test("nómina real: perfil contractual, selección, días por concepto y causación desde la vista", async ({ page }) => {
   test.setTimeout(360_000);

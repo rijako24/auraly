@@ -704,8 +704,11 @@ test("solo lectura no ofrece mutaciones y móvil conserva pestañas accesibles",
   await expect(page.getByRole("tab", { name: "Trabajadores", exact: true })).toBeFocused();
   await page.getByRole("tab", { name: "Configuración", exact: true }).click();
   await page.getByRole("navigation", { name: "Maestros de nómina" }).getByRole("button", { name: "Conceptos", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Agregar concepto", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("checkbox").first()).toBeDisabled();
+  const concepts = page.getByRole("region", { name: "Conceptos de nómina" });
+  await expect(concepts.getByRole("listitem").filter({ hasText: "PRESTAMO · Préstamo empleado" })).toBeVisible();
+  await expect(concepts.getByRole("button", { name: /^(Agregar concepto|Editar|Desactivar)$/ })).toHaveCount(0);
+  await page.getByRole("navigation", { name: "Maestros de nómina" }).getByRole("button", { name: "Parámetros del empleador", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: /Nómina electrónica/ })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: "test-results/payroll-mobile.png", fullPage: true });
 });
