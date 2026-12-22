@@ -1916,8 +1916,8 @@ function ReceiptEditor({
           })}
         </section>
 
-        <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
-          <div className="min-w-0 space-y-2">
+        <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)] xl:items-stretch">
+          <div className="flex min-w-0 flex-col gap-2">
             <WithholdingAdjustmentEditor bases={{ subtotal: totals.net * mainRate, vat: totals.tax * mainRate }}
               adjustments={draft.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
               panel={{ lines: withholdingPreview.data?.lines }}
@@ -1926,10 +1926,10 @@ function ReceiptEditor({
             {mainPreference.error && <p role="status" className="text-xs text-muted-foreground">{mainPreference.error}</p>}
             {!withholdingPreviewReady &&
               <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
-            <label className="block min-w-0 space-y-2">
+            <label className="flex min-w-0 flex-col gap-2 xl:flex-1">
               <span className="text-sm font-semibold">Observaciones</span>
               <Textarea value={draft.notes} onChange={(event) => change({ notes: event.target.value })}
-                className="w-full resize-none" rows={3} placeholder="Observaciones de recepción" maxLength={1000} />
+                className="w-full resize-none xl:flex-1" rows={3} placeholder="Observaciones de recepción" maxLength={1000} />
             </label>
           </div>
           <dl className="min-w-0 space-y-2 rounded-2xl bg-slate-950 p-4 text-white sm:p-5">

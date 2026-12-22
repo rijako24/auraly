@@ -926,10 +926,11 @@ otro writer ni otro servicio desplegable.
 La pantalla propone las retenciones del proveedor para la factura y al editar cada costo. La confirmación carga el catálogo una vez si hay selecciones y omite la consulta si no las hay. Cada retención se calcula luego en memoria con el plan congelado; agregar documentos no aumenta el número de lecturas SQL de retención.
 
 En la captura, Observaciones queda justo debajo de Retenciones y con el mismo
-ancho. En escritorio ambas quedan a la izquierda del resumen. En pantallas
-estrechas, el resumen queda después de Observaciones. La grilla de retenciones
-presenta nombre, importe y acciones, y usa el resultado de la consulta de cálculo existente cuando está
-disponible. El resumen conserva el total de retenciones y el neto por pagar.
+ancho. En escritorio ambas quedan a la izquierda del resumen y el borde inferior
+de Observaciones se alinea con el del resumen. En pantallas estrechas, el resumen
+queda después de Observaciones. La grilla de retenciones presenta nombre, importe y
+acciones, y usa el resultado de la consulta de cálculo existente cuando está disponible.
+El resumen conserva el total de retenciones y el neto por pagar.
 Las facturas adicionales reutilizan la grilla con sus propias selecciones.
 
 ## Ampliación 2026-10-20: asociar comprobantes y cargos posteriores

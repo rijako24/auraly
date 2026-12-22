@@ -437,7 +437,11 @@ for (const distribute of [false, true]) {
       expect(observation!.y - panel!.y - panel!.height).toBeLessThanOrEqual(24);
       expect(Math.abs(observation!.x - panel!.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(observation!.width - panel!.width)).toBeLessThanOrEqual(1);
-      if (viewport.width >= 1280) expect(observation!.x + observation!.width).toBeLessThan(summary!.x);
+      if (viewport.width >= 1280) {
+        expect(observation!.x + observation!.width).toBeLessThan(summary!.x);
+        const notesBox = await notes.boundingBox();
+        expect(Math.abs(notesBox!.y + notesBox!.height - summary!.y - summary!.height)).toBeLessThanOrEqual(1);
+      }
       const capture = notes.locator(viewport.width >= 1280 ? "../../.." : "../..");
       await capture.screenshot({ path: info.outputPath(`retenciones-y-observaciones-${viewport.width}.png`) });
     }
