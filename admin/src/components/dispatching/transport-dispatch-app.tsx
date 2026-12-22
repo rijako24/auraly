@@ -120,7 +120,7 @@ function DispatchMap({data,onOpen}:{data:DispatchExecution;onOpen:(document:Deli
 function estimateDeliveryReturn(document:DeliveryDocument,quantities:Record<number,string>):number {
   const selection=calculateSalesReturnSelection(document.lines.map(line=>({originalLineNumber:line.originalLineNumber,
     soldQuantity:line.quantity,availableQuantity:line.quantity-(line.returnedQuantity??0),lineTotal:line.lineTotal,
-    returnedLineTotal:line.returnedLineTotal})),Object.fromEntries(Object.entries(quantities).map(([key,value])=>[key,Number(value)||0])));
+    returnedLineTotal:line.returnedLineTotal,hasValueAdjustment:line.hasValueAdjustment})),Object.fromEntries(Object.entries(quantities).map(([key,value])=>[key,Number(value)||0])));
   const calculation=document.returnCalculation;
   return calculation?estimateSalesReturnTotal(calculation.originalUnrounded,calculation.originalRounding,
     calculation.unroundedOutstanding,calculation.remainingRounding,selection.estimatedTotal):selection.estimatedTotal;

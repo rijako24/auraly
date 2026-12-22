@@ -54,10 +54,13 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
           INNER JOIN dbo.SalesDocumentLines l ON l.DocumentId=source.SourceDocumentId AND l.LineNumber=r.OriginalLineNumber
           WHERE r.DispatchId=@Id AND (@SourceId IS NULL OR r.DispatchSourceDocumentId=@SourceId) ORDER BY r.OriginalLineNumber;
           SELECT line.DispatchSourceDocumentId,line.SourceLineNumber,line.ProductId,line.ProductCodeSnapshot,line.DescriptionSnapshot,
-            original.Quantity,line.UnitPriceSnapshot,original.LineTotal,COALESCE(prior.Quantity,0),COALESCE(prior.Total,0)
+            original.Quantity,line.UnitPriceSnapshot,original.LineTotal,COALESCE(prior.Quantity,0),COALESCE(prior.Total,0),
+            CAST(COALESCE(prior.HasValueAdjustment,0) AS bit)
           FROM dbo.DispatchLines line JOIN dbo.DispatchSourceDocuments source ON source.DispatchSourceDocumentId=line.DispatchSourceDocumentId
           JOIN dbo.SalesDocumentLines original ON original.DocumentId=source.SourceDocumentId AND original.LineNumber=line.SourceLineNumber
-          OUTER APPLY(SELECT SUM(returned.Quantity) Quantity,SUM(returned.LineTotal) Total FROM dbo.SalesReturnLines returned
+          OUTER APPLY(SELECT SUM(returned.Quantity) Quantity,SUM(returned.LineTotal) Total,
+            MAX(CASE WHEN returned.InventoryDisposition=N'ValueAdjustment' THEN 1 ELSE 0 END) HasValueAdjustment
+            FROM dbo.SalesReturnLines returned
             WHERE returned.OriginalDocumentId=source.SourceDocumentId AND returned.OriginalLineNumber=line.SourceLineNumber) prior
           WHERE line.DispatchId=@Id AND (@SourceId IS NULL OR line.DispatchSourceDocumentId=@SourceId) ORDER BY line.SourceLineNumber;
           SELECT SourceDocumentId INTO #DispatchFormPage FROM dbo.DispatchSourceDocuments
@@ -122,7 +125,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
             await reader.NextResultAsync(ct);
             while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!returns.TryGetValue(documentId,out var values))returns[documentId]=values=[];values.Add(new(reader.GetGuid(1),reader.GetInt32(2),reader.GetGuid(3),reader.GetString(4),reader.GetString(5),reader.GetDecimal(6),reader.GetString(7),reader.GetString(8),reader.GetString(9)));}
             await reader.NextResultAsync(ct);
-            while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!lines.TryGetValue(documentId,out var values))lines[documentId]=values=[];values.Add(new(reader.GetInt32(1),reader.GetGuid(2),reader.GetString(3),reader.GetString(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetDecimal(9)));}
+            while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);if(!lines.TryGetValue(documentId,out var values))lines[documentId]=values=[];values.Add(new(reader.GetInt32(1),reader.GetGuid(2),reader.GetString(3),reader.GetString(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetDecimal(9),reader.GetBoolean(10)));}
             await reader.NextResultAsync(ct);
             while(await reader.ReadAsync(ct)){var documentId=reader.GetGuid(0);documents.Add(new(documentId,reader.GetGuid(1),reader.GetString(2),reader.GetString(3),Convert.ToInt32(reader.GetValue(4)),NullableGuid(reader,5),reader.GetString(6),NullableString(reader,7),reader.GetDecimal(8),reader.GetDecimal(9),NullableDecimal(reader,10),NullableDecimal(reader,11),reader.GetString(12),NullableString(reader,13),NullableString(reader,14),NullableDecimal(reader,15),NullableDecimal(reader,16),reader.IsDBNull(17)?null:reader.GetDateTimeOffset(17),lines.GetValueOrDefault(documentId)??[],payments.GetValueOrDefault(documentId)??[],returns.GetValueOrDefault(documentId)??[],reader.GetDecimal(18),new(reader.GetDecimal(19),reader.GetDecimal(20),reader.GetDecimal(21),reader.GetDecimal(22)),reader.GetString(23),reader.GetDecimal(24),reader.GetDecimal(25)){FiscalNumber=NullableString(reader,26),DeliveryPhone=NullableString(reader,27),IssuedPaymentForms=SqlDispatchStore.ReadPaymentForms(reader,28),CashSessionPaymentForms=SqlDispatchStore.ReadPaymentForms(reader,29),CreditPaidOutsideDispatch=reader.GetBoolean(30)});}
             if(!sourceId.HasValue)
@@ -273,16 +276,17 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                 THROW 51000,N'Selecciona un motivo activo para la devolución de entrega.',1;
               SELECT line.LineNumber,line.Quantity,line.DiscountAmount,line.UntaxedAmount,line.TaxAmount,line.LineTotal,
                 COALESCE(prior.Quantity,0),COALESCE(prior.DiscountAmount,0),COALESCE(prior.UntaxedAmount,0),
-                COALESCE(prior.TaxAmount,0),COALESCE(prior.LineTotal,0)
+                COALESCE(prior.TaxAmount,0),COALESCE(prior.LineTotal,0),CAST(COALESCE(prior.HasValueAdjustment,0) AS bit)
               FROM dbo.SalesDocumentLines line
               OUTER APPLY(SELECT SUM(returned.Quantity) Quantity,SUM(returned.DiscountAmount) DiscountAmount,
-                SUM(returned.UntaxedAmount) UntaxedAmount,SUM(returned.TaxAmount) TaxAmount,SUM(returned.LineTotal) LineTotal
+                SUM(returned.UntaxedAmount) UntaxedAmount,SUM(returned.TaxAmount) TaxAmount,SUM(returned.LineTotal) LineTotal,
+                MAX(CASE WHEN returned.InventoryDisposition=N'ValueAdjustment' THEN 1 ELSE 0 END) HasValueAdjustment
                 FROM dbo.SalesReturnLines returned WHERE returned.OriginalDocumentId=line.DocumentId AND returned.OriginalLineNumber=line.LineNumber) prior
               WHERE line.DocumentId=@DocumentId;
               """,connection,tx);
                 lines.Parameters.AddWithValue("@DocumentId",sourceDocumentId);lines.Parameters.AddWithValue("@BusinessId",actor.BusinessId);lines.Parameters.AddWithValue("@SourceId",request.DispatchSourceDocumentId);lines.Parameters.Add("@ReturnInputs",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(request.Returns);
                 await using var reader=await lines.ExecuteReaderAsync(ct);
-                while(await reader.ReadAsync(ct))lineData.Add(reader.GetInt32(0),new(reader.GetDecimal(1),reader.GetDecimal(2),reader.GetDecimal(3),reader.GetDecimal(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetDecimal(9),reader.GetDecimal(10)));
+                while(await reader.ReadAsync(ct))lineData.Add(reader.GetInt32(0),new(reader.GetDecimal(1),reader.GetDecimal(2),reader.GetDecimal(3),reader.GetDecimal(4),reader.GetDecimal(5),reader.GetDecimal(6),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetDecimal(9),reader.GetDecimal(10),reader.GetBoolean(11)));
             }
             var returnTotal=recordedDeliveryId.HasValue ? recordedReturnTotal : 0;
             try
@@ -292,7 +296,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
                     if(!lineData.TryGetValue(value.OriginalLineNumber,out var line))
                         throw new DispatchValidationException("La línea devuelta no pertenece a la factura.");
                     returnTotal+=SalesReturnValuation.LineTotal(line.Quantity,line.Discount,line.Untaxed,line.Tax,line.Total,
-                        line.ReturnedQuantity,line.ReturnedDiscount,line.ReturnedUntaxed,line.ReturnedTax,line.ReturnedTotal,value.Quantity);
+                        line.ReturnedQuantity,line.ReturnedDiscount,line.ReturnedUntaxed,line.ReturnedTax,line.ReturnedTotal,value.Quantity,line.HasValueAdjustment);
                 }
                 if(!recordedDeliveryId.HasValue && returnTotal>0) returnTotal+=SalesReturnValuation.PaymentRounding(originalUnrounded,
                     originalRounding,returnedUnrounded,returnedRounding,returnTotal);
@@ -777,6 +781,7 @@ public sealed partial class SqlDispatchDeliveryStore(DispatchingSqlConnectionFac
     private static decimal? NullableDecimal(SqlDataReader reader,int ordinal)=>reader.IsDBNull(ordinal)?null:reader.GetDecimal(ordinal);
     private static async Task SafeRollbackAsync(SqlTransaction transaction,CancellationToken ct){try{await transaction.RollbackAsync(ct);}catch(InvalidOperationException){}}
     private sealed record DispatchReturnLine(decimal Quantity,decimal Discount,decimal Untaxed,decimal Tax,decimal Total,
-        decimal ReturnedQuantity,decimal ReturnedDiscount,decimal ReturnedUntaxed,decimal ReturnedTax,decimal ReturnedTotal);
+        decimal ReturnedQuantity,decimal ReturnedDiscount,decimal ReturnedUntaxed,decimal ReturnedTax,decimal ReturnedTotal,
+        bool HasValueAdjustment);
 
 }
