@@ -42,7 +42,7 @@ public sealed partial class PayablesVerticalSliceTests
             "2298", "Liability", "Payable", "Credit");
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
-            "MANUAL_VOUCHER", "Flete por distribuir y otro activo", "FLETE-PENDIENTE",
+            "MANUAL_VOUCHER", "Flete por distribuir y otro activo", "CABECERA-OPERACION",
             [new(pending.AccountId, null, fixture.BusinessId, "Costo por distribuir", 5_000m, 0, LineId: Guid.NewGuid()),
              new(general.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Otro activo que no es costo disponible", 700m, 0, LineId: Guid.NewGuid()),
              new(control.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Proveedor", 0, 5_700m, "FLETE-PENDIENTE",
@@ -100,6 +100,21 @@ public sealed partial class PayablesVerticalSliceTests
             Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
         }
         var voucher = (await client.GetFromJsonAsync<GoodsReceiptCostVoucher>(costPath))!;
+        Assert.Equal("CABECERA-OPERACION", voucher.Reference);
+        Assert.Equal(capture.Description, voucher.Observation);
+        var candidates = (await client.GetFromJsonAsync<GoodsReceiptCostVoucherCandidatePage>(
+            $"/api/commerce/v1/goods-receipts/cost-vouchers?partyId={fixture.SupplierPartyId:D}&search=FLETE-PENDIENTE&page=1&pageSize=10"))!;
+        var candidate = Assert.Single(candidates.Items);
+        Assert.Equal((entryId, voucher.EntryNumber, "FLETE-PENDIENTE", voucher.Observation),
+            (candidate.EntryId, candidate.EntryNumber, candidate.DocumentNumber, candidate.Description));
+        Assert.Equal(new GoodsReceiptCostVoucherBudgetLine(1, 5_000m), Assert.Single(candidate.BudgetLines!));
+        var byHeader = (await client.GetFromJsonAsync<GoodsReceiptCostVoucherCandidatePage>(
+            $"/api/commerce/v1/goods-receipts/cost-vouchers?partyId={fixture.SupplierPartyId:D}&search=CABECERA-OPERACION&page=1&pageSize=10"))!;
+        Assert.Equal(voucher.Reference, Assert.Single(byHeader.Items).DocumentNumber);
+        var laterPage = (await client.GetFromJsonAsync<GoodsReceiptCostVoucherCandidatePage>(
+            $"/api/commerce/v1/goods-receipts/cost-vouchers?partyId={fixture.SupplierPartyId:D}&search=FLETE-PENDIENTE&page=2&pageSize=1"))!;
+        Assert.Empty(laterPage.Items);
+        Assert.Equal(1, laterPage.TotalCount);
         var eligible = Assert.Single(voucher.Lines.Where(line => line.EligibleFunctionalAmount > 0));
         Assert.Equal((pending.AccountId, 5_000m, 0m), (eligible.AccountId, eligible.EligibleFunctionalAmount, eligible.AssignedFunctionalAmount));
         var other = Assert.Single(voucher.Lines.Where(line => line.AccountId == general.AccountId));
@@ -212,6 +227,8 @@ public sealed partial class PayablesVerticalSliceTests
         using (var forbidden = await purchasingOnly.GetAsync($"/api/commerce/v1/goods-receipts/cost-vouchers/{entryId}"))
             Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         var voucher = (await client.GetFromJsonAsync<GoodsReceiptCostVoucher>($"/api/commerce/v1/goods-receipts/cost-vouchers/{entryId}"))!;
+        Assert.Equal(expense.SupplierDocumentNumber, voucher.Reference);
+        Assert.Equal(expense.Description, voucher.Observation);
         var cost = Assert.Single(voucher.Lines.Where(line => line.EligibleFunctionalAmount > 0));
         using (var scope = fixture.CreateScope())
         {
@@ -293,10 +310,11 @@ public sealed partial class PayablesVerticalSliceTests
                 """, receipt.DocumentId));
             Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id AND SourceDocumentType=N'GoodsReceiptCostDocument'", association.AssociationId));
             var detail = (await client.GetFromJsonAsync<GoodsReceiptDetail>($"/api/commerce/v1/goods-receipts/{receipt.DocumentId}"))!;
-            Assert.Equal(voucher.EntryNumber, Assert.Single(detail.ReferencedCostDocuments!).EntryNumber);
+            var linked = Assert.Single(detail.ReferencedCostDocuments!);
+            Assert.Equal((voucher.EntryNumber, voucher.Reference, voucher.Observation), (linked.EntryNumber, linked.Reference, linked.Observation));
             Assert.Empty(detail.AdditionalCostDocuments ?? []);
             var relabeled = receipt with { ReferencedCostDocuments = receipt.ReferencedCostDocuments!
-                .Select(item => item with { EntryNumber = "Etiqueta de presentación" }).ToArray() };
+                .Select(item => item with { EntryNumber = "Etiqueta de presentación", Reference = "Otra etiqueta", Observation = "Otro texto" }).ToArray() };
             using var replay = await SendAsync(client, "/api/commerce/v1/goods-receipts/confirm", relabeled, receipt.DocumentId.ToString("N"));
             Assert.True((await replay.Content.ReadFromJsonAsync<GoodsReceiptAcceptance>())!.IdempotentReplay);
         }

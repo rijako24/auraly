@@ -6,12 +6,46 @@ namespace Auraly.Infrastructure.Persistence;
 
 public sealed partial class SqlGoodsReceiptWorkspaceStore
 {
+    private static string CostVoucherSourceMetadata(string scopedEntries, bool searchLines = false)
+    {
+        var matchedReference = searchLines ? """
+            COALESCE(MIN(CASE WHEN TRIM(line.Reference)=@SearchTerm THEN TRIM(line.Reference) END),
+                     MIN(CASE WHEN TRIM(line.Reference) LIKE @Search THEN TRIM(line.Reference) END))
+            """ : "CAST(NULL AS nvarchar(100))";
+        return $$"""
+        SELECT entry.EntryId,COALESCE(NULLIF(TRIM(draft.Description),N''),expense.Description,entry.Description) Observation,
+          NULLIF(COALESCE(NULLIF(TRIM(expense.SupplierDocumentNumber),N''),expense.DocumentNumber,
+            costDocument.DocumentNumber,NULLIF(TRIM(draft.Reference),N''),lineReference.Reference),entry.EntryNumber) Reference,
+          lineReference.MatchedReference
+        FROM {{scopedEntries}} scoped
+        JOIN dbo.AccountingEntries entry ON entry.EntryId=scoped.EntryId
+        LEFT JOIN dbo.Expenses expense ON expense.ExpenseId=entry.SourceDocumentId
+          AND entry.SourceDocumentType=N'Expense' AND expense.BusinessId=entry.BusinessId
+        LEFT JOIN purchasing.GoodsReceiptCostDocuments costDocument ON costDocument.CostDocumentId=entry.SourceDocumentId
+          AND entry.SourceDocumentType=N'GoodsReceiptCostDocument' AND costDocument.SourceEntryId IS NULL
+        LEFT JOIN accounting.VoucherDrafts draft ON draft.DocumentId=entry.SourceDocumentId
+          AND entry.SourceDocumentType=N'ManualAccountingVoucher' AND draft.DocumentType=entry.SourceDocumentType
+          AND draft.TenantId=entry.TenantId AND draft.BusinessId=entry.BusinessId
+        LEFT JOIN (
+            SELECT line.DocumentId,
+              CASE WHEN COUNT(DISTINCT TRIM(line.Reference))=1 THEN MIN(TRIM(line.Reference)) END Reference,
+              {{matchedReference}} MatchedReference
+            FROM {{scopedEntries}} referenceScope
+            JOIN dbo.AccountingEntries referenceEntry ON referenceEntry.EntryId=referenceScope.EntryId
+              AND referenceEntry.SourceDocumentType=N'ManualAccountingVoucher'
+            JOIN accounting.VoucherDraftLines line ON line.DocumentId=referenceEntry.SourceDocumentId
+            WHERE NULLIF(TRIM(line.Reference),N'') IS NOT NULL
+            GROUP BY line.DocumentId
+        ) lineReference ON lineReference.DocumentId=draft.DocumentId
+        """;
+    }
+
     public async Task<GoodsReceiptCostVoucherCandidatePage> ListCostVouchersAsync(PurchasingUserIdentity user,
         Guid partyId, string? search, int page, int pageSize, CancellationToken cancellationToken)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("""
+        await using var command = new SqlCommand($$"""
             CREATE TABLE #EntryKeys(EntryId uniqueidentifier NOT NULL PRIMARY KEY);
             INSERT #EntryKeys(EntryId)
             SELECT entry.EntryId FROM dbo.AccountingEntryLines line
@@ -46,14 +80,15 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
             CROSS APPLY purchasing.ReceiptCostVoucherLines(keyset.EntryId) line
             WHERE line.EligibleFunctionalAmount>0;
 
-            SELECT entry.EntryId,entry.EntryNumber,entry.OccurredAt,entry.Description,
-              COALESCE(expense.DocumentNumber,costDocument.DocumentNumber,draft.Reference,entry.EntryNumber) DocumentNumber,
-              line.LineNumber,line.AccountCode,line.AccountName,line.Description Concept,
+            SELECT entry.EntryId,entry.EntryNumber,entry.OccurredAt,metadata.Observation Description,
+              COALESCE(metadata.MatchedReference,metadata.Reference,entry.EntryNumber) DocumentNumber,
+              expense.DocumentNumber ExpenseNumber,line.LineNumber,line.AccountCode,line.AccountName,line.Description Concept,
               line.EligibleFunctionalAmount,line.AssignedFunctionalAmount
             INTO #Eligible
             FROM #CostLines line
             JOIN dbo.AccountingEntries entry ON entry.EntryId=line.EntryId
               AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId
+            JOIN ({{CostVoucherSourceMetadata("#EntryKeys", searchLines: true)}}) metadata ON metadata.EntryId=entry.EntryId
             JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=entry.SourceDocumentId
               AND source.SourceDocumentType=entry.SourceDocumentType
               AND source.TenantId=entry.TenantId AND source.BusinessId=entry.BusinessId
@@ -78,6 +113,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
             GROUP BY candidate.EntryId,candidate.EntryNumber,candidate.OccurredAt,candidate.Description,candidate.DocumentNumber
             HAVING @Search IS NULL OR MAX(CASE WHEN candidate.EntryNumber LIKE @Search
               OR candidate.DocumentNumber LIKE @Search
+              OR candidate.ExpenseNumber LIKE @Search
               OR candidate.Description COLLATE Latin1_General_100_CI_AI LIKE @Search
               OR candidate.Concept COLLATE Latin1_General_100_CI_AI LIKE @Search
               OR candidate.AccountCode LIKE @Search
@@ -85,21 +121,27 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
               THEN 1 ELSE 0 END)=1;
 
             SELECT COUNT(*) FROM #Candidates;
+            SELECT * INTO #VoucherPage FROM #Candidates
+            ORDER BY OccurredAt DESC,EntryId DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
             SELECT candidate.EntryId,candidate.EntryNumber,candidate.DocumentNumber,candidate.OccurredAt,
               party.DisplayName,candidate.Description,firstLine.AccountCode,firstLine.AccountName,
-              firstLine.Concept,candidate.EligibleLineCount,candidate.EligibleFunctionalAmount,
-              candidate.AssignedFunctionalAmount
-            FROM #Candidates candidate
+              firstLine.Concept,candidate.EligibleLineCount,candidate.EligibleFunctionalAmount,candidate.AssignedFunctionalAmount
+            FROM #VoucherPage candidate
             JOIN #Eligible firstLine ON firstLine.EntryId=candidate.EntryId AND firstLine.LineNumber=candidate.FirstLineNumber
             JOIN dbo.Parties party ON party.PartyId=@PartyId AND party.TenantId=@TenantId
-            ORDER BY candidate.OccurredAt DESC,candidate.EntryId DESC
-            OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+            ORDER BY candidate.OccurredAt DESC,candidate.EntryId DESC;
+            SELECT line.EntryId,line.LineNumber,line.EligibleFunctionalAmount-line.AssignedFunctionalAmount
+            FROM #Eligible line JOIN #VoucherPage page ON page.EntryId=line.EntryId
+            WHERE line.EligibleFunctionalAmount>line.AssignedFunctionalAmount
+            ORDER BY line.EntryId,line.LineNumber;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@PartyId", partyId);
         command.Parameters.Add("@Search", SqlDbType.NVarChar, 162).Value =
             search is null ? DBNull.Value : $"%{search}%";
+        command.Parameters.Add("@SearchTerm", SqlDbType.NVarChar, 160).Value =
+            search is null ? DBNull.Value : search;
         command.Parameters.AddWithValue("@Offset", ((long)page - 1) * pageSize);
         command.Parameters.AddWithValue("@PageSize", pageSize);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -112,7 +154,16 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
             items.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetDateTimeOffset(3),
                 reader.GetString(4),reader.GetString(5),reader.GetString(6),reader.GetString(7),
                 reader.GetString(8),reader.GetInt32(9),reader.GetDecimal(10),reader.GetDecimal(11)));
-        return new(items,page,pageSize,total);
+        await reader.NextResultAsync(cancellationToken);
+        var budgets = new Dictionary<Guid, List<GoodsReceiptCostVoucherBudgetLine>>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var entryId = reader.GetGuid(0);
+            if (!budgets.TryGetValue(entryId, out var lines)) budgets.Add(entryId, lines = []);
+            lines.Add(new(reader.GetInt32(1), reader.GetDecimal(2)));
+        }
+        return new(items.Select(item => item with { BudgetLines = budgets.GetValueOrDefault(item.EntryId) ?? [] }).ToArray(),
+            page,pageSize,total);
     }
 
     public async Task<GoodsReceiptCostVoucher?> GetCostVoucherAsync(PurchasingUserIdentity user, Guid entryId,
@@ -120,12 +171,17 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("""
-            DECLARE @ScopedEntryId uniqueidentifier=(SELECT entry.EntryId FROM dbo.AccountingEntries entry
+        await using var command = new SqlCommand($$"""
+            DECLARE @VoucherKeys TABLE(EntryId uniqueidentifier PRIMARY KEY);
+            INSERT @VoucherKeys SELECT entry.EntryId FROM dbo.AccountingEntries entry
               JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=entry.SourceDocumentId
                 AND source.SourceDocumentType=entry.SourceDocumentType AND source.TenantId=entry.TenantId AND source.BusinessId=entry.BusinessId
-              WHERE entry.EntryId=@EntryId AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId);
-            SELECT EntryId,EntryNumber,SourceDocumentId,SourceDocumentType FROM dbo.AccountingEntries WHERE EntryId=@ScopedEntryId;
+              WHERE entry.EntryId=@EntryId AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId;
+            DECLARE @ScopedEntryId uniqueidentifier=(SELECT EntryId FROM @VoucherKeys);
+            SELECT entry.EntryId,entry.EntryNumber,entry.SourceDocumentId,entry.SourceDocumentType,metadata.Reference,metadata.Observation
+            FROM dbo.AccountingEntries entry
+            JOIN ({{CostVoucherSourceMetadata("@VoucherKeys")}}) metadata ON metadata.EntryId=entry.EntryId
+            WHERE entry.EntryId=@ScopedEntryId;
             SELECT line.LineNumber,line.AccountId,line.AccountCode,line.AccountName,line.PartyId,
               original.PartyNameSnapshot,line.Description,line.Debit,line.Credit,
               line.EligibleFunctionalAmount,line.AssignedFunctionalAmount
@@ -141,12 +197,14 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
         var number = reader.GetString(1);
         var documentId = reader.GetGuid(2);
         var type = reader.GetString(3);
+        var reference = reader.IsDBNull(4) ? null : reader.GetString(4);
+        var observation = reader.GetString(5);
         var lines = new List<GoodsReceiptCostVoucherLine>();
         await reader.NextResultAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             lines.Add(new(reader.GetInt32(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
                 reader.IsDBNull(4) ? null : reader.GetGuid(4), reader.IsDBNull(5) ? null : reader.GetString(5),
                 reader.GetString(6), reader.GetDecimal(7), reader.GetDecimal(8), reader.GetDecimal(9), reader.GetDecimal(10)));
-        return new(entryId, number, documentId, type, lines);
+        return new(entryId, number, documentId, type, lines, reference, observation);
     }
 }

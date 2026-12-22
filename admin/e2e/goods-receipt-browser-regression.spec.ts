@@ -331,18 +331,14 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await dialog.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
   const costVouchers = await loadingCostVouchers;
   expect(costVouchers.ok(), await costVouchers.text()).toBe(true);
-  const costDialog = page.getByRole("dialog", { name: "Agregar comprobante a la compra" });
+  const costDialog = page.getByRole("dialog", { name: "Agregar comprobantes a la compra" });
   await expect(costDialog.getByRole("combobox", { name: "Tercero de los comprobantes de compra" }))
     .toContainText(supplierName, { timeout: 25_000 });
   const sourceChoice = costDialog.getByRole("row").filter({ hasText: sourceAccountCode });
   await expect(sourceChoice).toContainText(sourceAccountName);
-  await sourceChoice.getByRole("button", { name: /Seleccionar documento/ }).click();
-  await expect(costDialog.getByText(`${sourceAccountCode} · ${sourceAccountName}`, { exact: true }).last()).toBeVisible();
-  await costDialog.getByRole("combobox", { name: "Cómo aplicar el comprobante" }).click();
-  await page.getByRole("option", { name: "Distribuir entre los productos", exact: true }).click();
-  await costDialog.getByRole("textbox", { name: `Importe a repartir de ${sourceAccountCode}`, exact: true }).fill("3000");
+  await sourceChoice.getByRole("textbox", { name: /^Valor a cargar de/ }).fill("3000");
   await costDialog.screenshot({ path: `../work/recepcion-comprobante-costos-${unallocatedAsset ? "activo" : "gasto"}-real.png` });
-  await costDialog.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
+  await costDialog.getByRole("button", { name: "Aplicar comprobantes", exact: true }).click();
   await expect(costDialog).toBeHidden();
   const saving = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/goods-receipts/drafts/"));
   await dialog.getByRole("button", { name: "Guardar borrador", exact: true }).click();
@@ -359,7 +355,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await dialog.getByText("Descuento financiero acordado con el proveedor", { exact: true }).click();
   await costsToggle.click();
   await expect(dialog.getByText(sourceEntry.entryNumber, { exact: true })).toBeVisible();
-  expect(budgetReads).toBe(1);
+  expect(budgetReads).toBe(0);
 
   const confirm = dialog.getByRole("button", { name: "Confirmar entrada" });
   await dialog.screenshot({ path: "../work/recepcion-real-descuento.png" });
@@ -387,7 +383,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   expect(detail.lines[0].allocatedLandedCostAmount).toBe(3000);
   expect(detail.referencedCostDocuments).toEqual([expect.objectContaining({ entryId: sourceEntry.entryId, mode: "Distribute" })]);
   expect(await originalDebt()).toMatchObject({ originalAmount: 5000, outstandingAmount: 5000 });
-  expect(budgetReads).toBe(1);
+  expect(budgetReads).toBe(0);
   const available = await scopedJson<GoodsReceiptCostVoucher>("GET", `/api/commerce/v1/goods-receipts/cost-vouchers/${sourceEntry.entryId}`);
   expect(available.lines.reduce((sum, line) => sum + line.assignedFunctionalAmount, 0)).toBe(3000);
   const entry = await scopedJson<AccountingEntry>("GET", `/api/commerce/v1/accounting/entries/by-document/${accepted.documentId}`);

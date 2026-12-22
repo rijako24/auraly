@@ -1122,7 +1122,7 @@ public sealed partial class SqlGoodsReceiptStore(
                 // Display hints never identify the financial source or change
                 // an accepted command. The immutable entry supplies its number.
                 ReferencedDocuments = costCalculation.ReferencedDocuments?.Select(document => document with
-                { Request = document.Request with { EntryNumber = null } }).ToArray()
+                { Request = document.Request with { EntryNumber = null, Reference = null, Observation = null } }).ToArray()
             },
             Withholding = withholding,
             AdditionalWithholdings = additionalWithholdings.OrderBy(value => value.Key)

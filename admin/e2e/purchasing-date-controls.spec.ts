@@ -268,14 +268,19 @@ test("sin cupo DIAN conserva la recepción y permite volver al comprobante", asy
 
 
 for (const distribute of [false, true]) {
-  test(`comprobante existente conserva el cargo y guarda ${distribute ? "un reparto parcial" : "solo la asociación"}`, async ({ page }) => {
+  test(`varios comprobantes cargan el valor total y parcial ${distribute ? "y mantienen la revisión por peso" : "sin consultar el detalle"}`, async ({ page }, info) => {
     const entryId = "91000000-0000-0000-0000-000000000001";
     const sourceId = "91000000-0000-0000-0000-000000000002";
+    const secondEntryId = "91000000-0000-0000-0000-000000000004";
     let voucherReads = 0;
     let candidateReads = 0;
     let budgetUnavailable = false;
-    let expectedVoucherReads = 1;
+    let expectedVoucherReads = 0;
     let saved: { referencedCostDocuments: Array<{ entryId: string; mode: string; lines: Array<{ functionalAmount: number }> }>; additionalCostDocuments: unknown[] } | undefined;
+    await page.route("**/api/commerce/v1/accounting/cost-centers?**", route => json(route, {
+      items: [{ costCenterId: businessId, tenantId, code: "CC01", name: "Principal", isActive: true }],
+      page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+    }));
     await page.route("**/api/commerce/v1/goods-receipts/options", route => json(route, {
       ...receiptOptions,
       purchaseCostAssociationModes: [
@@ -289,13 +294,22 @@ for (const distribute of [false, true]) {
     }));
     await page.route("**/api/commerce/v1/goods-receipts/cost-vouchers?**", route => {
       candidateReads += 1;
-      expect(new URL(route.request().url()).searchParams.get("partyId")).toBe(supplierId);
-      expect(new URL(route.request().url()).searchParams.get("pageSize")).toBe("10");
-      return json(route, { items: [{ entryId, entryNumber: "CC-FLETE", documentNumber: "FLETE-5000000",
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("partyId")).toBe(supplierId);
+      expect(query.get("pageSize")).toBe("10");
+      const items = [{ entryId, entryNumber: "CC-FLETE", documentNumber: "FLETE-5000000",
         occurredAt: "2026-09-30T12:00:00-05:00", partyName: "Proveedor Andino", description: "Flete ya reconocido",
         accountCode: "5195", accountName: "Fletes", concept: "Transporte", eligibleLineCount: 1,
-        eligibleFunctionalAmount: 5000000, assignedFunctionalAmount: 0 }],
-        page: 1, pageSize: 10, totalCount: 1, totalPages: 1 });
+        eligibleFunctionalAmount: 5000000, assignedFunctionalAmount: 0,
+        budgetLines: [{ entryLineNumber: 1, availableFunctionalAmount: 5000000 }] }, {
+        entryId: secondEntryId, entryNumber: "ASI-EMPAQUE", documentNumber: "ASI-EMPAQUE",
+        occurredAt: "2026-09-29T12:00:00-05:00", partyName: "Proveedor Andino", description: "Empaque de transporte",
+        accountCode: "5195", accountName: "Fletes", concept: "Empaque", eligibleLineCount: 2,
+        eligibleFunctionalAmount: 20000, assignedFunctionalAmount: 0,
+        budgetLines: [{ entryLineNumber: 3, availableFunctionalAmount: 6000 }, { entryLineNumber: 4, availableFunctionalAmount: 14000 }] }];
+      const search = query.get("search");
+      const filtered = search ? items.filter(item => item.documentNumber.includes(search)) : items;
+      return json(route, { items: filtered, page: 1, pageSize: 10, totalCount: filtered.length, totalPages: 1 });
     });
     await page.route(`**/api/commerce/v1/goods-receipts/cost-vouchers/${entryId}`, route => {
       voucherReads += 1;
@@ -309,21 +323,30 @@ for (const distribute of [false, true]) {
           partyName: "Proveedor Andino", description: "Obligación", debit: 0, credit: 5950000, eligibleFunctionalAmount: 0, assignedFunctionalAmount: 0 },
       ] });
     });
-    await page.route("**/api/commerce/v1/goods-receipts/withholding-preview", route => json(route, { grossAmount: 1000, withholdingTotal: 0, netAmount: 1000, lines: [] }));
+    const withholdings = [
+      { ruleId: "d4444444-4444-4444-4444-444444444441", name: "Retención en la fuente", amount: 25 },
+      { ruleId: "d4444444-4444-4444-4444-444444444442", name: "Retención de industria y comercio", amount: 8 },
+    ];
+    await page.route("**/api/commerce/v1/goods-receipts/withholding-preview", route => json(route, {
+      grossAmount: 1000, withholdingTotal: 33, netAmount: 967,
+      lines: withholdings.map(rule => ({ ...rule, ruleVersion: 1, taxableBase: 1000 })),
+    }));
     await page.route("**/api/commerce/v1/goods-receipts/drafts/*", route => {
       saved = route.request().postDataJSON();
       return json(route, { ...saved, updatedAt: new Date().toISOString(), concurrencyToken: "AQ==" });
     });
-    await page.addInitScript(({ businessId, supplierId, supplierSiteId }) => {
+    await page.addInitScript(({ businessId, supplierId, supplierSiteId, withholdings }) => {
       localStorage.setItem(`auraly.goods-receipt.entry.${businessId}`, JSON.stringify({
         draftId: "91000000-0000-0000-0000-000000000003", warehouseId: "55555555-5555-5555-5555-555555555555",
         supplierId, partySiteId: supplierSiteId, supplierInvoiceDate: "2026-10-01", purchaseEvidenceType: "InternalReceiptVoucher",
         receivedAt: "2026-10-01T10:00", dueDate: "2026-10-31", notes: "Mercancía con cargo existente", concurrencyToken: null,
         currencyCode: "COP", exchangeRate: 1, exchangeRateDate: "2026-10-01", exchangeRateSource: "FunctionalCurrency", additionalCostDocuments: [],
+        withholdingAdjustments: withholdings.map(rule => ({ ruleId: rule.ruleId, ruleVersion: 1,
+          manualLineId: rule.ruleId, taxableBase: 1000, amount: rule.amount, reason: "" })),
         lines: [{ lineNumber: 1, productId: "77777777-7777-7777-7777-777777777777", description: "Producto de prueba", quantity: 1,
           unitCost: 1000, discountAmount: 0, taxCode: "00", taxRate: 0, taxTreatment: "NotApplicable", presentationName: "Unidad", presentationQuantity: 1, unitsPerPresentation: 1 }],
       }));
-    }, { businessId, supplierId, supplierSiteId });
+    }, { businessId, supplierId, supplierSiteId, withholdings });
     await page.goto("/dashboard/purchasing/goods-receipts");
     expect(voucherReads).toBe(0);
     await page.getByRole("button", { name: "Nueva compra" }).click();
@@ -332,31 +355,45 @@ for (const distribute of [false, true]) {
     await editor.getByRole("button", { name: /Facturas y otros costos/ }).click();
     await expect(editor.getByRole("button", { name: "Agregar factura", exact: true })).toBeVisible();
     await editor.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
-    const modal = page.getByRole("dialog", { name: "Agregar comprobante a la compra" });
+    const modal = page.getByRole("dialog", { name: "Agregar comprobantes a la compra" });
     await modal.getByRole("combobox", { name: "Tercero de los comprobantes de compra" }).click();
     await page.getByRole("option", { name: /Proveedor Andino/ }).click();
     await expect(modal.getByRole("combobox", { name: "Comprobante para asociar a la compra" })).toHaveCount(0);
     await expect(modal.getByText("Flete ya reconocido")).toBeVisible();
-    await modal.getByRole("button", { name: "Seleccionar documento FLETE-5000000" }).click();
-    await expect(modal.getByText("5195 · Fletes", { exact: true }).last()).toBeVisible();
-    await expect(modal.getByText("2408 · IVA descontable")).toHaveCount(0);
-    await expect(modal.getByText("2205 · Proveedores")).toHaveCount(0);
-    if (distribute) {
-      await modal.getByRole("combobox", { name: "Cómo aplicar el comprobante" }).click();
-      await page.getByRole("option", { name: "Distribuir entre los productos" }).click();
-      await modal.getByRole("textbox", { name: "Importe a repartir de 5195" }).fill("3000000");
-      await modal.getByRole("combobox", { name: "Método de reparto de 5195" }).click();
-      await page.getByRole("option", { name: "Por peso" }).click();
-      await expect(modal.getByRole("button", { name: "Agregar comprobante", exact: true })).toBeDisabled();
-      await expect(modal.getByRole("alert")).toContainText("cada producto necesita un peso positivo");
-      await modal.getByLabel("Peso total de Producto de prueba").fill("2");
-      await expect(modal.getByRole("button", { name: "Agregar comprobante", exact: true })).toBeEnabled();
-    }
-    await modal.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
+    const otherRow = modal.getByRole("row").filter({ hasText: "Empaque de transporte" });
+    expect((await otherRow.getByRole("cell").first().innerText()).match(/ASI-EMPAQUE/g)).toHaveLength(1);
+    const apply = modal.getByRole("button", { name: "Aplicar comprobantes", exact: true });
+    await expect(apply).toBeDisabled();
+    const search = modal.getByPlaceholder("Buscar comprobantes del tercero…", { exact: true });
+    await search.fill("FLETE-5000000");
+    await expect(otherRow).toHaveCount(0);
+    await modal.getByLabel("Valor a cargar de FLETE-5000000", { exact: true }).fill("3000000");
+    await search.clear();
+    await expect(otherRow).toBeVisible();
+    await modal.getByLabel("Valor a cargar de ASI-EMPAQUE", { exact: true }).fill("20001");
+    await expect(apply).toBeDisabled();
+    await expect(otherRow.getByRole("alert")).toHaveText("Supera el disponible.");
+    await otherRow.getByRole("button", { name: "Cargar todo el disponible de ASI-EMPAQUE" }).click();
+    await expect(modal.getByText(/2 comprobantes.*3\.020\.000/)).toBeVisible();
+    await modal.screenshot({ path: info.outputPath("comprobantes-en-grilla.png") });
+    await apply.click();
     await expect(modal).toBeHidden();
     await expect(editor.getByText("CC-FLETE", { exact: true })).toBeVisible();
+    await expect(editor.getByText("FLETE-5000000", { exact: true })).toBeVisible();
+    await expect(editor.getByText("Flete ya reconocido", { exact: true })).toBeVisible();
+    await expect(editor.getByText("ASI-EMPAQUE", { exact: true })).toBeVisible();
+    const taxTable = editor.getByRole("table", { name: "Retenciones aplicadas" });
+    for (const rule of withholdings) {
+      await expect(taxTable.getByRole("row").filter({ hasText: rule.name })).toContainText(String(rule.amount));
+    }
+    const taxPanel = taxTable.locator("../..");
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      expect(await taxPanel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await taxPanel.screenshot({ path: info.outputPath(`retenciones-${viewport.width}.png`) });
+    }
     if (distribute) {
-      await expect(editor.locator("p").filter({ hasText: /^Costo total.*3\.001\.000 COP$/ })).toBeVisible();
+      await expect(editor.locator("p").filter({ hasText: /^Costo total.*3\.021\.000 COP$/ })).toBeVisible();
       const financialDiscount = editor.getByRole("button", { name: "Descuento financiero acordado con el proveedor" });
       await expect(financialDiscount).toHaveAttribute("aria-expanded", "false");
       await financialDiscount.click();
@@ -365,33 +402,45 @@ for (const distribute of [false, true]) {
       await editor.getByLabel("Descuento financiero (%)", { exact: true }).fill("10");
       await editor.getByText("Aplicarlo al costo al confirmar la compra", { exact: true }).click();
       await expect(editor.getByText(/Descuento financiero -.*100/)).toBeVisible();
-      await expect(editor.locator("p").filter({ hasText: /^Costo total.*3\.000\.900 COP$/ })).toBeVisible();
+      await expect(editor.locator("p").filter({ hasText: /^Costo total.*3\.020\.900 COP$/ })).toBeVisible();
     }
     if (distribute) {
       budgetUnavailable = true;
-      await editor.getByRole("button", { name: "Revisar comprobante", exact: true }).click();
-      await expect(modal.getByRole("alert")).toContainText("No se pudo consultar el comprobante");
-      await expect(modal.getByRole("button", { name: "Actualizar comprobante", exact: true })).toBeDisabled();
+      await editor.getByRole("button", { name: "Revisar comprobante CC-FLETE", exact: true }).click();
+      const review = page.getByRole("dialog", { name: "Revisar comprobante de la compra" });
+      await expect(review.getByRole("alert")).toContainText("No se pudo consultar el comprobante");
+      await expect(review.getByRole("button", { name: "Actualizar comprobante", exact: true })).toBeDisabled();
       const failedReads = voucherReads;
-      expect(failedReads).toBeGreaterThanOrEqual(2);
-      expect(failedReads).toBeLessThanOrEqual(3);
+      expect(failedReads).toBeGreaterThanOrEqual(1);
+      expect(failedReads).toBeLessThanOrEqual(2);
       budgetUnavailable = false;
-      await modal.getByRole("button", { name: "Reintentar", exact: true }).click();
-      await expect(modal.getByRole("button", { name: "Actualizar comprobante", exact: true })).toBeEnabled();
+      await review.getByRole("button", { name: "Reintentar", exact: true }).click();
+      await expect(review.getByRole("button", { name: "Actualizar comprobante", exact: true })).toBeEnabled();
       expectedVoucherReads = failedReads + 1;
       expect(voucherReads).toBe(expectedVoucherReads);
-      await modal.getByRole("button", { name: "Actualizar comprobante", exact: true }).click();
-      await expect(modal).toBeHidden();
+      await expect(review.getByText("2408 · IVA descontable")).toHaveCount(0);
+      await expect(review.getByText("2205 · Proveedores")).toHaveCount(0);
+      await review.getByRole("combobox", { name: "Método de reparto de 5195" }).click();
+      await page.getByRole("option", { name: "Por peso" }).click();
+      await expect(review.getByRole("button", { name: "Actualizar comprobante", exact: true })).toBeDisabled();
+      await expect(review.getByRole("alert")).toContainText("cada producto necesita un peso positivo");
+      await review.getByLabel("Peso total de Producto de prueba").fill("2");
+      await review.getByRole("button", { name: "Actualizar comprobante", exact: true }).click();
+      await expect(review).toBeHidden();
     }
     await editor.getByRole("button", { name: "Guardar borrador", exact: true }).click();
     await expect(editor).toBeHidden();
     expect(saved!.additionalCostDocuments).toHaveLength(0);
-    expect(saved!.referencedCostDocuments).toHaveLength(1);
-    expect(saved!.referencedCostDocuments[0].entryId).toBe(entryId);
-    expect(saved!.referencedCostDocuments[0].mode).toBe(distribute ? "Distribute" : "Associate");
-    expect(saved!.referencedCostDocuments[0].lines).toEqual(distribute ? [expect.objectContaining({ functionalAmount: 3000000, allocationMethod: "Weight" })] : []);
+    expect(saved!.referencedCostDocuments).toEqual([
+      expect.objectContaining({ entryId, reference: "FLETE-5000000", observation: "Flete ya reconocido",
+        mode: "Distribute", lines: [expect.objectContaining({ functionalAmount: 3000000, allocationMethod: distribute ? "Weight" : "Value" })] }),
+      expect.objectContaining({ entryId: secondEntryId, reference: null, observation: "Empaque de transporte", mode: "Distribute", lines: [
+        { entryLineNumber: 3, functionalAmount: 6000, allocationMethod: "Value" },
+        { entryLineNumber: 4, functionalAmount: 14000, allocationMethod: "Value" },
+      ] }),
+    ]);
     expect(voucherReads).toBe(expectedVoucherReads);
-    expect(candidateReads).toBe(1);
+    expect(candidateReads).toBe(2);
   });
 }
 

@@ -628,9 +628,15 @@ function ReceiptDetailDialog({
         {(detail.referencedCostDocuments ?? []).length > 0 && <section className="space-y-3">
           <h3 className="font-semibold">Comprobantes asociados</h3>
           <p className="text-sm text-muted-foreground">El valor aplicado al costo no crea otra cuenta por pagar.</p>
-          {detail.referencedCostDocuments!.map(document => <div key={document.associationId} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 text-sm">
-            <div><strong>{document.entryNumber}</strong>{document.costRevisionNumber != null && <span className="ml-2 text-xs text-muted-foreground">Ajuste posterior {document.costRevisionNumber}{document.costRevisionStatus === "Accepted" ? " · procesando" : ""}</span>}<p>{associationModes.data?.find(item => item.code === document.mode)?.label ?? document.mode}
-              {document.mode === "Distribute" && ` · ${formatCurrency(document.lines.reduce((sum, line) => sum + line.functionalAmount, 0))}`}</p></div>
+          {detail.referencedCostDocuments!.map(document => <div key={document.associationId} className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border bg-card p-3 text-sm">
+            <div className="min-w-0 flex-1 basis-56 break-words">
+              <strong>{document.reference || document.entryNumber}</strong>
+              {document.reference && <p className="text-xs text-muted-foreground">{document.entryNumber}</p>}
+              {document.observation && <p className="mt-1 text-muted-foreground">{document.observation}</p>}
+              {document.costRevisionNumber != null && <p className="text-xs text-muted-foreground">Ajuste posterior {document.costRevisionNumber}{document.costRevisionStatus === "Accepted" ? " · procesando" : ""}</p>}
+            </div>
+            <p className="ml-auto text-right">{associationModes.data?.find(item => item.code === document.mode)?.label ?? document.mode}
+              {document.mode === "Distribute" && <span className="block font-semibold tabular-nums">{formatCurrency(document.lines.reduce((sum, line) => sum + line.functionalAmount, 0))}</span>}</p>
             <Button variant="outline" onClick={() => setAccountingDocumentId(document.sourceDocumentId)}>Ver comprobante original</Button>
           </div>)}
         </section>}
@@ -1764,10 +1770,15 @@ function ReceiptEditor({
                 {canUseCostVouchers && <Button type="button" variant="outline" disabled={!options.data} onClick={() => setVoucherEditor("new")}><Plus className="mr-2 h-4 w-4" />Agregar comprobante</Button>}
               </div>
             </div>
-            {draft.referencedCostDocuments.map(document => <div key={document.associationId} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 text-sm">
-              <div><strong>{document.entryNumber ?? "Comprobante contabilizado"}</strong><p>{options.data?.purchaseCostAssociationModes?.find(item => item.code === document.mode)?.label}
-                {document.mode === "Distribute" && ` · ${formatCurrency(document.lines.reduce((sum, line) => sum + line.functionalAmount, 0))}`}</p></div>
-              <div className="flex gap-2"><Button type="button" variant="outline" onClick={() => setVoucherEditor(document)}>Revisar comprobante</Button>
+            {draft.referencedCostDocuments.map(document => <div key={document.associationId} className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border bg-card p-3 text-sm">
+              <div className="min-w-0 flex-1 basis-56 break-words">
+                <strong>{document.reference || document.entryNumber || "Comprobante contabilizado"}</strong>
+                {document.reference && document.entryNumber && <p className="text-xs text-muted-foreground">{document.entryNumber}</p>}
+                {document.observation && <p className="mt-1 text-muted-foreground">{document.observation}</p>}
+              </div>
+              <p className="ml-auto text-right">{options.data?.purchaseCostAssociationModes?.find(item => item.code === document.mode)?.label}
+                {document.mode === "Distribute" && <span className="block font-semibold tabular-nums">{formatCurrency(document.lines.reduce((sum, line) => sum + line.functionalAmount, 0))}</span>}</p>
+              <div className="flex shrink-0 gap-2"><Button type="button" variant="outline" aria-label={`Revisar comprobante ${document.entryNumber ?? "asociado"}`} onClick={() => setVoucherEditor(document)}>Revisar comprobante</Button>
                 <Button type="button" variant="ghost" aria-label={`Quitar comprobante ${document.entryNumber ?? "asociado"}`} onClick={() => change({ referencedCostDocuments: draft.referencedCostDocuments.filter(item => item.associationId !== document.associationId) })}><Trash2 className="h-4 w-4" /></Button></div>
             </div>)}
             {missingReferencedCostWeight && <p role="alert" className="text-sm text-destructive">{costEdit
@@ -1887,6 +1898,7 @@ function ReceiptEditor({
               {costPreference.error && <p role="status">{costPreference.error}</p>}
               <WithholdingAdjustmentEditor bases={{ subtotal: documentNet * rate, vat: documentTax * rate }}
                 adjustments={document.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
+                panel={{ lines: withholding?.data?.lines }}
                 disabled={!canAdjustWithholdings || !document.supplierId || withholding.isFetching}
                 onChange={withholdingAdjustments => updateCostDocument({withholdingAdjustments})}/>
 
@@ -1900,25 +1912,30 @@ function ReceiptEditor({
           })}
         </section>
 
-        {mainPreference.error && <p role="status">{mainPreference.error}</p>}
-        <WithholdingAdjustmentEditor bases={{ subtotal: totals.net * mainRate, vat: totals.tax * mainRate }}
-          adjustments={draft.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
-          disabled={!canAdjustWithholdings || !withholdingPreviewReady || withholdingPreview.isFetching}
-          onChange={withholdingAdjustments => change({withholdingAdjustments})}/>
-        {!withholdingPreviewReady &&
-          <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
-
-        <section className="grid gap-3 md:grid-cols-[minmax(0,1fr)_23rem]">
-          <Textarea value={draft.notes} onChange={(event) => change({ notes: event.target.value })}
-            className="h-full min-h-[8.5rem] resize-none"
-            placeholder="Observaciones de recepción" maxLength={1000} />
-          <dl className="space-y-2 rounded-2xl bg-slate-950 p-5 text-white">
+        <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
+          <div className="grid min-w-0 items-start gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+            <label className="block min-w-0 space-y-2 rounded-xl border bg-card p-3">
+              <span className="text-sm font-semibold">Observaciones</span>
+              <Textarea value={draft.notes} onChange={(event) => change({ notes: event.target.value })}
+                className="h-24 resize-none" placeholder="Observaciones de recepción" maxLength={1000} />
+            </label>
+            <div className="min-w-0 space-y-2">
+              <WithholdingAdjustmentEditor bases={{ subtotal: totals.net * mainRate, vat: totals.tax * mainRate }}
+                adjustments={draft.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
+                panel={{ lines: withholdingPreview.data?.lines }}
+                disabled={!canAdjustWithholdings || !withholdingPreviewReady || withholdingPreview.isFetching}
+                onChange={withholdingAdjustments => change({withholdingAdjustments})} />
+              {mainPreference.error && <p role="status" className="text-xs text-muted-foreground">{mainPreference.error}</p>}
+              {!withholdingPreviewReady &&
+                <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
+            </div>
+          </div>
+          <dl className="min-w-0 space-y-2 rounded-2xl bg-slate-950 p-4 text-white sm:p-5">
             <p className="pb-1 text-xs font-semibold uppercase tracking-wide text-slate-300">{hasExtendedSummary ? "Resumen consolidado · COP" : "Resumen de la compra"}</p>
             {!hasExtendedSummary ? <>
               <Amount label="Subtotal antes de IVA" value={totals.net} />
               <Amount label="IVA de compra" value={totals.tax} />
               <Amount label="Total factura" value={totals.total} />
-              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} (${rateLabel(line)})`} value={-line.amount} />)}
               <Amount label="Total retenciones" value={withholdingPreview.data?.withholdingTotal ? -withholdingPreview.data.withholdingTotal : 0} />
               {draft.financialDiscount?.anticipateInCost && <Amount label="Descuento financiero anticipado"
                 value={-anticipatedFinancialDiscount} />}
@@ -1933,7 +1950,6 @@ function ReceiptEditor({
               {additionalSummary.expensed > 0 && <Amount label="Costos llevados al gasto" value={additionalSummary.expensed} />}
               <Amount label="IVA descontable separado" value={mainDeductibleVat + additionalSummary.deductibleVat} />
               <Amount label="Total bruto de documentos" value={totals.total * mainRate + additionalSummary.gross} />
-              {(withholdingPreview.data?.lines ?? []).map(line => <Amount key={`${line.ruleId}-${line.ruleVersion}`} label={`${line.name} mercancía (${rateLabel(line)})`} value={-line.amount} />)}
               {additionalSummary.withheld > 0 && <Amount label="Retenciones otras facturas" value={-additionalSummary.withheld} />}
               <Amount label="Total retenciones" value={totalWithheld ? -totalWithheld : 0} />
               {draft.financialDiscount?.anticipateInCost && <Amount label="Descuento financiero anticipado"
@@ -1975,12 +1991,16 @@ function ReceiptEditor({
         existing={voucherEditor === "new" ? undefined : voucherEditor} receiptLines={draft.lines} options={options.data}
         associations={draft.referencedCostDocuments}
         onUpdateReceiptLine={costEdit ? undefined : updateReceiptLine}
-        onClose={() => setVoucherEditor(undefined)} onAdd={value => {
-          const previous = draft.referencedCostDocuments.find(item => item.entryId === value.entryId);
-          const changed = costEdit && previous && JSON.stringify({ mode: previous.mode, lines: previous.lines }) !==
-            JSON.stringify({ mode: value.mode, lines: value.lines });
-          change({ referencedCostDocuments: [...draft.referencedCostDocuments.filter(item => item.associationId !== value.associationId && item.entryId !== value.entryId),
-            { ...value, associationId: changed ? crypto.randomUUID() : previous?.associationId ?? value.associationId }] });
+        onClose={() => setVoucherEditor(undefined)} onAdd={values => {
+          const documents = new Map(draft.referencedCostDocuments.map(item => [item.entryId, item]));
+          for (const value of values) {
+            const previous = documents.get(value.entryId);
+            const changed = costEdit && previous && JSON.stringify({ mode: previous.mode, lines: previous.lines }) !==
+              JSON.stringify({ mode: value.mode, lines: value.lines });
+            documents.set(value.entryId, { ...value,
+              associationId: changed ? crypto.randomUUID() : previous?.associationId ?? value.associationId });
+          }
+          change({ referencedCostDocuments: [...documents.values()] });
           setVoucherEditor(undefined);
         }} />}
       {validationIssues.length > 0 && <div role="alert"
@@ -2059,6 +2079,8 @@ function fromDetailForCostEdit(detail: GoodsReceiptDetail, baseCostRevisionNumbe
       associationId: document.associationId,
       entryId: document.entryId,
       entryNumber: document.entryNumber,
+      reference: document.reference,
+      observation: document.observation,
       mode: document.mode,
       lines: document.lines.map(line => ({
         entryLineNumber: line.entryLineNumber,
@@ -2233,8 +2255,8 @@ function Field({ label, children }: { label: React.ReactNode; children: React.Re
   return <div className="space-y-2"><Label className="flex min-h-5 items-center">{label}</Label>{children}</div>;
 }
 function Amount({ label, value, strong = false }: { label: string; value: number | null; strong?: boolean }) {
-  return <div className={`flex justify-between ${strong ? "border-t border-white/20 pt-3 text-lg" : "text-sm"}`}>
-    <dt className="text-slate-300">{label}</dt><dd className="font-semibold">{value === null ? "No disponible" : formatCurrency(value)}</dd>
+  return <div className={`flex justify-between gap-3 ${strong ? "border-t border-white/20 pt-3 text-lg" : "text-sm"}`}>
+    <dt className="min-w-0 text-slate-300">{label}</dt><dd className="shrink-0 text-right font-semibold tabular-nums">{value === null ? "No disponible" : formatCurrency(value)}</dd>
   </div>;
 }
 function DocumentTotal({ label, value, suffix, strong = false }: {
