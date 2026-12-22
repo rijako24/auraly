@@ -322,7 +322,7 @@ internal static class PosReceiptPresentation
 {
     public static string Title(PosReceipt receipt) =>
         receipt.DocumentType == "SalesReturn" && receipt.SalesReturnPrintDetails is not null
-            ? "Devolucion de venta" :
+            ? receipt.SalesReturnPrintDetails.IsValueAdjustment ? "Nota credito por valor" : "Devolucion de venta" :
         receipt.DocumentType == "Order"
             ? "Pedido"
             : PosSaleDocumentTypes.IsFiscal(receipt.DocumentType)

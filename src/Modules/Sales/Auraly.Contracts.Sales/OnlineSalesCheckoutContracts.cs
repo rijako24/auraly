@@ -98,14 +98,19 @@ public sealed record CreditNotePrintDetails(
     string SupplierIdentification,
     string SupplierAddress,
     string OriginalInvoiceNumber,
-    string Reason);
+    string Reason,
+    bool IsValueAdjustment = false);
 
 // Operational return copy; it is not the graphical representation of a validated fiscal note.
 public sealed record SalesReturnPrintDetails(
     string OriginalDocumentNumber,
     string Reason,
     string EconomicResolution,
-    int TemplateVersion = 1);
+    int TemplateVersion = 1,
+    bool IsValueAdjustment = false)
+{
+    public string DocumentTitle => IsValueAdjustment ? "Nota crédito por valor" : "Devolución de venta";
+}
 
 public sealed record OnlineSalesReceipt(
     Guid DocumentId,
