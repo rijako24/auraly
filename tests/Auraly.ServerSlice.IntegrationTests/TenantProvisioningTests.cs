@@ -777,7 +777,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         Assert.Equal(0, await AccountantPermissionMismatchAsync(result.TenantId));
         Assert.Equal(0, state.UserRoles);
         Assert.Equal(0, await CountTenantUsersAsync(result.TenantId));
-        Assert.Equal(new ProvisionedPrincipals(0, 1, 1, 0, 1),
+        Assert.Equal(new ProvisionedPrincipals(0, 1, 1, 0, 86, 91),
             await ReadProvisionedPrincipalsAsync(result.TenantId));
         Assert.Null(state.UserActive);
         Assert.Null(state.PasswordHash);
@@ -919,7 +919,7 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         Assert.NotNull(acceptedState.PasswordHash);
         Assert.Equal("Accepted", acceptedState.InvitationStatus);
         Assert.Equal(1, await CountTenantUsersAsync(result.TenantId));
-        Assert.Equal(new ProvisionedPrincipals(1, 1, 1, 0, 2),
+        Assert.Equal(new ProvisionedPrincipals(1, 1, 1, 0, 87, 91),
             await ReadProvisionedPrincipalsAsync(result.TenantId));
 
         using (var scope = fixture.CreateScope())
@@ -1551,14 +1551,22 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
                  AND supplierValue.Name=N'Gasto ocasional / sin proveedor'),
               (SELECT COUNT(*) FROM dbo.Employees employeeValue
                WHERE employeeValue.TenantId=@TenantId),
-              (SELECT COUNT(*) FROM dbo.Parties WHERE TenantId=@TenantId);
+              (SELECT COUNT(*) FROM dbo.Parties WHERE TenantId=@TenantId),
+              (SELECT COUNT(*) FROM payroll.Institutions institution
+               JOIN dbo.Parties partyValue ON partyValue.PartyId=institution.PartyId
+                  AND partyValue.TenantId=institution.TenantId
+               WHERE institution.TenantId=@TenantId AND institution.IsActive=1
+                 AND partyValue.IsActive=1 AND partyValue.PartyType=N'Organization'
+                 AND partyValue.IdentificationTypeCode=N'NIT'
+                 AND NULLIF(partyValue.NormalizedIdentification,N'') IS NOT NULL
+                 AND NULLIF(partyValue.VerificationDigit,N'') IS NOT NULL);
             """, connection);
         command.Parameters.AddWithValue("@TenantId", tenantId);
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         return new ProvisionedPrincipals(
             reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2),
-            reader.GetInt32(3), reader.GetInt32(4));
+            reader.GetInt32(3), reader.GetInt32(4), reader.GetInt32(5));
     }
 
     private async Task<CommercialSubscriptionState> ReadCommercialSubscriptionAsync(Guid tenantId)
@@ -2110,7 +2118,8 @@ public sealed class TenantProvisioningTests(ServerSliceFixture fixture)
         bool? UserActive, string? PasswordHash, string InvitationStatus);
 
     private sealed record ProvisionedPrincipals(
-        int Users, int FinalConsumers, int OccasionalSuppliers, int Employees, int Parties);
+        int Users, int FinalConsumers, int OccasionalSuppliers, int Employees, int Parties,
+        int ActivePayrollAffiliations);
 
     private sealed record CommercialSubscriptionState(
         string PlanCode, string BillingPeriod, string Status, int FullUsers,
