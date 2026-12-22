@@ -959,7 +959,9 @@ aparecen comprobantes contabilizados con al menos una partida de costo elegible;
 un asiento de reclasificación producido por un reparto anterior no vuelve a ser
 origen. El selector muestra la referencia de origen sobre el número de asiento,
 sin repetirlo si la referencia está vacía. En un comprobante sin referencia de
-encabezado se muestra la referencia de partida cuando es única. La observación
+encabezado se muestra la referencia de partida cuando es única. La búsqueda
+encuentra también las referencias de partida y muestra la coincidencia en la fila.
+La observación
 y la distribución también se muestran en la compra. El importe se escribe en
 la fila o se completa con el disponible. **Aplicar comprobantes** agrega en
 conjunto los importes capturados entre páginas y terceros. Si el comprobante

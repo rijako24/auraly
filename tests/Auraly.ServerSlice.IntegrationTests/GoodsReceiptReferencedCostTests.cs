@@ -42,7 +42,7 @@ public sealed partial class PayablesVerticalSliceTests
             "2298", "Liability", "Payable", "Credit");
         var at = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.FromHours(-5));
         var capture = new SaveVoucherDraftRequest(Guid.NewGuid(), AccountingManualDocumentTypes.ManualVoucher, at,
-            "MANUAL_VOUCHER", "Flete por distribuir y otro activo", null,
+            "MANUAL_VOUCHER", "Flete por distribuir y otro activo", "CABECERA-OPERACION",
             [new(pending.AccountId, null, fixture.BusinessId, "Costo por distribuir", 5_000m, 0, LineId: Guid.NewGuid()),
              new(general.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Otro activo que no es costo disponible", 700m, 0, LineId: Guid.NewGuid()),
              new(control.AccountId, fixture.SupplierPartyId, fixture.BusinessId, "Proveedor", 0, 5_700m, "FLETE-PENDIENTE",
@@ -100,14 +100,17 @@ public sealed partial class PayablesVerticalSliceTests
             Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
         }
         var voucher = (await client.GetFromJsonAsync<GoodsReceiptCostVoucher>(costPath))!;
-        Assert.Equal("FLETE-PENDIENTE", voucher.Reference);
+        Assert.Equal("CABECERA-OPERACION", voucher.Reference);
         Assert.Equal(capture.Description, voucher.Observation);
         var candidates = (await client.GetFromJsonAsync<GoodsReceiptCostVoucherCandidatePage>(
             $"/api/commerce/v1/goods-receipts/cost-vouchers?partyId={fixture.SupplierPartyId:D}&search=FLETE-PENDIENTE&page=1&pageSize=10"))!;
         var candidate = Assert.Single(candidates.Items);
-        Assert.Equal((entryId, voucher.EntryNumber, voucher.Reference, voucher.Observation),
+        Assert.Equal((entryId, voucher.EntryNumber, "FLETE-PENDIENTE", voucher.Observation),
             (candidate.EntryId, candidate.EntryNumber, candidate.DocumentNumber, candidate.Description));
         Assert.Equal(new GoodsReceiptCostVoucherBudgetLine(1, 5_000m), Assert.Single(candidate.BudgetLines!));
+        var byHeader = (await client.GetFromJsonAsync<GoodsReceiptCostVoucherCandidatePage>(
+            $"/api/commerce/v1/goods-receipts/cost-vouchers?partyId={fixture.SupplierPartyId:D}&search=CABECERA-OPERACION&page=1&pageSize=10"))!;
+        Assert.Equal(voucher.Reference, Assert.Single(byHeader.Items).DocumentNumber);
         var laterPage = (await client.GetFromJsonAsync<GoodsReceiptCostVoucherCandidatePage>(
             $"/api/commerce/v1/goods-receipts/cost-vouchers?partyId={fixture.SupplierPartyId:D}&search=FLETE-PENDIENTE&page=2&pageSize=1"))!;
         Assert.Empty(laterPage.Items);

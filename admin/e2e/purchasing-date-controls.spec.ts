@@ -294,9 +294,10 @@ for (const distribute of [false, true]) {
     }));
     await page.route("**/api/commerce/v1/goods-receipts/cost-vouchers?**", route => {
       candidateReads += 1;
-      expect(new URL(route.request().url()).searchParams.get("partyId")).toBe(supplierId);
-      expect(new URL(route.request().url()).searchParams.get("pageSize")).toBe("10");
-      return json(route, { items: [{ entryId, entryNumber: "CC-FLETE", documentNumber: "FLETE-5000000",
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("partyId")).toBe(supplierId);
+      expect(query.get("pageSize")).toBe("10");
+      const items = [{ entryId, entryNumber: "CC-FLETE", documentNumber: "FLETE-5000000",
         occurredAt: "2026-09-30T12:00:00-05:00", partyName: "Proveedor Andino", description: "Flete ya reconocido",
         accountCode: "5195", accountName: "Fletes", concept: "Transporte", eligibleLineCount: 1,
         eligibleFunctionalAmount: 5000000, assignedFunctionalAmount: 0,
@@ -305,8 +306,10 @@ for (const distribute of [false, true]) {
         occurredAt: "2026-09-29T12:00:00-05:00", partyName: "Proveedor Andino", description: "Empaque de transporte",
         accountCode: "5195", accountName: "Fletes", concept: "Empaque", eligibleLineCount: 2,
         eligibleFunctionalAmount: 20000, assignedFunctionalAmount: 0,
-        budgetLines: [{ entryLineNumber: 3, availableFunctionalAmount: 6000 }, { entryLineNumber: 4, availableFunctionalAmount: 14000 }] }],
-        page: 1, pageSize: 10, totalCount: 2, totalPages: 1 });
+        budgetLines: [{ entryLineNumber: 3, availableFunctionalAmount: 6000 }, { entryLineNumber: 4, availableFunctionalAmount: 14000 }] }];
+      const search = query.get("search");
+      const filtered = search ? items.filter(item => item.documentNumber.includes(search)) : items;
+      return json(route, { items: filtered, page: 1, pageSize: 10, totalCount: filtered.length, totalPages: 1 });
     });
     await page.route(`**/api/commerce/v1/goods-receipts/cost-vouchers/${entryId}`, route => {
       voucherReads += 1;
@@ -361,7 +364,12 @@ for (const distribute of [false, true]) {
     expect((await otherRow.getByRole("cell").first().innerText()).match(/ASI-EMPAQUE/g)).toHaveLength(1);
     const apply = modal.getByRole("button", { name: "Aplicar comprobantes", exact: true });
     await expect(apply).toBeDisabled();
+    const search = modal.getByPlaceholder("Buscar comprobantes del tercero…", { exact: true });
+    await search.fill("FLETE-5000000");
+    await expect(otherRow).toHaveCount(0);
     await modal.getByLabel("Valor a cargar de FLETE-5000000", { exact: true }).fill("3000000");
+    await search.clear();
+    await expect(otherRow).toBeVisible();
     await modal.getByLabel("Valor a cargar de ASI-EMPAQUE", { exact: true }).fill("20001");
     await expect(apply).toBeDisabled();
     await expect(otherRow.getByRole("alert")).toHaveText("Supera el disponible.");
@@ -432,7 +440,7 @@ for (const distribute of [false, true]) {
       ] }),
     ]);
     expect(voucherReads).toBe(expectedVoucherReads);
-    expect(candidateReads).toBe(1);
+    expect(candidateReads).toBe(2);
   });
 }
 

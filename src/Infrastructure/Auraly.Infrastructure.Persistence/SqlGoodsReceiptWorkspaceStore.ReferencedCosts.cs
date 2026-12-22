@@ -6,10 +6,17 @@ namespace Auraly.Infrastructure.Persistence;
 
 public sealed partial class SqlGoodsReceiptWorkspaceStore
 {
-    private static string CostVoucherSourceMetadata(string scopedEntries) => $$"""
+    private static string CostVoucherSourceMetadata(string scopedEntries, bool searchLines = false)
+    {
+        var matchedReference = searchLines ? """
+            COALESCE(MIN(CASE WHEN TRIM(line.Reference)=@SearchTerm THEN TRIM(line.Reference) END),
+                     MIN(CASE WHEN TRIM(line.Reference) LIKE @Search THEN TRIM(line.Reference) END))
+            """ : "CAST(NULL AS nvarchar(100))";
+        return $$"""
         SELECT entry.EntryId,COALESCE(NULLIF(TRIM(draft.Description),N''),expense.Description,entry.Description) Observation,
           NULLIF(COALESCE(NULLIF(TRIM(expense.SupplierDocumentNumber),N''),expense.DocumentNumber,
-            costDocument.DocumentNumber,NULLIF(TRIM(draft.Reference),N''),lineReference.Reference),entry.EntryNumber) Reference
+            costDocument.DocumentNumber,NULLIF(TRIM(draft.Reference),N''),lineReference.Reference),entry.EntryNumber) Reference,
+          lineReference.MatchedReference
         FROM {{scopedEntries}} scoped
         JOIN dbo.AccountingEntries entry ON entry.EntryId=scoped.EntryId
         LEFT JOIN dbo.Expenses expense ON expense.ExpenseId=entry.SourceDocumentId
@@ -20,16 +27,18 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
           AND entry.SourceDocumentType=N'ManualAccountingVoucher' AND draft.DocumentType=entry.SourceDocumentType
           AND draft.TenantId=entry.TenantId AND draft.BusinessId=entry.BusinessId
         LEFT JOIN (
-            SELECT line.DocumentId,MIN(TRIM(line.Reference)) Reference
+            SELECT line.DocumentId,
+              CASE WHEN COUNT(DISTINCT TRIM(line.Reference))=1 THEN MIN(TRIM(line.Reference)) END Reference,
+              {{matchedReference}} MatchedReference
             FROM {{scopedEntries}} referenceScope
             JOIN dbo.AccountingEntries referenceEntry ON referenceEntry.EntryId=referenceScope.EntryId
               AND referenceEntry.SourceDocumentType=N'ManualAccountingVoucher'
             JOIN accounting.VoucherDraftLines line ON line.DocumentId=referenceEntry.SourceDocumentId
             WHERE NULLIF(TRIM(line.Reference),N'') IS NOT NULL
             GROUP BY line.DocumentId
-            HAVING COUNT(DISTINCT TRIM(line.Reference))=1
         ) lineReference ON lineReference.DocumentId=draft.DocumentId
         """;
+    }
 
     public async Task<GoodsReceiptCostVoucherCandidatePage> ListCostVouchersAsync(PurchasingUserIdentity user,
         Guid partyId, string? search, int page, int pageSize, CancellationToken cancellationToken)
@@ -72,14 +81,14 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
             WHERE line.EligibleFunctionalAmount>0;
 
             SELECT entry.EntryId,entry.EntryNumber,entry.OccurredAt,metadata.Observation Description,
-              COALESCE(metadata.Reference,entry.EntryNumber) DocumentNumber,
+              COALESCE(metadata.MatchedReference,metadata.Reference,entry.EntryNumber) DocumentNumber,
               expense.DocumentNumber ExpenseNumber,line.LineNumber,line.AccountCode,line.AccountName,line.Description Concept,
               line.EligibleFunctionalAmount,line.AssignedFunctionalAmount
             INTO #Eligible
             FROM #CostLines line
             JOIN dbo.AccountingEntries entry ON entry.EntryId=line.EntryId
               AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId
-            JOIN ({{CostVoucherSourceMetadata("#EntryKeys")}}) metadata ON metadata.EntryId=entry.EntryId
+            JOIN ({{CostVoucherSourceMetadata("#EntryKeys", searchLines: true)}}) metadata ON metadata.EntryId=entry.EntryId
             JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=entry.SourceDocumentId
               AND source.SourceDocumentType=entry.SourceDocumentType
               AND source.TenantId=entry.TenantId AND source.BusinessId=entry.BusinessId
@@ -131,6 +140,8 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
         command.Parameters.AddWithValue("@PartyId", partyId);
         command.Parameters.Add("@Search", SqlDbType.NVarChar, 162).Value =
             search is null ? DBNull.Value : $"%{search}%";
+        command.Parameters.Add("@SearchTerm", SqlDbType.NVarChar, 160).Value =
+            search is null ? DBNull.Value : search;
         command.Parameters.AddWithValue("@Offset", ((long)page - 1) * pageSize);
         command.Parameters.AddWithValue("@PageSize", pageSize);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
