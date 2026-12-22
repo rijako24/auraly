@@ -617,8 +617,10 @@ public sealed partial class SqlGoodsReceiptStore
             draft.WithholdingConceptCode != request.WithholdingConceptCode ||
             JsonSerializer.Serialize(draft.AdditionalCostDocuments ?? []) !=
                 JsonSerializer.Serialize(request.AdditionalCostDocuments ?? []) ||
-            JsonSerializer.Serialize(draft.ReferencedCostDocuments ?? []) !=
-                JsonSerializer.Serialize(request.ReferencedCostDocuments ?? []) ||
+            JsonSerializer.Serialize((draft.ReferencedCostDocuments ?? [])
+                .Select(document => document.WithoutDisplayMetadata())) !=
+            JsonSerializer.Serialize((request.ReferencedCostDocuments ?? [])
+                .Select(document => document.WithoutDisplayMetadata())) ||
             JsonSerializer.Serialize(draft.WithholdingAdjustments ?? []) !=
                 JsonSerializer.Serialize(request.WithholdingAdjustments ?? []))
             throw new PurchasingConflictException(

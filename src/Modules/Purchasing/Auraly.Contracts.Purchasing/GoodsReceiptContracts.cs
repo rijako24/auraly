@@ -112,7 +112,17 @@ public sealed record GoodsReceiptVoucherCostRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reference = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Observation = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PartyName = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PartyId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PartyId = null)
+{
+    public GoodsReceiptVoucherCostRequest WithoutDisplayMetadata() => this with
+    {
+        EntryNumber = null,
+        Reference = null,
+        Observation = null,
+        PartyName = null,
+        PartyId = null
+    };
+}
 
 public sealed record GoodsReceiptVoucherCostLineSnapshot(
     int EntryLineNumber, Guid AccountId, Guid? PartyId, Guid? CostCenterId,

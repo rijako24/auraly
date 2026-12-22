@@ -431,7 +431,7 @@ public sealed partial class AccountingVerticalSliceTests
                 effective = Assert.Single((await returnsQuery.GetReturnableSaleAsync(returnUser, sale.DocumentId))!.Payments);
                 watch.Stop();
                 output.WriteLine("Returnable corrected tender: {0} SQL commands, {1:F1} ms", commands.Count, watch.Elapsed.TotalMilliseconds);
-                Assert.Equal(4, commands.Count);
+                Assert.Equal(1, commands.Count);
                 Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), watch.Elapsed.ToString());
             }
             Assert.Equal(targetType, effective.MethodCode);
