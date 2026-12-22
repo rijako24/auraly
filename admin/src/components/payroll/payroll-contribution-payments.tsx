@@ -132,7 +132,7 @@ export function PayrollContributionPayments({ tenantId, businessId, canPay }: {
         </div>}
       </CardContent>
     </Card>
-    <DialogContent showClose={!busy} className="flex max-h-[92dvh] w-[calc(100%_-_1rem)] flex-col overflow-hidden rounded-lg p-0 sm:max-w-4xl">
+    <DialogContent showClose={!busy} className="flex max-h-[92dvh] w-[calc(100%_-_1rem)] flex-col rounded-lg p-0 sm:max-w-4xl">
       <DialogHeader className="px-4 pt-5 text-left sm:px-6">
         <DialogTitle>Nuevo egreso de aportes</DialogTitle>
         <DialogDescription>Selecciona las entidades incluidas en la planilla que vas a registrar.</DialogDescription>

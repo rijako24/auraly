@@ -276,6 +276,10 @@ for (const width of [1366, 390]) test(`egreso de aportes muestra saldos y actual
   await dialog.getByLabel("Referencia de la planilla").fill("PILA-12345");
   await dialog.getByRole("combobox", { name: "Forma de pago de aportes" }).click();
   await page.getByRole("option", { name: /Caja nómina/ }).click();
+  await dialog.getByLabel("Fecha del egreso").click();
+  await page.getByRole("button", { name: "Mes siguiente", exact: true }).click();
+  await page.getByRole("button", { name: "Mes anterior", exact: true }).click();
+  await page.getByRole("button", { name: "Elegir hoy", exact: true }).click();
   await expect(submit).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   await page.screenshot({ path: info.outputPath(`aportes-formulario-${width}.png`), fullPage: true });
