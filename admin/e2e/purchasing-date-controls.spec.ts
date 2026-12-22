@@ -425,15 +425,21 @@ for (const distribute of [false, true]) {
     for (const rule of withholdings) {
       await expect(taxTable.getByRole("row").filter({ hasText: rule.name })).toContainText(String(rule.amount));
     }
-    const taxPanel = taxTable.locator("../..");
+    const taxPanel = taxTable.locator("..");
     for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
       await page.setViewportSize(viewport);
       expect(await taxPanel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-      const notes = await editor.getByPlaceholder("Observaciones de recepción").boundingBox();
+      const notes = editor.getByPlaceholder("Observaciones de recepción");
+      const observation = await notes.locator("..").boundingBox();
       const panel = await taxPanel.boundingBox();
-      expect(notes!.y).toBeGreaterThan(panel!.y + panel!.height);
-      expect(notes!.width).toBeGreaterThanOrEqual(panel!.width - 1);
-      await taxPanel.screenshot({ path: info.outputPath(`retenciones-${viewport.width}.png`) });
+      const summary = await editor.getByText("Resumen consolidado · COP", { exact: true }).locator("..").boundingBox();
+      expect(observation!.y - panel!.y - panel!.height).toBeGreaterThanOrEqual(0);
+      expect(observation!.y - panel!.y - panel!.height).toBeLessThanOrEqual(24);
+      expect(Math.abs(observation!.x - panel!.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(observation!.width - panel!.width)).toBeLessThanOrEqual(1);
+      if (viewport.width >= 1280) expect(observation!.x + observation!.width).toBeLessThan(summary!.x);
+      const capture = notes.locator(viewport.width >= 1280 ? "../../.." : "../..");
+      await capture.screenshot({ path: info.outputPath(`retenciones-y-observaciones-${viewport.width}.png`) });
     }
     if (distribute) {
       await expect(editor.locator("p").filter({ hasText: /^Costo total.*3\.021\.000 COP$/ })).toBeVisible();

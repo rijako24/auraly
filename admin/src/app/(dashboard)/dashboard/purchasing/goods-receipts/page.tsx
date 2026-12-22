@@ -1926,13 +1926,13 @@ function ReceiptEditor({
             {mainPreference.error && <p role="status" className="text-xs text-muted-foreground">{mainPreference.error}</p>}
             {!withholdingPreviewReady &&
               <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
+            <label className="block min-w-0 space-y-2">
+              <span className="text-sm font-semibold">Observaciones</span>
+              <Textarea value={draft.notes} onChange={(event) => change({ notes: event.target.value })}
+                className="w-full resize-none" rows={3} placeholder="Observaciones de recepción" maxLength={1000} />
+            </label>
           </div>
-          <label className="block min-w-0 space-y-2 xl:col-span-2 xl:row-start-2">
-            <span className="text-sm font-semibold">Observaciones</span>
-            <Textarea value={draft.notes} onChange={(event) => change({ notes: event.target.value })}
-              className="w-full resize-none" rows={3} placeholder="Observaciones de recepción" maxLength={1000} />
-          </label>
-          <dl className="min-w-0 space-y-2 rounded-2xl bg-slate-950 p-4 text-white sm:p-5 xl:col-start-2 xl:row-start-1">
+          <dl className="min-w-0 space-y-2 rounded-2xl bg-slate-950 p-4 text-white sm:p-5">
             <p className="pb-1 text-xs font-semibold uppercase tracking-wide text-slate-300">{hasExtendedSummary ? "Resumen consolidado · COP" : "Resumen de la compra"}</p>
             {!hasExtendedSummary ? <>
               <Amount label="Subtotal antes de IVA" value={totals.net} />
