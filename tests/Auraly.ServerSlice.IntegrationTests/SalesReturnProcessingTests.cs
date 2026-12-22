@@ -845,6 +845,13 @@ public sealed class SalesReturnProcessingTests(ServerSliceFixture fixture)
             Assert.NotNull(page);
             Assert.Contains(page.Items, item => item.DocumentId == original.DocumentId);
         }
+        var saleDetailDatabase = new SqlConnectionStringBuilder(fixture.ConnectionString).InitialCatalog;
+        using (var detailCommands = new InventoryBalanceProcessingTests.CommandCounter(saleDetailDatabase,
+                   commandFilter: command =>
+                       command.CommandText.Contains("accounting.ReturnSourceCostCenter", StringComparison.Ordinal) ||
+                       command.CommandText.Contains("p.EffectiveCardFranchiseCode,p.EffectiveApprovalNumber", StringComparison.Ordinal) ||
+                       command.CommandText.Contains("FROM dbo.SalesDocumentLines l", StringComparison.Ordinal) ||
+                       command.CommandText.Contains("SELECT charge.AppliedChargeId,charge.Code,charge.Name", StringComparison.Ordinal)))
         using (var saleResponse = await user.GetAsync(
                    $"/api/commerce/v1/sales-returns/sales/{original.DocumentId:D}?businessId={fixture.BusinessId:D}"))
         {
@@ -853,6 +860,7 @@ public sealed class SalesReturnProcessingTests(ServerSliceFixture fixture)
             Assert.NotNull(sale);
             Assert.Equal(.5m, Assert.Single(sale.Lines).AvailableQuantity);
             Assert.Equal(11_900m, Assert.Single(sale.Payments).AvailableAmount);
+            Assert.Equal(1, detailCommands.Count);
         }
 
 

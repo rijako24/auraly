@@ -597,7 +597,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         }
         var accountingStatuses = new List<GoodsReceiptAccountingStatus>();
         var laterCosts = new List<GoodsReceiptVoucherCostSnapshot>();
-        var voucherMetadata = new Dictionary<Guid, (string? Reference, string Observation)>();
+        var voucherMetadata = new Dictionary<Guid, (string? Reference, string Observation, string? PartyName, Guid? PartyId)>();
         GoodsReceiptCostEditSnapshot? latestEdit = null;
         await using (var accountingCommand = new SqlCommand($$"""
             SELECT j.SourceDocumentId,j.SourceDocumentType,j.Status,j.LastErrorCode,j.LastErrorMessage
@@ -658,7 +658,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             JOIN dbo.AccountingEntries entry ON entry.EntryId=cost.SourceEntryId
               AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId
             WHERE cost.GoodsReceiptId=@DocumentId;
-            {{CostVoucherSourceMetadata("@ReceiptVoucherKeys")}};
+            {{CostVoucherSourceMetadata("@ReceiptVoucherKeys", includeParty: true)}};
             """, connection))
         {
             accountingCommand.Parameters.AddWithValue("@DocumentId", documentId);
@@ -693,7 +693,9 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             await accountingReader.NextResultAsync(cancellationToken);
             while (await accountingReader.ReadAsync(cancellationToken))
                 voucherMetadata.Add(accountingReader.GetGuid(0),
-                    (accountingReader.IsDBNull(2) ? null : accountingReader.GetString(2), accountingReader.GetString(1)));
+                    (accountingReader.IsDBNull(2) ? null : accountingReader.GetString(2), accountingReader.GetString(1),
+                        accountingReader.IsDBNull(4) ? null : accountingReader.GetString(4),
+                        accountingReader.IsDBNull(5) ? null : accountingReader.GetGuid(5)));
         }
 
         var laterByLine = laterCosts
@@ -715,7 +717,8 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         var currentVouchers = (latestEdit?.CurrentReferencedDocuments ??
             (immutable?.ReferencedCostDocuments ?? []).Concat(laterCosts)).Select(document =>
             voucherMetadata.TryGetValue(document.EntryId, out var metadata)
-                ? document with { Reference = metadata.Reference, Observation = metadata.Observation }
+                ? document with { Reference = metadata.Reference, Observation = metadata.Observation,
+                    PartyName = metadata.PartyName, PartyId = metadata.PartyId }
                 : document).ToArray();
         return new GoodsReceiptDetail(
             documentId, number, status, warehouseId, warehouseName, supplierId,
@@ -1189,7 +1192,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         SqlConnection connection, SqlTransaction? transaction, Guid businessId,
         Guid draftId, CancellationToken cancellationToken)
     {
-        const string sql = """
+        var sql = $$"""
             SELECT GoodsReceiptDraftId,BusinessId,WarehouseId,SupplierId,SupplierInvoiceNumber,
                    SupplierInvoiceDate,ReceivedAt,CreatesPayable,DueDate,CurrencyCode,Notes,
                    NetAmount,TaxAmount,GrandTotal,UpdatedAt,RowVersion,PurchaseEvidenceType,PurchaseOrderId,
@@ -1208,6 +1211,18 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             LEFT JOIN reference.Options package ON package.CatalogCode=N'purchase-presentation'
               AND package.Code=product.PurchasePackageCode AND package.IsActive=1
             WHERE receiptLine.GoodsReceiptDraftId=@Id ORDER BY receiptLine.LineNumber;
+
+            DECLARE @DraftVoucherKeys TABLE(EntryId uniqueidentifier NOT NULL PRIMARY KEY);
+            INSERT @DraftVoucherKeys
+            SELECT DISTINCT entry.EntryId FROM dbo.GoodsReceiptDrafts receipt
+            JOIN dbo.Businesses business ON business.BusinessId=receipt.BusinessId
+            CROSS APPLY OPENJSON(receipt.ReferencedCostsJson) WITH(
+              EntryId uniqueidentifier '$.entryId',PartyName nvarchar(200) '$.partyName',PartyId uniqueidentifier '$.partyId') requested
+            JOIN dbo.AccountingEntries entry ON entry.EntryId=requested.EntryId
+              AND entry.BusinessId=business.BusinessId AND entry.TenantId=business.TenantId
+            WHERE receipt.GoodsReceiptDraftId=@Id AND receipt.BusinessId=@BusinessId
+              AND (NULLIF(requested.PartyName,N'') IS NULL OR requested.PartyId IS NULL);
+            {{CostVoucherSourceMetadata("@DraftVoucherKeys", includeParty: true)}};
             """;
         await using var command = new SqlCommand(sql, connection, transaction);
         command.Parameters.AddWithValue("@Id", draftId);
@@ -1267,12 +1282,26 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                 BaseUnitCode: reader.IsDBNull(21) ? null : reader.GetString(21),
                 PreferredPresentationName: reader.IsDBNull(22) ? null : reader.GetString(22),
                 PreferredUnitsPerPresentation: reader.IsDBNull(23) ? null : reader.GetDecimal(23)));
+        var referencedCosts = header.ReferencedCosts;
+        if (referencedCosts is { Count: > 0 })
+        {
+            await reader.NextResultAsync(cancellationToken);
+            var parties = new Dictionary<Guid, (Guid PartyId, string Name)>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!reader.IsDBNull(4) && !reader.IsDBNull(5))
+                    parties.Add(reader.GetGuid(0), (reader.GetGuid(5), reader.GetString(4)));
+            }
+            referencedCosts = referencedCosts.Select(document => parties.TryGetValue(document.EntryId, out var party)
+                ? document with { PartyName = party.Name, PartyId = party.PartyId }
+                : document).ToArray();
+        }
         return new(header.Id, header.Business, header.Warehouse, header.Supplier, header.Invoice,
             header.InvoiceDate, header.Received, header.Payable, header.Due, header.Currency,
             header.Notes, header.Net, header.Tax, header.Total, lines, header.Updated, header.Token,
             header.EvidenceType, header.OrderId, header.ExchangeRate, header.ExchangeDate,
             header.ExchangeSource, header.AdditionalCosts, header.PartySiteId,
-            header.WithholdingConceptCode, header.WithholdingAdjustments, header.ReferencedCosts,
+            header.WithholdingConceptCode, header.WithholdingAdjustments, referencedCosts,
             header.FinancialDiscount, header.CostEditOfReceiptId, header.BaseCostRevisionNumber, header.CostCenterId,
             header.PurchaseOrderAmendment);
     }

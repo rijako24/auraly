@@ -197,6 +197,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     "/api/commerce/v1/accounting/cost-centers?isActive=true&pageSize=1");
   expect(center).toBeTruthy();
   let sourceId: string, sourceAccountCode: string, sourceAccountName: string;
+  let sourceReferences: string[] = [];
   if (unallocatedAsset) {
     const parentId = randomUUID();
     const parentCode = `1398${BigInt(`0x${parentId.replaceAll("-", "").slice(0, 12)}`)}`;
@@ -229,13 +230,16 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     sourceAccountCode = asset.code; sourceAccountName = asset.name;
     const control = await realAccountingAuxiliary(context, "2298", "Liability", "Payable", "Credit", null, true);
     sourceId = randomUUID();
+    const headerReference = `FLETE-${sourceId.slice(0, 8)}`;
+    const payableReference = `GUIA-PROV-${sourceId.slice(0, 8)}`;
+    sourceReferences = [headerReference, payableReference];
     const capture: SaveVoucherDraft = {
       documentId: sourceId, documentType: "ManualAccountingVoucher", payloadVersion: 4, occurredAt: issuedAt,
       voucherTypeCode: "Accounting", mainPartyId: supplier.partyId, conceptCode: "MANUAL_VOUCHER",
-      description: "Flete todavía no incorporado al inventario", reference: `FLETE-${sourceId.slice(0, 8)}`, adjustment: null, rowVersion: null,
+      description: "Flete todavía no incorporado al inventario", reference: headerReference, adjustment: null, rowVersion: null,
       lines: [
         { accountId: asset.accountId, partyId: supplier.partyId, costCenterId: center.costCenterId, description: "Flete por distribuir", debit: 5000, credit: 0, lineId: randomUUID() },
-        { accountId: control.accountId, partyId: supplier.partyId, costCenterId: center.costCenterId, description: "Obligación del flete", debit: 0, credit: 5000, lineId: randomUUID(), dueDate },
+        { accountId: control.accountId, partyId: supplier.partyId, costCenterId: center.costCenterId, description: "Obligación del flete", debit: 0, credit: 5000, lineId: randomUUID(), reference: payableReference, dueDate },
       ],
     };
     const draft = await scopedJson<VoucherDraft>("PUT", `/api/commerce/v1/accounting/manual/drafts/${sourceId}`, capture);
@@ -315,6 +319,9 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   await expect(dialog.getByRole("row").filter({ hasText: productName })).toContainText("90.000 COP");
   const notes = dialog.getByPlaceholder("Observaciones de recepción");
   await expect(notes).toHaveCSS("resize", "none");
+  const withholdingHeading = dialog.getByText("Retenciones", { exact: true });
+  await expect(withholdingHeading).toBeVisible();
+  expect((await notes.boundingBox())!.y).toBeGreaterThan((await withholdingHeading.boundingBox())!.y);
   await dialog.getByText("Descuento financiero acordado con el proveedor", { exact: true }).click();
   await dialog.getByLabel("Descuento financiero (%)", { exact: true }).fill("5");
   await expect(dialog.getByText(/Descuento financiero pactado: .*no reduce la obligación/)).toBeVisible();
@@ -336,7 +343,30 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
     .toContainText(supplierName, { timeout: 25_000 });
   const sourceChoice = costDialog.getByRole("row").filter({ hasText: sourceAccountCode });
   await expect(sourceChoice).toContainText(sourceAccountName);
-  await sourceChoice.getByRole("textbox", { name: /^Valor a cargar de/ }).fill("3000");
+  for (const reference of sourceReferences) {
+    const searching = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith("/goods-receipts/cost-vouchers") && url.searchParams.get("search") === reference;
+    });
+    await costDialog.getByPlaceholder("Buscar comprobantes del tercero…").fill(reference);
+    const result = await searching;
+    expect(result.ok(), await result.text()).toBe(true);
+    await expect(sourceChoice.getByText(reference, { exact: true })).toBeVisible();
+    await expect(sourceChoice).toContainText(sourceEntry.entryNumber);
+    await expect(sourceChoice).toContainText("Flete todavía no incorporado al inventario");
+  }
+  await sourceChoice.getByRole("textbox", { name: /^Valor a cargar de/ }).fill("2000");
+  await costDialog.getByRole("button", { name: "Aplicar comprobantes", exact: true }).click();
+  await expect(costDialog).toBeHidden();
+  const linkedVoucher = dialog.getByRole("button", { name: `Revisar comprobante ${sourceEntry.entryNumber}`, exact: true }).locator("../..");
+  await expect(linkedVoucher).toContainText(supplierName);
+  await dialog.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
+  const existingAmount = sourceChoice.getByRole("textbox", { name: /^Valor a cargar de/ });
+  await expect(existingAmount).toHaveValue(/2\s?000/);
+  await expect(sourceChoice).toContainText(/3[.\s]000/);
+  await sourceChoice.getByRole("button", { name: /^Cargar todo el disponible/ }).click();
+  await expect(existingAmount).toHaveValue(/5\s?000/);
+  await existingAmount.fill("3000");
   await costDialog.screenshot({ path: `../work/recepcion-comprobante-costos-${unallocatedAsset ? "activo" : "gasto"}-real.png` });
   await costDialog.getByRole("button", { name: "Aplicar comprobantes", exact: true }).click();
   await expect(costDialog).toBeHidden();
@@ -345,7 +375,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   const saveResponse = await saving;
   expect(saveResponse.ok(), await saveResponse.text()).toBe(true);
   const saved = await saveResponse.json() as GoodsReceiptDraft;
-  expect(saved.referencedCostDocuments).toEqual([expect.objectContaining({ entryId: sourceEntry.entryId, mode: "Distribute",
+  expect(saved.referencedCostDocuments).toEqual([expect.objectContaining({ entryId: sourceEntry.entryId, mode: "Distribute", partyName: supplierName,
     lines: [expect.objectContaining({ functionalAmount: 3000 })] })]);
   expect(saved.financialDiscount).toMatchObject({ percent: 5, anticipateInCost: false });
   await expect(dialog).toBeHidden();
@@ -381,7 +411,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   expect(detail.lines[0]).toMatchObject({ quantity: 10, unitCost: 10000, commercialDiscountPercent: 10, discountAmount: 10000, netAmount: 90000 });
   expect(detail.createsPayable).toBe(true);
   expect(detail.lines[0].allocatedLandedCostAmount).toBe(3000);
-  expect(detail.referencedCostDocuments).toEqual([expect.objectContaining({ entryId: sourceEntry.entryId, mode: "Distribute" })]);
+  expect(detail.referencedCostDocuments).toEqual([expect.objectContaining({ entryId: sourceEntry.entryId, mode: "Distribute", partyName: supplierName })]);
   expect(await originalDebt()).toMatchObject({ originalAmount: 5000, outstandingAmount: 5000 });
   expect(budgetReads).toBe(0);
   const available = await scopedJson<GoodsReceiptCostVoucher>("GET", `/api/commerce/v1/goods-receipts/cost-vouchers/${sourceEntry.entryId}`);

@@ -97,6 +97,7 @@ type EditorDraft = {
   costEditRevisionId?: string;
   costEditSupplierName?: string;
   existingCostDocumentIds?: string[];
+  originalVoucherCosts?: GoodsReceiptVoucherCost[];
   costCenterId?: string | null;
   draftId: string; warehouseId: string; supplierId: string; partySiteId: string;
   supplierInvoiceNumber: string; supplierInvoiceDate: string; receivedAt: string;
@@ -338,7 +339,8 @@ function GoodsReceiptsWorkspace({ tenantId, businessId }: { tenantId: string | n
             existingCostDocumentIds: (detail.additionalCostDocuments ?? []).map(document => document.costDocumentId) }
         : fromDetailForCostEdit(detail, state.baseCostRevisionNumber, timeZone);
       rememberLocalDraft({ ...draft, lastLineNumber: state.lastLineNumber,
-        originalPurchaseEvidenceType: detail.purchaseEvidenceType, originalCostCenterId: detail.costCenterId });
+        originalPurchaseEvidenceType: detail.purchaseEvidenceType, originalCostCenterId: detail.costCenterId,
+        originalVoucherCosts: detail.referencedCostDocuments ?? undefined });
       setDetail(undefined);
     } catch (error) {
       toast.error(apiErrorMessage(error, "No fue posible abrir la edición de costos."));
@@ -632,6 +634,7 @@ function ReceiptDetailDialog({
             <div className="min-w-0 flex-1 basis-56 break-words">
               <strong>{document.reference || document.entryNumber}</strong>
               {document.reference && <p className="text-xs text-muted-foreground">{document.entryNumber}</p>}
+              {document.partyName && <p className="mt-1">{document.partyName}</p>}
               {document.observation && <p className="mt-1 text-muted-foreground">{document.observation}</p>}
               {document.costRevisionNumber != null && <p className="text-xs text-muted-foreground">Ajuste posterior {document.costRevisionNumber}{document.costRevisionStatus === "Accepted" ? " · procesando" : ""}</p>}
             </div>
@@ -1774,6 +1777,7 @@ function ReceiptEditor({
               <div className="min-w-0 flex-1 basis-56 break-words">
                 <strong>{document.reference || document.entryNumber || "Comprobante contabilizado"}</strong>
                 {document.reference && document.entryNumber && <p className="text-xs text-muted-foreground">{document.entryNumber}</p>}
+                {document.partyName && <p className="mt-1">{document.partyName}</p>}
                 {document.observation && <p className="mt-1 text-muted-foreground">{document.observation}</p>}
               </div>
               <p className="ml-auto text-right">{options.data?.purchaseCostAssociationModes?.find(item => item.code === document.mode)?.label}
@@ -1912,23 +1916,21 @@ function ReceiptEditor({
           })}
         </section>
 
-        <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
-          <div className="grid min-w-0 items-start gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-            <label className="block min-w-0 space-y-2 rounded-xl border bg-card p-3">
+        <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)] xl:items-stretch">
+          <div className="flex min-w-0 flex-col gap-2">
+            <WithholdingAdjustmentEditor bases={{ subtotal: totals.net * mainRate, vat: totals.tax * mainRate }}
+              adjustments={draft.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
+              panel={{ lines: withholdingPreview.data?.lines }}
+              disabled={!canAdjustWithholdings || !withholdingPreviewReady || withholdingPreview.isFetching}
+              onChange={withholdingAdjustments => change({withholdingAdjustments})} />
+            {mainPreference.error && <p role="status" className="text-xs text-muted-foreground">{mainPreference.error}</p>}
+            {!withholdingPreviewReady &&
+              <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
+            <label className="flex min-w-0 flex-col gap-2 xl:flex-1">
               <span className="text-sm font-semibold">Observaciones</span>
               <Textarea value={draft.notes} onChange={(event) => change({ notes: event.target.value })}
-                className="h-24 resize-none" placeholder="Observaciones de recepción" maxLength={1000} />
+                className="w-full resize-none xl:flex-1" rows={3} placeholder="Observaciones de recepción" maxLength={1000} />
             </label>
-            <div className="min-w-0 space-y-2">
-              <WithholdingAdjustmentEditor bases={{ subtotal: totals.net * mainRate, vat: totals.tax * mainRate }}
-                adjustments={draft.withholdingAdjustments ?? []} rules={withholdingRules.data ?? []}
-                panel={{ lines: withholdingPreview.data?.lines }}
-                disabled={!canAdjustWithholdings || !withholdingPreviewReady || withholdingPreview.isFetching}
-                onChange={withholdingAdjustments => change({withholdingAdjustments})} />
-              {mainPreference.error && <p role="status" className="text-xs text-muted-foreground">{mainPreference.error}</p>}
-              {!withholdingPreviewReady &&
-                <p className="text-xs text-muted-foreground">Agrega un producto y completa la fecha, el soporte y los valores para habilitar la retención.</p>}
-            </div>
           </div>
           <dl className="min-w-0 space-y-2 rounded-2xl bg-slate-950 p-4 text-white sm:p-5">
             <p className="pb-1 text-xs font-semibold uppercase tracking-wide text-slate-300">{hasExtendedSummary ? "Resumen consolidado · COP" : "Resumen de la compra"}</p>
@@ -1989,10 +1991,11 @@ function ReceiptEditor({
       {open && voucherEditor && businessId && options.data && <GoodsReceiptVoucherDialog businessId={businessId}
         initialPartyId={receiptSupplier?.partyId}
         existing={voucherEditor === "new" ? undefined : voucherEditor} receiptLines={draft.lines} options={options.data}
-        associations={draft.referencedCostDocuments}
+        associations={draft.referencedCostDocuments} reservedAssociations={draft.originalVoucherCosts}
         onUpdateReceiptLine={costEdit ? undefined : updateReceiptLine}
-        onClose={() => setVoucherEditor(undefined)} onAdd={values => {
+        onClose={() => setVoucherEditor(undefined)} onAdd={(values, removedEntryIds = []) => {
           const documents = new Map(draft.referencedCostDocuments.map(item => [item.entryId, item]));
+          for (const entryId of removedEntryIds) documents.delete(entryId);
           for (const value of values) {
             const previous = documents.get(value.entryId);
             const changed = costEdit && previous && JSON.stringify({ mode: previous.mode, lines: previous.lines }) !==
@@ -2081,6 +2084,8 @@ function fromDetailForCostEdit(detail: GoodsReceiptDetail, baseCostRevisionNumbe
       entryNumber: document.entryNumber,
       reference: document.reference,
       observation: document.observation,
+      partyName: document.partyName,
+      partyId: document.partyId,
       mode: document.mode,
       lines: document.lines.map(line => ({
         entryLineNumber: line.entryLineNumber,

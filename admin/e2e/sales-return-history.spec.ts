@@ -1,9 +1,60 @@
 import { expect, test } from "@playwright/test";
+import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
 
 const tenantId = "11111111-1111-1111-1111-111111111111";
 const businessId = "22222222-2222-2222-2222-222222222222";
 const returnId = "44444444-4444-4444-4444-444444444444";
 const customerId = "55555555-5555-5555-5555-555555555555";
+
+test("la nota por valor limpia el listado y solo abre el documento buscado", async ({ page, baseURL }) => {
+  const scenario = financialVoucherScenario();
+  scenario.user.permissions = ["sales.returns.read", "sales.returns.create"];
+  await installFinancialVoucherContext(page, baseURL!, scenario);
+  const sale = {
+    documentId: scenario.documentId, documentNumber: "CV-VALOR-01", customerName: "Cliente de prueba",
+    warehouseName: "Bodega", issuedAt: "2026-12-22T12:00:00Z", totalAmount: 100,
+    returnedAmount: 0, hasAvailableQuantity: true,
+  };
+  const listSearches: Array<string | null> = [];
+  let detailReads = 0;
+  let releaseDetail: () => void = () => {};
+  const detailReady = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route("**/sales-returns?**", route => route.fulfill({
+    json: { items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 },
+  }));
+  await page.route("**/sales-returns/sales?**", route => {
+    listSearches.push(new URL(route.request().url()).searchParams.get("search"));
+    return route.fulfill({ json: { items: [sale], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 } });
+  });
+  await page.route(`**/sales-returns/sales/${sale.documentId}?**`, async route => {
+    detailReads++;
+    await detailReady;
+    await route.fulfill({ json: { ...sale, payments: [], charges: [], lines: [],
+      originalUnrounded: 100, originalRounding: 0, unroundedOutstanding: 100, remainingRounding: 0 } });
+  });
+  await page.goto("/dashboard/sales-returns");
+  await page.getByRole("button", { name: "Nueva devolución", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Nueva devolución" });
+  const saleRow = picker.getByRole("row").filter({ hasText: sale.documentNumber });
+  await expect(saleRow).toBeVisible();
+  await picker.getByRole("combobox", { name: "Tipo de devolución" }).click();
+  await page.getByRole("option", { name: "Nota crédito por valor" }).click();
+  await expect(saleRow).toHaveCount(0);
+  await expect(picker.getByText("Busca una factura o elige un cliente", { exact: false })).toBeVisible();
+  expect(listSearches).toEqual([null]);
+  await picker.getByPlaceholder("Factura, comprobante o CUFE").fill(sale.documentNumber);
+  await expect(saleRow).toHaveAttribute("tabindex", "0");
+  await expect(picker.getByRole("columnheader", { name: "Productos", exact: true })).toHaveCount(0);
+  try {
+    await saleRow.click();
+    await expect(picker.getByRole("status")).toHaveText("Cargando documento de venta…");
+    expect(listSearches).toEqual([null, sale.documentNumber]);
+    await expect.poll(() => detailReads).toBe(1);
+  } finally {
+    releaseDetail();
+  }
+  await expect(page.getByRole("dialog", { name: "Nueva nota crédito por valor" })).toBeVisible();
+});
 
 for (const { format, mode } of [
   { format: "Receipt", mode: "browser" }, { format: "HalfLetter", mode: "browser" },

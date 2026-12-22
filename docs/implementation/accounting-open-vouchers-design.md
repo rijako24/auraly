@@ -3,7 +3,8 @@
 Desde las filas de Cuentas por cobrar y Cuentas por pagar, «Recibo de caja»
 y «Comprobante de egreso» abren directamente su editor. Si se abre desde
 una fila de tercero, el catálogo de cartera resuelve su identidad y el
-formulario la trae seleccionada. Si se abre desde un documento, la consulta
+formulario la trae seleccionada con dos partidas vacías, igual que al crear
+el comprobante directamente. Si se abre desde un documento, la consulta
 contable carga el tercero, la partida y el centro de costo de ese documento.
 La selección adicional está en «Ver documentos». El egreso también se puede
 abrir desde los accesos de compra y gasto que ya lo ofrecen.

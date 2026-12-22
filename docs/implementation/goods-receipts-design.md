@@ -925,10 +925,12 @@ de un traslado comparten el mismo publicador; no se crea otra tabla, otro motor,
 otro writer ni otro servicio desplegable.
 La pantalla propone las retenciones del proveedor para la factura y al editar cada costo. La confirmación carga el catálogo una vez si hay selecciones y omite la consulta si no las hay. Cada retención se calcula luego en memoria con el plan congelado; agregar documentos no aumenta el número de lecturas SQL de retención.
 
-En la captura, Observaciones y Retenciones comparten el espacio junto al resumen
-cuando el ancho lo permite. La grilla de retenciones presenta nombre, importe y
-acciones, y usa el resultado de la consulta de cálculo existente cuando está
-disponible. El resumen conserva el total de retenciones y el neto por pagar.
+En la captura, Observaciones queda justo debajo de Retenciones y con el mismo
+ancho. En escritorio ambas quedan a la izquierda del resumen y el borde inferior
+de Observaciones se alinea con el del resumen. En pantallas estrechas, el resumen
+queda después de Observaciones. La grilla de retenciones presenta nombre, importe y
+acciones, y usa el resultado de la consulta de cálculo existente cuando está disponible.
+El resumen conserva el total de retenciones y el neto por pagar.
 Las facturas adicionales reutilizan la grilla con sus propias selecciones.
 
 ## Ampliación 2026-10-20: asociar comprobantes y cargos posteriores
@@ -955,8 +957,9 @@ comprobante manual o cargo legado de compra, sin privilegios por pantalla de ori
 **Ajuste de selección del 26 de octubre:** la búsqueda por tercero muestra una
 tabla paginada sin rango de fechas. Cada fila identifica el documento con tercero,
 descripción/observación, cuenta y concepto de costo, importe y disponible. Solo
-aparecen comprobantes contabilizados con al menos una partida de costo elegible;
-un asiento de reclasificación producido por un reparto anterior no vuelve a ser
+aparecen comprobantes contabilizados con al menos una partida de costo elegible.
+La grilla mantiene su altura al iniciar, al cargar y sin resultados.
+Un asiento de reclasificación producido por un reparto anterior no vuelve a ser
 origen. El selector muestra la referencia de origen sobre el número de asiento,
 sin repetirlo si la referencia está vacía. En un comprobante sin referencia de
 encabezado se muestra la referencia de partida cuando es única. La búsqueda
@@ -965,6 +968,9 @@ La observación
 y la distribución también se muestran en la compra. El importe se escribe en
 la fila o se completa con el disponible. **Aplicar comprobantes** agrega en
 conjunto los importes capturados entre páginas y terceros. Si el comprobante
+tiene un importe en la compra, la grilla lo precarga. Al aplicar, reemplaza ese
+importe y muestra por separado lo que queda disponible. El tercero se muestra
+junto con la referencia, el asiento y la observación en la compra. Si el comprobante
 tiene varias partidas elegibles, el importe se reparte en proporción al
 disponible de cada partida y se distribuye por valor entre los productos. El
 listado entrega los presupuestos de la página en el mismo viaje. Al revisar un

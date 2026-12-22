@@ -269,11 +269,14 @@ test("sin cupo DIAN conserva la recepción y permite volver al comprobante", asy
 
 for (const distribute of [false, true]) {
   test(`varios comprobantes cargan el valor total y parcial ${distribute ? "y mantienen la revisión por peso" : "sin consultar el detalle"}`, async ({ page }, info) => {
+    if (distribute) await page.setViewportSize({ width: 820, height: 1024 });
     const entryId = "91000000-0000-0000-0000-000000000001";
     const sourceId = "91000000-0000-0000-0000-000000000002";
     const secondEntryId = "91000000-0000-0000-0000-000000000004";
     let voucherReads = 0;
     let candidateReads = 0;
+    let finishInitialCandidates: () => void = () => {};
+    const initialCandidatesReady = new Promise<void>(resolve => { finishInitialCandidates = resolve; });
     let budgetUnavailable = false;
     let expectedVoucherReads = 0;
     let saved: { referencedCostDocuments: Array<{ entryId: string; mode: string; lines: Array<{ functionalAmount: number }> }>; additionalCostDocuments: unknown[] } | undefined;
@@ -292,8 +295,9 @@ for (const distribute of [false, true]) {
     await page.route("**/api/commerce/v1/parties/role-options?**", route => json(route, {
       items: [{ ...supplierOption, role: "Supplier" }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1,
     }));
-    await page.route("**/api/commerce/v1/goods-receipts/cost-vouchers?**", route => {
+    await page.route("**/api/commerce/v1/goods-receipts/cost-vouchers?**", async route => {
       candidateReads += 1;
+      if (candidateReads === 1) await initialCandidatesReady;
       const query = new URL(route.request().url()).searchParams;
       expect(query.get("partyId")).toBe(supplierId);
       expect(query.get("pageSize")).toBe("10");
@@ -356,8 +360,19 @@ for (const distribute of [false, true]) {
     await expect(editor.getByRole("button", { name: "Agregar factura", exact: true })).toBeVisible();
     await editor.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
     const modal = page.getByRole("dialog", { name: "Agregar comprobantes a la compra" });
-    await modal.getByRole("combobox", { name: "Tercero de los comprobantes de compra" }).click();
-    await page.getByRole("option", { name: /Proveedor Andino/ }).click();
+    const grid = modal.getByRole("region", { name: "Grilla de comprobantes" });
+    const gridSize = () => grid.evaluate(node => node.clientHeight);
+    const modalSize = () => modal.evaluate(node => node.clientHeight);
+    const initialSize = [await gridSize(), await modalSize()];
+    try {
+      await modal.getByRole("combobox", { name: "Tercero de los comprobantes de compra" }).click();
+      await page.getByRole("option", { name: /Proveedor Andino/ }).click();
+      await expect(grid.getByRole("status")).toHaveText("Consultando comprobantes…");
+      expect([await gridSize(), await modalSize()]).toEqual(initialSize);
+      await modal.screenshot({ path: info.outputPath("comprobantes-cargando.png") });
+    } finally {
+      finishInitialCandidates();
+    }
     await expect(modal.getByRole("combobox", { name: "Comprobante para asociar a la compra" })).toHaveCount(0);
     await expect(modal.getByText("Flete ya reconocido")).toBeVisible();
     const otherRow = modal.getByRole("row").filter({ hasText: "Empaque de transporte" });
@@ -365,6 +380,10 @@ for (const distribute of [false, true]) {
     const apply = modal.getByRole("button", { name: "Aplicar comprobantes", exact: true });
     await expect(apply).toBeDisabled();
     const search = modal.getByPlaceholder("Buscar comprobantes del tercero…", { exact: true });
+    await search.fill("Documento inexistente");
+    await expect(grid.getByText("No hay comprobantes de costo contabilizados para este tercero.")).toBeVisible();
+    expect([await gridSize(), await modalSize()]).toEqual(initialSize);
+    await modal.screenshot({ path: info.outputPath("comprobantes-sin-resultados.png") });
     await search.fill("FLETE-5000000");
     await expect(otherRow).toHaveCount(0);
     await modal.getByLabel("Valor a cargar de FLETE-5000000", { exact: true }).fill("3000000");
@@ -382,15 +401,49 @@ for (const distribute of [false, true]) {
     await expect(editor.getByText("FLETE-5000000", { exact: true })).toBeVisible();
     await expect(editor.getByText("Flete ya reconocido", { exact: true })).toBeVisible();
     await expect(editor.getByText("ASI-EMPAQUE", { exact: true })).toBeVisible();
+    await expect(editor.getByRole("button", { name: "Revisar comprobante ASI-EMPAQUE" }).locator("../.."))
+      .toContainText("Proveedor Andino");
+    if (!distribute) {
+      await editor.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
+      await expect(modal.getByLabel("Valor a cargar de FLETE-5000000", { exact: true })).toHaveValue(/3\s?000\s?000/);
+      const existing = modal.getByLabel("Valor a cargar de ASI-EMPAQUE", { exact: true });
+      await expect(existing).toHaveValue(/20\s?000/);
+      await expect(apply).toBeDisabled();
+      await existing.fill("0");
+      await expect(modal.getByText(/1 comprobante.*3\.000\.000/)).toBeVisible();
+      await modal.getByRole("button", { name: "Cancelar", exact: true }).click();
+      await editor.getByRole("button", { name: "Agregar comprobante", exact: true }).click();
+      await expect(existing).toHaveValue(/20\s?000/);
+      await existing.fill("8000");
+      await expect(otherRow).toContainText(/12[.\s]000/);
+      await expect(modal.getByText(/2 comprobantes.*3\.008\.000/)).toBeVisible();
+      await modal.screenshot({ path: info.outputPath("comprobantes-reabiertos.png") });
+      await apply.click();
+      await expect(modal).toBeHidden();
+    }
     const taxTable = editor.getByRole("table", { name: "Retenciones aplicadas" });
     for (const rule of withholdings) {
       await expect(taxTable.getByRole("row").filter({ hasText: rule.name })).toContainText(String(rule.amount));
     }
-    const taxPanel = taxTable.locator("../..");
+    const taxPanel = taxTable.locator("..");
     for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
       await page.setViewportSize(viewport);
       expect(await taxPanel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-      await taxPanel.screenshot({ path: info.outputPath(`retenciones-${viewport.width}.png`) });
+      const notes = editor.getByPlaceholder("Observaciones de recepción");
+      const observation = await notes.locator("..").boundingBox();
+      const panel = await taxPanel.boundingBox();
+      const summary = await editor.getByText("Resumen consolidado · COP", { exact: true }).locator("..").boundingBox();
+      expect(observation!.y - panel!.y - panel!.height).toBeGreaterThanOrEqual(0);
+      expect(observation!.y - panel!.y - panel!.height).toBeLessThanOrEqual(24);
+      expect(Math.abs(observation!.x - panel!.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(observation!.width - panel!.width)).toBeLessThanOrEqual(1);
+      if (viewport.width >= 1280) {
+        expect(observation!.x + observation!.width).toBeLessThan(summary!.x);
+        const notesBox = await notes.boundingBox();
+        expect(Math.abs(notesBox!.y + notesBox!.height - summary!.y - summary!.height)).toBeLessThanOrEqual(1);
+      }
+      const capture = notes.locator(viewport.width >= 1280 ? "../../.." : "../..");
+      await capture.screenshot({ path: info.outputPath(`retenciones-y-observaciones-${viewport.width}.png`) });
     }
     if (distribute) {
       await expect(editor.locator("p").filter({ hasText: /^Costo total.*3\.021\.000 COP$/ })).toBeVisible();
@@ -432,15 +485,15 @@ for (const distribute of [false, true]) {
     await expect(editor).toBeHidden();
     expect(saved!.additionalCostDocuments).toHaveLength(0);
     expect(saved!.referencedCostDocuments).toEqual([
-      expect.objectContaining({ entryId, reference: "FLETE-5000000", observation: "Flete ya reconocido",
+      expect.objectContaining({ entryId, reference: "FLETE-5000000", observation: "Flete ya reconocido", partyName: "Proveedor Andino",
         mode: "Distribute", lines: [expect.objectContaining({ functionalAmount: 3000000, allocationMethod: distribute ? "Weight" : "Value" })] }),
       expect.objectContaining({ entryId: secondEntryId, reference: null, observation: "Empaque de transporte", mode: "Distribute", lines: [
-        { entryLineNumber: 3, functionalAmount: 6000, allocationMethod: "Value" },
-        { entryLineNumber: 4, functionalAmount: 14000, allocationMethod: "Value" },
+        { entryLineNumber: 3, functionalAmount: distribute ? 6000 : 2400, allocationMethod: "Value" },
+        { entryLineNumber: 4, functionalAmount: distribute ? 14000 : 5600, allocationMethod: "Value" },
       ] }),
     ]);
     expect(voucherReads).toBe(expectedVoucherReads);
-    expect(candidateReads).toBe(2);
+    expect(candidateReads).toBe(3);
   });
 }
 

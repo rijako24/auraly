@@ -3,6 +3,60 @@ import { randomUUID } from "node:crypto";
 import type { AccountingOpenPosition, SaveVoucherDraft } from "../src/services/api/accounting";
 import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
 
+const portfolioVoucherEntries = [
+  { heading: "Comprobante de egreso", path: "/dashboard/financial-traceability", source: "fromPayables",
+    partyParameter: "supplier", positionParameter: "payable", role: "Supplier", kind: "Payable" },
+  { heading: "Recibo de caja", path: "/dashboard/cash-receipts", source: "fromReceivables",
+    partyParameter: "customer", positionParameter: "receivable", role: "Customer", kind: "Receivable" },
+] as const;
+
+for (const entry of portfolioVoucherEntries) {
+  test(`${entry.heading} desde cartera inicia con dos partidas al abrir solo con el tercero`, async ({ page, baseURL }) => {
+    const scenario = financialVoucherScenario();
+    const roleId = randomUUID();
+    const partyId = scenario.draft.mainPartyId!;
+    const partyName = "Tercero de cartera";
+    const position: AccountingOpenPosition = {
+      subledgerKind: entry.kind, subledgerId: scenario.positionId, partyId, partyName, partyIdentification: null,
+      sourceDocumentId: scenario.documentId, sourceDocumentType: "ManualAccountingVoucher", documentNumber: "REF-CARTERA",
+      occurredAt: scenario.draft.occurredAt, dueDate: null, currencyCode: "COP", counterpartyRoleId: roleId,
+      originalAmount: 100, outstandingAmount: 100, pendingPaymentAmount: 0, pendingAdjustmentAmount: 0, availableAmount: 100,
+      openingEntryId: randomUUID(), openingEntryLineNumber: 1, accountId: scenario.draft.lines[0].value.accountId,
+      accountCode: "22050501", accountName: "Cuenta de cartera", accountIsActive: true, openingLinkIssue: null,
+      openingDebit: entry.kind === "Receivable" ? 100 : 0, openingCredit: entry.kind === "Payable" ? 100 : 0, status: "Open",
+    };
+
+    await installFinancialVoucherContext(page, baseURL!, scenario);
+    await page.route("**/portfolio/parties/role-options?**", async route => {
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("role")).toBe(entry.role);
+      expect(query.get("roleId")).toBe(roleId);
+      await route.fulfill({ json: { items: [{ roleId, partyId, displayName: partyName, role: entry.role }],
+        page: 1, pageSize: 1, totalCount: 1, totalPages: 1 } });
+    });
+    await page.route("**/accounting/open-positions?**", async route => {
+      const query = new URL(route.request().url()).searchParams;
+      if (query.get("subledgerId") !== scenario.positionId) { await route.fallback(); return; }
+      await route.fulfill({ json: { items: [position], page: 1, pageSize: 1, totalCount: 1, totalOutstandingAmount: 100 } });
+    });
+
+    const parts = page.getByRole("row", { name: /^Partida \d+$/ });
+    await page.goto(`${entry.path}?new=1`);
+    await expect(parts).toHaveCount(2);
+
+    const fromPortfolio = `${entry.path}?new=1&${entry.source}=1`;
+    await page.goto(`${fromPortfolio}&${entry.partyParameter}=${roleId}`);
+    await expect(page.getByRole("heading", { name: entry.heading, exact: true })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Seleccionar tercero principal" })).toContainText(partyName);
+    await expect(parts).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "Ver documentos", exact: true })).toBeEnabled();
+
+    await page.goto(`${fromPortfolio}&${entry.positionParameter}=${scenario.positionId}`);
+    await expect(parts).toHaveCount(1);
+    await expect(parts.first().getByLabel("Descripción de la partida")).toHaveValue("Aplicación REF-CARTERA");
+  });
+}
+
 test("reabrir y guardar una captura financiera conserva su versión, vínculos y evidencia sin otro GET", async ({ page, baseURL }) => {
   const scenario = financialVoucherScenario();
   const { documentId } = scenario;

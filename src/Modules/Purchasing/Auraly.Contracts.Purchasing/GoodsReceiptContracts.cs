@@ -110,7 +110,9 @@ public sealed record GoodsReceiptVoucherCostRequest(
     IReadOnlyList<GoodsReceiptVoucherCostLineRequest> Lines,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EntryNumber = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reference = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Observation = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Observation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PartyName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PartyId = null);
 
 public sealed record GoodsReceiptVoucherCostLineSnapshot(
     int EntryLineNumber, Guid AccountId, Guid? PartyId, Guid? CostCenterId,
@@ -127,7 +129,9 @@ public sealed record GoodsReceiptVoucherCostSnapshot(
     string EntryNumber, string Mode, IReadOnlyList<GoodsReceiptVoucherCostLineSnapshot> Lines,
     int? CostRevisionNumber = null, string? CostRevisionStatus = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reference = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Observation = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Observation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PartyName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PartyId = null);
 
 public sealed record GoodsReceiptCostRevisionPayload(
     Guid TenantId, Guid BusinessId, Guid RevisionId, Guid GoodsReceiptId,

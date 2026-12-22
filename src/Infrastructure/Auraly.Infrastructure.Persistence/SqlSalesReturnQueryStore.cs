@@ -158,27 +158,34 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
         decimal originalUnrounded; decimal originalRounding;
         decimal unroundedOutstanding; decimal remainingRounding;
         bool isRestaurant; decimal refundAvailable; bool hasWithholdings; string? costCenterLabel; Guid? activeCostCenterId;
-        await using (var command = new SqlCommand(headerSql, connection))
-        {
-            Scope(command, user); command.Parameters.AddWithValue("@Id", documentId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken)) return null;
-            number=reader.GetString(0); fiscal=reader.GetString(1); cufe=reader.GetString(2);
-            issued=reader.GetDateTimeOffset(3); customerId=reader.IsDBNull(4)?null:reader.GetGuid(4);
-            customerName=reader.GetString(5); identification=reader.GetString(6);
-            warehouseId=reader.GetGuid(7); warehouseName=reader.GetString(8);
-            total=reader.GetDecimal(9); returned=reader.GetDecimal(10);
-            receivable=reader.GetDecimal(11); fiscalStatus=reader.GetString(12);
-            originalUnrounded=reader.GetDecimal(13); originalRounding=reader.GetDecimal(14);
-            unroundedOutstanding=reader.GetDecimal(15); remainingRounding=reader.GetDecimal(16);
-            isRestaurant=reader.GetBoolean(17);
-            refundAvailable=reader.GetDecimal(18); hasWithholdings=reader.GetBoolean(19);
-            costCenterLabel=reader.IsDBNull(20)?null:reader.GetString(20);
-            activeCostCenterId=reader.IsDBNull(21)?null:reader.GetGuid(21);
-        }
-        var payments = await LoadPaymentsAsync(connection, user, documentId, cancellationToken);
-        var lines = await LoadLinesAsync(connection, documentId, cancellationToken);
-        var charges = await LoadChargesAsync(connection, documentId, cancellationToken);
+        // Only the scoped header can authorize reading the remaining result sets.
+        const string detailSql = headerSql + "\nIF @@ROWCOUNT = 0 RETURN;\n"
+            + ReturnableSalePaymentsSql + "\n" + ReturnableSaleLinesSql + "\n" + ReturnableSaleChargesSql;
+        await using var command = new SqlCommand(detailSql, connection);
+        Scope(command, user);
+        command.Parameters.AddWithValue("@Id", documentId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        number=reader.GetString(0); fiscal=reader.GetString(1); cufe=reader.GetString(2);
+        issued=reader.GetDateTimeOffset(3); customerId=reader.IsDBNull(4)?null:reader.GetGuid(4);
+        customerName=reader.GetString(5); identification=reader.GetString(6);
+        warehouseId=reader.GetGuid(7); warehouseName=reader.GetString(8);
+        total=reader.GetDecimal(9); returned=reader.GetDecimal(10);
+        receivable=reader.GetDecimal(11); fiscalStatus=reader.GetString(12);
+        originalUnrounded=reader.GetDecimal(13); originalRounding=reader.GetDecimal(14);
+        unroundedOutstanding=reader.GetDecimal(15); remainingRounding=reader.GetDecimal(16);
+        isRestaurant=reader.GetBoolean(17);
+        refundAvailable=reader.GetDecimal(18); hasWithholdings=reader.GetBoolean(19);
+        costCenterLabel=reader.IsDBNull(20)?null:reader.GetString(20);
+        activeCostCenterId=reader.IsDBNull(21)?null:reader.GetGuid(21);
+
+        await reader.NextResultAsync(cancellationToken);
+        var payments = await ReadPaymentsAsync(reader, cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
+        var lines = await ReadLinesAsync(reader, cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
+        var charges = await ReadChargesAsync(reader, cancellationToken);
         return new ReturnableSale(documentId, number, fiscal, cufe, issued, customerId,
             customerName, identification, warehouseId, warehouseName, total, returned,
             receivable, fiscalStatus, payments, lines, charges,
@@ -333,10 +340,7 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             };
     }
 
-    private static async Task<IReadOnlyList<ReturnableSalePayment>> LoadPaymentsAsync(
-        SqlConnection connection,SalesReturnUserIdentity user,Guid documentId,CancellationToken cancellationToken)
-    {
-        await using var command=new SqlCommand("""
+    private const string ReturnableSalePaymentsSql = """
             SELECT p.PaymentNumber,p.EffectiveMethodCode,p.EffectiveAmount,COALESCE(prior.Amount,0),
                    p.EffectiveCardFranchiseCode,p.EffectiveApprovalNumber,CONVERT(uniqueidentifier,NULL) DispatchPaymentId
             FROM dbo.SalesDocuments sale
@@ -363,19 +367,18 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             WHERE sale.DocumentId=@Id AND sale.CollectionMode=N'Dispatch'
               AND payment.DispatchSourceDocumentId=source.DispatchSourceDocumentId AND payment.ApplicationType=N'InvoicePayment'
             ORDER BY PaymentNumber;
-            """,connection);
-        Scope(command,user);
-        command.Parameters.AddWithValue("@Id",documentId);var values=new List<ReturnableSalePayment>();
-        await using var reader=await command.ExecuteReaderAsync(cancellationToken);
+            """;
+
+    private static async Task<IReadOnlyList<ReturnableSalePayment>> ReadPaymentsAsync(
+        SqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var values = new List<ReturnableSalePayment>();
         while(await reader.ReadAsync(cancellationToken))
         {var amount=reader.GetDecimal(2);var refunded=reader.GetDecimal(3);values.Add(new(reader.GetInt32(0),reader.GetString(1),amount,refunded,decimal.Max(0,amount-refunded),reader.IsDBNull(4)?null:reader.GetString(4),reader.IsDBNull(5)?null:reader.GetString(5),reader.IsDBNull(6)?null:reader.GetGuid(6)));}
         return values;
     }
 
-    private static async Task<IReadOnlyList<ReturnableSaleLine>> LoadLinesAsync(
-        SqlConnection connection,Guid documentId,CancellationToken cancellationToken)
-    {
-        await using var command=new SqlCommand("""
+    private const string ReturnableSaleLinesSql = """
             SELECT l.LineNumber,l.ProductId,COALESCE(p.ProductCode,N''),p.Reference,l.Description,
                    l.Quantity,COALESCE(SUM(r.Quantity),0),l.UnitPrice,l.DiscountAmount,l.TaxCode,
                    l.TaxRate,l.UntaxedAmount,l.TaxAmount,l.LineTotal,
@@ -392,18 +395,18 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             GROUP BY l.LineNumber,l.ProductId,p.ProductCode,p.Reference,l.Description,l.Quantity,
                      l.UnitPrice,l.DiscountAmount,l.TaxCode,l.TaxRate,l.UntaxedAmount,l.TaxAmount,l.LineTotal
             ORDER BY l.LineNumber;
-            """,connection);
-        command.Parameters.AddWithValue("@Id",documentId);var values=new List<ReturnableSaleLine>();
-        await using var reader=await command.ExecuteReaderAsync(cancellationToken);
+            """;
+
+    private static async Task<IReadOnlyList<ReturnableSaleLine>> ReadLinesAsync(
+        SqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var values = new List<ReturnableSaleLine>();
         while(await reader.ReadAsync(cancellationToken))
         {var sold=reader.GetDecimal(5);var returned=reader.GetDecimal(6);values.Add(new(reader.GetInt32(0),reader.GetGuid(1),reader.GetString(2),reader.IsDBNull(3)?null:reader.GetString(3),reader.GetString(4),sold,returned,decimal.Max(0,sold-returned),reader.GetDecimal(7),reader.GetDecimal(8),reader.GetString(9),reader.GetDecimal(10),reader.GetDecimal(11),reader.GetDecimal(12),reader.GetDecimal(13),reader.GetString(14),reader.GetDecimal(15),reader.GetBoolean(16)));}
         return values;
     }
 
-    private static async Task<IReadOnlyList<ReturnableSaleCharge>> LoadChargesAsync(
-        SqlConnection connection, Guid documentId, CancellationToken cancellationToken)
-    {
-        await using var command = new SqlCommand("""
+    private const string ReturnableSaleChargesSql = """
             SELECT charge.AppliedChargeId,charge.Code,charge.Name,charge.Amount,
                    charge.InvoicedAmount,charge.ExpenseAmount,
                    CAST(CASE WHEN returned.AppliedChargeId IS NULL THEN 0 ELSE 1 END AS bit),
@@ -420,10 +423,12 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
               AND expense.SourceInvoiceId=payload.DocumentId AND expense.BusinessId=payload.BusinessId
             WHERE payload.DocumentId=@Id AND payload.DocumentType IN(N'SalesInvoice',N'SalesReceipt')
             ORDER BY charge.Name,charge.AppliedChargeId;
-            """, connection);
-        command.Parameters.AddWithValue("@Id", documentId);
+            """;
+
+    private static async Task<IReadOnlyList<ReturnableSaleCharge>> ReadChargesAsync(
+        SqlDataReader reader, CancellationToken cancellationToken)
+    {
         var values = new List<ReturnableSaleCharge>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             values.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2),
                 reader.GetDecimal(3), reader.GetDecimal(4), reader.GetDecimal(5), reader.GetBoolean(6), reader.GetString(7)));

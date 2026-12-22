@@ -22,7 +22,7 @@ export interface GoodsReceiptVoucherCostLine {
 export interface GoodsReceiptVoucherCost {
   associationId: string; entryId: string; mode: "Associate" | "Distribute";
   lines: GoodsReceiptVoucherCostLine[]; entryNumber?: string | null;
-  reference?: string | null; observation?: string | null;
+  reference?: string | null; observation?: string | null; partyName?: string | null; partyId?: string | null;
 }
 export interface GoodsReceiptFinancialDiscount {
   percent: number; expectedOn: string | null; anticipateInCost: boolean;
