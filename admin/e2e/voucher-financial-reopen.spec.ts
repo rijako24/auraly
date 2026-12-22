@@ -305,7 +305,7 @@ for (const [kind, debit, credit] of [["Payable", 0, 100], ["Receivable", 100, 0]
     await page.route(`**/accounting/manual/drafts/${draft.documentId}`, route => {
       if (route.request().method() === "PUT") {
         write = route.request().postDataJSON() as SaveVoucherDraft;
-        draft = { ...draft, ...write, lines: write.lines.map((value, index) => ({ ...draft.lines[index], value })) };
+        draft = { ...draft, ...write, rowVersion: "AAAAAAAAAAM=", lines: write.lines.map((value, index) => ({ ...draft.lines[index], value })) };
       }
       return route.fulfill({ json: draft });
     });

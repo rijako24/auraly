@@ -4,7 +4,7 @@ import type { AccountingAccount, AccountingCostCenterPage, AccountingEntry, Acco
 import { writeFile } from "node:fs/promises";
 import { closeOpeningNotificationHint, openingPortfolioContext } from "./support/opening-portfolio-fixture";
 import type { PartySiteRoleOptionPage } from "../src/services/api/parties";
-import { proposedAccountingDate } from "../src/lib/accounting-document-date";
+import { addCalendarDays, proposedAccountingDate } from "../src/lib/accounting-document-date";
 import { realAccountingAuxiliary, realAccountingContext, realPartyRequest, waitForRealPosting } from "./support/real-accounting-workspace";
 
 for (const supplier of [false, true]) {
@@ -132,5 +132,125 @@ for (const supplier of [false, true]) {
       initial.fixture.Payments[kind] = { documentId: draft.documentId, outstanding: expected };
       await writeFile(initial.path, JSON.stringify(initial.fixture, null, 2), "utf8");
     }
+  });
+}
+
+for (const supplier of [true, false]) {
+  const kind = supplier ? "Payable" : "Receivable";
+  test(`obligación manual ${kind} conserva referencia y vence al plazo al liquidarla desde cartera`, async ({ page }, info) => {
+    test.setTimeout(360_000);
+    page.setDefaultTimeout(25_000);
+    const context = await realAccountingContext(page);
+    const { scopedJson, businessId } = context;
+    const api = "/api/commerce/v1";
+    const suffix = randomUUID().slice(0, 8);
+    const name = `QA apertura ${kind} ${suffix}`;
+    const reference = `REF-${suffix}`;
+    const observation = `Obligación manual de prueba ${reference}`;
+    const days = supplier ? 15 : 30;
+    const amount = 840;
+    const party = await scopedJson<{ partyId: string; supplierId?: string; customerId?: string }>("POST",
+      `${api}/${supplier ? "suppliers" : "customers"}`, {
+        ...await realPartyRequest(context, name),
+        ...(supplier ? { purchaseEvidencePolicy: "InternalReceiptVoucher", defaultPaymentDueDays: days } : {}),
+      });
+    const roleId = supplier ? party.supplierId! : party.customerId!;
+    if (!supplier) await scopedJson("PUT", `${api}/customers/${roleId}/credit`, {
+      businessId, isCreditEnabled: true, defaultDueDays: days, creditLimit: 10_000,
+    });
+    const [debt, counterpart, cash] = await Promise.all([
+      realAccountingAuxiliary(context, supplier ? "2296" : "1395", supplier ? "Liability" : "Asset",
+        kind, supplier ? "Credit" : "Debit", null, true),
+      realAccountingAuxiliary(context, supplier ? "5196" : "4196", supplier ? "Expense" : "Revenue",
+        "General", supplier ? "Debit" : "Credit"),
+      supplier ? realAccountingAuxiliary(context, "1109", "Asset", "Cash", "Debit") : Promise.resolve(null),
+    ]);
+    const { items: [center] } = await scopedJson<AccountingCostCenterPage>("GET", `${api}/accounting/cost-centers?isActive=true&pageSize=1`);
+    expect(center).toBeTruthy();
+    const form = page.getByRole("main");
+    const row = (index: number) => form.getByRole("row", { name: `Partida ${index}`, exact: true });
+
+    async function accountLine(index: number, account: AccountingAccount, side: "Débito" | "Crédito") {
+      const target = row(index);
+      await target.getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true }).click();
+      await page.getByPlaceholder("Buscar por código o nombre…").fill(account.code);
+      await page.getByRole("option", { name: `${account.code} · ${account.name}`, exact: true }).click();
+      await target.getByLabel(`${side} de la partida`, { exact: true }).fill(String(amount));
+      const centerPicker = target.getByRole("combobox", { name: `Centro de costo de la partida ${index}`, exact: true });
+      if (await centerPicker.isVisible() && !(await centerPicker.textContent())?.includes(center.name)) {
+        await centerPicker.click();
+        await page.getByPlaceholder("Buscar centro por código o nombre…").fill(center.code);
+        await page.getByRole("option", { name: `${center.code} · ${center.name}`, exact: true }).click();
+      }
+    }
+
+    async function post() {
+      const accepted = page.waitForResponse(response => response.request().method() === "POST" &&
+        /\/accounting\/manual\/drafts\/[^/]+\/send$/.test(response.url()));
+      await form.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
+      const response = await accepted;
+      expect(response.ok(), await response.text()).toBe(true);
+      const voucher = await response.json() as VoucherDraft;
+      await waitForRealPosting(context, voucher.documentId);
+      const entry = await scopedJson<AccountingEntry>("GET", `${api}/accounting/entries/by-document/${voucher.documentId}`);
+      expect([entry.debitTotal, entry.creditTotal]).toEqual([amount, amount]);
+      return { voucher, entry };
+    }
+
+    await page.goto("/dashboard/financial-traceability?new=1");
+    await form.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true }).click();
+    await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
+    await page.getByRole("option").filter({ hasText: name }).click();
+    await form.getByLabel("Descripción", { exact: true }).fill(observation);
+    await accountLine(1, debt, supplier ? "Crédito" : "Débito");
+    await accountLine(2, counterpart, supplier ? "Débito" : "Crédito");
+    await expect(row(2).getByRole("button", { name: "Datos de la partida 2" })).toHaveCount(0);
+    await row(1).getByRole("button", { name: "Datos de la partida 1", exact: true }).click();
+    const openingData = form.getByRole("region", { name: "Datos de la partida 1", exact: true });
+    await openingData.getByLabel("Referencia del documento", { exact: true }).fill(reference);
+    await expect(openingData).toContainText(`Plazo del ${supplier ? "proveedor" : "cliente"} · ${days} días`);
+    if (supplier) await expect(openingData.getByLabel("Vencimiento", { exact: true })).not.toHaveText("Selecciona una fecha");
+    else await openingData.getByRole("button", { name: /^Usar / }).click();
+    await openingData.screenshot({ path: info.outputPath("referencia-y-vencimiento.png") });
+    await openingData.getByRole("button", { name: "Ocultar datos", exact: true }).click();
+    const opening = await post();
+    const due = addCalendarDays(opening.voucher.occurredAt.slice(0, 10), days);
+    expect(opening.entry.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ accountCode: debt.code, debit: supplier ? 0 : amount, credit: supplier ? amount : 0 }),
+      expect.objectContaining({ accountCode: counterpart.code, debit: supplier ? amount : 0, credit: supplier ? 0 : amount }),
+    ]));
+    const { items: [position] } = await scopedJson<AccountingOpenPositionPage>("GET",
+      `${api}/accounting/open-positions?subledgerKind=${kind}&counterpartyRoleId=${roleId}&page=1&pageSize=10`);
+    expect(position).toMatchObject({ documentNumber: reference, observation, outstandingAmount: amount });
+    expect(position.dueDate?.slice(0, 10)).toBe(due);
+
+    await page.goto(supplier ? `/dashboard/financial-traceability?new=1&supplier=${roleId}&fromPayables=1`
+      : `/dashboard/cash-receipts?new=1&customer=${roleId}&fromReceivables=1`);
+    await expect(form.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(name);
+    await form.getByRole("button", { name: "Ver documentos", exact: true }).click();
+    const documents = form.getByRole("region", { name: "Documentos pendientes del tercero" });
+    await documents.getByText("Filtros", { exact: true }).click();
+    await documents.getByLabel("Buscar documento", { exact: true }).fill(reference);
+    await documents.getByRole("button", { name: "Ver detalle", exact: true }).click();
+    const invoice = documents.getByRole("row", { name: `Documento ${reference}`, exact: true });
+    await expect(invoice).toContainText(due);
+    await expect(invoice).toContainText(observation);
+    await invoice.getByLabel(`Abono a ${reference}`, { exact: true }).fill(String(amount));
+    await invoice.getByRole("button", { name: "Agregar a partidas", exact: true }).click();
+    if (supplier) {
+      await form.getByRole("button", { name: "Agregar partida", exact: true }).click();
+      await accountLine(2, cash!, "Crédito");
+    } else {
+      await form.getByRole("button", { name: "Agregar forma de pago", exact: true }).click();
+      await form.getByRole("combobox", { name: "Seleccionar forma de pago", exact: true }).click();
+      await page.getByPlaceholder("Buscar código o nombre…").fill(process.env.AURALY_E2E_CASH_FORM_NAME ?? "Efectivo");
+      await page.getByRole("option").first().click();
+      await form.getByLabel("Valor recibido por la forma 1", { exact: true }).fill(String(amount));
+    }
+    await post();
+    const final = await scopedJson<{ documentNumber: string; outstandingAmount: number; dueDate: string }>("GET",
+      `${api}/${supplier ? "payables" : "receivables"}/${position.subledgerId}`);
+    expect(final).toMatchObject({ documentNumber: reference, outstandingAmount: 0 });
+    expect(final.dueDate.slice(0, 10)).toBe(due);
   });
 }
