@@ -107,6 +107,11 @@ public sealed partial class PayablesVerticalSliceTests
         var candidate = Assert.Single(candidates.Items);
         Assert.Equal((entryId, voucher.EntryNumber, voucher.Reference, voucher.Observation),
             (candidate.EntryId, candidate.EntryNumber, candidate.DocumentNumber, candidate.Description));
+        Assert.Equal(new GoodsReceiptCostVoucherBudgetLine(1, 5_000m), Assert.Single(candidate.BudgetLines!));
+        var laterPage = (await client.GetFromJsonAsync<GoodsReceiptCostVoucherCandidatePage>(
+            $"/api/commerce/v1/goods-receipts/cost-vouchers?partyId={fixture.SupplierPartyId:D}&search=FLETE-PENDIENTE&page=2&pageSize=1"))!;
+        Assert.Empty(laterPage.Items);
+        Assert.Equal(1, laterPage.TotalCount);
         var eligible = Assert.Single(voucher.Lines.Where(line => line.EligibleFunctionalAmount > 0));
         Assert.Equal((pending.AccountId, 5_000m, 0m), (eligible.AccountId, eligible.EligibleFunctionalAmount, eligible.AssignedFunctionalAmount));
         var other = Assert.Single(voucher.Lines.Where(line => line.AccountId == general.AccountId));

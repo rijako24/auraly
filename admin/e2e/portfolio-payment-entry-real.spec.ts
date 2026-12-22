@@ -259,6 +259,7 @@ for (const supplier of [true, false]) {
     await invoice.screenshot({ path: info.outputPath("referencia-en-el-comprobante.png") });
     await invoice.getByLabel(`Abono a ${reference}`, { exact: true }).fill(String(amount));
     await invoice.getByRole("button", { name: "Agregar a partidas", exact: true }).click();
+    await expect(row(1).getByLabel("Descripción de la partida", { exact: true })).toHaveValue(`Aplicación ${reference}`);
     if (supplier) {
       if (await row(2).count() === 0) await form.getByRole("button", { name: "Agregar partida", exact: true }).click();
       await accountLine(2, cash!, "Crédito");
@@ -268,6 +269,8 @@ for (const supplier of [true, false]) {
       await page.getByPlaceholder("Buscar código o nombre…").fill(process.env.AURALY_E2E_CASH_FORM_NAME ?? "Efectivo");
       await page.getByRole("option").first().click();
       await form.getByLabel("Valor recibido por la forma 1", { exact: true }).fill(String(amount));
+      const copyCenter = row(2).getByRole("button", { name: "Copiar centro de costo de los documentos a la partida 2", exact: true });
+      if (await copyCenter.isVisible()) await copyCenter.click();
     }
     await post();
     const final = await scopedJson<{ documentNumber: string; outstandingAmount: number; dueDate: string }>("GET",

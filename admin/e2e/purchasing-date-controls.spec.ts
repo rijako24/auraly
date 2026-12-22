@@ -320,21 +320,30 @@ for (const distribute of [false, true]) {
           partyName: "Proveedor Andino", description: "Obligación", debit: 0, credit: 5950000, eligibleFunctionalAmount: 0, assignedFunctionalAmount: 0 },
       ] });
     });
-    await page.route("**/api/commerce/v1/goods-receipts/withholding-preview", route => json(route, { grossAmount: 1000, withholdingTotal: 0, netAmount: 1000, lines: [] }));
+    const withholdings = [
+      { ruleId: "d4444444-4444-4444-4444-444444444441", name: "Retención en la fuente", amount: 25 },
+      { ruleId: "d4444444-4444-4444-4444-444444444442", name: "Retención de industria y comercio", amount: 8 },
+    ];
+    await page.route("**/api/commerce/v1/goods-receipts/withholding-preview", route => json(route, {
+      grossAmount: 1000, withholdingTotal: 33, netAmount: 967,
+      lines: withholdings.map(rule => ({ ...rule, ruleVersion: 1, taxableBase: 1000 })),
+    }));
     await page.route("**/api/commerce/v1/goods-receipts/drafts/*", route => {
       saved = route.request().postDataJSON();
       return json(route, { ...saved, updatedAt: new Date().toISOString(), concurrencyToken: "AQ==" });
     });
-    await page.addInitScript(({ businessId, supplierId, supplierSiteId }) => {
+    await page.addInitScript(({ businessId, supplierId, supplierSiteId, withholdings }) => {
       localStorage.setItem(`auraly.goods-receipt.entry.${businessId}`, JSON.stringify({
         draftId: "91000000-0000-0000-0000-000000000003", warehouseId: "55555555-5555-5555-5555-555555555555",
         supplierId, partySiteId: supplierSiteId, supplierInvoiceDate: "2026-10-01", purchaseEvidenceType: "InternalReceiptVoucher",
         receivedAt: "2026-10-01T10:00", dueDate: "2026-10-31", notes: "Mercancía con cargo existente", concurrencyToken: null,
         currencyCode: "COP", exchangeRate: 1, exchangeRateDate: "2026-10-01", exchangeRateSource: "FunctionalCurrency", additionalCostDocuments: [],
+        withholdingAdjustments: withholdings.map(rule => ({ ruleId: rule.ruleId, ruleVersion: 1,
+          manualLineId: rule.ruleId, taxableBase: 1000, amount: rule.amount, reason: "" })),
         lines: [{ lineNumber: 1, productId: "77777777-7777-7777-7777-777777777777", description: "Producto de prueba", quantity: 1,
           unitCost: 1000, discountAmount: 0, taxCode: "00", taxRate: 0, taxTreatment: "NotApplicable", presentationName: "Unidad", presentationQuantity: 1, unitsPerPresentation: 1 }],
       }));
-    }, { businessId, supplierId, supplierSiteId });
+    }, { businessId, supplierId, supplierSiteId, withholdings });
     await page.goto("/dashboard/purchasing/goods-receipts");
     expect(voucherReads).toBe(0);
     await page.getByRole("button", { name: "Nueva compra" }).click();
@@ -365,6 +374,16 @@ for (const distribute of [false, true]) {
     await expect(editor.getByText("FLETE-5000000", { exact: true })).toBeVisible();
     await expect(editor.getByText("Flete ya reconocido", { exact: true })).toBeVisible();
     await expect(editor.getByText("ASI-EMPAQUE", { exact: true })).toBeVisible();
+    const taxTable = editor.getByRole("table", { name: "Retenciones aplicadas" });
+    for (const rule of withholdings) {
+      await expect(taxTable.getByRole("row").filter({ hasText: rule.name })).toContainText(String(rule.amount));
+    }
+    const taxPanel = taxTable.locator("../..");
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      expect(await taxPanel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await taxPanel.screenshot({ path: info.outputPath(`retenciones-${viewport.width}.png`) });
+    }
     if (distribute) {
       await expect(editor.locator("p").filter({ hasText: /^Costo total.*3\.021\.000 COP$/ })).toBeVisible();
       const financialDiscount = editor.getByRole("button", { name: "Descuento financiero acordado con el proveedor" });
