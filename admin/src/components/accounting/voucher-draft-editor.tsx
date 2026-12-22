@@ -3,7 +3,7 @@
 import { CostCenterSelect, useCostCenterLabels, useSingleActiveCostCenter } from "@/components/accounting/cost-center-select";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ArrowLeftRight, ClipboardPaste, Copy, FileText, Plus, RotateCcw, Save, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, ClipboardPaste, Copy, FileText, Pencil, Plus, RotateCcw, Save, Send, Trash2 } from "lucide-react";
 import { accountingApi, type AccountingOpenPosition, type ReceiptCorrectionCapture, type SaveVoucherDraft, type VoucherDraft, type VoucherDraftAdjustment, type VoucherDraftLineView, type VoucherDraftPreparation } from "@/services/api/accounting";
 import { fiscalDocumentsApi } from "@/services/api/fiscal-documents";
 import { type PaymentMethod } from "@/services/api/payment-methods";
@@ -17,9 +17,10 @@ import { AccountingDocumentDialog } from "./accounting-document-dialog";
 import { CloneVoucherButton } from "./clone-voucher-button";
 import { VoucherPositionDialog } from "./voucher-position-dialog";
 import { VoucherPendingDocuments } from "./voucher-pending-documents";
-import { createVoucherPositionLine } from "@/lib/voucher-payment-preparation";
-import { ManualWithholdingDialog } from "@/components/taxation/manual-withholding-dialog";
-import { taxationApi } from "@/services/api/taxation";
+import { createVoucherPositionLine, voucherDiscountAdjustment } from "@/lib/voucher-payment-preparation";
+import { ManualWithholdingDialog, ManualWithholdingFields } from "@/components/taxation/manual-withholding-dialog";
+import type { ManualRule } from "@/lib/manual-withholdings";
+import { taxationApi, type WithholdingAdjustment } from "@/services/api/taxation";
 import { VoucherFiscalDialog } from "./voucher-fiscal-dialog";
 import { accountingDateAtNoon, proposedAccountingDate } from "@/lib/accounting-document-date";
 import { accountingStatusLabel, accountingReversalStatusLabel, canRetryAccountingPosting } from "@/lib/accounting-labels";
@@ -98,6 +99,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   const [positionOpen, setPositionOpen] = useState(false);
   const [showPendingDocuments, setShowPendingDocuments] = useState(editReceipt || !!directReceipt);
   const [withholdingTarget, setWithholdingTarget] = useState<string | null>(null);
+  const [payableWithholding, setPayableWithholding] = useState<{ targetId: string; editing: boolean; lineId?: string } | null>(null);
   const [fiscalOpen, setFiscalOpen] = useState(false);
   const [fiscalBusy, setFiscalBusy] = useState(false);
   const [detailLineId, setDetailLineId] = useState<string | null>(null);
@@ -243,10 +245,25 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     permissions.includes("accounting.manual.create") && permissions.includes("accounting.manual.send");
   const canCorrectJournal = isEditableJournal && !journalCorrection &&
     saved.lines.length <= 498 && permissions.includes("accounting.manual.correct-journal") && permissions.includes("accounting.manual.send");
-  const canWithhold = cashReceipt && !readOnly && !journalCorrection &&
-    permissions.includes("commerce.taxation.withholdings.manage");
-  const catalog = useQuery({ queryKey: ["withholding-rules", businessId, "active"],
-    queryFn: () => taxationApi.listRules(), enabled: canWithhold && withholdingTarget !== null });
+  const canManageWithholdings = !readOnly && !journalCorrection && permissions.includes("commerce.taxation.withholdings.manage");
+  const canWithhold = cashReceipt && canManageWithholdings;
+  const payableTargets = form.voucherTypeCode === "Disbursement" && form.payloadVersion === 4
+    ? adjustmentTargets.filter(({ value }) => value.existingPosition?.subledgerKind === "Payable" &&
+      (!value.financialGroupId || !creditGroups.has(value.financialGroupId))) : [];
+  const payableTargetsByPosition = new Map(payableTargets.map(target => [target.value.existingPosition!.subledgerId, target]));
+  const activePayableTarget = canManageWithholdings && showPendingDocuments && payableWithholding?.editing
+    ? payableTargets.find(({ value }) => value.lineId === payableWithholding?.targetId) : undefined;
+  const catalog = useQuery({ queryKey: ["withholding-rules", businessId, "active", tenantId],
+    queryFn: () => taxationApi.listRules(), enabled: !!activePayableTarget || canWithhold && withholdingTarget !== null,
+    staleTime: 60_000, refetchOnWindowFocus: false });
+  const withholdingsByLine = new Map<string, VoucherDraftLineView[]>();
+  for (const line of lines) {
+    const targetId = line.value.financialConceptTargetLineId;
+    if (!targetId || !line.value.withholding) continue;
+    const captured = withholdingsByLine.get(targetId);
+    if (captured) captured.push(line);
+    else withholdingsByLine.set(targetId, [line]);
+  }
   const invoices = lines.filter(({ value }) => value.existingPosition?.subledgerKind === "Receivable"
     && !value.existingPosition.reversesTransactionId && value.credit > 0);
   const documentLines = lines.filter(({ value }) => value.existingPosition &&
@@ -281,6 +298,9 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     setDirty(true);
   }
   function change(patch: Partial<SaveVoucherDraft>) {
+    if (patch.mainPartyId !== undefined || patch.occurredAt !== undefined || patch.voucherTypeCode !== undefined) {
+      setPayableWithholding(null);
+    }
     setForm(current => ({ ...current, ...patch, fiscalCapture: Object.hasOwn(patch, "fiscalCapture") ? patch.fiscalCapture
       : patch.voucherTypeCode && patch.voucherTypeCode !== current.voucherTypeCode ? null
       : current.fiscalCapture ? { ...current.fiscalCapture, calculationHash: null } : null }));
@@ -311,6 +331,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   }
   async function persistDraft(): Promise<VoucherDraft | null> {
     if (busy) return null;
+    if (activePayableTarget) { setError("Agrega o cancela la retención en edición antes de guardar."); return null; }
     if (!form.description.trim() || !form.occurredAt || !form.conceptCode) { setError("Completa fecha y descripción."); return null; }
     if (form.adjustment && (!form.adjustment.subledgerId || !obligation.data)) { setError("Selecciona la factura u obligación que vas a ajustar."); return null; }
     if (form.adjustment ? !(adjustmentCenter ?? soleCenter) : !lines.length || lines.some(line => !line.value.costCenterId && !soleCenter)) {
@@ -659,6 +680,86 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     markChanged();
   }
 
+  function applyWithholding(selection: WithholdingAdjustment, rule: ManualRule, basis: number, amount: number,
+    documentLine?: VoucherDraftLineView, previousLineId?: string) {
+    const payable = documentLine?.value.existingPosition?.subledgerKind === "Payable";
+    const accountId = payable ? rule.purchaseAccountId : rule.saleAccountId;
+    if (!accountId) return;
+    const line = newLine();
+    line.value = { ...line.value, lineId: selection.manualLineId, baseAmount: basis, description: rule.name,
+      reference: payable ? documentLine?.value.reference : null, accountId,
+      partyId: documentLine?.value.partyId ?? form.mainPartyId ?? null,
+      partySiteId: documentLine?.value.partySiteId, costCenterId: documentLine?.value.costCenterId ?? soleCenter,
+      financialConceptTargetLineId: documentLine?.value.lineId, financialGroupId: documentLine?.value.financialGroupId ?? form.documentId,
+      withholding: { ...selection, taxableBase: basis, amount }, debit: payable ? 0 : amount, credit: payable ? amount : 0 };
+    line.accountCode = (payable ? rule.purchaseAccountCode : rule.saleAccountCode) ?? null;
+    line.accountName = (payable ? rule.purchaseAccountName : rule.saleAccountName) ?? null;
+    line.partyName = documentLine?.partyName ?? mainParty.name;
+    line.partyIdentification = documentLine?.partyIdentification ?? mainParty.identification;
+    line.costCenterName = documentLine?.costCenterName ?? null;
+    setLines(current => {
+      const index = previousLineId ? current.findIndex(item => item.value.lineId === previousLineId) : current.findIndex(reusable);
+      const updated = index < 0 ? [...current, line] : current.map((item, position) => position === index ? line : item);
+      return payable ? bindDocumentLines(updated, form.documentId) : updated;
+    });
+    setError(null);
+    markChanged();
+    setWithholdingTarget(null);
+    setPayableWithholding(payable && documentLine?.value.lineId ? { targetId: documentLine.value.lineId, editing: false } : null);
+  }
+
+  function getPayableWithholding(position: AccountingOpenPosition, documentLabel: string) {
+    if (position.subledgerKind !== "Payable" || !canManageWithholdings) return;
+    const invoice = payableTargetsByPosition.get(position.subledgerId);
+    const invoiceId = invoice?.value.lineId;
+    if (!invoice || !invoiceId) return;
+
+    const expanded = payableWithholding?.targetId === invoiceId ? payableWithholding : null;
+    const applied = withholdingsByLine.get(invoiceId) ?? [];
+    const previous = applied.find(line => line.value.lineId === expanded?.lineId);
+    const discount = voucherDiscountAdjustment(position, invoice.value.financialDiscountEarned == null
+      ? "pending" : invoice.value.financialDiscountEarned ? "earned" : "lost");
+    const reduced = capturedReductions.get(invoiceId) ?? 0;
+    const maximumAmount = Number((invoice.value.debit - Math.max(0, discount) - reduced +
+      (previous?.value.credit ?? 0)).toFixed(4));
+    const usedRules = new Set(applied.filter(line => line !== previous).map(line => line.value.withholding!.ruleId));
+    const canAdd = remainingLineCapacity > 0 && maximumAmount > 0;
+
+    return {
+      disabled: busy || !!activePayableTarget || !canAdd && applied.length === 0,
+      open: () => setPayableWithholding({ targetId: invoiceId, editing: canAdd }),
+      content: expanded && <section aria-label={`Retención de ${documentLabel}`} className="min-w-0 space-y-2.5">
+        {!!applied.length && <>
+          <ul className="divide-y rounded-md border bg-background">
+            {applied.map(line => <li key={line.value.lineId} className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-sm">
+              <span className="min-w-0 break-words"><span className="font-medium">{line.value.description}</span>
+                <span className="block text-xs text-muted-foreground">{line.accountCode} · Base {money.format(line.value.baseAmount ?? 0)}</span></span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="font-medium tabular-nums">{money.format(line.value.credit)}</span>
+                <Button type="button" variant="ghost" size="icon" className="size-8" disabled={busy || !!activePayableTarget}
+                  aria-label={`Editar retención ${line.value.description}`} onClick={() => setPayableWithholding({ targetId: invoiceId, editing: true, lineId: line.value.lineId })}><Pencil /></Button>
+                <Button type="button" variant="ghost" size="icon" className="size-8" disabled={busy || !!activePayableTarget}
+                  aria-label={`Quitar retención ${line.value.description}`} onClick={() => {
+                    setLines(current => current.filter(item => item.value.lineId !== line.value.lineId));
+                    setError(null); markChanged();
+                    if (applied.length === 1) setPayableWithholding(null);
+                  }}><Trash2 /></Button>
+              </div>
+            </li>)}
+          </ul>
+          <p className="text-right text-sm">Neto de la factura <strong>{money.format(invoice.value.debit - discount - reduced)}</strong></p>
+        </>}
+        {expanded.editing && <ManualWithholdingFields key={expanded.lineId ?? invoiceId} inline manualBase
+          initial={previous?.value.withholding ?? undefined} loading={catalog.isFetching}
+          error={catalog.error?.message} maximumAmount={maximumAmount} disabled={busy || !previous && !remainingLineCapacity}
+          bases={{ subtotal: invoice.value.debit, vat: 0 }}
+          rules={(catalog.data ?? []).filter(rule => rule.isActive && rule.purchaseAccountId && !usedRules.has(rule.ruleId))}
+          onClose={() => setPayableWithholding(applied.length ? { targetId: invoiceId, editing: false } : null)}
+          onApply={(selection, rule, basis, amount) => applyWithholding(selection, rule, basis, amount, invoice, expanded.lineId)} />}
+      </section>,
+    };
+  }
+
   if (reportOpen && saved) return <ReportViewer onClose={() => setReportOpen(false)}
     documentDownloads
     title={saved.row.entryNumber ?? "Comprobante manual"}
@@ -797,7 +898,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
           <Button type="button" variant="outline" size="sm" disabled={!form.mainPartyId || (readOnly && !receiptReady)}
             aria-expanded={!!form.mainPartyId && showPendingDocuments && (!readOnly || receiptReady)}
             aria-controls={form.mainPartyId && showPendingDocuments && (!readOnly || receiptReady) ? "voucher-pending-documents" : undefined}
-            onClick={() => setShowPendingDocuments(current => !current)}>{showPendingDocuments ? "Ocultar documentos" : "Ver documentos"}</Button>
+            onClick={() => { setPayableWithholding(null); setShowPendingDocuments(current => !current); }}>{showPendingDocuments ? "Ocultar documentos" : "Ver documentos"}</Button>
         </div>
         {form.mainPartyId && showPendingDocuments && (!readOnly || receiptReady) && <VoucherPendingDocuments key={form.mainPartyId}
             businessId={businessId} documentId={form.documentId} occurredAt={receiptReady ? proposedAccountingDate(timeZone) : form.occurredAt}
@@ -806,6 +907,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
             linkedPositions={receiptReady ? receiptDestinations.map(({line}) => ({...line.value.existingPosition!, amount:line.value.credit})) : linkedPositions}
             crossTargets={receiptReady ? [] : crossTargets} receiptOriginalDocuments={receiptReady ? originalReceiptDocuments : undefined}
             receivableSelectionLimit={!receiptReady && inlinePaymentVoucher && paymentLines.length > 1 ? 1 : undefined}
+            getWithholding={canManageWithholdings && payableTargets.length ? getPayableWithholding : undefined}
+            onDocumentViewChange={payableWithholding ? () => setPayableWithholding(null) : undefined}
             onCross={crossCredit} onAdd={receiptReady ? addReceiptDestination : addPositionLines} />}
       </section>}
       {needsCenter && centerOptions.isError && <Button type="button" variant="link" onClick={() => void centerOptions.refetch()}>Reintentar centros</Button>}
@@ -939,7 +1042,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         </tbody></table></div>
       </fieldset>}
     </fieldset>
-    <footer aria-label="Totales y acciones del comprobante" className="relative z-20 space-y-3 rounded-2xl border bg-background p-4 shadow-lg sm:sticky sm:bottom-0">
+    <footer aria-label="Totales y acciones del comprobante"
+      className={`relative z-20 space-y-3 rounded-2xl border bg-background p-4 shadow-lg ${activePayableTarget ? "" : "sm:sticky sm:bottom-0"}`}>
       <div className="min-w-0 text-sm">{!form.adjustment && <div className="flex flex-wrap gap-x-4 gap-y-1"><b>Débito {money.format(debit)}</b><span>Crédito {money.format(credit)}</span><span className={differencePending ? "text-destructive" : "text-muted-foreground"}>Diferencia {money.format(difference)} · {displayedLines.length} partidas</span></div>}
         {!journalCorrection && !receiptCorrectionOpen && <p className="text-muted-foreground">{directReceipt || saved?.status === "Posted" ? "Comprobante contabilizado." : saved?.sentAt ? "Comprobante aceptado. Esperando confirmación contable." : "Guarda un borrador para seguir editando, o guarda el comprobante definitivo para contabilizarlo."}</p>}</div>
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -965,8 +1069,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         </Button>
       </>}
       {saved && !saved.sentAt && !readOnly && <Button variant="destructive" disabled={busy} onClick={() => setDeleteOpen(true)}>{phase === "discard" ? "Descartando…" : "Descartar borrador"}</Button>}
-      {!readOnly && !journalCorrection && <Button variant="outline" disabled={busy || resolvingCenter || (!dirty && !needsAccountReview)} onClick={() => void save()}><Save className="mr-2 h-4 w-4" />{phase === "save" ? "Guardando…" : "Guardar borrador"}</Button>}
-      {!readOnly && !journalCorrection && permissions.includes("accounting.manual.send") && <Button disabled={busy || resolvingCenter || receiptAttributionConflict || fiscalDocument && !form.fiscalCapture?.calculationHash} onClick={() => void saveAndPost()}><Send className="mr-2 h-4 w-4" />{phase === "send" ? "Contabilizando…" : "Guardar comprobante"}</Button>}
+      {!readOnly && !journalCorrection && <Button variant="outline" disabled={busy || resolvingCenter || !!activePayableTarget || (!dirty && !needsAccountReview)} onClick={() => void save()}><Save className="mr-2 h-4 w-4" />{phase === "save" ? "Guardando…" : "Guardar borrador"}</Button>}
+      {!readOnly && !journalCorrection && permissions.includes("accounting.manual.send") && <Button disabled={busy || resolvingCenter || !!activePayableTarget || receiptAttributionConflict || fiscalDocument && !form.fiscalCapture?.calculationHash} onClick={() => void saveAndPost()}><Send className="mr-2 h-4 w-4" />{phase === "send" ? "Contabilizando…" : "Guardar comprobante"}</Button>}
       </div>
     </footer>
     {entryOpen && <AccountingDocumentDialog documentId={reportDocumentId} effectiveCorrection={effectiveCorrection} hasFiscalDocument={!!saved?.row.fiscalDocumentType} onClose={() => setEntryOpen(false)} />}
@@ -988,23 +1092,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         && !lines.some(({ value }) => value.withholding?.ruleId === rule.ruleId &&
           (value.financialConceptTargetLineId ?? "") === withholdingTarget))}
       onClose={() => setWithholdingTarget(null)}
-      onApply={(selection, rule, basis, amount) => {
-        const line = newLine();
-        line.value = { ...line.value, lineId: selection.manualLineId, baseAmount: basis, description: rule.name,
-          accountId: rule.saleAccountId!, partyId: target?.value.partyId ?? form.mainPartyId ?? null,
-          partySiteId: target?.value.partySiteId, costCenterId: target?.value.costCenterId ?? soleCenter,
-          financialConceptTargetLineId: target?.value.lineId, financialGroupId: target?.value.financialGroupId ?? form.documentId,
-          withholding: { ...selection, taxableBase: basis, amount }, debit: amount };
-        line.accountCode = rule.saleAccountCode ?? null;
-        line.accountName = rule.saleAccountName ?? null;
-        line.partyName = target?.partyName ?? mainParty.name;
-        line.partyIdentification = target?.partyIdentification ?? mainParty.identification;
-        line.costCenterName = target?.costCenterName ?? null;
-        const index = lines.findIndex(reusable);
-        setLines(index < 0 ? [...lines, line] : lines.map((old, i) => i === index ? line : old));
-        markChanged();
-        setWithholdingTarget(null);
-      }} />}
+      onApply={(selection, rule, basis, amount) => applyWithholding(selection, rule, basis, amount, target)} />}
     {fiscalOpen && <VoucherFiscalDialog businessId={businessId} draft={form} lines={lines} onBusyChange={setFiscalBusy}
       onApply={fiscalCapture => { change({ fiscalCapture }); setFiscalOpen(false); }} onClose={() => setFiscalOpen(false)} />}
     {positionOpen && <VoucherPositionDialog businessId={businessId} documentId={form.documentId} occurredAt={receiptReady ? proposedAccountingDate(timeZone) : form.occurredAt}

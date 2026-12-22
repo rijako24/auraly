@@ -15,6 +15,126 @@ namespace Auraly.ServerSlice.IntegrationTests;
 
 public sealed partial class PortfolioManualAdvanceTests
 {
+    [Fact]
+    public async Task Disbursement_withholding_is_scoped_to_each_invoice_and_cannot_repeat_in_another_payment()
+    {
+        using var client = fixture.CreateAdminClient(AccountingPermissionCodes.Read, AccountingPermissionCodes.Configure,
+            AccountingPermissionCodes.Activate, AccountingPermissionCodes.ManualCreate, AccountingPermissionCodes.ManualSend,
+            PayablesPermissionCodes.RegisterPayment, TaxationPermissionCodes.ViewWithholdingRules,
+            TaxationPermissionCodes.ManageWithholdingRules);
+        using (var defaults = await client.PutAsync("/api/commerce/v1/accounting/defaults", null)) defaults.EnsureSuccessStatusCode();
+        using (var active = await client.PostAsJsonAsync("/api/commerce/v1/accounting/activate",
+            new ActivateAccountingRequest(new(2026, 1, 1), "COP", "ZeroDeclared"))) active.EnsureSuccessStatusCode();
+        var party = fixture.SupplierPartyId;
+        var center = fixture.BusinessId;
+        var at = new DateTimeOffset(2026, 11, 11, 12, 0, 0, TimeSpan.Zero);
+        var cash = await PortfolioOriginalAccountScenario.CreateCashAuxiliaryAsync(fixture, client);
+        var control = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
+            "2292", "Liability", "Payable", "Credit");
+        var expense = await PortfolioOriginalAccountScenario.CreateConfiguredAuxiliaryAsync(fixture, client,
+            "5192", "Expense", "General", "Debit");
+        var withholdingAccount = await fixture.WithholdingAccountAsync("236570");
+        using var created = await client.PostAsJsonAsync("/api/commerce/v1/taxation/withholding-rules",
+            new SaveWithholdingRuleRequest(fixture.BusinessId, "RFE" + Guid.NewGuid().ToString("N")[..8],
+                "Retefuente en egreso QA", WithholdingKinds.IncomeTax, null, 10m, 0m, true, withholdingAccount, null));
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var rule = (await created.Content.ReadFromJsonAsync<WithholdingRuleView>())!;
+        var first = await OpenInvoiceAsync();
+        var second = await OpenInvoiceAsync();
+        var alreadyWithheld = await OpenInvoiceAsync(withholdingAtOrigin: true);
+
+        var firstPayment = Payment((first, 50m, true));
+        using (var response = await SendAsync(firstPayment))
+        {
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            var accepted = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+            Assert.Equal(45m, Assert.Single(Assert.Single(accepted.FinancialEffects!.Payments).Tenders).Amount);
+            using var replay = await client.PostAsJsonAsync(
+                $"/api/commerce/v1/accounting/manual/drafts/{firstPayment.DocumentId}/send", new SendVoucherDraftRequest(accepted.RowVersion));
+            Assert.True(replay.IsSuccessStatusCode, await replay.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM dbo.DocumentWithholdingLines WHERE DocumentId=@Id", firstPayment.DocumentId));
+
+        foreach (var (position, error) in new[] {
+            (first, "Esa retención ya se registró en un egreso anterior para la misma factura."),
+            (alreadyWithheld, "El documento de origen ya incluye esa retención.")
+        })
+        {
+            var attempt = Payment((position, 20m, true));
+            using var response = await SendAsync(attempt);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(error, (await response.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ProblemDetails>())!.Detail);
+            Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM dbo.AccountingSourceDocuments WHERE SourceDocumentId=@Id", attempt.DocumentId));
+        }
+
+        var groupedPayment = Payment((first, 50m, false), (second, 100m, true));
+        using (var response = await SendAsync(groupedPayment))
+        {
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            var accepted = (await response.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+            var effect = Assert.Single(accepted.FinancialEffects!.Positions);
+            Assert.Equal(second, effect.PositionId);
+            Assert.Equal(10m, effect.Amount);
+            var payment = Assert.Single(accepted.FinancialEffects.Payments);
+            Assert.Equal(140m, Assert.Single(payment.Tenders).Amount);
+            Assert.Equal(50m, payment.Allocations.Single(line => line.SubledgerId == first).Amount);
+            Assert.Equal(90m, payment.Allocations.Single(line => line.SubledgerId == second).Amount);
+        }
+        foreach (var position in new[] { first, second })
+            Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM dbo.Payables WHERE PayableId=@Id AND OutstandingAmount=0", position));
+
+        async Task<Guid> OpenInvoiceAsync(bool withholdingAtOrigin = false)
+        {
+            var lines = new List<VoucherDraftLine> {
+                new(expense.AccountId, party, center, "Base", 100m, 0m, LineId: Guid.NewGuid()),
+                new(control.AccountId, party, center, "Obligación", 0m, withholdingAtOrigin ? 90m : 100m,
+                    Reference: "OBL-RET", LineId: Guid.NewGuid(), DueDate: at.AddDays(15))
+            };
+            if (withholdingAtOrigin) lines.Add(Withholding(100m, null, null));
+            var capture = Voucher("Accounting", lines);
+            using var response = await SendAsync(capture);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return Assert.Single((await response.Content.ReadFromJsonAsync<VoucherDraftView>())!.FinancialEffects!.Positions).PositionId;
+        }
+
+        SaveVoucherDraftRequest Payment(params (Guid Position, decimal Amount, bool Withhold)[] invoices)
+        {
+            var group = Guid.NewGuid();
+            var lines = new List<VoucherDraftLine>();
+            foreach (var (position, amount, withhold) in invoices)
+            {
+                var target = Guid.NewGuid();
+                lines.Add(new(control.AccountId, party, center, "Factura aplicada", amount, 0m, LineId: target,
+                    ExistingPosition: new("Payable", position), FinancialGroupId: group));
+                if (withhold) lines.Add(Withholding(amount, group, target));
+            }
+            lines.Add(new(cash.AccountId, party, center, "Salida de caja", 0m, lines.Sum(line => line.Debit - line.Credit),
+                LineId: Guid.NewGuid(), FinancialGroupId: group));
+            return Voucher("Disbursement", lines);
+        }
+
+        VoucherDraftLine Withholding(decimal basis, Guid? group, Guid? target)
+        {
+            var lineId = Guid.NewGuid();
+            return new(withholdingAccount, party, center, rule.Name, 0m, basis / 10m, LineId: lineId,
+                BaseAmount: basis, FinancialGroupId: group, FinancialConceptTargetLineId: target,
+                Withholding: new(rule.RuleId, rule.Version, lineId, basis, basis / 10m));
+        }
+
+        SaveVoucherDraftRequest Voucher(string kind, IReadOnlyList<VoucherDraftLine> lines) => new(Guid.NewGuid(),
+            AccountingManualDocumentTypes.ManualVoucher, at, "MANUAL_VOUCHER", "Egreso y retención QA", null,
+            lines, null, null, MainPartyId: party, PayloadVersion: 4, VoucherTypeCode: kind);
+
+        async Task<HttpResponseMessage> SendAsync(SaveVoucherDraftRequest capture)
+        {
+            var path = $"/api/commerce/v1/accounting/manual/drafts/{capture.DocumentId}";
+            using var saved = await client.PutAsJsonAsync(path, capture);
+            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+            var draft = (await saved.Content.ReadFromJsonAsync<VoucherDraftView>())!;
+            return await client.PostAsJsonAsync(path + "/send", new SendVoucherDraftRequest(draft.RowVersion));
+        }
+    }
+
     [Theory]
     [InlineData(false, false, 1, false)]
     [InlineData(true, false, 1, false)]

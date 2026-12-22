@@ -6281,7 +6281,11 @@ tiene un número propio.
 
 ## Retenciones elegidas en recibos y comprobantes
 
-En el recibo de caja, «Agregar retención» usa el [catálogo tributario](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo) para insertar una partida de débito con tercero, centro, base y cuenta configurada. Con varias facturas, la persona elige la factura. Una partida vinculada comparte el grupo financiero del documento y el ajuste no monetario existente. Para una aplicación de 100 con retención de 10, el movimiento de caja es 90. La aceptación valida la cuenta y su versión y guarda el detalle tributario en la transacción de origen. En el comprobante manual y en el comprobante de egreso, la retención se captura directamente en la partida mediante su auxiliar, base e importe. El documento soporte conserva su editor fiscal.
+En el recibo de caja, «Agregar retención» usa el [catálogo tributario](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo) para insertar una partida de débito con tercero, centro, base y cuenta configurada. Con varias facturas, la persona elige la factura.
+
+En el egreso, cada factura aplicada abre su captura de retención en la misma fila de documentos. El auxiliar se obtiene de la regla de compras y la partida de crédito conserva la factura, su tercero, sede y centro. Se puede revisar la base, el importe y el neto de cada factura. Una sola consulta carga el catálogo para las filas del egreso. Una partida vinculada comparte el grupo financiero de la obligación y el ajuste no monetario existente. Para una aplicación de 100 con retención de 10, el movimiento de caja es 90. La aceptación valida la cuenta y su versión, descarta repeticiones de la misma regla en la factura de origen o en otro egreso y guarda el detalle tributario y el movimiento en la misma transacción. El control usa el índice existente de aplicaciones por posición y un solo comando para el conjunto capturado.
+
+En el comprobante manual libre, la retención contable se captura en la partida mediante su auxiliar, base e importe. El documento soporte conserva su editor fiscal.
 
 ### Edición y estado del comprobante, 19 de diciembre de 2026
 

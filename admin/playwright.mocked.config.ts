@@ -96,6 +96,7 @@ export default defineConfig(base, {
     "subscription-continuity.spec.ts",
     "voucher-cash-receipt.spec.ts",
     "voucher-draft.spec.ts",
+    "voucher-disbursement-withholdings-ui.spec.ts",
     "voucher-financial-concepts.spec.ts",
     "voucher-financial-reopen.spec.ts",
     "voucher-fiscal.spec.ts",

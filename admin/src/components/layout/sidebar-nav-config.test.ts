@@ -27,6 +27,12 @@ test("the fiscal workspace is exposed as DIAN only with its backend permission",
   );
 });
 
+test("purchase credit notes follow sales debit notes in Finance", () => {
+  const groups = authorizedNavigationGroups(["sales.debit-notes.read", "purchasing.purchase-returns.read"]);
+  assert.deepEqual(groups.find(group => group.label === "Finanzas")?.items.map(item => item.name),
+    ["Notas débito de venta", "Notas crédito de compra"]);
+});
+
 test("reservations and calendar belong to attention and growth and remain opt-in", () => {
   assert.deepEqual(
     authorizedNavigationGroups(["reservations.read"])
