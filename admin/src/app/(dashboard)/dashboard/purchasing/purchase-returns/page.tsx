@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowDownLeft, PackageCheck, RotateCcw, Trash2, WalletCards } from "lucide-react";
+import { RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { DataTable } from "@/components/tables/data-table";
 import { ServerSearchInput } from "@/components/tables/server-search-input";
@@ -16,7 +16,6 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PurchaseReturnHistory } from "@/components/returns/purchase-return-history";
 import { useConfirmPurchaseReturn, useReturnableReceipts } from "@/hooks/use-purchase-returns";
 import { purchaseReturnsApi, type PurchaseReturnUnlinked, type ReturnableReceipt, type ReturnableReceiptListItem, type SupplierNoteDetail, type SupplierNoteSummary } from "@/services/api/purchase-returns";
@@ -45,8 +44,6 @@ function PurchaseReturnsWorkspace() {
   const canRead = permissions?.includes("purchasing.purchase-returns.read") ?? false;
   const canCreate = canRead && !!permissions?.includes("purchasing.purchase-returns.create");
   const canConfirm = canCreate && !!permissions?.includes("purchasing.purchase-returns.confirm");
-  const [tab, setTab] = useState("new");
-  const activeTab = canCreate ? tab : "history";
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState("");
@@ -60,8 +57,8 @@ function PurchaseReturnsWorkspace() {
   const [loadingReceipt, setLoadingReceipt] = useState(false);
   const list = useReturnableReceipts({ page, pageSize, search: search.trim() || undefined,
     from: from || undefined, to: to || undefined,
-    withAvailableQuantity: onlyAvailable || undefined }, canCreate &&
-    (editorOpen ? !editing && kind === "products" && !selected : activeTab === "new"));
+    withAvailableQuantity: onlyAvailable || undefined }, canCreate && editorOpen &&
+    !editing && kind === "products" && !selected);
 
   const columns = useMemo<ColumnDef<ReturnableReceiptListItem>[]>(() => [
     {
@@ -107,8 +104,6 @@ function PurchaseReturnsWorkspace() {
     setLoadingReceipt(true);
     try {
       setSelected(await purchaseReturnsApi.getReceipt(item.goodsReceiptId));
-      setKind("products");
-      setEditorOpen(true);
     }
     catch { toast.error("No fue posible consultar la entrada y sus cantidades disponibles."); }
     finally { setLoadingReceipt(false); }
@@ -141,26 +136,10 @@ function PurchaseReturnsWorkspace() {
     </header>
 
     {!canRead && <p role="alert">No tienes permiso para consultar devoluciones a proveedores.</p>}
-    {canRead && <Tabs value={activeTab} onValueChange={setTab} className="min-w-0 space-y-4">
-      <TabsList aria-label="Devoluciones a proveedores">
-        {canCreate && <TabsTrigger value="new">Nueva devolución</TabsTrigger>}
-        <TabsTrigger value="history">Devoluciones realizadas</TabsTrigger>
-      </TabsList>
-      <TabsContent value="history" forceMount hidden={activeTab !== "history"}>
-        <PurchaseReturnHistory active={activeTab === "history"} canEdit={canConfirm}
-          onEdit={(note, receipt) => { setEditing(note); setSelected(receipt); setKind(receipt ? "products" : note.unlinked ? "unlinked" : "discount"); setEditorOpen(true); }} />
-      </TabsContent>
-      {canCreate && <TabsContent value="new" className="space-y-4">
-    <section className="grid gap-3 md:grid-cols-3">
-      <Summary icon={PackageCheck} label="Entradas encontradas" value={String(list.data?.totalCount ?? 0)} />
-      <Summary icon={ArrowDownLeft} label="Efecto físico" value="Salida al costo original" />
-      <Summary icon={WalletCards} label="Efecto financiero" value="CxP o saldo a favor" />
-    </section>
-
-    {!editorOpen && receiptPicker}
-
-      </TabsContent>}
-    </Tabs>}
+    {canRead && <section aria-label="Devoluciones realizadas">
+      <PurchaseReturnHistory canEdit={canConfirm}
+        onEdit={(note, receipt) => { setEditing(note); setSelected(receipt); setKind(receipt ? "products" : note.unlinked ? "unlinked" : "discount"); setEditorOpen(true); }} />
+    </section>}
     {canCreate && editorOpen && <ReturnEditor editing={editing} key={editing?.returnId ?? "new"} receipt={selected}
       kind={kind} onKindChange={(value) => { setKind(value); setSelected(undefined); }} receiptPicker={receiptPicker}
       loadingReceipt={loadingReceipt} canConfirm={canConfirm} canManageReasons={!!permissions?.includes("inventory.reasons.manage")}
@@ -393,11 +372,15 @@ function ReturnEditor({ receipt, editing, kind, onKindChange, receiptPicker, loa
               onClick={() => setUnlinkedLines(current => current.filter(item => item.productId !== line.productId))}><Trash2 /></Button>
           </div>)}</div>}
       </section>}
-      {(receipt || kind !== "products") && <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(17rem,35%)]">
-        <div className="space-y-2"><Label htmlFor="purchase-return-notes">Observación</Label><Textarea id="purchase-return-notes" value={notes} disabled={confirm.isPending}
-          maxLength={1000} onChange={(event) => setNotes(event.target.value)} placeholder="Evidencia o acuerdo con el proveedor" /></div>
-        <Card className="border-primary/20 bg-primary/5"><CardContent className="p-4">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{receipt || kind === "discount" && discount.payableId ? "Total estimado" : "Saldo a favor"}</p>
+      {(receipt || kind !== "products") && <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(17rem,35%)]">
+        <div className="flex min-w-0 flex-col gap-2">
+          <Label htmlFor="purchase-return-notes" className="leading-5">Observación</Label>
+          <Textarea id="purchase-return-notes" value={notes} disabled={confirm.isPending}
+            className="min-h-24 md:flex-1 md:resize-none" maxLength={1000}
+            onChange={(event) => setNotes(event.target.value)} placeholder="Evidencia o acuerdo con el proveedor" />
+        </div>
+        <Card role="region" aria-labelledby="purchase-return-summary" className="border-primary/20 bg-primary/5"><CardContent className="p-4">
+          <p id="purchase-return-summary" className="text-xs uppercase tracking-wide text-muted-foreground">{receipt || kind === "discount" && discount.payableId ? "Total estimado" : "Saldo a favor"}</p>
           <p className="text-2xl font-semibold">{formatCurrency(estimatedTotal)}</p>
           {estimatedPayableCredit !== null && <dl className="mt-2 space-y-1 text-sm">
             <div className="flex justify-between gap-2"><dt>A la obligación</dt><dd>{formatCurrency(estimatedPayableCredit)}</dd></div>
@@ -423,9 +406,6 @@ function ReturnEditor({ receipt, editing, kind, onKindChange, receiptPicker, loa
   </Dialog>;
 }
 
-function Summary({ icon: Icon, label, value }: { icon: typeof PackageCheck; label: string; value: string }) {
-  return <Card><CardContent className="flex items-center gap-3 p-4"><span className="rounded-xl bg-primary/10 p-2 text-primary"><Icon className="h-5 w-5" /></span><div><p className="text-xs text-muted-foreground">{label}</p><p className="font-semibold">{value}</p></div></CardContent></Card>;
-}
 function Info({ label, value }: { label: string; value: string }) {
   return <div><p className="text-xs text-muted-foreground">{label}</p><p className="font-medium">{value}</p></div>;
 }

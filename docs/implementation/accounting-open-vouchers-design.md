@@ -1,5 +1,19 @@
 # Comprobantes abiertos en Trazabilidad financiera
 
+Desde las filas de Cuentas por cobrar y Cuentas por pagar, «Recibo de caja»
+y «Comprobante de egreso» abren directamente su editor. Si se abre desde
+una fila de tercero, el catálogo de cartera resuelve su identidad y el
+formulario la trae seleccionada. Si se abre desde un documento, la consulta
+contable carga el tercero, la partida y el centro de costo de ese documento.
+La selección adicional está en «Ver documentos». El egreso también se puede
+abrir desde los accesos de compra y gasto que ya lo ofrecen.
+
+En Cuentas por pagar, la disminución por una nota del proveedor se registra en
+Devoluciones a proveedores. La nota permite identificar la obligación y
+aplica el importe mediante el mismo escritor de saldos que las devoluciones
+vinculadas a compras. Los comprobantes existentes de ajuste conservan su
+consulta contable.
+
 > **Decisión del usuario del 2026-11-19 sobre visibilidad:** compras y gastos
 > conservan la contabilización y el envío fiscal automáticos. El soporte manual
 > conserva su envío explícito después de contabilizar. Trazabilidad, compras y
@@ -6267,7 +6281,11 @@ tiene un número propio.
 
 ## Retenciones elegidas en recibos y comprobantes
 
-La acción «Agregar retención» usa el [catálogo tributario](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo). Inserta una partida de débito en el recibo o de crédito en el comprobante, con tercero, centro, base y cuenta configurada. Con varias facturas la persona elige la factura. Una partida vinculada comparte el grupo financiero del documento y el ajuste no monetario existente. Para una aplicación de 100 con retención de 10, el movimiento de caja es 90. La aceptación valida la misma cuenta y versión, y guarda el detalle tributario en la transacción de origen. El documento soporte conserva su editor fiscal.
+En el recibo de caja, «Agregar retención» usa el [catálogo tributario](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo) para insertar una partida de débito con tercero, centro, base y cuenta configurada. Con varias facturas, la persona elige la factura.
+
+En el egreso, cada factura aplicada despliega su captura de retención debajo de la fila de documentos. La fila muestra la observación de origen y permite plegar y volver a abrir la captura. El auxiliar se obtiene de la regla de compras y la partida de crédito conserva la factura, su tercero, sede y centro. La base y el importe se editan desde la factura. La partida muestra esos valores bloqueados. Una sola consulta carga el catálogo para las filas del egreso. Una partida vinculada comparte el grupo financiero de la obligación y el ajuste no monetario existente. Para una aplicación de 100 con retención de 10, el movimiento de caja es 90. Si cambia el valor aplicado, la base tributaria se conserva y el neto se actualiza. La aceptación valida la cuenta y su versión, descarta repeticiones de la misma regla en la factura de origen o en otro egreso y guarda el detalle tributario y el movimiento en la misma transacción. El control usa el índice existente de aplicaciones por posición y un solo comando para el conjunto capturado.
+
+En el comprobante manual libre, la retención contable se captura en la partida mediante su auxiliar, base e importe. El documento soporte conserva su editor fiscal.
 
 ### Edición y estado del comprobante, 19 de diciembre de 2026
 

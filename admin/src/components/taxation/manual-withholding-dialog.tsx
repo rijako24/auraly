@@ -12,15 +12,34 @@ import type { WithholdingAdjustment } from "@/services/api/taxation";
 
 const pesos = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP" });
 
-export function ManualWithholdingDialog({ rules, initial, bases, onClose, onApply, onRemove,
-  loading, error, documentPicker, manualBase = false, disabled = false }: {
+type ManualWithholdingFieldsProps = {
   rules: ManualRule[];
   initial?: WithholdingAdjustment;
   bases: WithholdingBases;
   onClose: () => void;
   onApply: (value: WithholdingAdjustment, rule: ManualRule, basis: number, amount: number) => void;
   onRemove?: () => void;
-  loading?: boolean; error?: string; documentPicker?: React.ReactNode; manualBase?: boolean; disabled?: boolean;
+  loading?: boolean; error?: string; manualBase?: boolean; disabled?: boolean;
+};
+
+export function ManualWithholdingDialog({ documentPicker, ...fields }: ManualWithholdingFieldsProps & {
+  documentPicker?: React.ReactNode;
+}) {
+  return <Dialog open onOpenChange={open => { if (!open) fields.onClose(); }}>
+    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
+      <DialogHeader>
+        <DialogTitle>{fields.initial ? "Editar retención" : "Agregar retención"}</DialogTitle>
+        <DialogDescription>Selecciona la retención y revisa el valor en pesos.</DialogDescription>
+      </DialogHeader>
+      {documentPicker}
+      <ManualWithholdingFields {...fields} />
+    </DialogContent>
+  </Dialog>;
+}
+
+export function ManualWithholdingFields({ rules, initial, bases, onClose, onApply, onRemove,
+  loading, error, manualBase = false, disabled = false, inline = false, maximumAmount }: ManualWithholdingFieldsProps & {
+  inline?: boolean; maximumAmount?: number;
 }) {
   const [draft, setDraft] = useState<WithholdingAdjustment>(() => initial ?? {
     ruleId: "", ruleVersion: 0, manualLineId: crypto.randomUUID(), taxableBase: null, amount: null, reason: "",
@@ -30,32 +49,32 @@ export function ManualWithholdingDialog({ rules, initial, bases, onClose, onAppl
     ? { ...bases, [rule.kind === "Vat" ? "vat" : "subtotal"]: draft.taxableBase ?? 0 }
     : bases;
   const values = rule && withholdingValues(rule, draft, effectiveBases);
+  const exceedsPosition = !!values && maximumAmount !== undefined && values.amount > maximumAmount;
+  const showBaseMessages = rule && values && (!inline || rule.minimumBase > 0 || values.amount > values.basis || exceedsPosition);
   const invalid = !values || values.basis <= 0 || (!manualBase && values.basis > values.available)
-    || values.amount <= 0 || values.amount > values.basis || (values.needsReason && !draft.reason.trim());
+    || values.amount <= 0 || values.amount > values.basis || exceedsPosition || (values.needsReason && !draft.reason.trim());
   const selectRule = (id: string) => {
     const selected = rules.find(item => item.ruleId === id);
     if (selected) setDraft({ ...draft, ruleId: id, ruleVersion: selected.version, taxableBase: null, amount: null, reason: "" });
   };
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
-      <DialogHeader>
-        <DialogTitle>{initial ? "Editar retención" : "Agregar retención"}</DialogTitle>
-        <DialogDescription>Selecciona la retención y revisa el valor en pesos.</DialogDescription>
-      </DialogHeader>
-      {documentPicker}
+  const Footer = inline ? "div" : DialogFooter;
+  return <>
+    <div className={inline ? "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 sm:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)]" : "space-y-4"}>
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p>
         : loading ? <p role="status">Cargando retenciones…</p>
         : !rules.length ? <p className="text-sm text-muted-foreground">No hay más retenciones disponibles para esta operación.</p>
-        : <div className="space-y-2"><Label>Retención</Label>
+        : <div className="min-w-0 space-y-2"><Label>Retención</Label>
           <Select value={rule?.ruleId ?? ""} onValueChange={selectRule}>
-            <SelectTrigger aria-label="Retención"><SelectValue placeholder="Selecciona una retención" /></SelectTrigger>
-            <SelectContent>{rules.map(item => <SelectItem key={item.ruleId} value={item.ruleId}>
+            <SelectTrigger aria-label="Retención" className={inline ? "w-full min-w-0 [&>span]:truncate" : undefined}><SelectValue placeholder="Selecciona una retención" /></SelectTrigger>
+            <SelectContent className={inline ? "max-w-[calc(100vw-2rem)]" : undefined}>{rules.map(item => <SelectItem
+              key={item.ruleId} value={item.ruleId} className={inline ? "whitespace-normal break-words" : undefined}>
               {item.name} · {rateLabel(item)}{item.jurisdictionCode && " · " + item.jurisdictionCode}
             </SelectItem>)}</SelectContent>
           </Select>
+          {inline && rule?.purchaseAccountCode && <p className="break-words text-xs text-muted-foreground">PUC {rule.purchaseAccountCode} · {rule.purchaseAccountName}</p>}
         </div>}
       {rule && values && <>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className={inline ? "grid gap-3 min-[380px]:grid-cols-2 sm:col-span-2" : "grid gap-3 sm:grid-cols-2"}>
           <div className="space-y-2"><Label>{rule.kind === "Vat" ? "Base de IVA" : "Base sin impuestos"}</Label>
             <FormattedNumberInput ariaLabel="Base de retención" kind="currency" value={values.basis || ""}
               onValueChange={v => setDraft({ ...draft, taxableBase: !manualBase && v === values.available ? null : v ?? 0, amount: null })}/>
@@ -65,21 +84,24 @@ export function ManualWithholdingDialog({ rules, initial, bases, onClose, onAppl
               onValueChange={v => setDraft({ ...draft, amount: v === values.expected ? null : v ?? 0 })}/>
           </div>
         </div>
-        <div className="text-sm text-muted-foreground">Base mínima de la operación · {pesos.format(rule.minimumBase)}</div>
-        {values.belowMinimum && <p role="alert" className="text-sm text-amber-700">El subtotal está por debajo de la base mínima.</p>}
-        {!manualBase && values.basis > values.available && <p role="alert" className="text-sm text-destructive">La base supera {pesos.format(values.available)}.</p>}
-        {values.amount > values.basis && <p role="alert" className="text-sm text-destructive">El valor supera la base.</p>}
-        {values.needsReason && <div className="space-y-2"><Label htmlFor="withholding-reason">Motivo del ajuste</Label>
-          <Textarea id="withholding-reason" required maxLength={500} value={draft.reason}
+        {showBaseMessages && <div className="space-y-1 text-sm sm:col-span-full">
+          {(!inline || rule.minimumBase > 0) && <p className="text-muted-foreground">Base mínima de la operación · {pesos.format(rule.minimumBase)}</p>}
+          {values.belowMinimum && <p role="alert" className="text-amber-700">El subtotal está por debajo de la base mínima.</p>}
+          {!manualBase && values.basis > values.available && <p role="alert" className="text-destructive">La base supera {pesos.format(values.available)}.</p>}
+          {values.amount > values.basis && <p role="alert" className="text-destructive">El valor supera la base.</p>}
+          {exceedsPosition && <p role="alert" className="text-destructive">La retención supera el valor disponible para aplicar a la factura.</p>}
+        </div>}
+        {values.needsReason && <div className="space-y-2 sm:col-span-full"><Label htmlFor={draft.manualLineId}>Motivo del ajuste</Label>
+          <Textarea id={draft.manualLineId} required maxLength={500} value={draft.reason}
             onChange={event => setDraft({ ...draft, reason: event.target.value })}/></div>}
       </>}
-      <DialogFooter className="gap-2">
+    </div>
+      <Footer className={inline ? "flex flex-wrap justify-end gap-2" : "gap-2"}>
         {onRemove && <Button type="button" variant="ghost" className="text-destructive sm:mr-auto" onClick={onRemove}>Quitar</Button>}
         <Button type="button" variant="outline" onClick={onClose}>Cancelar</Button>
         <Button type="button" disabled={disabled || invalid || !!error || loading}
           onClick={() => rule && values && onApply({ ...draft, reason: values.needsReason ? draft.reason.trim() : "" },
             rule, values.basis, values.amount)}>{initial ? "Guardar cambios" : "Agregar retención"}</Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>;
+      </Footer>
+  </>;
 }

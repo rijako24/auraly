@@ -40,7 +40,7 @@ export function createVoucherPositionLines(position: AccountingOpenPosition, amo
 
 // Maps the selected cash amounts to the same editable lines as the pending-
 // document picker. Availability and accounts are reread together before opening.
-export function prepareVoucherPayment(kind: "Payable" | "Receivable", roleId: string,
+export function prepareVoucherPayment(kind: "Payable" | "Receivable", roleId: string | null,
   allocations: ReadonlyArray<{ id: string; amount: number; financialDiscountEarned?: boolean | null }>,
   positions: ReadonlyArray<AccountingOpenPosition>): VoucherDraftPreparation {
   if (positions.length !== allocations.length || positions.length === 0)

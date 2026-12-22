@@ -84,21 +84,21 @@ test("nota por valor y devolución parcial en cartera y efectivo desde la pantal
   await waitForRealPosting(context, receipt.documentId);
 
   await page.goto("/dashboard/sales-returns");
-  const saleRow = page.getByRole("row").filter({ hasText: receipt.documentNumber });
-  await saleRow.click();
+  const newReturn = page.getByRole("button", { name: "Nueva devolución", exact: true });
+  await newReturn.click();
   const editor = page.getByRole("dialog", { name: "Nueva devolución" });
+  const saleRow = editor.getByRole("row").filter({ hasText: receipt.documentNumber });
   await editor.getByRole("combobox", { name: "Tipo de devolución" }).click();
   await page.getByRole("option", { name: "Nota crédito por valor" }).click();
+  await saleRow.click();
   const note = page.getByRole("dialog", { name: "Nueva nota crédito por valor" });
   await note.getByRole("textbox", { name: "Valor de la nota crédito" }).fill("20000");
   const chooseReason = async (dialog: typeof note) => {
     await dialog.getByText("Motivo", { exact: true }).locator("..").getByRole("combobox").click();
     await page.getByRole("option").first().click();
-    const sessionCenter = dialog.getByRole("combobox", { name: "Centro de costo de la sesión de caja" });
-    if (!(await sessionCenter.innerText()).includes(center.name)) {
-      await sessionCenter.click();
-      await page.getByRole("option").filter({ hasText: center.name }).first().click();
-    }
+    const sessionCenter = dialog.getByRole("combobox", { name: "Centro de costo", exact: true });
+    await expect(sessionCenter).toBeDisabled();
+    await expect(sessionCenter).toContainText(center.name);
   };
   await chooseReason(note);
   const waitForReturn = () => page.waitForResponse(response => response.request().method() === "POST" &&
@@ -112,9 +112,10 @@ test("nota por valor y devolución parcial en cartera y efectivo desde la pantal
   await waitForRealPosting(context, acceptedNote.returnId);
   const salePath = `${api}/sales-returns/sales/${receipt.documentId}?businessId=${businessId}`;
   const afterNote = await scopedJson<ReturnableSale>("GET", salePath);
-  expect(afterNote).toMatchObject({ receivableOutstanding: 40_000, refundAvailable: 40_000 });
+  expect(afterNote).toMatchObject({ activeCostCenterId: costCenterId, receivableOutstanding: 40_000, refundAvailable: 40_000 });
   expect(afterNote.lines[0]).toMatchObject({ availableQuantity: 1, returnedLineTotal: 20_000 });
 
+  await newReturn.click();
   await saleRow.click();
   await editor.getByRole("button", { name: "Devolver todo lo disponible" }).click();
   await expect(editor.getByRole("button", { name: "Confirmar devolución" })).toBeDisabled();
@@ -136,7 +137,6 @@ test("nota por valor y devolución parcial en cartera y efectivo desde la pantal
   expect(afterReturn).toMatchObject({ receivableOutstanding: 0, refundAvailable: 0 });
   expect(afterReturn.lines[0].availableQuantity).toBe(0);
 
-  await page.getByRole("tab", { name: "Devoluciones realizadas" }).click();
   const noteRow = page.getByRole("row").filter({ hasText: acceptedNote.documentNumber });
   await expect(noteRow).toContainText("Nota crédito por valor");
   const rendering = page.waitForResponse(response => response.request().method() === "POST" &&

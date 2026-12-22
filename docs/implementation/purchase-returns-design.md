@@ -8,7 +8,7 @@ La devolución se captura y confirma en línea. El servidor toma descripción, c
 
 ## Notas de proveedor y correcciones del 19 de diciembre de 2026
 
-La pantalla ofrece **Nueva devolución** y **Devoluciones realizadas**. El historial reúne devoluciones de productos y notas por valor vigentes de la sede. Busca por consecutivo, entrada, factura o nombre del proveedor y combina el proveedor del selector canónico con el rango de fechas de devolución. El servidor aplica los mismos filtros al conteo y a la página, ordena con desempate estable y consulta los estados contable y fiscal después de paginar. La consulta se habilita en la pestaña activa, con 25 filas iniciales y un máximo de 100.
+La pantalla abre en **Devoluciones realizadas**. El botón **Nueva devolución** abre el formulario con sus tres tipos y carga el selector de compras cuando corresponde. El historial reúne devoluciones de productos y notas por valor vigentes de la sede. Busca por consecutivo, entrada, factura o nombre del proveedor y combina el proveedor del selector canónico con el rango de fechas de devolución. El servidor aplica los mismos filtros al conteo y a la página, ordena con desempate estable y consulta los estados contable y fiscal después de paginar. La página inicial contiene hasta 25 filas y el máximo es 100.
 
 El objetivo local para el historial es una página de 25 filas en menos de dos segundos con 1.000 devoluciones en la sede. Página y conteo comparten un comando. Si se filtra por fechas, un comando adicional obtiene la zona horaria de la sede para acotar el rango sin transformar la columna de fecha. Consultar el detalle usa un comando por devolución abierta.
 

@@ -402,6 +402,7 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   // The same received goods and original debt also traverse the unchanged
   // purchase-return screen; no second fixture or alternate financial writer.
   await page.goto("/dashboard/purchasing/purchase-returns");
+  await page.getByRole("button", { name: "Nueva devolución", exact: true }).click();
   await page.getByPlaceholder("Entrada, factura, proveedor, bodega o producto").fill(documentNumber);
   const received = page.getByRole("row").filter({ hasText: documentNumber });
   await expect(received).toBeVisible();
@@ -540,7 +541,6 @@ test(`recibe compra por UI, conserva foco y descuento y retoma el cargo existent
   expect(manualReplay.row.entryId).toBe(manualEntry.entryId);
 
   await page.goto("/dashboard/purchasing/purchase-returns");
-  await page.getByRole("tab", { name: "Devoluciones realizadas", exact: true }).click();
   await page.getByPlaceholder("Devolución, entrada o factura").fill(returned.documentNumber);
   const note = page.getByRole("row").filter({ hasText: returned.documentNumber });
   await note.getByRole("button", { name: "Editar nota" }).click();
@@ -620,7 +620,6 @@ test("nota crédito de proveedor por valor y corrección real", async ({ page },
     return result;
   }
   const original = await confirm("Confirmar nota crédito");
-  await page.getByRole("tab", { name: "Devoluciones realizadas", exact: true }).click();
   await page.getByPlaceholder("Devolución, entrada o factura").fill(original.documentNumber);
   const row = page.getByRole("row").filter({ hasText: original.documentNumber });
   await row.getByRole("button", { name: "Editar nota" }).click();

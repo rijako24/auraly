@@ -332,14 +332,23 @@ test("el detalle de efectivo carga 100 facturas por página sin descargarlas al 
   expect(requests[2]).toContain("page=2");
 });
 
-test("la devolución ofrece destinos independientes y enlaza la reversión de tarjeta", async ({ page }) => {
+test("la devolución aplica a cartera y limita la reversión a lo cobrado; la nota por valor usa el mismo editor", async ({ page }) => {
+  test.setTimeout(120_000);
   await authenticate(page);
+  let centerReads = 0;
+  let activeCostCenterId: string | null = "12121212-1212-1212-1212-121212121212";
+  await page.route("**/api/commerce/v1/accounting/cost-centers**", route => {
+    centerReads++;
+    return json(route, {
+    items: [{ costCenterId: businessId, code: "01", name: "Operación", isActive: true }],
+    page: 1, pageSize: 1, totalCount: 1, totalPages: 1,
+    });
+  });
   const webWorkSessionId = "77777777-7777-7777-7777-777777777777";
-  let workSessionOpens = 0;
+  const workSessionRequests: unknown[] = [];
   let confirmedReturn: Record<string, unknown> | undefined;
   await page.route("**/api/commerce/v1/work-sessions/current", route => {
-    workSessionOpens += 1;
-    expect(route.request().postDataJSON()).toMatchObject({ businessId, warehouseId: null, deviceId: null });
+    workSessionRequests.push(route.request().postDataJSON());
     return json(route, { workSessionId: webWorkSessionId });
   });
   await page.route("**/api/commerce/v1/sales-returns/confirm", route => {
@@ -347,13 +356,24 @@ test("la devolución ofrece destinos independientes y enlaza la reversión de ta
     return json(route, { returnId: confirmedReturn?.returnId, documentNumber: "DEV-900" });
   });
   await page.route("**/api/commerce/v1/pos/settlement-configuration**", route => json(route, { isAccountingEnabled: false, bankAccounts: [], paymentMethods: paymentCatalogFixture() }));
-  await page.route("**/api/commerce/v1/sales-returns/sales?**", route => json(route, { items: [{ documentId: saleId, documentNumber: "FV-900", fiscalNumber: "SETT-900", cufe: "CUFE", issuedAt: "2026-08-30T10:00:00-05:00", customerId: crypto.randomUUID(), customerName: "Cliente crédito", customerIdentification: "900123", warehouseId: crypto.randomUUID(), warehouseName: "Principal", totalAmount: 119000, returnedAmount: 0, hasAvailableQuantity: true, fiscalStatus: "Accepted" }], page: 1, pageSize: 25, totalCount: 1, totalPages: 1 }));
-  await page.route(`**/api/commerce/v1/sales-returns/sales/${saleId}**`, route => json(route, {
-    documentId: saleId, documentNumber: "FV-900", fiscalNumber: "SETT-900", cufe: "CUFE", issuedAt: "2026-08-30T10:00:00-05:00", customerId: crypto.randomUUID(), customerName: "Cliente crédito", customerIdentification: "900123", warehouseId: crypto.randomUUID(), warehouseName: "Principal", totalAmount: 119000, returnedAmount: 0, originalUnrounded: 119000, originalRounding: 0, unroundedOutstanding: 119000, remainingRounding: 0, receivableOutstanding: 90000, fiscalStatus: "Accepted", payments: [{ paymentNumber: 1, methodCode: "CreditCard", originalAmount: 29000, refundedAmount: 0, availableAmount: 29000, cardFranchiseCode: "Visa", approvalNumber: "APP-900" }], charges: [
+  await page.route("**/api/commerce/v1/sales-returns?**", route => json(route, { items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 }));
+  const receiptId = "13131313-1313-1313-1313-131313131313";
+  const sale = { documentId: saleId, documentNumber: "FV-900", fiscalNumber: "SETT-900", cufe: "CUFE", issuedAt: "2026-08-30T10:00:00-05:00", customerId: crypto.randomUUID(), customerName: "Cliente crédito", customerIdentification: "900123", warehouseId: crypto.randomUUID(), warehouseName: "Principal", totalAmount: 119000, returnedAmount: 0, hasAvailableQuantity: true, fiscalStatus: "Accepted" };
+  let documentReads = 0;
+  await page.route("**/api/commerce/v1/sales-returns/sales?**", route => json(route, { items: [
+    sale, { ...sale, documentId: receiptId, documentNumber: "CV-901", fiscalNumber: "", cufe: "", fiscalStatus: "No aplica" },
+  ], page: 1, pageSize: 25, totalCount: 2, totalPages: 1 }));
+  await page.route(`**/api/commerce/v1/sales-returns/sales/${saleId}**`, route => {
+    documentReads++;
+    return json(route, {
+    activeCostCenterId,
+    costCenterLabel: "02 · Facturación",
+    documentId: saleId, documentNumber: "FV-900", fiscalNumber: "SETT-900", cufe: "CUFE", issuedAt: "2026-08-30T10:00:00-05:00", customerId: crypto.randomUUID(), customerName: "Cliente crédito", customerIdentification: "900123", warehouseId: crypto.randomUUID(), warehouseName: "Principal", totalAmount: 119000, returnedAmount: 0, originalUnrounded: 119000, originalRounding: 0, unroundedOutstanding: 119000, remainingRounding: 0, receivableOutstanding: 40000, refundAvailable: 29000, fiscalStatus: "Accepted", payments: [{ paymentNumber: 1, methodCode: "CreditCard", originalAmount: 29000, refundedAmount: 0, availableAmount: 29000, cardFranchiseCode: "Visa", approvalNumber: "APP-900" }], charges: [
       { appliedChargeId: crypto.randomUUID(), code: "BILLED", name: "Domicilio", amount: 5000, invoicedAmount: 5000, expenseAmount: 0, isReturned: false, expenseStatus: "Cancelled" },
       { appliedChargeId: crypto.randomUUID(), code: "ABSORBED", name: "Mensajería", amount: 2000, invoicedAmount: 0, expenseAmount: 2000, isReturned: false, expenseStatus: "Cancelled" },
     ], lines: [{ originalLineNumber: 1, productId: crypto.randomUUID(), productCode: "P-1", reference: null, description: "Producto", soldQuantity: 1, returnedQuantity: 0, availableQuantity: 1, unitPrice: 100000, discountAmount: 0, taxCode: "01", taxRate: 19, untaxedAmount: 100000, taxAmount: 19000, lineTotal: 119000, barcodes: "" }],
-  }));
+    });
+  });
   await page.route("**/api/commerce/v1/reference-options/sales-return-resolution-method", route => json(route, [
     { id: "cash", code: "Cash", label: "Efectivo", description: null, sortOrder: 10 },
     { id: "credit", code: "CustomerCredit", label: "Abono a cartera", description: null, sortOrder: 20 },
@@ -362,12 +382,23 @@ test("la devolución ofrece destinos independientes y enlaza la reversión de ta
     { id: "credit-card", code: "CreditCard", label: "Tarjeta crédito", description: null, sortOrder: 50 },
   ]));
   await page.route("**/api/commerce/v1/accounting/bank-accounts**", route => json(route, [{ bankAccountId: crypto.randomUUID(), displayName: "Cuenta principal", bankName: "Banco", accountNumber: "1234", accountTypeName: "Ahorros", isPrimary: true, isActive: true, rowVersion: "AQ==" }]));
-  await page.route("**/api/commerce/v1/reference-options/sales-return-scope", route => json(route, [{ id: "partial", code: "Partial", label: "Parcial", description: null, sortOrder: 10 }]));
   await page.route("**/api/commerce/v1/reasons?**", route => json(route, [{ inventoryReasonId: "88888888-8888-8888-8888-888888888888", code: "CUSTOMER_REQUEST", name: "Solicitud del cliente", isActive: true }]));
 
   await page.goto("/dashboard/sales-returns");
-  await page.getByText("FV-900", { exact: true }).click();
+  await expect(page.getByRole("tablist")).toHaveCount(0);
+  await page.getByRole("button", { name: "Nueva devolución", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Nueva devolución" });
+  await expect(dialog.getByRole("combobox", { name: "Tipo de devolución" })).toHaveText("Devolución de productos");
+  await expect(dialog.getByText("CV-901", { exact: true })).toBeVisible();
+  const modal = await dialog.elementHandle();
+  await dialog.getByText("FV-900", { exact: true }).click();
+  const saleCenter = dialog.getByRole("combobox", { name: "Centro de costo", exact: true });
+  await expect(saleCenter).toHaveText("02 · Facturación");
+  await expect(saleCenter).toBeDisabled();
+  expect(await modal!.evaluate(element => element.isConnected)).toBe(true);
+  await expect(dialog.getByRole("combobox", { name: /Centro de costo/ })).toHaveCount(1);
+  expect(documentReads).toBe(1);
+  expect(centerReads).toBe(0);
   await expect(dialog).toContainText("Gasto anulado; cobro disponible");
   await expect(dialog).toContainText("Gasto anulado");
   const resolution = dialog.getByText("Cómo devolver el valor", { exact: true }).locator("..");
@@ -383,8 +414,23 @@ test("la devolución ofrece destinos independientes y enlaza la reversión de ta
   await expect(page.getByRole("option", { name: /Visa · APP-900/ })).toBeVisible();
   await page.getByRole("option", { name: /Visa · APP-900/ }).click();
   const quantity = dialog.getByRole("textbox", { name: "Cantidad a devolver de Producto" });
-  const productRow = quantity.locator("xpath=../..");
-  await quantity.fill("1");
+  const productRow = dialog.getByRole("article", { name: "Producto", exact: true });
+  await expect(dialog.getByText("Nota crédito electrónica")).toBeVisible();
+  for (const width of [390, 820, 1366, 1440]) {
+    await page.setViewportSize({ width, height: width === 1366 ? 768 : 900 });
+    const bounds = await productRow.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+    await expect(dialog.getByRole("button", { name: "Confirmar devolución" })).toBeInViewport();
+    await test.info().attach(`devolucion-ventas-${width}`, {
+      body: await dialog.screenshot(), contentType: "image/png",
+    });
+  }
+  await dialog.getByRole("button", { name: "Devolver todo lo disponible" }).click();
+  await expect(quantity).toHaveValue("1");
+  await expect(dialog.getByText("El reembolso supera lo cobrado y disponible.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Confirmar devolución" })).toBeDisabled();
   await quantity.fill("");
   await quantity.blur();
   await expect(quantity).toHaveValue("");
@@ -392,14 +438,50 @@ test("la devolución ofrece destinos independientes y enlaza la reversión de ta
   await expect(productRow).toContainText("119.000");
   await expect(productRow).toContainText("59.500");
   await expect(dialog.getByText("Valor estimado").locator("../..")).toContainText("59.500");
-  await resolution.getByRole("combobox").click();
-  await page.getByRole("option", { name: "Abono a cartera" }).click();
   await dialog.getByText("Motivo", { exact: true }).locator("..").getByRole("combobox").click();
   await page.getByRole("option", { name: "Solicitud del cliente" }).click();
+  await expect(dialog.getByText("Disponible para reembolsar")).toContainText("29.000");
+  await expect(dialog.getByText("A cartera", { exact: true }).locator("..")).toContainText("40.000");
+  await expect(dialog.getByText("A reembolsar", { exact: true }).locator("..")).toContainText("19.500");
   await dialog.getByRole("button", { name: "Confirmar devolución" }).click();
   await expect(dialog).not.toBeVisible();
-  expect(workSessionOpens).toBe(1);
-  expect(confirmedReturn).toMatchObject({ businessId, workSessionId: webWorkSessionId, originalDocumentId: saleId });
+  expect(workSessionRequests).toEqual([{ businessId, warehouseId: null, deviceId: null, costCenterId: activeCostCenterId }]);
+  expect(confirmedReturn).toMatchObject({ businessId, workSessionId: webWorkSessionId, originalDocumentId: saleId,
+    returnScopeCode: "Partial", economicResolution: "Refund", originalPaymentNumber: 1,
+    refundMethodCode: "CreditCard", expectedReceivableOutstanding: 40000,
+    lines: [{ originalLineNumber: 1, quantity: 0.5 }] });
+
+  activeCostCenterId = null;
+  await page.getByRole("button", { name: "Nueva devolución", exact: true }).click();
+  await dialog.getByRole("combobox", { name: "Tipo de devolución" }).click();
+  await page.getByRole("option", { name: "Nota crédito por valor" }).click();
+  await dialog.getByText("FV-900", { exact: true }).click();
+  const note = page.getByRole("dialog", { name: "Nueva nota crédito por valor" });
+  const fallbackCenter = note.getByRole("combobox", { name: "Centro de costo", exact: true });
+  await expect(fallbackCenter).toBeEnabled();
+  await expect(fallbackCenter).toHaveText("01 · Operación");
+  await expect(note.getByRole("combobox", { name: /Centro de costo/ })).toHaveCount(1);
+  expect(documentReads).toBe(2);
+  expect(centerReads).toBe(1);
+  const noteAmount = note.getByRole("textbox", { name: "Valor de la nota crédito" });
+  await expect(note.getByRole("textbox", { name: /Cantidad a devolver/ })).toHaveCount(0);
+  await expect(note.getByText("Cargos aplicados a la factura")).toHaveCount(0);
+  await noteAmount.fill("120000");
+  await expect(note.getByText("El valor supera el importe disponible de la venta.")).toBeVisible();
+  await expect(note.getByRole("button", { name: "Confirmar nota crédito" })).toBeDisabled();
+  await noteAmount.fill("20000");
+  await note.getByText("Motivo", { exact: true }).locator("..").getByRole("combobox").click();
+  await page.getByRole("option", { name: "Solicitud del cliente" }).click();
+  for (const width of [390, 820, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(noteAmount).toBeInViewport();
+    await expect(note.getByRole("button", { name: "Confirmar nota crédito" })).toBeInViewport();
+  }
+  await note.getByRole("button", { name: "Confirmar nota crédito" }).click();
+  await expect.poll(() => workSessionRequests.at(1)).toEqual({ businessId, warehouseId: null, deviceId: null, costCenterId: businessId });
+  await expect(note).not.toBeVisible();
+  expect(confirmedReturn).toMatchObject({ originalDocumentId: saleId, economicResolution: "CustomerCredit",
+    expectedReceivableOutstanding: 40000, valueAdjustmentAmount: 20000, lines: [], returnedChargeIds: [] });
 });
 
 test("el modal de periféricos cubre el viewport completo desde el body", async ({ page }) => {

@@ -35,8 +35,8 @@ test("consulta y reimprime devoluciones del proveedor con permiso de lectura", a
     await route.fallback();
   });
   await page.goto("/dashboard/purchasing/purchase-returns", { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("tab", { name: "Devoluciones realizadas" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tab", { name: "Nueva devolución" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Devoluciones realizadas" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Nueva devolución" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Editar nota" })).toHaveCount(0);
   await expect(page.getByText("Factura FAC-456")).toBeVisible();
   await page.getByPlaceholder("Devolución, entrada o factura").fill("FAC-456");
@@ -67,10 +67,10 @@ test("consulta y reimprime devoluciones del proveedor con permiso de lectura", a
   expect(mutations).toEqual([]);
 });
 
-for (const width of [390, 820, 1440]) {
+for (const width of [390, 820, 1366, 1440]) {
   test(`edita notas crédito del proveedor sin duplicar cantidades y conserva el proveedor (${width})`, async ({ page, baseURL }, info) => {
     test.setTimeout(120_000);
-    await page.setViewportSize({ width, height: width === 820 ? 1024 : 870 });
+    await page.setViewportSize({ width, height: width === 820 ? 1024 : width === 1366 ? 768 : 870 });
     const context = financialVoucherScenario();
     context.user.permissions.push("purchasing.purchase-returns.read", "purchasing.purchase-returns.create",
       "purchasing.purchase-returns.confirm", "inventory.reasons.manage");
@@ -137,7 +137,7 @@ for (const width of [390, 820, 1440]) {
     await expect(newReturn.getByRole("textbox", { name: "Observación" })).toBeVisible();
     await expect(newReturn.getByRole("heading", { name: "Selecciona la entrada de compra" })).toHaveCount(0);
     await newReturn.getByRole("button", { name: "Cancelar", exact: true }).click();
-    await page.getByRole("tab", { name: "Devoluciones realizadas", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Devoluciones realizadas" })).toBeVisible();
     const edit = page.getByRole("button", { name: "Editar nota" });
     await expect(edit).toHaveCount(2);
     await page.screenshot({ path: info.outputPath("historial-devoluciones-proveedor.png") });
@@ -186,10 +186,22 @@ for (const width of [390, 820, 1440]) {
     await newReturn.getByLabel("Cantidad de Producto suelto").fill("2");
     await newReturn.getByLabel("Valor unitario de Producto suelto").fill("4000");
     await expect(newReturn.getByText(/Auxiliar de saldo a favor/)).toContainText("133005");
+    const observation = newReturn.getByRole("textbox", { name: "Observación" });
+    await observation.fill("Acuerdo con el proveedor");
+    const observationBounds = (await observation.boundingBox())!;
+    const labelBounds = (await newReturn.locator("label[for=purchase-return-notes]").boundingBox())!;
+    const summaryBounds = (await newReturn.getByRole("region", { name: "Saldo a favor", exact: true }).boundingBox())!;
+    if (width >= 768) {
+      expect(Math.abs(labelBounds.y - summaryBounds.y)).toBeLessThan(2);
+      expect(Math.abs(observationBounds.y + observationBounds.height - summaryBounds.y - summaryBounds.height)).toBeLessThan(2);
+    } else {
+      expect(observationBounds.y + observationBounds.height).toBeLessThan(summaryBounds.y);
+      expect(Math.abs(observationBounds.width - summaryBounds.width)).toBeLessThan(2);
+    }
     await page.screenshot({ path: info.outputPath("sin-compra.png") });
     await newReturn.getByRole("button", { name: "Confirmar devolución" }).click();
     await expect(newReturn).toHaveCount(0);
-    expect(requests[2]).toMatchObject({ originalGoodsReceiptId: null, lines: [],
+    expect(requests[2]).toMatchObject({ originalGoodsReceiptId: null, lines: [], notes: "Acuerdo con el proveedor",
       unlinked: { warehouseId: context.positionId, costCenterId: context.businessId,
         lines: [{ productId: context.documentId, quantity: 2, unitValue: 4000 }] } });
     expect(requests[2]).not.toHaveProperty("supplierCreditAccountId");
