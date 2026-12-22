@@ -966,7 +966,9 @@ conjunto los importes capturados entre páginas y terceros. Si el comprobante
 tiene varias partidas elegibles, el importe se reparte en proporción al
 disponible de cada partida y se distribuye por valor entre los productos. El
 listado entrega los presupuestos de la página en el mismo viaje. Al revisar un
-comprobante agregado se carga su detalle. Se muestran únicamente
+comprobante agregado se carga su detalle. La compra confirmada enriquece los
+comprobantes en su lectura contable agrupada, fuera de la transacción de
+aceptación. Se muestran únicamente
 las partidas elegibles para distribuir, no la obligación, el banco o el IVA.
 Un comprobante con varios conceptos conserva cada partida de costo elegible.
 El importe del asiento y su obligación no cambian al asociar una parte del costo.

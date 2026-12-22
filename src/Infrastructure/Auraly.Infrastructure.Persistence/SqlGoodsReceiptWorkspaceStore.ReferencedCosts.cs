@@ -6,7 +6,7 @@ namespace Auraly.Infrastructure.Persistence;
 
 public sealed partial class SqlGoodsReceiptWorkspaceStore
 {
-    internal static string CostVoucherSourceMetadata(string scopedEntries) => $$"""
+    private static string CostVoucherSourceMetadata(string scopedEntries) => $$"""
         SELECT entry.EntryId,COALESCE(NULLIF(TRIM(draft.Description),N''),expense.Description,entry.Description) Observation,
           NULLIF(COALESCE(NULLIF(TRIM(expense.SupplierDocumentNumber),N''),expense.DocumentNumber,
             costDocument.DocumentNumber,NULLIF(TRIM(draft.Reference),N''),lineReference.Reference),entry.EntryNumber) Reference

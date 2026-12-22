@@ -597,8 +597,9 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
         }
         var accountingStatuses = new List<GoodsReceiptAccountingStatus>();
         var laterCosts = new List<GoodsReceiptVoucherCostSnapshot>();
+        var voucherMetadata = new Dictionary<Guid, (string? Reference, string Observation)>();
         GoodsReceiptCostEditSnapshot? latestEdit = null;
-        await using (var accountingCommand = new SqlCommand("""
+        await using (var accountingCommand = new SqlCommand($$"""
             SELECT j.SourceDocumentId,j.SourceDocumentType,j.Status,j.LastErrorCode,j.LastErrorMessage
             FROM dbo.AccountingPostingJobs j
             WHERE j.BusinessId=@BusinessId AND
@@ -651,10 +652,18 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
               AND revision.Status=N'Processed'
               AND JSON_QUERY(payload.PayloadJson,'$.costEdit') IS NOT NULL
             ORDER BY revision.RevisionNumber DESC;
+            DECLARE @ReceiptVoucherKeys TABLE(EntryId uniqueidentifier PRIMARY KEY);
+            INSERT @ReceiptVoucherKeys
+            SELECT DISTINCT entry.EntryId FROM purchasing.GoodsReceiptCostDocuments cost
+            JOIN dbo.AccountingEntries entry ON entry.EntryId=cost.SourceEntryId
+              AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId
+            WHERE cost.GoodsReceiptId=@DocumentId;
+            {{CostVoucherSourceMetadata("@ReceiptVoucherKeys")}};
             """, connection))
         {
             accountingCommand.Parameters.AddWithValue("@DocumentId", documentId);
             accountingCommand.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+            accountingCommand.Parameters.AddWithValue("@TenantId", user.TenantId);
             await using var accountingReader = await accountingCommand.ExecuteReaderAsync(cancellationToken);
             while (await accountingReader.ReadAsync(cancellationToken))
                 accountingStatuses.Add(new(accountingReader.GetGuid(0), accountingReader.GetString(1),
@@ -681,6 +690,10 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             if (await accountingReader.ReadAsync(cancellationToken))
                 latestEdit = GoodsReceiptContractSerializer
                     .DeserializeCostRevision(accountingReader.GetString(0)).CostEdit;
+            await accountingReader.NextResultAsync(cancellationToken);
+            while (await accountingReader.ReadAsync(cancellationToken))
+                voucherMetadata.Add(accountingReader.GetGuid(0),
+                    (accountingReader.IsDBNull(2) ? null : accountingReader.GetString(2), accountingReader.GetString(1)));
         }
 
         var laterByLine = laterCosts
@@ -699,6 +712,11 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
                 RecognizedInventoryCostAmount = line.RecognizedInventoryCostAmount + laterAmount
             };
         }).ToArray();
+        var currentVouchers = (latestEdit?.CurrentReferencedDocuments ??
+            (immutable?.ReferencedCostDocuments ?? []).Concat(laterCosts)).Select(document =>
+            voucherMetadata.TryGetValue(document.EntryId, out var metadata)
+                ? document with { Reference = metadata.Reference, Observation = metadata.Observation }
+                : document).ToArray();
         return new GoodsReceiptDetail(
             documentId, number, status, warehouseId, warehouseName, supplierId,
             supplierName, supplierInvoiceNumber, supplierInvoiceDate, receivedAt,
@@ -714,9 +732,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore(
             latestEdit?.CurrentLines.Sum(line => line.FunctionalTaxAmount) ?? immutable?.FunctionalTaxAmount ?? taxAmount,
             latestEdit?.CurrentFunctionalGrandTotal ?? immutable?.FunctionalGrandTotal ?? grandTotal,
             latestEdit?.CurrentAdditionalDocuments ?? immutable?.AdditionalCostDocuments,
-            accountingStatuses,
-            latestEdit?.CurrentReferencedDocuments ??
-                (immutable?.ReferencedCostDocuments ?? []).Concat(laterCosts).ToArray(), payable,
+            accountingStatuses, currentVouchers, payable,
             latestEdit?.CurrentFinancialDiscount ?? immutable?.FinancialDiscount,
             immutable?.PartySiteId, immutable?.WithholdingConceptCode, costCenterId);
     }
