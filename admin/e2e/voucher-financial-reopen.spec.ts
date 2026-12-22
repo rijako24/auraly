@@ -276,13 +276,79 @@ for (const sample of [
   });
 }
 
+for (const [kind, debit, credit] of [["Payable", 0, 100], ["Receivable", 100, 0]] as const) {
+  test(`referencia y vencimiento solo en una nueva obligación ${kind}`, async ({ page, baseURL }, info) => {
+    const scenario = financialVoucherScenario();
+    scenario.draft.voucherTypeCode = "Accounting";
+    scenario.user.permissions.push("receivables.read");
+    const [initial, counterpart] = scenario.draft.lines;
+    scenario.draft.lines = [
+      { ...initial, accountFunction: kind, value: { ...initial.value, debit, credit, existingPosition: null, reference: null } },
+      { ...counterpart, accountFunction: "General", value: { ...counterpart.value, debit: credit, credit: debit, paymentEvidence: null } },
+    ];
+    await installFinancialVoucherContext(page, baseURL!, scenario);
+    const isPayable = kind === "Payable";
+    const days = isPayable ? 15 : 30;
+    const partyId = scenario.draft.mainPartyId!;
+    const clientId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    if (isPayable) {
+      await page.route("**/parties/role-options?**", route => new URL(route.request().url()).searchParams.get("partyId") === partyId
+        ? route.fulfill({ json: { items: [{ partyId, roleId: partyId, role: "Any", displayName: "Proveedor de prueba",
+          supplierDefaultPaymentDueDays: days }] } })
+        : route.fallback());
+    } else {
+      await page.route("**/portfolio/parties/site-options?**", route => route.fulfill({ json: { items: [{ partyId, roleId: clientId }] } }));
+      await page.route(`**/customers/${clientId}/credit`, route => route.fulfill({ json: { isCreditEnabled: true, defaultDueDays: days } }));
+    }
+    let draft = scenario.draft;
+    let write: SaveVoucherDraft | undefined;
+    await page.route(`**/accounting/manual/drafts/${draft.documentId}`, route => {
+      if (route.request().method() === "PUT") {
+        write = route.request().postDataJSON() as SaveVoucherDraft;
+        draft = { ...draft, ...write, rowVersion: "AAAAAAAAAAM=", lines: write.lines.map((value, index) => ({ ...draft.lines[index], value })) };
+      }
+      return route.fulfill({ json: draft });
+    });
+    await page.goto(`/dashboard/financial-traceability?document=${draft.documentId}`);
+    const opening = page.getByRole("row", { name: "Partida 1", exact: true });
+    const general = page.getByRole("row", { name: "Partida 2", exact: true });
+    await expect(general.getByRole("button", { name: "Datos de la partida 2" })).toHaveCount(0);
+    await opening.getByRole("button", { name: "Datos de la partida 1", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Datos de la partida 1", exact: true });
+    await expect(panel).toBeFocused();
+    await expect(panel.getByLabel("Referencia del documento")).toHaveAttribute("maxlength", kind === "Payable" ? "80" : "64");
+    await expect(panel.getByText(`Plazo del ${isPayable ? "proveedor" : "cliente"} · ${days} días`, { exact: true })).toBeVisible();
+    await panel.getByLabel("Referencia del documento").fill("ORIGEN-482");
+    const due = panel.getByLabel("Vencimiento", { exact: true });
+    if (isPayable) await expect(due).not.toHaveText("Selecciona una fecha");
+    else await panel.getByRole("button", { name: /^Usar / }).click();
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await panel.screenshot({ path: info.outputPath(`plazo-${viewport.width}.png`) });
+    }
+    await panel.getByRole("button", { name: "Ocultar datos", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: /Detalles de la partida/ })).toHaveCount(0);
+    await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();
+    expect(write?.lines[0]).toMatchObject({ reference: "ORIGEN-482", debit, credit });
+    if (isPayable) expect(write?.lines[0].dueDate ?? null).toBeNull();
+    else expect(write?.lines[0].dueDate).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(write?.lines[1].dueDate ?? null).toBeNull();
+  });
+}
+
 for (const scenarioType of ["caja", "tarjeta", "legacy"]) {
   const legacy = scenarioType === "legacy";
   const card = scenarioType === "tarjeta";
   test(`vínculos existentes y evidencia se guardan sin selector de grupos ni sesión desde ${scenarioType}`, async ({ page, baseURL }) => {
     const scenario = financialVoucherScenario();
     scenario.draft.voucherTypeCode="Accounting";
-    if (card) {
+    if (legacy) {
+      scenario.draft.lines[1].accountFunction = "General";
+      scenario.draft.lines[1].accountName = "Fletes";
+      scenario.draft.lines[1].value.reference = "FLETE-012";
+    } else if (card) {
       const payment = scenario.draft.lines[1];
       payment.accountName = "Tarjeta";
       payment.accountFunction = "CardClearing";
@@ -326,28 +392,35 @@ for (const scenarioType of ["caja", "tarjeta", "legacy"]) {
     });
     await page.goto(`/dashboard/financial-traceability?document=${draft.documentId}`);
     if (legacy) await page.getByRole("button", { name: "Usar captura financiera", exact: true }).click();
-    await page.getByRole("button", { name: "Detalles de la partida 2", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Detalles de la partida 2", exact: true });
-    await expect(dialog.getByRole("combobox", { name: "Grupo de la partida" })).toHaveCount(0);
-    await expect(dialog.getByRole("combobox", {name:"Forma de pago de la partida"})).toHaveCount(0);
+    const row = page.getByRole("row", { name: "Partida 2", exact: true });
+    const action = row.getByRole("button", { name: "Datos de la partida 2", exact: true });
     if (legacy) {
-      await expect(dialog.getByLabel("Autorización del pago")).toHaveCount(0);
-      await dialog.getByLabel("Referencia del documento").fill("FLETE-012");
-    } else if (card) {
-      await expect(dialog.getByLabel("Referencia del documento")).toHaveCount(0);
-      await expect(dialog.getByText("Vencimiento de nueva obligación")).toHaveCount(0);
-      await expect(dialog.getByLabel("Efectivo entregado en la partida")).toHaveCount(0);
-      await dialog.getByLabel("Autorización del pago", { exact: true }).fill("AP-123");
-      await dialog.getByRole("combobox", { name: "Franquicia del pago" }).click();
-      await page.getByRole("option", { name: "Visa", exact: true }).click();
+      await expect(action).toHaveCount(0);
+      await expect(row.getByLabel("Referencia del documento")).toHaveCount(0);
     } else {
-      await expect(dialog.getByLabel("Autorización del pago")).toHaveCount(0);
-      await expect(dialog.getByRole("combobox", { name: "Franquicia del pago" })).toHaveCount(0);
-      await expect(dialog.getByLabel("Efectivo entregado en la partida")).toHaveValue("100");
-      await dialog.getByLabel("Observación del pago", { exact: true }).fill("Evidencia conservada");
+      await action.click();
+      const panel = page.getByRole("region", { name: "Datos de la partida 2", exact: true });
+      await expect(panel).toBeFocused();
+      await expect(panel.getByLabel("Referencia del documento")).toHaveCount(0);
+      await expect(row.getByLabel("Referencia del documento")).toHaveCount(0);
+      await expect(panel.getByLabel("Vencimiento", { exact: true })).toHaveCount(0);
+      await expect(panel.getByRole("combobox", { name: /Grupo de la partida|Forma de pago de la partida/ })).toHaveCount(0);
+      if (card) {
+        await expect(panel.getByLabel("Efectivo entregado en la partida")).toHaveCount(0);
+        await panel.getByLabel("Autorización del pago", { exact: true }).fill("AP-123");
+        await panel.getByRole("combobox", { name: "Franquicia del pago" }).click();
+        await page.getByRole("option", { name: "Visa", exact: true }).click();
+      } else {
+        await expect(panel.getByLabel("Autorización del pago")).toHaveCount(0);
+        await expect(panel.getByRole("combobox", { name: "Franquicia del pago" })).toHaveCount(0);
+        await expect(panel.getByLabel("Efectivo entregado en la partida")).toHaveValue("100");
+        await panel.getByLabel("Observación del pago", { exact: true }).fill("Evidencia conservada");
+      }
+      await panel.getByRole("button", { name: "Ocultar datos" }).click();
+      await expect(action).toBeFocused();
+      await expect(page.getByRole("button", { name: "Datos de la partida 1", exact: true })).toHaveCount(0);
     }
-    await dialog.getByRole("button", { name: "Cerrar detalles" }).click();
-    if (!legacy) await expect(page.getByRole("button", { name: "Detalles de la partida 1", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: /Detalles de la partida|Datos de la partida/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /sesión de trabajo|cierre de caja/i })).toHaveCount(0);
     await page.getByRole("button", { name: "Guardar borrador", exact: true }).click();
     await expect(page.getByRole("button", { name: "Guardar borrador", exact: true })).toBeDisabled();

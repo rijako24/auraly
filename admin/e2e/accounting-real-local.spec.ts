@@ -303,16 +303,13 @@ test("asiento libre real conserva terceros y bases al guardar, contabilizar y cl
   await page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true }).click();
   await page.getByRole("option").filter({ hasText: parties[0].displayName }).click();
   await expect(page.getByRole("columnheader", { name: "Centro de costo" })).toBeVisible();
-  const reference = `REAL-${randomUUID()}`;
   await page.getByLabel("Descripción", { exact: true }).fill("Reclasificación verificada desde la vista");
   const first = page.getByRole("row", { name: "Partida 1", exact: true });
-  await page.getByRole("button", { name: "Detalles de la partida 1", exact: true }).click();
-  const firstDetails = page.getByRole("dialog", { name: "Detalles de la partida 1", exact: true });
-  await firstDetails.getByLabel("Referencia del documento", { exact: true }).fill(reference);
-  await firstDetails.getByRole("button", { name: "Cerrar detalles", exact: true }).click();
   await first.getByRole("combobox", { name: "Seleccionar cuenta contable" }).click();
   await page.getByPlaceholder("Buscar por código o nombre…").fill(debitAccount.code);
   await page.getByRole("option", { name: new RegExp(`^${debitAccount.code} · `) }).click();
+  await expect(first.getByRole("button", { name: /(?:Detalles|Datos) de la partida/ })).toHaveCount(0);
+  await expect(first.getByLabel("Referencia del documento", { exact: true })).toHaveCount(0);
   await first.getByLabel("Descripción de la partida", { exact: true }).fill("Partida deudora real");
   await first.getByLabel("Base de la partida", { exact: true }).fill("-12.3456");
   await first.getByLabel("Débito de la partida", { exact: true }).fill("1200.1234");
@@ -335,7 +332,7 @@ test("asiento libre real conserva terceros y bases al guardar, contabilizar y cl
   expect(saved.sentAt).toBeNull();
   expect(saved.row.entryId).toBeNull();
   expect(saved.mainPartyId).toBe(parties[0].partyId);
-  expect(saved.lines[0].value.reference).toBe(reference);
+  expect(saved.lines[0].value.reference ?? null).toBeNull();
   expect(saved.lines.map(line => line.value.partyId)).toEqual(parties.map(party => party.partyId));
   expect(saved.lines.map(line => line.value.baseAmount)).toEqual([-12.3456, 0]);
   await expect(page).toHaveURL(new RegExp(`document=${saved.documentId}`));
