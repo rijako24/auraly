@@ -6308,7 +6308,9 @@ La actualización directa de RC105 a RC107 incluye el mismo script de catálogo 
 
 ### Función financiera del auxiliar y selección automática
 
-La función financiera pertenece al auxiliar en el PUC. El selector usa el
+La función financiera pertenece al auxiliar en el PUC. En el alta el selector
+queda visible y se habilita al completar un código de auxiliar, tipo y
+naturaleza. El selector usa el
 catálogo existente y el dominio valida tipo, naturaleza, tercero y dimensiones
 de tesorería. La clasificación comercial es explícita por auxiliar. Las cuentas
 de nómina conservan su tipo y naturaleza y el origen de nómina conserva sus

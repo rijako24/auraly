@@ -80,6 +80,8 @@ export function AccountEditor({ tenantId, account, types, typesLoading, typesErr
   const failed = balances.isError ? balances : functions.isError ? functions : null;
   const loading = balances.isPending || functions.isPending;
   const configurationDisabled = locked || save.isPending || account?.isActive === false;
+  const canChooseFunction = allowsPosting && !!type && !!balanceSide &&
+    (!locked || canEnablePortfolio) && !save.isPending && account?.isActive !== false;
   const validatesProperties = !account || propertiesChanged;
   const compatible = functionCode === "General" || eligible.includes(functionCode);
   const canSave = !save.isPending && !!code && code.length !== 3 && code.length !== 5 && !!name.trim() && !!type &&
@@ -108,14 +110,16 @@ export function AccountEditor({ tenantId, account, types, typesLoading, typesErr
               <SelectContent>{balances.data?.map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
             </Select>
           </div>
-          {allowsPosting && <div className="space-y-2">
+          {(!account || allowsPosting) && <div className="space-y-2">
             <Label htmlFor="puc-function">Función financiera</Label>
-            <Select value={functionCode} disabled={!balanceSide || (configurationDisabled && !canEnablePortfolio) || save.isPending || account?.isActive === false}
+            <Select value={allowsPosting && type && balanceSide ? functionCode : ""} disabled={!canChooseFunction}
               onValueChange={value => { setFinancialFunction(value); setBankId(""); setPaymentMethodId(""); setPickedBank(null); }}>
-              <SelectTrigger id="puc-function"><SelectValue/></SelectTrigger>
+              <SelectTrigger id="puc-function"><SelectValue placeholder="Seleccionar función"/></SelectTrigger>
               <SelectContent>{functions.data?.filter(item => item.code === functionCode || item.code === "General" || eligible.includes(item.code))
                 .map(item => <SelectItem key={item.code} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
             </Select>
+            {!account && (!allowsPosting || !type || !balanceSide) &&
+              <p className="text-xs text-muted-foreground">Completa el código de auxiliar, el tipo y la naturaleza para elegir la función.</p>}
             {guidance[functionCode] && <p className="text-xs text-muted-foreground">{guidance[functionCode]}</p>}
             {locked && <p className="text-xs text-muted-foreground">{canEnablePortfolio
               ? "Puedes habilitar cartera o anticipos para los próximos comprobantes. Los movimientos anteriores se conservan."

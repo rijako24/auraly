@@ -262,6 +262,8 @@ test("el PUC crea desde el encabezado y conserva el formulario cuando hay confli
   const state = await openPuc(page, baseURL!);
   await page.getByRole("button", { name: "Nueva cuenta", exact: true }).click();
   await expect(page.getByRole("button", { name: "Crear cuenta", exact: true })).toBeDisabled();
+  await expect(page.getByLabel("Función financiera", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Función financiera", { exact: true })).toBeDisabled();
   await expect(page.getByLabel("Sede del auxiliar", { exact: true })).toHaveCount(0);
   await expect(page.locator("#puc-business")).toHaveCount(0);
   await expect(page.getByRole("dialog")).toContainText("se comparte entre todas sus sedes");
@@ -309,6 +311,31 @@ test("el PUC crea desde el encabezado y conserva el formulario cuando hay confli
   state.failList = false;
   await page.getByRole("button", { name: "Reintentar", exact: true }).click();
   await expect(page.getByRole("cell", { name: initial.name, exact: true })).toBeVisible();
+});
+
+test("nueva cuenta PUC permite elegir y guardar desde el alta su función financiera", async ({ page, baseURL }) => {
+  const state = await openPuc(page, baseURL!);
+  await page.getByRole("button", { name: "Nueva cuenta", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Nueva cuenta PUC", exact: true });
+  const selector = dialog.getByRole("combobox", { name: "Función financiera", exact: true });
+  await expect(selector).toBeVisible();
+  await expect(selector).toBeDisabled();
+  await dialog.getByLabel("Código PUC", { exact: true }).fill("13300599");
+  await dialog.getByLabel("Nombre", { exact: true }).fill("Anticipo nuevo de proveedor");
+  await dialog.getByLabel("Tipo de cuenta", { exact: true }).click();
+  await page.getByRole("option", { name: "Activo", exact: true }).click();
+  await expect(selector).toBeDisabled();
+  await dialog.getByLabel("Naturaleza del saldo", { exact: true }).click();
+  await page.getByRole("option", { name: "Débito", exact: true }).click();
+  await selector.click();
+  await expect(page.getByRole("option", { name: "Cuenta por pagar", exact: true })).toHaveCount(0);
+  await page.getByRole("option", { name: "Anticipo a proveedor", exact: true }).click();
+  await expect(dialog.getByRole("checkbox", { name: "Exigir tercero en cada partida" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Crear cuenta", exact: true }).click();
+  const row = page.getByRole("row").filter({ hasText: "Anticipo nuevo de proveedor" });
+  await expect(row.getByRole("cell", { name: "Anticipo a proveedor", exact: true })).toBeVisible();
+  expect(state.writes).toMatchObject([{ code: "13300599", allowsPosting: true, requiresParty: true,
+    semantics: { balanceSide: "Debit", financialFunction: "SupplierAdvance" } }]);
 });
 
 test("el selector configura costo por distribuir y conserva el tercero", async ({ page, baseURL }) => {
