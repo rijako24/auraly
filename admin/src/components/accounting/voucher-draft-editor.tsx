@@ -388,6 +388,12 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   }
   async function saveAndPost() {
     if (busy || saved?.sentAt) return;
+    const excessiveWithholding = payableTargets.find(({ value }) => withholdingsByLine.has(value.lineId!) &&
+      Number((capturedReductions.get(value.lineId!) ?? 0).toFixed(4)) > value.debit);
+    if (excessiveWithholding) {
+      setError(`La retención y los ajustes superan el valor aplicado a ${excessiveWithholding.value.reference || "la factura"}.`);
+      return;
+    }
     if (!form.adjustment && differencePending) {
       setError(cashReceipt && difference>0
         ? `Faltan ${money.format(difference)} por clasificar. Si recibiste ese excedente como anticipo, agrega una partida con la cuenta de anticipo correspondiente y su valor; también puedes corregir el importe recibido o aplicado. No se ha creado un anticipo automático.`
@@ -610,6 +616,15 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
         .map(line => line.value.existingPosition!.subledgerId)]).size > 1) {
       setError("Este recibo tiene varias formas de pago y admite una sola factura. Retira las formas adicionales para agregar otra factura."); return;
     }
+    const selection = added[0]?.value;
+    const position = selection?.existingPosition;
+    const payableId = position?.subledgerKind === "Payable"
+      ? payableTargetsByPosition.get(position.subledgerId)?.value.lineId : undefined;
+    if (selection && payableId && withholdingsByLine.has(payableId) &&
+      Number((capturedReductions.get(payableId) ?? 0).toFixed(4)) > selection.debit) {
+      setError("El valor a aplicar debe cubrir la retención y los ajustes de la factura.");
+      return;
+    }
     added = bindDocumentLines(added, form.documentId);
     setLines(previous => {
       const current = bindDocumentLines(previous,form.documentId);
@@ -663,7 +678,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   function copyMainPartyToLines() {
     const partyId = form.mainPartyId;
     if (!partyId || readOnly || supportCancellation) return;
-    setLines(current => current.map(line => line.value.existingPosition ? line : {
+    setLines(current => current.map(line => line.value.existingPosition ||
+      form.voucherTypeCode === "Disbursement" && line.value.withholding ? line : {
       ...line,
       value: { ...line.value, partyId },
       partyName: mainParty.name,
@@ -674,9 +690,8 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
 
   function replicateDescription() {
     if (!form.description.trim() || readOnly || supportCancellation) return;
-    setLines(current => current.map(line => ({
-      ...line, value: { ...line.value, description: form.description.trim() },
-    })));
+    setLines(current => current.map(line => form.voucherTypeCode === "Disbursement" && line.value.withholding
+      ? line : { ...line, value: { ...line.value, description: form.description.trim() } }));
     markChanged();
   }
 
@@ -726,10 +741,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     const canAdd = remainingLineCapacity > 0 && maximumAmount > 0;
 
     return {
-      disabled: busy || !!activePayableTarget || !canAdd && applied.length === 0,
-      open: () => setPayableWithholding({ targetId: invoiceId, editing: canAdd }),
+      disabled: busy || !expanded && (!!activePayableTarget || !canAdd && applied.length === 0),
+      active: !!expanded,
+      setOpen: (open: boolean) => setPayableWithholding(open ? { targetId: invoiceId, editing: applied.length === 0 } : null),
       content: expanded && <section aria-label={`Retención de ${documentLabel}`} className="min-w-0 space-y-2.5">
-        {!!applied.length && <>
+        {!!applied.length && !expanded.editing && <>
           <ul className="divide-y rounded-md border bg-background">
             {applied.map(line => <li key={line.value.lineId} className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-sm">
               <span className="min-w-0 break-words"><span className="font-medium">{line.value.description}</span>
@@ -737,7 +753,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
               <div className="flex shrink-0 items-center gap-1.5">
                 <span className="font-medium tabular-nums">{money.format(line.value.credit)}</span>
                 <Button type="button" variant="ghost" size="icon" className="size-8" disabled={busy || !!activePayableTarget}
-                  aria-label={`Editar retención ${line.value.description}`} onClick={() => setPayableWithholding({ targetId: invoiceId, editing: true, lineId: line.value.lineId })}><Pencil /></Button>
+                  aria-label={`Editar retención ${line.value.description}`} onClick={() => setPayableWithholding({ targetId: invoiceId, editing: true, lineId: line.value.lineId! })}><Pencil /></Button>
                 <Button type="button" variant="ghost" size="icon" className="size-8" disabled={busy || !!activePayableTarget}
                   aria-label={`Quitar retención ${line.value.description}`} onClick={() => {
                     setLines(current => current.filter(item => item.value.lineId !== line.value.lineId));
@@ -747,7 +763,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
               </div>
             </li>)}
           </ul>
-          <p className="text-right text-sm">Neto de la factura <strong>{money.format(invoice.value.debit - discount - reduced)}</strong></p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={busy || !canAdd}
+              onClick={() => setPayableWithholding({ targetId: invoiceId, editing: true })}>Agregar otra</Button>
+            <p className="ml-auto text-sm">Neto de la factura <strong>{money.format(invoice.value.debit - discount - reduced)}</strong></p>
+          </div>
         </>}
         {expanded.editing && <ManualWithholdingFields key={expanded.lineId ?? invoiceId} inline manualBase
           initial={previous?.value.withholding ?? undefined} loading={catalog.isFetching}
@@ -969,6 +989,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
             const destinationIndex = receiptReady ? index - receiptTenders.length : -1;
             const destination = destinationIndex >= 0 ? receiptDestinations[destinationIndex] : undefined;
             const remaining = Number((difference - item.value.debit + item.value.credit).toFixed(4));
+            const lockedWithholding = form.voucherTypeCode === "Disbursement" && !!item.value.withholding;
             const canFill = !readOnly && !fiscalDocument && !supportCancellation && !item.value.withholding;
             const canBalance = !readOnly && !fiscalDocument && !item.value.withholding &&
               !item.value.existingPosition && !item.value.paymentEvidence && !item.value.financialConceptId;
@@ -997,11 +1018,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
                     partyName: mainParty.name, partyIdentification: mainParty.identification,
                   }))}
               </div></td>
-              <td className="p-1"><div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><CostCenterSelect value={item.value.costCenterId ?? soleCenter} onChange={value=>updateValue(index,{costCenterId:value})} selected={item.value.costCenterId ? centers.data?.get(item.value.costCenterId) : centerOptions.sole} selectedName={item.costCenterName} disabled={busy||readOnly} ariaLabel={`Centro de costo de la partida ${index+1}`}/></div>
+              <td className="p-1"><div className="flex min-w-0 items-center"><div className="min-w-0 flex-1"><CostCenterSelect value={item.value.costCenterId ?? soleCenter} onChange={value=>updateValue(index,{costCenterId:value})} selected={item.value.costCenterId ? centers.data?.get(item.value.costCenterId) : centerOptions.sole} selectedName={item.costCenterName} disabled={busy || readOnly || lockedWithholding} ariaLabel={`Centro de costo de la partida ${index+1}`}/></div>
                 {canFill && !item.value.costCenterId && !soleCenter && sharedCenter &&
                   quickFill(`Copiar centro de costo de los documentos a la partida ${index + 1}`, () => updateValue(index, { costCenterId: sharedCenter }))}
               </div></td>
-              <td className="p-1"><div className="flex min-w-0 items-center"><Input required={requiresLineDescription} disabled={receiptReady} maxLength={500} aria-label="Descripción de la partida" placeholder={requiresLineDescription ? "Descripción u observación" : "Descripción general si se deja vacía"} value={item.value.description} onChange={event => updateValue(index, { description: event.target.value })} className="h-9 min-w-0" />
+              <td className="p-1"><div className="flex min-w-0 items-center"><Input required={requiresLineDescription} disabled={receiptReady || lockedWithholding} maxLength={500} aria-label="Descripción de la partida" placeholder={requiresLineDescription ? "Descripción u observación" : "Descripción general si se deja vacía"} value={item.value.description} onChange={event => updateValue(index, { description: event.target.value })} className="h-9 min-w-0" />
                 {canFill && !item.value.description.trim() && form.description.trim() &&
                   quickFill(`Copiar descripción a la partida ${index + 1}`, () => updateValue(index, { description: form.description.trim() }))}
               </div></td>

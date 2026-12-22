@@ -28,6 +28,7 @@ for (const numberOfInvoices of [1, 2]) {
       items: debts.map(line => ({
         subledgerKind: "Payable", subledgerId: line.value.existingPosition!.subledgerId,
         sourceDocumentId: scenario.documentId, documentNumber: line.value.reference,
+        observation: `Observación de origen de ${line.value.reference}`,
         occurredAt: initial.occurredAt, currencyCode: "COP", outstandingAmount: 100, availableAmount: 100,
         openingCredit: 100, accountId: line.value.accountId, partyId: initial.mainPartyId,
       })),
@@ -64,6 +65,7 @@ for (const numberOfInvoices of [1, 2]) {
     const invoice = (index: number) => main.getByRole("row", { name: `Documento FACT-${index + 1}`, exact: true });
     const editor = (index: number) => main.getByRole("region", { name: `Retención de FACT-${index + 1}`, exact: true });
     const addWithholding = (index: number) => invoice(index).getByRole("button", { name: "Agregar retención", exact: true });
+    const hideWithholding = (index: number) => invoice(index).getByRole("button", { name: "Ocultar retenciones", exact: true });
     await expect(main.getByRole("heading", { name: "Comprobante de egreso" })).toBeVisible();
     await main.getByRole("button", { name: "Ver documentos", exact: true }).click();
     await expect(invoice(0).getByRole("button", { name: "Actualizar abono", exact: true })).toBeVisible();
@@ -71,6 +73,7 @@ for (const numberOfInvoices of [1, 2]) {
     expect(catalogReads).toBe(0);
     for (let index = 0; index < numberOfInvoices; index++) {
       const target = editor(index);
+      await expect(invoice(index).getByText(`Observación de origen de FACT-${index + 1}`, { exact: true })).toBeVisible();
       await addWithholding(index).click();
       await target.getByRole("combobox", { name: "Retención", exact: true }).click();
       await expect(page.getByRole("option", { name: /Solo ventas/ })).toHaveCount(0);
@@ -88,9 +91,10 @@ for (const numberOfInvoices of [1, 2]) {
         for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }, { width: 820, height: 900 }, { width: 390, height: 844 }]) {
           await page.setViewportSize(viewport);
           await invoice(index).scrollIntoViewIfNeeded();
-          const row = (await invoice(index).boundingBox())!;
-          const form = (await target.boundingBox())!;
-          expect(form.y).toBeGreaterThanOrEqual(row.y + row.height);
+          const balance = (await invoice(index).getByText(/^\$\s*100$/).boundingBox())!;
+          const amount = (await invoice(index).getByRole("textbox", { name: `Abono a FACT-${index + 1}` }).boundingBox())!;
+          expect(Math.abs(balance.y + balance.height / 2 - amount.y - amount.height / 2)).toBeLessThanOrEqual(2);
+          expect(amount.width).toBeLessThan(180);
           expect(await target.evaluate(node => node.scrollWidth <= node.clientWidth), `Desborde a ${viewport.width}px`).toBe(true);
           await main.getByRole("region", { name: "Documentos pendientes del tercero" }).screenshot({
             path: info.outputPath(`egreso-retencion-${viewport.width}.png`),
@@ -101,8 +105,11 @@ for (const numberOfInvoices of [1, 2]) {
       await target.getByRole("button", { name: "Agregar retención", exact: true }).click();
       await expect(target).toContainText("Neto de la factura");
       await expect(target).toContainText(/\$\s*90/);
+      await hideWithholding(index).click();
+      await expect(target).toHaveCount(0);
     }
     await addWithholding(0).click();
+    await editor(0).getByRole("button", { name: "Agregar otra", exact: true }).click();
     await expect(editor(0).getByText("No hay más retenciones disponibles para esta operación.")).toBeVisible();
     await editor(0).getByRole("button", { name: "Cancelar", exact: true }).click();
     await editor(0).getByRole("button", { name: `Editar retención ${ruleName}`, exact: true }).click();
@@ -110,12 +117,33 @@ for (const numberOfInvoices of [1, 2]) {
     await editor(0).getByRole("textbox", { name: "Base de retención", exact: true }).fill("80");
     await editor(0).getByRole("button", { name: "Guardar cambios", exact: true }).click();
     await expect(editor(0)).toContainText(/\$\s*92/);
+    const retentionRow = main.getByRole("row", { name: `Partida ${numberOfInvoices + 2}`, exact: true });
+    const base = retentionRow.getByRole("textbox", { name: "Base de la partida", exact: true });
+    const credit = retentionRow.getByRole("textbox", { name: "Crédito de la partida", exact: true });
+    await expect(base).toBeDisabled();
+    await expect(credit).toBeDisabled();
+    await expect(base).toHaveValue("80");
+    await expect(credit).toHaveValue("8");
     await editor(0).getByRole("button", { name: `Editar retención ${ruleName}`, exact: true }).click();
     await editor(0).getByRole("textbox", { name: "Base de retención", exact: true }).fill("100");
     await editor(0).getByRole("button", { name: "Guardar cambios", exact: true }).click();
+    await hideWithholding(0).click();
+    const payment = invoice(0).getByRole("textbox", { name: "Abono a FACT-1", exact: true });
+    await payment.fill("5");
+    await invoice(0).getByRole("button", { name: "Actualizar abono" }).click();
+    await expect(main.getByText("El valor a aplicar debe cubrir la retención y los ajustes de la factura.")).toBeVisible();
+    await payment.fill("95");
+    await invoice(0).getByRole("button", { name: "Actualizar abono" }).click();
+    await addWithholding(0).click();
+    await expect(editor(0)).toContainText(/\$\s*85/);
+    await expect(base).toHaveValue("100");
+    await expect(credit).toHaveValue("10");
+    await hideWithholding(0).click();
+    await payment.fill("100");
+    await invoice(0).getByRole("button", { name: "Actualizar abono" }).click();
     expect(catalogReads).toBe(1);
     const cashRow = main.getByRole("row", { name: `Partida ${numberOfInvoices + 1}`, exact: true });
-    await cashRow.getByRole("button", { name: /Cuadrar .* en crédito/ }).click();
+    await cashRow.getByRole("textbox", { name: "Crédito de la partida", exact: true }).fill(String(numberOfInvoices * 90));
     await expect(cashRow.getByRole("textbox", { name: "Crédito de la partida", exact: true })).toHaveValue(String(numberOfInvoices * 90));
     await main.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
     await expect(page).toHaveURL(/financial-traceability$/);

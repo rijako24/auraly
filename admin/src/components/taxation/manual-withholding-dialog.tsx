@@ -59,7 +59,7 @@ export function ManualWithholdingFields({ rules, initial, bases, onClose, onAppl
   };
   const Footer = inline ? "div" : DialogFooter;
   return <>
-    <div className={inline ? "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 md:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)]" : "space-y-4"}>
+    <div className={inline ? "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3 sm:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)]" : "space-y-4"}>
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p>
         : loading ? <p role="status">Cargando retenciones…</p>
         : !rules.length ? <p className="text-sm text-muted-foreground">No hay más retenciones disponibles para esta operación.</p>
@@ -74,7 +74,7 @@ export function ManualWithholdingFields({ rules, initial, bases, onClose, onAppl
           {inline && rule?.purchaseAccountCode && <p className="break-words text-xs text-muted-foreground">PUC {rule.purchaseAccountCode} · {rule.purchaseAccountName}</p>}
         </div>}
       {rule && values && <>
-        <div className={inline ? "grid gap-3 sm:grid-cols-2 md:col-span-2" : "grid gap-3 sm:grid-cols-2"}>
+        <div className={inline ? "grid gap-3 min-[380px]:grid-cols-2 sm:col-span-2" : "grid gap-3 sm:grid-cols-2"}>
           <div className="space-y-2"><Label>{rule.kind === "Vat" ? "Base de IVA" : "Base sin impuestos"}</Label>
             <FormattedNumberInput ariaLabel="Base de retención" kind="currency" value={values.basis || ""}
               onValueChange={v => setDraft({ ...draft, taxableBase: !manualBase && v === values.available ? null : v ?? 0, amount: null })}/>
@@ -84,14 +84,14 @@ export function ManualWithholdingFields({ rules, initial, bases, onClose, onAppl
               onValueChange={v => setDraft({ ...draft, amount: v === values.expected ? null : v ?? 0 })}/>
           </div>
         </div>
-        {showBaseMessages && <div className="space-y-1 text-sm md:col-span-full">
+        {showBaseMessages && <div className="space-y-1 text-sm sm:col-span-full">
           {(!inline || rule.minimumBase > 0) && <p className="text-muted-foreground">Base mínima de la operación · {pesos.format(rule.minimumBase)}</p>}
           {values.belowMinimum && <p role="alert" className="text-amber-700">El subtotal está por debajo de la base mínima.</p>}
           {!manualBase && values.basis > values.available && <p role="alert" className="text-destructive">La base supera {pesos.format(values.available)}.</p>}
           {values.amount > values.basis && <p role="alert" className="text-destructive">El valor supera la base.</p>}
           {exceedsPosition && <p role="alert" className="text-destructive">La retención supera el valor disponible para aplicar a la factura.</p>}
         </div>}
-        {values.needsReason && <div className="space-y-2 md:col-span-full"><Label htmlFor={draft.manualLineId}>Motivo del ajuste</Label>
+        {values.needsReason && <div className="space-y-2 sm:col-span-full"><Label htmlFor={draft.manualLineId}>Motivo del ajuste</Label>
           <Textarea id={draft.manualLineId} required maxLength={500} value={draft.reason}
             onChange={event => setDraft({ ...draft, reason: event.target.value })}/></div>}
       </>}

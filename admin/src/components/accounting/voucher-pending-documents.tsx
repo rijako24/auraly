@@ -18,7 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 type Kind = AccountingOpenPosition["subledgerKind"];
 type LinkedPosition = { subledgerKind: Kind; subledgerId: string; amount: number; financialDiscountEarned?: boolean | null; creditCrossing?: boolean };
 export type VoucherCreditTarget = VoucherDraftLineView & { availableForCreditAmount: number };
-type WithholdingAction = { disabled: boolean; open: () => void; content?: ReactNode };
+type WithholdingAction = { disabled: boolean; active: boolean; setOpen: (open: boolean) => void; content?: ReactNode };
 type GetWithholding = (position: AccountingOpenPosition, documentLabel: string) => WithholdingAction | undefined;
 
 const supportedKind = (value: string): value is Kind =>
@@ -40,6 +40,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
     maximumFractionDigits: 4,
   }), [position.currencyCode]);
   const documentLabel = position.supplierInvoiceNumber?.trim() || position.fiscalNumber?.trim() || position.documentNumber;
+  const observation = position.observation?.trim();
   const withholding = getWithholding?.(position, documentLabel);
   const assistedCredit = (voucherTypeCode === "CashReceipt" || voucherTypeCode === "Disbursement") &&
     (kind === "CustomerCredit" || kind === "SupplierCredit");
@@ -84,10 +85,10 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
     onAdd(createVoucherPositionLines(position, amount, decision), position);
   }
 
-  return <><tr className={`border-t align-top text-sm ${details ? "" : "grid grid-cols-2 items-end sm:table-row"}`} aria-label={`Documento ${documentLabel}`}>
-    <td className="p-2"><button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => onOpenOrigin(position.sourceDocumentId)}>{documentLabel}</button>
+  return <><tr className={`border-t align-top text-sm ${details ? "" : "grid grid-cols-2 items-start sm:table-row"}`} aria-label={`Documento ${documentLabel}`}>
+    <td className={details ? "p-2" : "col-span-2 min-w-0 p-2"}><button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => onOpenOrigin(position.sourceDocumentId)}>{documentLabel}</button>
       <p className="text-xs text-muted-foreground">{documentLabel !== position.documentNumber && [position.documentNumber, " · "]}{position.occurredAt.slice(0, 10)}</p>
-      {position.observation?.trim() && <p className="line-clamp-2 break-words text-xs text-muted-foreground" title={position.observation}>{position.observation}</p>}
+      {observation && <p className="mt-1 line-clamp-2 max-w-sm whitespace-pre-line break-words text-xs text-muted-foreground" title={observation}>{observation}</p>}
       {details && <p className="text-xs text-muted-foreground">{position.partyName}{position.partyIdentification ? ` · ${position.partyIdentification}` : ""}</p>}
       {position.creditNature === "Advance" && <p className="text-xs font-medium text-primary">Anticipo</p>}
       {position.currencyCode !== "COP" && <p className="text-xs text-muted-foreground">Moneda: {position.currencyCode ?? "Por conciliar"}</p>}
@@ -97,10 +98,12 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
     <td className="p-2 text-right">{money.format(position.originalAmount)}</td>
     <td className="p-2 text-right">{position.paidAmount == null ? "—" : money.format(position.paidAmount)}</td>
     <td className="p-2 text-right">{position.otherMovementsAmount == null ? "—" : money.format(position.otherMovementsAmount)}</td></>}
-    <td className="p-2 text-right">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Saldo</span>}{money.format(position.outstandingAmount)}{(details || position.availableAmount !== position.outstandingAmount) && <p className="text-xs text-muted-foreground">Disponible: {money.format(position.availableAmount)}</p>}
+    <td className="p-2 text-right">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Saldo</span>}
+      <span className="flex min-h-9 items-center justify-end tabular-nums">{money.format(position.outstandingAmount)}</span>
+      {(details || position.availableAmount !== position.outstandingAmount) && <p className="text-xs text-muted-foreground">Disponible: {money.format(position.availableAmount)}</p>}
       {linkedAmount !== null && linkedAmount !== amount && <p className="text-xs text-primary">En este comprobante: {money.format(linkedAmount)}</p>}</td>
     {details && <td className="p-2 whitespace-nowrap">{position.overdueDays == null ? "—" : position.overdueDays === 0 ? "Al día" : `${position.overdueDays} días`}</td>}
-    <td className="min-w-0 p-2">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Abono</span>}<div className="flex min-w-0 items-center gap-1">
+    <td className="min-w-0 p-2">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Abono</span>}<div className="flex w-full min-w-0 max-w-44 items-center gap-1">
         <div className="min-w-0 flex-1"><FormattedNumberInput kind="currency" placeholder="0" ariaLabel={`Abono a ${documentLabel}`} value={amount ?? ""} onValueChange={setAmount} /></div>
         <Button type="button" size="icon" variant="outline" className="shrink-0" title="Usar saldo disponible"
           aria-label={"Usar saldo disponible de " + documentLabel}
@@ -109,17 +112,19 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
       </div>
       {amount !== null && amount > (assistedCredit ? remainingCredit : availableForMoney) && <p role="alert" className="text-xs text-destructive">Supera el disponible.</p>}
       {assistedCredit && remainingCredit !== amount && remainingCredit !== position.availableAmount && <p className="text-xs text-muted-foreground">Por aplicar aquí: {money.format(remainingCredit)}</p>}</td>
-    <td className={details ? "p-2" : "p-2 text-right sm:text-left"}>{assistedCredit
+    <td className={details ? "p-2" : "col-span-2 p-2"}>
+      <div className={`flex flex-wrap items-center gap-1.5 ${details ? "" : "justify-end sm:justify-start"}`}>{assistedCredit
       ? <Button size="sm" disabled={remainingCredit <= 0 || !!position.openingLinkIssue || position.currencyCode !== "COP" || !position.accountId}
           onClick={() => setCrossOpen(current => !current)}>Cruzar</Button>
       : <Button size="sm" disabled={!canAdd || !!addBlockReason} onClick={add}>{editableLinked.length === 1 ? "Actualizar abono" : "Agregar a partidas"}</Button>}
-      {withholding && <div><Button type="button" size="sm" variant="ghost" className="mt-1"
-        disabled={withholding.disabled} aria-expanded={!!withholding.content}
-        onClick={withholding.open}>Agregar retención</Button></div>}
+      {withholding && <Button type="button" size="sm" variant="ghost" disabled={withholding.disabled}
+        aria-expanded={withholding.active} aria-controls={withholding.active ? `retencion-${position.subledgerId}` : undefined}
+        onClick={() => withholding.setOpen(!withholding.active)}>{withholding.active ? "Ocultar retenciones" : "Agregar retención"}</Button>}</div>
       {addBlockReason && <p className="mt-1 max-w-56 text-xs text-muted-foreground">{addBlockReason}</p>}</td>
   </tr>
-  {withholding?.content && <tr className={`border-t bg-muted/20 ${details ? "" : "block sm:table-row"}`}>
-    <td colSpan={details ? 9 : 4} className={`min-w-0 p-3 ${details ? "" : "block sm:table-cell"}`}>{withholding.content}</td>
+  {withholding?.active && <tr className={`border-t bg-muted/20 ${details ? "" : "block sm:table-row"}`}>
+    <td id={`retencion-${position.subledgerId}`} colSpan={details ? 9 : 4}
+      className={`min-w-0 p-3 ${details ? "" : "block sm:table-cell"}`}>{withholding.content}</td>
   </tr>}
   {crossOpen && assistedCredit && <tr className="border-t bg-muted/20"><td colSpan={details ? 9 : 4} className="space-y-2 px-3 py-3 text-sm">
     <p>Selecciona la obligación que cubrirá este saldo a favor. El cruce agrega sus dos partidas y reduce el importe pendiente de cubrir con dinero nuevo; no cambia el dinero registrado.</p>

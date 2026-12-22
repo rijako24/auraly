@@ -41,13 +41,14 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
   const at = proposedAccountingDate(context.timeZone);
   const dimensions = { partyId: supplier.partyId, partySiteId: site.partySiteId, costCenterId: center.costCenterId };
   const labels = ["FACT-UNO", "FACT-DOS", "FACT-TRES", "FACT-RET"].map(item => `${item}-${suffix}`);
+  const observations = labels.map(label => `Observación del documento de origen ${label}`);
   const payableIds: string[] = [];
   for (const [index, label] of labels.entries()) {
     const withheldAtOrigin = index === 3;
     const retentionLineId = randomUUID();
     const origin: SaveVoucherDraft = {
       documentId: randomUUID(), documentType: "ManualAccountingVoucher", payloadVersion: 4, voucherTypeCode: "Accounting",
-      occurredAt: at, conceptCode: "MANUAL_VOUCHER", description: label, reference: label, rowVersion: null,
+      occurredAt: at, conceptCode: "MANUAL_VOUCHER", description: observations[index], reference: label, rowVersion: null,
       mainPartyId: supplier.partyId, adjustment: null,
       lines: [
         { ...dimensions, accountId: expense.accountId, description: label, lineId: randomUUID(), debit: 1000, credit: 0 },
@@ -73,6 +74,7 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
   const invoice = (index: number) => main.getByRole("row", { name: `Documento ${documentLabel(index)}`, exact: true });
   const editor = (index: number) => main.getByRole("region", { name: `Retención de ${documentLabel(index)}`, exact: true });
   const addWithholding = (index: number) => invoice(index).getByRole("button", { name: "Agregar retención", exact: true });
+  const hideWithholding = (index: number) => invoice(index).getByRole("button", { name: "Ocultar retenciones", exact: true });
   const catalogReads: string[] = [];
   page.on("request", request => {
     if (request.method() === "GET" && new URL(request.url()).pathname.endsWith("/taxation/withholding-rules")) catalogReads.push(request.url());
@@ -85,6 +87,7 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
     for (const [index, amount] of documents) {
       const number = documentLabel(index);
       const row = invoice(index);
+      await expect(row.getByText(observations[index], { exact: true })).toBeVisible();
       await row.getByLabel(`Abono a ${number}`, { exact: true }).fill(String(amount));
       await row.getByRole("button", { name: "Agregar a partidas", exact: true }).click();
       await expect(addWithholding(index)).toBeEnabled();
@@ -111,6 +114,8 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
     await target.getByRole("button", { name: "Agregar retención", exact: true }).click();
     await expect(target.getByRole("button", { name: `Editar retención ${rule.name}` })).toHaveCount(1);
     await expect(target).toContainText("Neto de la factura");
+    await hideWithholding(index).click();
+    await expect(target).toHaveCount(0);
   }
 
   async function addCash(amount: number) {
@@ -154,6 +159,7 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
   await openEgreso([[0, 600]]);
   await addRetention(0, 600, true);
   await addWithholding(0).click();
+  await editor(0).getByRole("button", { name: "Agregar otra", exact: true }).click();
   const otherRetentions = editor(0).getByRole("combobox", { name: "Retención", exact: true });
   if (await otherRetentions.isVisible()) {
     await otherRetentions.click();
@@ -161,6 +167,7 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
     await page.keyboard.press("Escape");
   } else await expect(editor(0).getByText("No hay más retenciones disponibles para esta operación.")).toBeVisible();
   await editor(0).getByRole("button", { name: "Cancelar", exact: true }).click();
+  await hideWithholding(0).click();
   await addCash(540);
   await expectPosted([[0, 540]], [[0, 60]], 600, 540);
   expect((await listPositions()).items.find(item => item.subledgerId === payableIds[0])?.outstandingAmount).toBe(400);
