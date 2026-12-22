@@ -195,7 +195,9 @@ GO
 :r .\Seeds\SeedComplianceReportDefinitions.sql
 :r .\Seeds\SeedDispatchReasons.sql
 GO
+BEGIN TRANSACTION;
 EXEC payroll.InstitutionsProvision;
+COMMIT TRANSACTION;
 GO
 :r .\Migrations\BackfillCanonicalInventoryBalances.sql
 :r .\Migrations\BackfillGoodsReceiptFunctionalCurrency.sql

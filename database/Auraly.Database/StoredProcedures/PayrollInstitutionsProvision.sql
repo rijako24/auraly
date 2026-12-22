@@ -5,6 +5,8 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    IF @@TRANCOUNT=0
+        THROW 51000,N'La configuración de entidades de nómina requiere la transacción del llamador.',1;
 
     -- Colombia. EPS/EAS: Ministerio de Salud, listado EPS vigentes, y ADRES,
     -- informe de devoluciones de cotizaciones para el NIT de Cajacopi EPS.
@@ -120,8 +122,6 @@ BEGIN
     JOIN dbo.Countries country ON country.CountryId=legal.CountryId AND country.Code=N'CO' AND country.IsActive=1
     WHERE @TenantId IS NULL OR legal.TenantId=@TenantId;
 
-    DECLARE @OwnTransaction bit=CASE WHEN @@TRANCOUNT=0 THEN 1 ELSE 0 END;
-    IF @OwnTransaction=1 BEGIN TRANSACTION;
     DECLARE @Now datetimeoffset(7)=SYSUTCDATETIME();
 
     -- One identity per NIT, with preference for the compensation fund's legal name when
@@ -150,6 +150,5 @@ BEGIN
     WHERE entry.Kind<>N'Parafiscal' AND NOT EXISTS(
         SELECT 1 FROM payroll.Institutions existing WITH(UPDLOCK,HOLDLOCK)
         WHERE existing.TenantId=target.TenantId AND existing.Kind=entry.Kind AND existing.PartyId=party.PartyId);
-    IF @OwnTransaction=1 COMMIT TRANSACTION;
 END;
 GO
