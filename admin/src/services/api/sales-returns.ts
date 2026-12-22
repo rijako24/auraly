@@ -47,6 +47,7 @@ export interface ReturnableSale {
   refundAvailable?: number;
   hasWithholdings?: boolean;
   costCenterLabel?: string | null;
+  activeCostCenterId?: string | null;
   originalUnrounded: number;
   originalRounding: number;
   unroundedOutstanding: number;

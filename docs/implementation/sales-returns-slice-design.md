@@ -136,25 +136,26 @@ Los reversos reales a tarjeta, intereses, cambios de mercancía y devoluciones s
 
 Estado: implementado localmente; validación y limitaciones del corte al final.
 Se conserva una única `SalesReturnWorkspace`, compartida por la entrada del menú
-y la ventana del POS, con dos pestañas:
+y la ventana del POS. Ambos accesos muestran primero el historial:
 
-- **Nueva devolución:** conserva la búsqueda de documentos con cantidades
-  retornables y el editor actual.
+- **Nueva devolución:** abre un modal con el tipo preseleccionado
+  **Devolución de productos**, permite elegir una factura o un comprobante y
+  carga el editor en ese mismo modal. La nota por valor usa el mismo selector.
 - **Devoluciones realizadas:** consulta devoluciones ya confirmadas, ofrece **Ver detalle** y **Reimprimir** con icono de impresora en cada fila. Imprimir no exige abrir el detalle. No abre el editor de
   creación ni vuelve a confirmar una devolución existente.
 
 ### Búsqueda y detalle
 
-Cada pestaña conserva sus propios filtros y página. Solo la pestaña activa
-mantiene una consulta habilitada, con un único propietario de carga; no se
-consulta el historial como contador auxiliar ni se introduce polling.
+El historial y el selector conservan sus filtros por separado. La lista de
+orígenes se consulta al abrir el modal y su detalle al elegir un documento.
+Cada consulta tiene un único propietario.
 
 | Filtro | Nueva devolución | Devoluciones realizadas |
 | --- | --- | --- |
 | Buscar | Factura/comprobante original, número fiscal, CUFE o producto según búsqueda existente | Número de devolución o número interno del documento original |
 | Cliente | Combo canónico de terceros por `CustomerId` | Mismo combo, filtro por `CustomerId` |
 | Desde / hasta | Fecha de la venta | Fecha de la devolución |
-| Solo con saldo | Se conserva | No aplica |
+| Solo con productos disponibles | Aplica a devolución de productos | No aplica |
 | Estado | Se conserva el comportamiento actual | Se muestra el estado operativo y fiscal; el contrato conserva el filtro operativo, sin agregar otro selector local |
 
 Presupuesto local: página de 25 filas en menos de 2 segundos con 1.000 devoluciones; una solicitud HTTP y un comando SQL para página/conteo, dos comandos para detalle y cero lecturas de datos al renderizar. Medir sin builds/suites concurrentes.
@@ -392,8 +393,11 @@ de aceptación, despliegue y rollback está en `cash-session-and-count-design.md
 ### Nota por valor y devolución con cobro parcial
 
 El formulario de devoluciones usa la venta de origen para ambos tipos y muestra
-su centro de costo en un selector bloqueado. El centro de la sesión web de
-caja se elige por separado para el registro de esa sesión. La nota
+un único campo de centro de costo. En el panel, un centro de origen activo se
+envía al comando existente de apertura o reanudación de sesión. Si el origen
+carece de un centro activo, el mismo campo permite elegirlo para la sesión.
+En POS se usa la sesión que ya está abierta y se muestra el centro de origen.
+La nota
 por valor distribuye el importe entre los saldos de las líneas, con sus bases e
 impuestos originales. La cantidad y el costo reconocidos en inventario son
 cero. Una devolución de productos posterior conserva la cantidad original

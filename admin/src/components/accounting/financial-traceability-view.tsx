@@ -5,7 +5,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileSearch, FilePlus2, RefreshCw, Eye, SlidersHorizontal, ChevronDown, Pencil } from "lucide-react";
 import { PartySelect } from "@/components/parties/party-role-select";
 import { accountingApi, type AccountingDocumentPage, type VoucherDraft, type VoucherDraftPreparation } from "@/services/api/accounting";
-import { createVoucherPositionLine } from "@/lib/voucher-payment-preparation";
+import { prepareVoucherPayment } from "@/lib/voucher-payment-preparation";
+import { partiesApi } from "@/services/api/parties";
 import { AccountingDocumentDialog } from "@/components/accounting/accounting-document-dialog";
 import { ServerSearchInput } from "@/components/tables/server-search-input";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
@@ -54,6 +55,17 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const receiptPaymentId = scope && !draftId ? params.get("receiptPayment") : null;
   const creating = params.get("new") === "1";
   const payableId = !scope && creating && !draftId ? params.get("payable") : null;
+  const supplierId = !scope && creating && !draftId && !payableId ? params.get("supplier") : null;
+  const receivableId = scope === "CashReceipt" && creating && !draftId ? params.get("receivable") : null;
+  const customerId = scope === "CashReceipt" && creating && !draftId && !receivableId ? params.get("customer") : null;
+  const closeTarget = scope === "CashReceipt" && creating && params.get("fromReceivables") === "1"
+    ? { path: "/dashboard/receivables", label: "Volver a cuentas por cobrar" }
+    : (payableId || supplierId) && params.get("fromPayables") === "1"
+      ? { path: "/dashboard/payables", label: "Volver a cuentas por pagar" }
+      : { path: basePath, label: scope ? "Volver a recibos de caja" : "Volver a trazabilidad" };
+  const openingPositionId = payableId ?? receivableId;
+  const counterpartyRoleId = supplierId ?? customerId;
+  const needsPreparation = !!(openingPositionId || counterpartyRoleId);
   const editing = creating || !!draftId || !!receiptPaymentId;
   const statuses = useReferenceOptions("accounting-document-status",!editing);
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
@@ -85,23 +97,28 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const canPreparePayment = permissions.includes("accounting.read") && permissions.includes("accounting.manual.create");
   const paymentPreparation = useQuery<VoucherDraftPreparation>({
-    queryKey: ["voucher-payable-preparation", tenantId, businessId, payableId, localToday],
-    enabled: !!payableId && canPreparePayment,
+    queryKey: ["voucher-portfolio-preparation", tenantId, businessId, payableId, receivableId, supplierId, customerId, localToday],
+    enabled: needsPreparation && canPreparePayment,
     retry: false, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false,
     queryFn: async () => {
-      const page = await accountingApi.openPositions({ subledgerKind: "Payable", subledgerId: payableId!,
+      if (counterpartyRoleId) {
+        const result = await partiesApi.portfolioRoleOptions({
+          role: supplierId ? "Supplier" : "Customer", roleId: counterpartyRoleId, page: 1, pageSize: 1,
+        });
+        const party = result.items.find(item => item.roleId === counterpartyRoleId);
+        if (!party) throw new Error(supplierId
+          ? "El proveedor ya no está disponible para este comprobante."
+          : "El cliente ya no está disponible para este recibo.");
+        return { description: "", reference: null, mainPartyId: party.partyId, mainPartyName: party.displayName,
+          mainPartyIdentification: party.identification, lines: [] };
+      }
+      const page = await accountingApi.openPositions({ subledgerKind: payableId ? "Payable" : "Receivable", subledgerId: openingPositionId!,
         page: 1, pageSize: 1, effectiveOn: localToday });
       const position = page.items[0];
-      if (page.totalCount !== 1 || !position || position.subledgerId !== payableId)
-        throw new Error("La cuenta por pagar ya no está disponible para este egreso.");
-      if (position.openingLinkIssue || !position.accountId)
-        throw new Error(position.openingLinkIssue || "La cuenta por pagar requiere conciliación de su apertura antes de pagar.");
-      if (position.currencyCode !== "COP" || position.availableAmount <= 0)
-        throw new Error("La obligación no tiene saldo disponible en COP. Revisa sus pagos pendientes.");
-      return { description: `Pago ${position.documentNumber}`, reference: position.documentNumber,
-        mainPartyId: position.partyId, mainPartyName: position.partyName,
-        mainPartyIdentification: position.partyIdentification,
-        lines: [createVoucherPositionLine(position, position.availableAmount, null)] };
+      if (page.totalCount !== 1 || !position || position.subledgerId !== openingPositionId)
+        throw new Error("El documento ya no está disponible para este comprobante.");
+      return prepareVoucherPayment(payableId ? "Payable" : "Receivable", position.counterpartyRoleId,
+        [{ id: position.subledgerId, amount: position.availableAmount }], [position]);
     },
   });
   const contextKey = `${tenantId ?? "none"}:${businessId ?? "none"}`;
@@ -178,12 +195,12 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
           void queryClient.invalidateQueries({ queryKey: ["financial-traceability", contextKey], refetchType: "none" });
         }} />;
     }
-    if (payableId && !canPreparePayment) return <div role="alert">No tienes permiso para preparar este egreso.<Button variant="outline" onClick={() => router.replace(basePath)}>Volver</Button></div>;
-    if (payableId && paymentPreparation.isError) return <div role="alert">{paymentPreparation.error.message}<Button onClick={() => void paymentPreparation.refetch()}>Reintentar</Button><Button variant="outline" onClick={() => router.replace(basePath)}>Volver</Button></div>;
-    if (payableId && !paymentPreparation.data) return <p>Cargando obligación para el egreso…</p>;
+    if (needsPreparation && !canPreparePayment) return <div role="alert">No tienes permiso para preparar este comprobante.<Button variant="outline" onClick={() => router.replace(closeTarget.path)}>Volver</Button></div>;
+    if (paymentPreparation.isError) return <div role="alert">{paymentPreparation.error.message}<Button onClick={() => void paymentPreparation.refetch()}>Reintentar</Button><Button variant="outline" onClick={() => router.replace(closeTarget.path)}>Volver</Button></div>;
+    if (needsPreparation && !paymentPreparation.data) return <p role="status">Cargando documento…</p>;
     if (draft.isError) return <div role="alert">No se pudo abrir el comprobante. <Button onClick={() => void draft.refetch()}>Reintentar</Button><Button variant="outline" onClick={() => router.replace(basePath)}>Volver</Button></div>;
     if (draftId && !draft.data) return <p>Cargando comprobante…</p>;
-    return <VoucherDraftEditor key={[tenantId, businessId, draftId ?? payableId ?? "new"].join(":")} businessId={businessId} initial={draft.data} editReceipt={scope === "CashReceipt" && params.get("editReceipt") === "1"} preparation={payableId ? paymentPreparation.data : undefined} voucherTypeScope={payableId ? "Disbursement" : scope} closeLabel={scope ? "Volver a recibos de caja" : "Volver a trazabilidad"} onSaved={savedDraft} onSubmitted={submittedDraft} onDiscarded={discardedDraft} onCloned={value => savedDraft(value, true)} onClose={() => router.replace(basePath)} />;
+    return <VoucherDraftEditor key={[tenantId, businessId, draftId ?? openingPositionId ?? counterpartyRoleId ?? "new"].join(":")} businessId={businessId} initial={draft.data} editReceipt={scope === "CashReceipt" && params.get("editReceipt") === "1"} preparation={paymentPreparation.data} voucherTypeScope={payableId || supplierId ? "Disbursement" : scope} closeLabel={closeTarget.label} onSaved={savedDraft} onSubmitted={submittedDraft} onDiscarded={discardedDraft} onCloned={value => savedDraft(value, true)} onClose={() => router.replace(closeTarget.path)} />;
   }
 
   return <div className="space-y-6">

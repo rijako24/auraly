@@ -5,12 +5,12 @@ import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accoun
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, HandCoins, Landmark, PackageCheck, ReceiptText, RotateCcw, Search, ShieldCheck } from "lucide-react";
+import { AlertCircle, Landmark, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { SalesReturnHistory } from "./sales-return-history";
 import { PartyRoleSelect } from "@/components/parties/party-role-select";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DataTable } from "@/components/tables/data-table";
+import { DocumentNumbers } from "@/components/documents/document-numbers";
 import { ServerSearchInput } from "@/components/tables/server-search-input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,17 +36,40 @@ import type { PosClient, PosSalesReturnContext } from "@/services/pos/pos-edge-c
 const DEFAULT_VISIBLE_PRODUCT_LINES = 10;
 const PRODUCT_GRID_HEADER_HEIGHT_REM = 3;
 const PRODUCT_GRID_LINE_HEIGHT_REM = 4.25;
+type ReturnKind = "Products" | "Value";
 
 export function SalesReturnWorkspace({ initialSearch = "", embedded = false, businessId, workSessionId, posClient, permissions: permissionOverride, onCashRefundConfirmed }: { initialSearch?: string; embedded?: boolean; businessId?: string; workSessionId?: string | null; posClient?: PosClient; permissions?: string[]; onCashRefundConfirmed?: () => void | Promise<void> }) {
   const storedPermissions = useAuthStore((state) => state.user?.permissions ?? []);
   const permissions = new Set(permissionOverride ?? storedPermissions);
   const canCreate = permissions.has("sales.returns.create");
-  const canConfirm = canCreate;
   const canRead = permissions.has("sales.returns.read");
-  const [tab, setTab] = useState(canCreate ? "new" : "history");
-  const activeTab = tab === "new" && !canCreate ? "history" : tab === "history" && !canRead ? "new" : tab;
+  const [editorOpen, setEditorOpen] = useState(false);
+  const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const selectedBusinessId = useBusinessContextStore(state => state.selectedBusinessId);
   const resolvedBusinessId = businessId || selectedBusinessId;
+  const runtime = posClient && businessId
+    ? { client: posClient, context: { businessId, workSessionId: workSessionId ?? null } satisfies PosSalesReturnContext } satisfies PosSalesReturnRuntime
+    : undefined;
+
+  return <div className={embedded ? "space-y-4" : "space-y-6"}>
+    <header className="flex flex-wrap items-end justify-between gap-4">
+      {!embedded && <h1 className="text-3xl font-semibold tracking-tight">Devoluciones de venta</h1>}
+      {canCreate && <Button className={embedded ? "ml-auto" : undefined} disabled={!resolvedBusinessId} onClick={() => setEditorOpen(true)}>Nueva devolución</Button>}
+    </header>
+    {!canCreate && !canRead && <p role="alert">No tienes permiso para consultar devoluciones.</p>}
+    {canRead && <section aria-label="Devoluciones realizadas">
+      <SalesReturnHistory key={`${tenantId}:${resolvedBusinessId}`} businessId={resolvedBusinessId} runtime={runtime} />
+    </section>}
+    {editorOpen && canCreate && resolvedBusinessId && <NewSalesReturn
+      key={`${tenantId}:${resolvedBusinessId}`} initialSearch={initialSearch} businessId={resolvedBusinessId}
+      runtime={runtime} onCashRefundConfirmed={onCashRefundConfirmed} onClose={() => setEditorOpen(false)} />}
+  </div>;
+}
+
+function NewSalesReturn({ initialSearch, businessId, runtime, onCashRefundConfirmed, onClose }: {
+  initialSearch: string; businessId: string; runtime?: PosSalesReturnRuntime;
+  onCashRefundConfirmed?: () => void | Promise<void>; onClose: () => void;
+}) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState(initialSearch);
@@ -55,77 +78,99 @@ export function SalesReturnWorkspace({ initialSearch = "", embedded = false, bus
   const [to, setTo] = useState("");
   const [onlyAvailable, setOnlyAvailable] = useState(true);
   const [selected, setSelected] = useState<ReturnableSale>();
-  const runtime = posClient && businessId
-    ? { client: posClient, context: { businessId, workSessionId: workSessionId ?? null } satisfies PosSalesReturnContext } satisfies PosSalesReturnRuntime
-    : undefined;
+  const [kind, setKind] = useState<ReturnKind>("Products");
+  const [loadingSale, setLoadingSale] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const opening = useRef(false);
   const list = useReturnableSales({
     page, pageSize, search: search.trim() || undefined,
     customerId: customer || undefined,
     from: from || undefined, to: to || undefined,
-    withAvailableQuantity: onlyAvailable || undefined,
-  }, businessId, runtime, activeTab === "new" && canCreate);
+    withAvailableQuantity: kind === "Products" && onlyAvailable ? true : undefined,
+  }, businessId, runtime, !selected);
 
   const columns = useMemo<ColumnDef<ReturnableSaleListItem>[]>(() => [
-    { accessorKey: "documentNumber", header: "Factura", cell: ({ row }) => <div><p className="font-semibold">{row.original.documentNumber}</p><p className="text-xs text-muted-foreground">DIAN {row.original.fiscalNumber}</p></div> },
+    { accessorKey: "documentNumber", header: "Documento", cell: ({ row }) => <DocumentNumbers internalNumber={row.original.documentNumber} fiscalNumber={row.original.fiscalNumber} /> },
     { accessorKey: "customerName", header: "Cliente", cell: ({ row }) => <div><p>{row.original.customerName}</p><p className="text-xs text-muted-foreground">{row.original.customerIdentification}</p></div> },
     { accessorKey: "warehouseName", header: "Bodega" },
     { accessorKey: "totalAmount", header: "Venta / devuelto", cell: ({ row }) => <div><p className="font-medium">{formatCurrency(row.original.totalAmount)}</p><p className="text-xs text-muted-foreground">Devuelto {formatCurrency(row.original.returnedAmount)}</p></div> },
     { accessorKey: "issuedAt", header: "Fecha", cell: ({ row }) => formatDateTime(row.original.issuedAt) },
-    { accessorKey: "hasAvailableQuantity", header: "Estado", cell: ({ row }) => row.original.hasAvailableQuantity ? <Badge variant="secondary">Disponible</Badge> : <Badge variant="outline">Sin saldo</Badge> },
+    { accessorKey: "hasAvailableQuantity", header: "Productos", cell: ({ row }) => row.original.hasAvailableQuantity ? <Badge variant="secondary">Disponibles</Badge> : <Badge variant="outline">Sin cantidad disponible</Badge> },
   ], []);
 
-  const open = async (item: ReturnableSaleListItem) => {
-    if (!item.hasAvailableQuantity) { toast.info("La factura ya no tiene cantidades disponibles para devolver."); return; }
+  const openSale = async (item: ReturnableSaleListItem) => {
+    if (opening.current) return;
+    if (kind === "Products" && !item.hasAvailableQuantity) {
+      toast.info("El documento ya no tiene cantidades disponibles para devolver.");
+      return;
+    }
+    opening.current = true;
+    setLoadingSale(true);
     try {
-      const selectedBusinessId = businessId || useBusinessContextStore.getState().selectedBusinessId;
-      if (!selectedBusinessId) throw new Error("La sede es obligatoria.");
       setSelected(runtime
         ? await runtime.client.loadServerReturnableSale(runtime.context, item.documentId)
-        : await salesReturnsApi.getSale(item.documentId, selectedBusinessId));
+        : await salesReturnsApi.getSale(item.documentId, businessId));
     }
-    catch { toast.error("No fue posible consultar el snapshot de la factura."); }
+    catch { toast.error("No fue posible consultar el documento de venta."); }
+    finally {
+      opening.current = false;
+      setLoadingSale(false);
+    }
   };
 
-  return <div className={embedded ? "space-y-4" : "space-y-6"}>
-    {!embedded && <header className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end"><div><p className="text-sm font-medium text-primary">Ventas</p><h1 className="text-3xl font-semibold tracking-tight">Devoluciones de venta</h1><p className="mt-1 max-w-3xl text-muted-foreground">Busca la factura original. Auraly conserva sus precios e impuestos y compensa el cobro sin modificar la venta; el motivo determina si hay reingreso a inventario.</p></div><Badge className="w-fit" variant="outline"><ShieldCheck className="mr-2 h-4 w-4" /> Documento compensatorio DVT</Badge></header>}
-    <Tabs value={activeTab} onValueChange={setTab}><TabsList>
-      {canCreate && <TabsTrigger value="new">Nueva devolución</TabsTrigger>}
-      {canRead && <TabsTrigger value="history">Devoluciones realizadas</TabsTrigger>}
-    </TabsList></Tabs>
-    {!canCreate && !canRead && <p role="alert">No tienes permiso para consultar devoluciones.</p>}
-    <SalesReturnHistory key={resolvedBusinessId} active={activeTab === "history" && canRead} businessId={resolvedBusinessId} runtime={runtime} />
-    {activeTab === "new" && canCreate && <>
-    {!embedded && <section className="grid gap-3 md:grid-cols-3"><Summary icon={ReceiptText} label="Facturas encontradas" value={String(list.data?.totalCount ?? 0)} /><Summary icon={PackageCheck} label="Inventario" value="Según el motivo" /><Summary icon={HandCoins} label="Cómo devolver" value="Efectivo, cartera, banco o tarjeta" /></section>}
-    <section className="grid gap-3 rounded-2xl border bg-card p-4 md:grid-cols-2 xl:grid-cols-[minmax(15rem,1fr)_minmax(13rem,.8fr)_11rem_11rem_auto] md:items-end">
-      <ServerSearchInput value={search} onSearch={(value) => { setSearch(value); setPage(1); }} isSearching={list.isFetching} placeholder="Factura, CUFE o producto" />
-      <div className="space-y-2"><Label>Cliente</Label><PartyRoleSelect role="Customer" value={customer} leadingOptions={[{value:"",label:"Todos los clientes"}]} placeholder="Seleccionar cliente" sourceKey={`returnable-${runtime?.client.mode ?? "web"}-${resolvedBusinessId}`} loadPage={runtime ? (term, next, size) => runtime.client.searchServerReturnCustomers(runtime.context, term, next, size) : undefined} onChange={value => { setCustomer(value); setPage(1); }} /></div>
-      <div className="space-y-2"><Label>Desde</Label><DatePicker value={from} onChange={(value) => { setFrom(value); setPage(1); }} /></div>
-      <div className="space-y-2"><Label>Hasta</Label><DatePicker value={to} onChange={(value) => { setTo(value); setPage(1); }} /></div>
-      <Button variant={onlyAvailable ? "secondary" : "outline"} onClick={() => { setOnlyAvailable((value) => !value); setPage(1); }}>Solo con saldo</Button>
-    </section>
-    {list.isError && <section role="alert" className="flex flex-col gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-red-900 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-start gap-3"><AlertCircle className="mt-0.5 h-5 w-5 shrink-0" /><div><p className="font-semibold">No fue posible consultar las facturas disponibles.</p><p className="text-sm">{list.error instanceof Error ? list.error.message : "Verifica la conexión y los permisos de devoluciones."}</p></div></div><Button type="button" variant="outline" className="shrink-0 border-red-300 bg-white" onClick={() => void list.refetch()}>Reintentar</Button></section>}
-    <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading} page={list.data?.page} pageSize={list.data?.pageSize} pageCount={list.data?.totalPages} totalItems={list.data?.totalCount} enableRowSelection={false} onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }} onRowClick={canCreate ? open : undefined} />
-    </>}
-    <SalesReturnEditor key={selected?.documentId ?? "none"} sale={selected} open={!!selected} businessId={businessId} runtime={runtime} canConfirm={canConfirm} onCashRefundConfirmed={onCashRefundConfirmed} onClose={() => setSelected(undefined)} />
-  </div>;
+  return <Dialog open onOpenChange={(value) => { if (!value && !submitting && !loadingSale) onClose(); }}>
+    <DialogContent showClose={!submitting && !loadingSale} className="flex max-h-[94dvh] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0">
+      {selected ? <SalesReturnEditor key={selected.documentId} sale={selected} businessId={businessId}
+        kind={kind} onKindChange={(value) => { setKind(value); setPage(1); }} runtime={runtime} onCashRefundConfirmed={onCashRefundConfirmed}
+        submitting={submitting} onSubmittingChange={setSubmitting}
+        onChangeDocument={() => setSelected(undefined)} onClose={onClose} /> : <>
+        <DialogHeader className="shrink-0 border-b px-4 py-4 text-left sm:px-6">
+          <DialogTitle className="flex items-center gap-2"><RotateCcw className="h-5 w-5 text-primary" /> Nueva devolución</DialogTitle>
+          <DialogDescription>Selecciona la factura o el comprobante de venta de origen.</DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6" aria-busy={loadingSale}>
+          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3 md:items-end">
+            <ReturnKindSelect kind={kind} disabled={loadingSale} onChange={(value) => { setKind(value); setPage(1); }} />
+            <Field label="Cliente"><PartyRoleSelect role="Customer" value={customer} leadingOptions={[{value:"",label:"Todos los clientes"}]} placeholder="Seleccionar cliente" sourceKey={`returnable-${runtime?.client.mode ?? "web"}-${businessId}`} loadPage={runtime ? (term, next, size) => runtime.client.searchServerReturnCustomers(runtime.context, term, next, size) : undefined} onChange={value => { setCustomer(value); setPage(1); }} /></Field>
+            <ServerSearchInput value={search} onSearch={(value) => { setSearch(value); setPage(1); }} isSearching={list.isFetching} placeholder="Factura, CUFE o producto" className="self-end" />
+            <Field label="Desde"><DatePicker value={from} onChange={(value) => { setFrom(value); setPage(1); }} /></Field>
+            <Field label="Hasta"><DatePicker value={to} onChange={(value) => { setTo(value); setPage(1); }} /></Field>
+            {kind === "Products" && <Button variant="outline" aria-pressed={onlyAvailable} className="w-fit" onClick={() => { setOnlyAvailable((value) => !value); setPage(1); }}>Solo con productos disponibles</Button>}
+          </div>
+          {loadingSale && <p role="status" className="text-sm text-muted-foreground">Cargando documento de venta…</p>}
+          {list.isError && <section role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+            <p className="flex items-center gap-2 text-sm text-destructive"><AlertCircle className="h-4 w-4" /> No fue posible consultar los documentos de venta.</p>
+            <Button variant="outline" onClick={() => void list.refetch()}>Reintentar</Button>
+          </section>}
+          <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading} page={list.data?.page} pageSize={list.data?.pageSize} pageCount={list.data?.totalPages} totalItems={list.data?.totalCount} enableRowSelection={false} onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }} onRowClick={loadingSale || list.isPlaceholderData ? undefined : openSale} />
+        </div>
+        <DialogFooter className="shrink-0 border-t bg-background px-6 py-4">
+          <Button variant="outline" disabled={loadingSale} onClick={onClose}>Cancelar</Button>
+        </DialogFooter>
+      </>}
+    </DialogContent>
+  </Dialog>;
 }
 
-function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime, canConfirm, onCashRefundConfirmed, onClose }: { sale?: ReturnableSale; open: boolean; businessId?: string; runtime?: PosSalesReturnRuntime; canConfirm: boolean; onCashRefundConfirmed?: () => void | Promise<void>; onClose: () => void }) {
-  const selectedBusinessId = useBusinessContextStore((state) => state.selectedBusinessId);
-  const businessId = businessIdOverride || selectedBusinessId;
+function SalesReturnEditor({ sale, businessId, kind, onKindChange, runtime, submitting, onSubmittingChange, onCashRefundConfirmed, onChangeDocument, onClose }: {
+  sale: ReturnableSale; businessId: string; kind: ReturnKind; onKindChange: (value: ReturnKind) => void;
+  runtime?: PosSalesReturnRuntime; submitting: boolean; onSubmittingChange: (value: boolean) => void;
+  onCashRefundConfirmed?: () => void | Promise<void>; onChangeDocument: () => void; onClose: () => void;
+}) {
   const tenantId = useTenantContextStore(state=>state.selectedTenantId);
-  const {sole} = useSingleActiveCostCenter(tenantId, open && !runtime);
-  const [selectedCenter,setSelectedCenter] = useState<string|null>(null);
-  const center = selectedCenter ?? sole?.costCenterId;
+  const needsSessionCenter = !runtime && !sale.activeCostCenterId;
+  const { sole } = useSingleActiveCostCenter(tenantId, needsSessionCenter);
+  const [selectedCenter, setSelectedCenter] = useState<{ id: string; label: string }>();
+  const center = sale.activeCostCenterId ?? selectedCenter?.id ?? sole?.costCenterId;
   const confirm = useConfirmSalesReturn(businessId, runtime);
-  const bootstrap = useQuery({queryKey:["pos-sales-return-bootstrap",runtime?.client.mode,runtime?.context.businessId,runtime?.context.workSessionId],queryFn:()=>runtime!.client.loadServerSalesReturnBootstrap(runtime!.context),enabled:open&&!!runtime,staleTime:5*60*1000});
-  const reasonsQuery = useQuery({queryKey:["business-reasons","SalesReturn"],queryFn:()=>inventoryApi.businessReasons("SalesReturn"),enabled:open&&!runtime});
+  const bootstrap = useQuery({queryKey:["pos-sales-return-bootstrap",runtime?.client.mode,runtime?.context.businessId,runtime?.context.workSessionId],queryFn:()=>runtime!.client.loadServerSalesReturnBootstrap(runtime!.context),enabled:!!runtime,staleTime:5*60*1000});
+  const reasonsQuery = useQuery({queryKey:["business-reasons","SalesReturn"],queryFn:()=>inventoryApi.businessReasons("SalesReturn"),enabled:!runtime});
   const [reasonCode, setReasonCode] = useState("");
   const [notes, setNotes] = useState("");
-  const resolutionMethods = useReferenceOptions("sales-return-resolution-method", open&&!runtime);
-  const settlementConfiguration = useQuery({queryKey:["sales-settlement-configuration"],queryFn:salesReturnsApi.settlementConfiguration,enabled:open&&!runtime});
+  const resolutionMethods = useReferenceOptions("sales-return-resolution-method", !runtime);
+  const settlementConfiguration = useQuery({queryKey:["sales-settlement-configuration"],queryFn:salesReturnsApi.settlementConfiguration,enabled:!runtime});
   const [lineSearch, setLineSearch] = useState("");
-  const [resolutionMethod, setResolutionMethod] = useState<string>(sale?.receivableOutstanding ? "CustomerCredit" : "Cash");
+  const [resolutionMethod, setResolutionMethod] = useState<string>(sale.receivableOutstanding ? "CustomerCredit" : "Cash");
   const [originalPaymentNumber, setOriginalPaymentNumber] = useState("");
   const [bankAccountId, setBankAccountId] = useState("");
   const [settlementReference, setSettlementReference] = useState("");
@@ -133,10 +178,10 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [returnCharges, setReturnCharges] = useState(false);
-  const [valueOnly, setValueOnly] = useState(false);
+  const valueOnly = kind === "Value";
   const [valueAmount, setValueAmount] = useState(0);
   const retry = useRef<{ fingerprint: string; request: import("@/services/api/sales-returns").ConfirmSalesReturnRequest } | null>(null);
-  if (!sale || !businessId) return null;
+  const submittingRequest = useRef(false);
   const selection = calculateSalesReturnSelection(sale.lines, quantities);
   const selectedLineNumbers = new Set(selection.selectedLineNumbers);
   const chosen = sale.lines.filter((line) => selectedLineNumbers.has(line.originalLineNumber));
@@ -215,6 +260,7 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
   };
 
   const submit = async () => {
+    if (submittingRequest.current) return;
     if (runtime && !runtime.context.workSessionId) { toast.error("Abre una sesión de caja antes de registrar la devolución."); return; }
     if (!reasonCode) { toast.error("Selecciona un motivo de devolución."); return; }
     if (!hasValidSelection) { toast.error(valueOnly ? "Revisa el valor disponible para la nota." : "Revisa las cantidades por devolver."); return; }
@@ -226,6 +272,9 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
     const selectedBankAccountId = bankAccountId || principalBankAccountId;
     if (transferRefund && !settlementReference.trim()) { toast.error("Registra la referencia de la transferencia."); setTransferDialogOpen(true); return; }
     if (transferRefund && accountingEnabled && !selectedBankAccountId) { toast.error("Configura o selecciona la cuenta bancaria de salida."); return; }
+    if (!runtime && !center) { toast.error("Selecciona un centro de costo activo."); return; }
+    submittingRequest.current = true;
+    onSubmittingChange(true);
     try {
       const draft: import("@/services/api/sales-returns").ConfirmSalesReturnRequest = {
         returnId: "", businessId, warehouseId: sale.warehouseId,
@@ -249,7 +298,6 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
           quantity: quantities[line.originalLineNumber],
           inventoryDisposition: preparedCancellation ? "NotReturned" as const : "Sellable" as const })),
       };
-      if (!runtime && !center) throw new Error("Selecciona el centro de costo de la sesión.");
       const fingerprint = JSON.stringify(draft);
       const request = retry.current?.fingerprint === fingerprint
         ? retry.current.request
@@ -268,10 +316,13 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
       if (resolutionMethod === "Cash") await onCashRefundConfirmed?.();
       onClose();
     } catch (error) { toast.error(error instanceof Error ? error.message : "No fue posible confirmar la devolución."); }
+    finally {
+      submittingRequest.current = false;
+      onSubmittingChange(false);
+    }
   };
 
-  return <Dialog open={open} onOpenChange={(value) => { if (!value) onClose(); }}>
-    <DialogContent className="flex max-h-[94dvh] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0">
+  return <>
       <DialogHeader className="shrink-0 border-b px-4 py-4 text-left sm:px-6">
         <DialogTitle className="flex items-center gap-2"><RotateCcw className="h-5 w-5 text-primary" /> {valueOnly ? "Nueva nota crédito por valor" : "Nueva devolución"}</DialogTitle>
         <DialogDescription>{sale.documentNumber}{sale.fiscalNumber ? ` · DIAN ${sale.fiscalNumber}` : ""} · {sale.customerName} · {sale.warehouseName}</DialogDescription>
@@ -281,17 +332,25 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
       </DialogHeader>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
         <section className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Field label="Tipo"><Select value={valueOnly ? "Value" : "Products"} onValueChange={(value) => {
-            setValueOnly(value === "Value");
+          <ReturnKindSelect kind={kind} disabled={submitting} valueUnavailable={valueAvailable <= 0} onChange={(value) => {
+            onKindChange(value);
             if (preparedCancellation) setReasonCode("");
-          }}><SelectTrigger aria-label="Tipo de devolución"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Products">Devolución de productos</SelectItem><SelectItem value="Value" disabled={valueAvailable <= 0}>Nota crédito por valor</SelectItem></SelectContent></Select></Field>
+          }} />
           <Field label="Motivo"><Select value={reasonCode} onValueChange={setReasonCode}><SelectTrigger><SelectValue placeholder="Selecciona un motivo" /></SelectTrigger><SelectContent>{visibleReasons.map(item => <SelectItem key={item.inventoryReasonId} value={item.code}>{item.name}</SelectItem>)}</SelectContent></Select></Field>
-          <Field label="Centro de costo de la venta">
-            <Select disabled>
-              <SelectTrigger aria-label="Centro de costo de la venta" className="w-full">
+          <Field label="Centro de costo">
+            {needsSessionCenter ? <>
+              <CostCenterSelect value={center ?? null} selected={selectedCenter ? undefined : sole}
+                selectedName={selectedCenter?.label} disabled={submitting} ariaLabel="Centro de costo"
+                onChange={(id, row) => setSelectedCenter(id && row ? { id, label: `${row.code} · ${row.name}` } : undefined)} />
+              <p className="text-xs text-muted-foreground">
+                {sale.costCenterLabel ? `Centro original: ${sale.costCenterLabel}. Elige un centro activo para la sesión.`
+                  : "La venta no tiene centro registrado. Elige uno para la sesión de caja."}
+              </p>
+            </> : <Select disabled>
+              <SelectTrigger aria-label="Centro de costo" className="w-full">
                 <SelectValue placeholder={sale.costCenterLabel ?? "Sin centro registrado"} />
               </SelectTrigger>
-            </Select>
+            </Select>}
           </Field>
           <Field label="Cómo devolver el valor"><Select value={resolutionMethod} onValueChange={changeResolutionMethod}><SelectTrigger><SelectValue placeholder={resolutionMethodsLoading ? "Cargando opciones…" : "Selecciona"} /></SelectTrigger><SelectContent>{availableMethods.map(method => <SelectItem key={method.id} value={method.code} disabled={method.code === "CustomerCredit" && sale.receivableOutstanding <= 0}>{method.label}{method.code === "CustomerCredit" && sale.receivableOutstanding <= 0 ? " · sin saldo" : ""}</SelectItem>)}</SelectContent></Select></Field>
           {cardRefund && <Field label="Pago de tarjeta por reversar"><Select value={originalPaymentNumber} onValueChange={setOriginalPaymentNumber}><SelectTrigger><SelectValue placeholder="Selecciona la transacción original" /></SelectTrigger><SelectContent>{cardPayments.map(payment => <SelectItem key={payment.originalDispatchPaymentId??payment.paymentNumber} value={payment.originalDispatchPaymentId??String(payment.paymentNumber)}>{payment.cardFranchiseCode ?? payment.methodCode} · {payment.approvalNumber ?? `pago ${payment.paymentNumber}`} · disponible {formatCurrency(payment.availableAmount)}</SelectItem>)}</SelectContent></Select></Field>}
@@ -346,11 +405,14 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
           {refundUnavailable && <p role="alert" className="text-sm text-destructive">{refundEstimate <= 0 ? "Todo el importe aplica a cartera. Selecciona Abono a cartera." : "El reembolso supera lo cobrado y disponible."}</p>}
           {creditUnavailable && hasValidSelection && <p role="alert" className="text-sm text-destructive">Selecciona un medio para reembolsar la parte que excede el saldo de cartera.</p>}
         </CardContent></Card>
-        {!runtime && <Field label="Centro de costo de la sesión de caja"><CostCenterSelect value={center??null} onChange={setSelectedCenter} selected={selectedCenter?undefined:sole} ariaLabel="Centro de costo de la sesión de caja"/></Field>}
         <Field label="Notas internas (opcional)"><Textarea className="min-h-24" maxLength={1000} value={notes} onChange={(event) => setNotes(event.target.value)} /></Field>
       </div>
-      <DialogFooter className="shrink-0 border-t bg-background px-6 py-4"><Button variant="outline" onClick={onClose}>Cancelar</Button><Button disabled={(!runtime && !center) || !hasRoundingSnapshot || !canConfirm || !reasonCode || !hasValidSelection || refundUnavailable || creditUnavailable || confirm.isPending} onClick={submit}><RotateCcw className="mr-2 h-4 w-4" /> {confirm.isPending ? "Confirmando..." : valueOnly ? "Confirmar nota crédito" : "Confirmar devolución"}</Button></DialogFooter>
-    </DialogContent>
+      <DialogFooter className="shrink-0 border-t bg-background px-6 py-4">
+        <Button variant="ghost" disabled={submitting} className="sm:mr-auto" onClick={onChangeDocument}>Cambiar documento</Button>
+        <Button variant="outline" disabled={submitting} onClick={onClose}>Cancelar</Button>
+        <Button disabled={(!runtime && !center) || !hasRoundingSnapshot || !reasonCode || !hasValidSelection || refundUnavailable || creditUnavailable || submitting}
+          onClick={submit}><RotateCcw className="mr-2 h-4 w-4" /> {confirm.isPending ? "Confirmando…" : submitting ? "Preparando sesión…" : valueOnly ? "Confirmar nota crédito" : "Confirmar devolución"}</Button>
+      </DialogFooter>
     <Dialog open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
       <DialogContent className="max-w-md">
         <DialogHeader><DialogTitle>Datos de la transferencia</DialogTitle><DialogDescription>La cuenta principal es solo el valor inicial; puedes cambiarla para esta devolución.</DialogDescription></DialogHeader>
@@ -362,10 +424,22 @@ function SalesReturnEditor({ sale, open, businessId: businessIdOverride, runtime
         <DialogFooter><Button type="button" disabled={!settlementReference.trim() || (accountingEnabled && !(bankAccountId || principalBankAccountId))} onClick={() => { if (!bankAccountId && principalBankAccountId) setBankAccountId(principalBankAccountId); setTransferDialogOpen(false); }}>Guardar transferencia</Button></DialogFooter>
       </DialogContent>
     </Dialog>
-  </Dialog>;
+  </>;
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <div className="space-y-2"><Label>{label}</Label>{children}</div>; }
 
-function Summary({ icon: Icon, label, value }: { icon: typeof ReceiptText; label: string; value: string }) { return <Card><CardContent className="flex items-center gap-3 p-4"><span className="rounded-xl bg-primary/10 p-2 text-primary"><Icon className="h-5 w-5" /></span><div><p className="text-xs text-muted-foreground">{label}</p><p className="font-semibold">{value}</p></div></CardContent></Card>; }
+function ReturnKindSelect({ kind, onChange, disabled, valueUnavailable }: {
+  kind: ReturnKind; onChange: (value: ReturnKind) => void; disabled: boolean; valueUnavailable?: boolean;
+}) {
+  return <Field label="Tipo de devolución">
+    <Select value={kind} disabled={disabled} onValueChange={onChange}>
+      <SelectTrigger aria-label="Tipo de devolución" className="w-full"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="Products">Devolución de productos</SelectItem>
+        <SelectItem value="Value" disabled={valueUnavailable}>Nota crédito por valor</SelectItem>
+      </SelectContent>
+    </Select>
+  </Field>;
+}
 

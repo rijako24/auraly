@@ -110,7 +110,8 @@ public sealed record ReturnableSale(
     bool IsRestaurant = false,
     decimal? RefundAvailable = null,
     bool HasWithholdings = false,
-    string? CostCenterLabel = null);
+    string? CostCenterLabel = null,
+    Guid? ActiveCostCenterId = null);
 
 public sealed record SalesReturnQuery(
     int Page,

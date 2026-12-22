@@ -797,6 +797,18 @@ test("retenciones manuales reales conservan las cuentas de recibo y comprobante"
     await expect(page.getByText(name, {exact:true})).toBeVisible();
     for (const receipt of [true, false]) {
       await page.goto(receipt ? "/dashboard/cash-receipts?new=1" : "/dashboard/financial-traceability?new=1");
+      if (!receipt) {
+        await expect(page.getByRole("button", {name:"Agregar retención"})).toHaveCount(0);
+        const row = page.getByRole("row", {name:"Partida 1", exact:true});
+        await row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true}).click();
+        await page.getByPlaceholder("Buscar por código o nombre…").fill(purchase.code);
+        await page.getByRole("option").filter({hasText:purchase.code}).click();
+        await row.getByLabel("Base de la partida",{exact:true}).fill("100000");
+        await row.getByLabel("Crédito de la partida",{exact:true}).fill("2500");
+        await expect(row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true})).toContainText(purchase.code);
+        await expect(row.getByLabel("Crédito de la partida",{exact:true})).toHaveValue("2 500");
+        continue;
+      }
       await page.getByRole("combobox", {name:"Seleccionar tercero principal", exact:true}).click();
       await page.getByRole("option").first().click();
       await page.getByRole("button", {name:"Agregar retención"}).click();
@@ -809,8 +821,8 @@ test("retenciones manuales reales conservan las cuentas de recibo y comprobante"
       await dialog.getByRole("button", {name:"Agregar retención"}).click();
       const row = page.getByRole("row", {name:"Partida 1", exact:true});
       await expect(row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true}))
-        .toContainText(receipt ? sale.code : purchase.code);
-      await expect(row.getByRole("textbox", {name:receipt ? "Débito de la partida" : "Crédito de la partida", exact:true}))
+        .toContainText(sale.code);
+      await expect(row.getByRole("textbox", {name:"Débito de la partida", exact:true}))
         .toHaveValue("2 500");
     }
   } finally {

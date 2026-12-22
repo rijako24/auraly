@@ -25,8 +25,7 @@ type NoteAction = "detail" | "print" | "edit";
 const defaultSort: SortingState = [{ id: "returnedAt", desc: true }];
 const defaultFilters = { page: 1, pageSize: 25, search: "", supplierId: "", from: "", to: "" };
 
-export function PurchaseReturnHistory({ active, canEdit, onEdit }: {
-  active: boolean;
+export function PurchaseReturnHistory({ canEdit, onEdit }: {
   canEdit: boolean;
   onEdit: (note: SupplierNote, receipt?: ReturnableReceipt) => void;
 }) {
@@ -43,7 +42,7 @@ export function PurchaseReturnHistory({ active, canEdit, onEdit }: {
     queryFn: () => purchaseReturnsApi.listNotes({ ...params, search: params.search.trim() || undefined,
       supplierId: params.supplierId || undefined, from: params.from || undefined, to: params.to || undefined,
       sortBy: order.id, sortDirection: order.desc ? "desc" : "asc" }),
-    enabled: active && !!tenant && !!business,
+    enabled: !!tenant && !!business,
     placeholderData: keepPreviousData,
   });
 
@@ -109,7 +108,6 @@ export function PurchaseReturnHistory({ active, canEdit, onEdit }: {
     { id: "actions", header: "Acciones", enableSorting: false, cell: ({ row }) => actions(row.original) },
   ];
 
-  if (!active) return null;
   return <div className="min-w-0 space-y-4">
     <section className="grid gap-3 rounded-2xl border bg-card p-4 sm:grid-cols-2 xl:grid-cols-4">
       <div className="min-w-0 space-y-2"><Label>Documento</Label><ServerSearchInput value={params.search}

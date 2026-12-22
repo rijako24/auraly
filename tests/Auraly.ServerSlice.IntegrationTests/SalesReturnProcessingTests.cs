@@ -735,7 +735,8 @@ public sealed class SalesReturnProcessingTests(ServerSliceFixture fixture)
         Assert.Equal(SalesReturnCorrectionCodes.ValueAdjustment, history!.CorrectionCode);
         Assert.Equal(2_380m, history.NetSettlementAmount);
         var detail = await admin.GetFromJsonAsync<ReturnableSale>($"/api/commerce/v1/sales-returns/sales/{sale.DocumentId:D}");
-        Assert.Equal(1m, Assert.Single(detail!.Lines).AvailableQuantity);
+        Assert.Equal(fixture.BusinessId, detail!.ActiveCostCenterId);
+        Assert.Equal(1m, Assert.Single(detail.Lines).AvailableQuantity);
         Assert.Equal(2_380m, Assert.Single(detail.Lines).ReturnedLineTotal);
         Assert.True(Assert.Single(detail.Lines).HasValueAdjustment);
 

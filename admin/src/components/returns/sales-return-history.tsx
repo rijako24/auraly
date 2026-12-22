@@ -23,8 +23,8 @@ import { closePrintPreview, openHalfLetterPrintPreview, renderReceiptsHalfLetter
 import { loadBrowserPrinterConfiguration, PosEdgeClient, readEdgeTokenFromLaunch, readEdgeUserSession } from "@/services/pos/pos-edge-client";
 import { resolvePosExecutionMode } from "@/services/pos/pos-launch-session";
 
-export function SalesReturnHistory({ active, businessId, runtime }: {
-  active: boolean; businessId: string | null; runtime?: PosSalesReturnRuntime;
+export function SalesReturnHistory({ businessId, runtime }: {
+  businessId: string | null; runtime?: PosSalesReturnRuntime;
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -39,7 +39,7 @@ export function SalesReturnHistory({ active, businessId, runtime }: {
     queryKey: ["sales-returns", businessId, runtime?.client.mode ?? "dashboard", query],
     queryFn: () => runtime ? runtime.client.searchServerSalesReturns(runtime.context, query)
       : salesReturnsApi.listReturns({ ...query, businessId: businessId! }),
-    enabled: active && !!businessId,
+    enabled: !!businessId,
   });
 
   async function open(item: SalesReturnListItem, print: boolean) {
@@ -98,7 +98,6 @@ export function SalesReturnHistory({ active, businessId, runtime }: {
       <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void open(row.original, true)}><Printer className="mr-1 h-4 w-4" />{busy === row.original.returnId ? "Preparando…" : "Reimprimir"}</Button>
     </div> },
   ];
-  if (!active) return null;
   return <div className="space-y-4">
     <section className="grid gap-3 rounded-2xl border bg-card p-4 md:grid-cols-2 xl:grid-cols-4">
       <div className="space-y-2"><Label>Documento</Label><ServerSearchInput value={search} onSearch={value => { setSearch(value); setPage(1); }} isSearching={list.isFetching} placeholder="Devolución o documento original" /></div>

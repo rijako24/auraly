@@ -243,12 +243,12 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     permissions.includes("accounting.manual.create") && permissions.includes("accounting.manual.send");
   const canCorrectJournal = isEditableJournal && !journalCorrection &&
     saved.lines.length <= 498 && permissions.includes("accounting.manual.correct-journal") && permissions.includes("accounting.manual.send");
-  const canWithhold = form.payloadVersion === 4 && !fiscalDocument && !readOnly && !journalCorrection &&
+  const canWithhold = cashReceipt && !readOnly && !journalCorrection &&
     permissions.includes("commerce.taxation.withholdings.manage");
   const catalog = useQuery({ queryKey: ["withholding-rules", businessId, "active"],
     queryFn: () => taxationApi.listRules(), enabled: canWithhold && withholdingTarget !== null });
-  const invoices = lines.filter(({ value }) => value.existingPosition?.subledgerKind === (cashReceipt ? "Receivable" : "Payable")
-    && !value.existingPosition.reversesTransactionId && (cashReceipt ? value.credit : value.debit) > 0);
+  const invoices = lines.filter(({ value }) => value.existingPosition?.subledgerKind === "Receivable"
+    && !value.existingPosition.reversesTransactionId && value.credit > 0);
   const documentLines = lines.filter(({ value }) => value.existingPosition &&
     !value.existingPosition.reversesTransactionId &&
     (value.existingPosition.subledgerKind === "Payable" || value.existingPosition.subledgerKind === "Receivable"));
@@ -680,7 +680,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
   return <div className="min-w-0 space-y-3">
     {!modal && <header className="flex flex-wrap items-center gap-4 rounded-3xl bg-gradient-to-r from-slate-950 to-teal-800 p-6 text-white">
       <Button variant="secondary" size="icon" aria-label={closeLabel} disabled={busy} onClick={close}><ArrowLeft className="h-4 w-4" /></Button>
-      <div className="flex-1"><h1 className="text-2xl font-bold">{form.adjustment ? "Ajuste de cartera" : form.voucherTypeCode === "CashReceipt" ? "Recibo de caja" : "Comprobante manual"}</h1><p className="text-sm text-white/80">{statusLabel} · {supportCancellation ? "Nota de ajuste del documento soporte" : fiscalDocument ? "Documento soporte electrónico" : "Documento interno, sin envío a DIAN"}</p></div>
+      <div className="flex-1"><h1 className="text-2xl font-bold">{form.adjustment ? "Ajuste de cartera" : form.voucherTypeCode === "CashReceipt" ? "Recibo de caja" : form.voucherTypeCode === "Disbursement" ? "Comprobante de egreso" : "Comprobante manual"}</h1><p className="text-sm text-white/80">{statusLabel} · {supportCancellation ? "Nota de ajuste del documento soporte" : fiscalDocument ? "Documento soporte electrónico" : "Documento interno, sin envío a DIAN"}</p></div>
       {saved && (!saved.adjustment || saved.row.entryId) && permissions.includes("accounting.manual.create") && permissions.includes("accounting.read") &&
         <CloneVoucherButton documentId={saved.documentId} disabled={busy || dirty || !!journalCorrection} onCloned={onCloned} />}
       {postedEntryButton}
@@ -984,19 +984,19 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
           </SelectItem>)}</SelectContent>
         </Select></div>}
       disabled={busy || (invoices.length > 0 && !target)}
-      rules={(catalog.data ?? []).filter(rule => rule.isActive && (cashReceipt ? rule.saleAccountId : rule.purchaseAccountId)
+      rules={(catalog.data ?? []).filter(rule => rule.isActive && rule.saleAccountId
         && !lines.some(({ value }) => value.withholding?.ruleId === rule.ruleId &&
           (value.financialConceptTargetLineId ?? "") === withholdingTarget))}
       onClose={() => setWithholdingTarget(null)}
       onApply={(selection, rule, basis, amount) => {
         const line = newLine();
         line.value = { ...line.value, lineId: selection.manualLineId, baseAmount: basis, description: rule.name,
-          accountId: (cashReceipt ? rule.saleAccountId : rule.purchaseAccountId)!, partyId: target?.value.partyId ?? form.mainPartyId ?? null,
+          accountId: rule.saleAccountId!, partyId: target?.value.partyId ?? form.mainPartyId ?? null,
           partySiteId: target?.value.partySiteId, costCenterId: target?.value.costCenterId ?? soleCenter,
           financialConceptTargetLineId: target?.value.lineId, financialGroupId: target?.value.financialGroupId ?? form.documentId,
-          withholding: { ...selection, taxableBase: basis, amount }, debit: cashReceipt ? amount : 0, credit: cashReceipt ? 0 : amount };
-        line.accountCode = (cashReceipt ? rule.saleAccountCode : rule.purchaseAccountCode) ?? null;
-        line.accountName = (cashReceipt ? rule.saleAccountName : rule.purchaseAccountName) ?? null;
+          withholding: { ...selection, taxableBase: basis, amount }, debit: amount };
+        line.accountCode = rule.saleAccountCode ?? null;
+        line.accountName = rule.saleAccountName ?? null;
         line.partyName = target?.partyName ?? mainParty.name;
         line.partyIdentification = target?.partyIdentification ?? mainParty.identification;
         line.costCenterName = target?.costCenterName ?? null;

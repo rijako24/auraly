@@ -4,7 +4,7 @@ import type { AccountingOpenPosition, SaveVoucherDraft } from "../src/services/a
 
 test.use({timezoneId:"Pacific/Kiritimati"});
 
-for (const supplier of [false, true]) for (const mode of ["direct", "manual", "stale"] as const) test(`cartera administrativa ${supplier ? "proveedor" : "cliente"}: ${mode} conserva selección entre páginas`, async ({page,baseURL},testInfo) => {
+for (const supplier of [false, true]) for (const mode of ["direct", "manual", "stale", "party-row"] as const) test(`cartera administrativa ${supplier ? "proveedor" : "cliente"}: ${mode}`, async ({page,baseURL},testInfo) => {
   const manual=mode!=="direct",stale=mode==="stale";
   await page.clock.install({ time: new Date("2026-11-12T01:30:00Z") });
   const scenario=financialVoucherScenario(), id=(n:number)=>`bbbbbbbb-1111-4111-8111-${String(n).padStart(12,"0")}`;
@@ -21,25 +21,25 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
     partySiteId:siteId,partySiteName:"Principal",transactions:[{transactionId:id(600+index),type:"Opening",balanceChange:1000,occurredAt:"2026-11-12T01:30:00Z"}]}));
   const centers = [id(777),id(778)].map((costCenterId,i)=>({costCenterId,tenantId:scenario.tenantId,code:"0"+(i+1),name:i?"Norte":"Sur",isActive:true}));
   const target=rows[40],requests:URL[]=[];let detailReads=0,failedOnce=false;
-  let selectedReads=0;
+  let selectedReads=0, partyReads=0;
   const saved:SaveVoucherDraft[]=[];
   await installFinancialVoucherContext(page,baseURL!,scenario);
   await page.route("**/api/**",async route=>{
     const url=new URL(route.request().url()),path=url.pathname;
     if(path.endsWith("/accounting/cost-centers")) return route.fulfill({json:{items:centers,page:1,pageSize:2,totalCount:2,totalPages:1}});
     if(path.endsWith("/reference-options/payment-method")) return route.fulfill({json:[{id:id(600),code:"Cash",label:"Efectivo",sortOrder:1}]});
-    if(path==="/api/commerce/v1/accounting/open-positions/selection"){
+    if(path==="/api/commerce/v1/accounting/open-positions"){
       selectedReads++;
-      expect(route.request().postDataJSON()).toEqual({subledgerKind:supplier?"Payable":"Receivable",counterpartyRoleId:roleId,
-        subledgerIds:[targetId,rows[0][key],rows[20][key]],effectiveOn:"2026-11-11"});
-      const items:AccountingOpenPosition[]=[target,rows[0],rows[20]].map((row,i)=>({costCenterId:centers[i%2].costCenterId,subledgerKind:supplier?"Payable":"Receivable",subledgerId:row[key] as string,
+      expect(url.searchParams.get("subledgerId")).toBe(targetId);
+      expect(url.searchParams.get("subledgerKind")).toBe(supplier ? "Payable" : "Receivable");
+      const item:AccountingOpenPosition={costCenterId:centers[0].costCenterId,subledgerKind:supplier?"Payable":"Receivable",subledgerId:targetId,
         partyId:id(3),partyName:"Tercero selección",partyIdentification:"1001",sourceDocumentId:id(999),sourceDocumentType:"ManualAccountingVoucher",
-        documentNumber:row.documentNumber,occurredAt:row.issuedAt,dueDate:row.dueDate,currencyCode:"COP",originalAmount:row.originalAmount,
-        outstandingAmount:row.outstandingAmount,availableAmount:stale&&row[key]===targetId?1:row.outstandingAmount,pendingPaymentAmount:0,pendingAdjustmentAmount:0,
+        documentNumber:target.documentNumber,occurredAt:target.issuedAt,dueDate:target.dueDate,currencyCode:"COP",originalAmount:target.originalAmount,
+        outstandingAmount:target.outstandingAmount,availableAmount:stale?0:target.outstandingAmount,pendingPaymentAmount:0,pendingAdjustmentAmount:0,
         openingEntryId:id(990),openingEntryLineNumber:1,accountId:scenario.draft.lines[0].value.accountId,accountCode:supplier?"22050501":"13050501",
-        accountName:supplier?"Proveedores":"Clientes",accountIsActive:true,openingDebit:supplier?0:row.originalAmount,openingCredit:supplier?row.originalAmount:0,
-        openingLinkIssue:null,counterpartyRoleId:roleId,status:"PartiallyPaid",partySiteId:siteId}));
-      await route.fulfill({json:{items,page:1,pageSize:3,totalCount:3,totalOutstandingAmount:items.reduce((sum,item)=>sum+item.outstandingAmount,0)}});return;
+        accountName:supplier?"Proveedores":"Clientes",accountIsActive:true,openingDebit:supplier?0:target.originalAmount,openingCredit:supplier?target.originalAmount:0,
+        openingLinkIssue:null,counterpartyRoleId:roleId,status:"PartiallyPaid",partySiteId:siteId};
+      return route.fulfill({json:{items:[item],page:1,pageSize:1,totalCount:1,totalOutstandingAmount:item.outstandingAmount}});
     }
     if(path.includes("/accounting/manual/drafts/")&&route.request().method()==="PUT"){
       const request=route.request().postDataJSON() as SaveVoucherDraft;saved.push(request);
@@ -54,6 +54,20 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
     }
     if(path==="/api/commerce/v1/portfolio/parties/site-options"){
       await route.fulfill({json:{items:[{partySiteId:siteId,roleId,partyId:id(3),displayName:"Tercero selección",identification:"1001",siteName:"Principal",isPrimary:true}],page:1,pageSize:20,totalCount:1,totalPages:1}});return;
+    }
+    if(path===`/api/commerce/v1/${resource}/${supplier?"suppliers":"customers"}`){
+      const summary={invoiceCount:1,originalAmount:target.originalAmount,paidAmount:target.paidAmount,
+        outstandingAmount:target.outstandingAmount,overdueAmount:target.outstandingAmount,supplierCreditAmount:0};
+      return route.fulfill({json:{items:[{...target,...summary,identification:"1001"}],page:1,pageSize:20,
+        totalCount:1,totalPages:1,totalInvoiceCount:1,totalOutstanding:summary.outstandingAmount,totalOverdue:summary.overdueAmount}});
+    }
+    if(path==="/api/commerce/v1/portfolio/parties/role-options" && url.searchParams.has("roleId")){
+      partyReads++;
+      expect(url.searchParams.get("role")).toBe(supplier?"Supplier":"Customer");
+      expect(url.searchParams.get("roleId")).toBe(roleId);
+      expect(url.searchParams.get("pageSize")).toBe("1");
+      return route.fulfill({json:{items:[{partyId:id(3),roleId,displayName:"Tercero selección",identification:"1001"}],
+        page:1,pageSize:1,totalCount:1,totalPages:1}});
     }
     if(path===`/api/commerce/v1/${resource}/${targetId}`){detailReads++;await route.fulfill({json:target});return;}
     if(path===`/api/commerce/v1/${resource}`){
@@ -76,6 +90,36 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
     await route.fallback();
   });
   await page.goto(`/dashboard/${resource}`);
+  const voucher = supplier?"Comprobante de egreso":"Recibo de caja";
+  if (mode==="party-row") {
+    await expect(page.getByRole("button",{name:"Ajuste de cartera",exact:true})).toHaveCount(0);
+    const row=page.getByRole("row",{name:/Tercero selección/});
+    const directAction=row.getByRole("button",{name:supplier?"Registrar pago":"Registrar abono",exact:true});
+    const voucherAction=row.getByRole("button",{name:voucher,exact:true});
+    await expect(directAction).toBeVisible();
+    await expect(voucherAction).toBeVisible();
+    for (const viewport of [{width:1440,height:1000},{width:1366,height:768},{width:390,height:844}]) {
+      await page.setViewportSize(viewport);
+      await voucherAction.scrollIntoViewIfNeeded();
+      const directBox=await directAction.boundingBox();
+      const voucherBox=await voucherAction.boundingBox();
+      expect(directBox!.x+directBox!.width).toBeLessThan(voucherBox!.x);
+      expect(voucherBox!.x+voucherBox!.width).toBeLessThanOrEqual(viewport.width);
+      await page.screenshot({path:testInfo.outputPath(`party-actions-${viewport.width}.png`)});
+    }
+    expect(partyReads).toBe(0);
+    await voucherAction.click();
+    await expect(page).toHaveURL(supplier?/financial-traceability.*supplier=/:/cash-receipts.*customer=/);
+    await expect(page.getByRole("heading",{name:voucher,exact:true})).toBeVisible();
+    await expect(page.getByRole("button",{name:"Ver documentos",exact:true})).toBeEnabled();
+    await expect(page.getByRole("combobox",{name:"Seleccionar tercero principal",exact:true})).toContainText("Tercero selección");
+    await expect(page.getByRole("button",{name:"Continuar",exact:true})).toHaveCount(0);
+    expect(requests).toHaveLength(0);
+    expect(selectedReads).toBe(0);
+    expect(partyReads).toBe(1);
+    expect(saved).toHaveLength(0);
+    return;
+  }
   await page.getByRole("tab",{name:"Facturas",exact:true}).click();
   await page.getByRole("row",{name:/TARGET-41/}).click();
   const detail=page.getByRole("dialog",{name:/TARGET-41/});await expect(detail).toBeVisible();
@@ -83,9 +127,31 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
   const movementLabel = new Intl.DateTimeFormat("es-CO", {timeZone:"America/Bogota",year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}).format(new Date("2026-11-12T01:30:00Z"));
   await expect(detail.getByText(dueLabel,{exact:true})).toBeVisible();
   await expect(detail.getByText(movementLabel,{exact:true})).toBeVisible();
-  const voucher = supplier?"Comprobante de egreso":"Recibo de caja";
-  await detail.getByRole("button",{name:manual?voucher:supplier?"Registrar pago":"Registrar abono",exact:true}).click();
-  const modal=page.getByRole("dialog",{name:manual?voucher:supplier?"Pago a proveedores":"Abono a cartera",exact:true});
+  if (manual) {
+    await detail.getByRole("button",{name:voucher,exact:true}).click();
+    await expect(page).toHaveURL(supplier ? /financial-traceability.*payable=/ : /cash-receipts.*receivable=/, { timeout: 45_000 });
+    await expect(page.getByRole("button",{name:"Continuar",exact:true})).toHaveCount(0);
+    if (stale) {
+      await expect(page.getByRole("alert").filter({ hasText: "El abono supera el saldo disponible" })).toBeVisible();
+    } else {
+      await expect(page.getByRole("heading",{name:voucher,exact:true})).toBeVisible();
+      await expect(page.getByRole("button",{name:"Ver documentos",exact:true})).toBeVisible();
+      const row=page.getByRole("row",{name:"Partida 1",exact:true});
+      await expect(row.getByRole("textbox", { name: supplier ? "Débito de la partida" : "Crédito de la partida", exact: true })).toHaveValue(/216.*748.*171/);
+      await expect(row.getByRole("combobox",{name:"Centro de costo de la partida 1",exact:true})).toContainText("Sur");
+      await page.setViewportSize({width:390,height:844});
+      await page.screenshot({path:testInfo.outputPath("voucher-direct-mobile.png"),fullPage:true});
+      await page.getByRole("button", { name: supplier ? "Volver a cuentas por pagar" : "Volver a cuentas por cobrar", exact: true }).click();
+      await page.getByRole("dialog", { name: "¿Salir sin guardar?" }).getByRole("button", { name: "Salir sin guardar" }).click();
+      await expect(page).toHaveURL(new RegExp(`/dashboard/${resource}$`), { timeout: 45_000 });
+    }
+    expect(requests).toHaveLength(0);
+    expect(selectedReads).toBe(1);
+    expect(saved).toHaveLength(0);
+    return;
+  }
+  await detail.getByRole("button",{name:supplier?"Registrar pago":"Registrar abono",exact:true}).click();
+  const modal=page.getByRole("dialog",{name:supplier?"Pago a proveedores":"Abono a cartera",exact:true});
   await expect(modal.getByLabel("Abono para TARGET-41")).toBeVisible();
   expect(detailReads).toBe(1);expect(requests).toHaveLength(1);expect(requests[0].searchParams.get(key)).toBe(targetId);
   await expect(modal.getByText("31–60 días",{exact:true})).toBeVisible();
@@ -130,37 +196,6 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
   await expect(modal.getByText("3 documentos · 2 fuera de esta página",{exact:true})).toBeVisible();
   expect(requests).toHaveLength(4);
   expect(selectedReads).toBe(0);
-  if(manual){
-    await expect(modal.getByRole("combobox",{name:"Medio de pago",exact:true})).toHaveCount(0);
-    await modal.getByRole("button",{name:"Continuar",exact:true}).click();
-    const capture=page.getByRole("dialog",{name:supplier?"Comprobante de egreso":"Recibo de caja",exact:true});
-    if(stale){
-      await expect(page.getByText("El abono supera el saldo disponible de una factura. Revisa los pagos pendientes.",{exact:true})).toBeVisible();
-      await expect(capture.getByRole("row",{name:"Partida 1",exact:true})).toHaveCount(0);expect(saved).toHaveLength(0);expect(selectedReads).toBe(1);
-      await expect(modal.getByLabel("Abono para TARGET-41")).toHaveValue("125");
-      return;
-    }
-    await expect(capture.getByRole("row",{name:"Partida 3",exact:true})).toBeVisible();
-    const amountLabel=supplier?"Débito de la partida":"Crédito de la partida";
-    for(const [index,amount] of [125,50,75].entries())await expect(capture.getByRole("row",{name:`Partida ${index+1}`,exact:true}).getByLabel(amountLabel,{exact:true})).toHaveValue(String(amount));
-    await expect(capture).toContainText("Tercero selección");
-    for(const index of [0,1,2]) await expect(capture.getByRole("combobox",{name:`Centro de costo de la partida ${index+1}`,exact:true})).toContainText(centers[index%2].name);
-    await page.setViewportSize({width:390,height:844});
-    await page.screenshot({path:testInfo.outputPath("selected-voucher-mobile.png"),fullPage:true});
-    await page.setViewportSize({width:1366,height:900});
-    await capture.getByRole("button",{name:"Guardar borrador",exact:true}).click();
-    await expect(capture.getByRole("button",{name:"Guardar borrador",exact:true})).toBeDisabled();
-    expect(saved).toHaveLength(1);expect(saved[0].mainPartyId).toBe(id(3));expect(saved[0].voucherTypeCode).toBe(supplier?"Disbursement":"CashReceipt");
-    expect(saved[0].lines.map(line=>[line.existingPosition?.subledgerId,supplier?line.debit:line.credit])).toEqual([[targetId,125],[rows[0][key],50],[rows[20][key],75]]);
-    expect(saved[0].lines.map(line=>line.costCenterId)).toEqual([id(777),id(778),id(777)]);
-    expect(saved[0].lines.every(line=>line.partyId===id(3)&&line.partySiteId===siteId)).toBe(true);
-    expect(selectedReads).toBe(1);expect(requests).toHaveLength(4);expect(detailReads).toBe(1);
-    await capture.getByRole("button",{name:"Volver a la selección",exact:true}).click();
-    await expect(modal.getByLabel("Abono para TARGET-41")).toHaveValue("125");
-    await expect(modal.getByText("3 documentos · 2 fuera de esta página",{exact:true})).toBeVisible();
-    expect(selectedReads).toBe(1);
-    return;
-  }
   await expect(modal.getByRole("button",{name:voucher,exact:true})).toHaveCount(0);
   await modal.getByRole("combobox",{name:"Centro de costo del pago"}).click();
   await page.getByRole("option").filter({hasText:"Norte"}).click();
@@ -169,12 +204,14 @@ for (const supplier of [false, true]) for (const mode of ["direct", "manual", "s
   const confirm = modal.getByRole("button", {name:/Confirmar pago/});
   await expect(confirm).toBeEnabled();
   const filter=modal.getByRole("group",{name:"Filtros de facturas para pago"});
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
   await filter.getByLabel("Documento o referencia",{exact:true}).fill("FV-");
   await filter.getByLabel("Documento o referencia",{exact:true}).fill("FV-1");expect(requests).toHaveLength(4);
   await expect(confirm).toBeDisabled();
   await page.clock.runFor(300);
   await expect(modal.getByLabel("Abono para FV-1",{exact:true})).toHaveValue("50");
   expect(requests).toHaveLength(5);expect(requests[4].searchParams.get("page")).toBe("1");expect(requests[4].searchParams.get("search")).toBe("FV-1");
+  await page.clock.resume();
   await expect(confirm).toBeEnabled();
   const paymentDate=modal.getByRole("button",{name:"Fecha del pago",exact:true});
   await expect(paymentDate).toContainText("9 de noviembre de 2026");

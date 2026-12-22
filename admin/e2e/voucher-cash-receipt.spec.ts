@@ -465,8 +465,10 @@ test("recibo de caja admite cualquier tercero y conserva el guardado canónico s
   await page.screenshot({ path: testInfo.outputPath("cash-receipt-authoritative-list.png"), fullPage: true });
 });
 
-for (const receipt of [true, false]) {
-  test(`retención manual en ${receipt ? "recibo de caja" : "comprobante"} reutiliza una partida vacía`, async ({ page, baseURL }, info) => {
+for (const type of ["CashReceipt", "Accounting", "Disbursement"] as const) {
+  const receipt = type === "CashReceipt";
+  const document = receipt ? "recibo de caja" : type === "Accounting" ? "comprobante manual" : "comprobante de egreso";
+  test(`retención manual en ${document}`, async ({ page, baseURL }, info) => {
     test.setTimeout(90_000);
     const scenario = financialVoucherScenario();
     scenario.user.permissions.push("commerce.taxation.withholdings.manage", "commerce.taxation.withholdings.view");
@@ -477,6 +479,10 @@ for (const receipt of [true, false]) {
       if (path.endsWith("/parties/role-options")) {
         await route.fulfill({ json: { items: [{ partyId: scenario.draft.mainPartyId, roleId: scenario.draft.mainPartyId,
           role: "Any", displayName: "Tercero de prueba", identification: "900123456" }], page: 1, pageSize: 10, totalCount: 1, totalPages: 1 } });
+      } else if (path.endsWith("/accounting/account-options")) {
+        await route.fulfill({ json: { items: [{ accountId: scenario.draft.lines[0].value.accountId,
+          code: "236540", name: "Retención en la fuente", accountType: "Liability", allowsPosting: true, isActive: true }],
+          page: 1, pageSize: 10, totalCount: 1, totalPages: 1 } });
       } else if (path.endsWith("/taxation/withholding-rules")) {
         catalogs++;
         await route.fulfill({ json: [{ ruleId: "ret", code: "RF", name: "Retefuente servicios", isActive: true,
@@ -486,9 +492,28 @@ for (const receipt of [true, false]) {
       } else await route.fallback();
     });
     await page.goto(receipt ? "/dashboard/cash-receipts?new=1" : "/dashboard/financial-traceability?new=1");
+    if (type === "Disbursement") {
+      await page.getByRole("combobox", { name: "Tipo de comprobante" }).click();
+      await page.getByRole("option", { name: "Egreso", exact: true }).click();
+    }
     await page.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true }).click({ timeout: 60_000 });
     await page.getByRole("option", { name: /Tercero de prueba/ }).click();
     expect(catalogs).toBe(0);
+    const first = page.getByRole("row", { name: "Partida 1", exact: true });
+    if (!receipt) {
+      await expect(page.getByRole("button", { name: "Agregar retención" })).toHaveCount(0);
+      const account = first.getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true });
+      await account.click();
+      await page.getByRole("option", { name: /236540.*Retención/ }).click();
+      await first.getByLabel("Base de la partida").fill("100000");
+      await first.getByLabel("Crédito de la partida", { exact: true }).fill("2500");
+      await expect(account).toContainText("236540");
+      await expect(first.getByLabel("Base de la partida")).toHaveValue("100 000");
+      await expect(first.getByLabel("Crédito de la partida", { exact: true })).toHaveValue("2 500");
+      expect(catalogs).toBe(0);
+      await page.screenshot({ path: info.outputPath("retencion-en-partida.png") });
+      return;
+    }
     await page.getByRole("button", { name: "Agregar retención" }).click();
     const editor = page.getByRole("dialog", { name: "Agregar retención" });
     await editor.getByLabel("Retención", {exact: true}).click();
@@ -504,10 +529,9 @@ for (const receipt of [true, false]) {
     }
     await page.setViewportSize(initialViewport);
     await editor.getByRole("button", { name: "Agregar retención" }).click();
-    const first = page.getByRole("row", { name: "Partida 1", exact: true });
-    await expect(first.getByRole("textbox", { name: receipt ? "Débito de la partida" : "Crédito de la partida", exact: true })).toHaveValue("2 500");
+    await expect(first.getByRole("textbox", { name: "Débito de la partida", exact: true })).toHaveValue("2 500");
     await expect(first.getByRole("combobox", { name: "Seleccionar cuenta contable", exact: true }))
-      .toContainText(receipt ? "1355" : "2365");
+      .toContainText("1355");
     await expect(page.getByRole("row", { name: /^Partida [0-9]+$/ })).toHaveCount(2);
     await page.screenshot({ path: info.outputPath("partida.png") });
     expect(catalogs).toBe(1);

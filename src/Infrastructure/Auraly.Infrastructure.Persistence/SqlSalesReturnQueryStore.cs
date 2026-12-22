@@ -129,10 +129,13 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
                      WHERE restaurant.DocumentId=d.DocumentId)
                      THEN 1 ELSE 0 END AS bit),COALESCE(refund.AvailableAmount,0),
                    CONVERT(bit,CASE WHEN originalTax.WithholdingTotal>0 THEN 1 ELSE 0 END),
-                   CASE WHEN center.CostCenterId IS NOT NULL THEN CONCAT(center.Code,N' · ',center.Name) END
+                   CASE WHEN center.CostCenterId IS NOT NULL THEN CONCAT(center.Code,N' · ',center.Name) END,
+                   activeCenter.CostCenterId
             FROM dbo.SalesDocuments d
             OUTER APPLY accounting.SaleRefundAvailability(@TenantId,@BusinessId,d.DocumentId) refund
             OUTER APPLY accounting.ReturnSourceCostCenter(@TenantId,@BusinessId,d.DocumentId,d.DocumentType) center
+            LEFT JOIN dbo.AccountingCostCenters activeCenter ON activeCenter.TenantId=@TenantId
+              AND activeCenter.CostCenterId=center.CostCenterId AND activeCenter.IsActive=1
             LEFT JOIN dbo.DocumentWithholdingSnapshots originalTax ON originalTax.DocumentId=d.DocumentId
               AND originalTax.DocumentType=d.DocumentType AND originalTax.BusinessId=d.BusinessId
             OUTER APPLY (
@@ -154,7 +157,7 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
         decimal total; decimal returned; decimal receivable; string fiscalStatus;
         decimal originalUnrounded; decimal originalRounding;
         decimal unroundedOutstanding; decimal remainingRounding;
-        bool isRestaurant; decimal refundAvailable; bool hasWithholdings; string? costCenterLabel;
+        bool isRestaurant; decimal refundAvailable; bool hasWithholdings; string? costCenterLabel; Guid? activeCostCenterId;
         await using (var command = new SqlCommand(headerSql, connection))
         {
             Scope(command, user); command.Parameters.AddWithValue("@Id", documentId);
@@ -171,6 +174,7 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             isRestaurant=reader.GetBoolean(17);
             refundAvailable=reader.GetDecimal(18); hasWithholdings=reader.GetBoolean(19);
             costCenterLabel=reader.IsDBNull(20)?null:reader.GetString(20);
+            activeCostCenterId=reader.IsDBNull(21)?null:reader.GetGuid(21);
         }
         var payments = await LoadPaymentsAsync(connection, user, documentId, cancellationToken);
         var lines = await LoadLinesAsync(connection, documentId, cancellationToken);
@@ -179,7 +183,7 @@ public sealed class SqlSalesReturnQueryStore(SqlServerConnectionFactory connecti
             customerName, identification, warehouseId, warehouseName, total, returned,
             receivable, fiscalStatus, payments, lines, charges,
             originalUnrounded, originalRounding, unroundedOutstanding,
-            remainingRounding, isRestaurant, refundAvailable, hasWithholdings, costCenterLabel);
+            remainingRounding, isRestaurant, refundAvailable, hasWithholdings, costCenterLabel, activeCostCenterId);
     }
 
     public async Task<SalesReturnPage> ListReturnsAsync(
