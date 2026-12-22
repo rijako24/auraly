@@ -78,7 +78,7 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     lines: [], adjustment: adjustment ?? null, rowVersion: null, payloadVersion: adjustment ? null : 4,
     workSessionId: null,
   });
-  const [lines, setLines] = useState<VoucherDraftLineView[]>(() => initial ? identifyLines(initial.lines) : preparation ? bindDocumentLines(identifyLines(preparation.lines), form.documentId) : (adjustment ? [] : [newLine(), newLine()]));
+  const [lines, setLines] = useState<VoucherDraftLineView[]>(() => initial ? identifyLines(initial.lines) : preparation?.lines.length ? bindDocumentLines(identifyLines(preparation.lines), form.documentId) : (adjustment ? [] : [newLine(), newLine()]));
   const [scrollTop, setScrollTop] = useState(0);
   const [dirty, setDirty] = useState(!directReceipt && (!initial || !initial.sentAt && initial.documentType === "ManualAccountingVoucher" &&
     (initial.payloadVersion !== editablePayloadVersion(initial) || !!initial.workSessionId)));
