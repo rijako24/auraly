@@ -194,7 +194,8 @@ public static class GoodsReceiptCostCalculator
         if (documents is null) return;
         if (documents.Count > 100 || documents.Any(document => document is null) ||
             documents.Sum(document => document.Lines?.Count ?? 0) > 500 ||
-            documents.Any(document => document.AssociationId == Guid.Empty || document.EntryId == Guid.Empty || document.EntryNumber?.Length > 24) ||
+            documents.Any(document => document.AssociationId == Guid.Empty || document.EntryId == Guid.Empty ||
+                document.EntryNumber?.Length > 24 || document.Reference?.Length > 100 || document.Observation?.Length > 500) ||
             documents.Select(document => document.AssociationId).Distinct().Count() != documents.Count ||
             documents.Select(document => document.EntryId).Distinct().Count() != documents.Count)
             throw new PurchasingValidationException("Selecciona hasta 100 comprobantes únicos y 500 partidas de costo.");

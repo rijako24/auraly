@@ -93,7 +93,9 @@ export default function PayablesPage() {
       header: "Documento",
       cell: ({ row }) => (
         <div>
-          <DocumentNumbers internalNumber={row.original.internalDocumentNumber??row.original.documentNumber} fiscalNumber={row.original.fiscalNumber}/>{row.original.internalDocumentNumber&&row.original.internalDocumentNumber!==row.original.documentNumber&&<p className="text-xs text-muted-foreground">Factura del proveedor: {row.original.documentNumber}</p>}
+          <DocumentNumbers internalNumber={row.original.internalDocumentNumber??row.original.documentNumber} fiscalNumber={row.original.fiscalNumber}/>
+          {row.original.internalDocumentNumber && row.original.internalDocumentNumber !== row.original.documentNumber &&
+            <p className="text-xs text-muted-foreground">{row.original.sourceDocumentType === "ManualAccountingVoucher" ? "Referencia" : "Factura del proveedor"} · {row.original.documentNumber}</p>}
           <p className="text-xs text-muted-foreground">{row.original.supplierName}{row.original.partySiteName ? ` · ${row.original.partySiteName}` : ""}</p>
           {row.original.expenseConceptName && <p className="text-xs text-muted-foreground">{row.original.expenseConceptName}</p>}
         </div>
@@ -208,6 +210,9 @@ export default function PayablesPage() {
           </DialogHeader>
           {detailQuery.isLoading ? <p className="py-8 text-center text-muted-foreground">Cargando trazabilidad...</p> : detail ? (
             <div className="space-y-5">
+              {detail.sourceDocumentType === "ManualAccountingVoucher" && detail.internalDocumentNumber &&
+                detail.internalDocumentNumber !== detail.documentNumber &&
+                <p className="text-sm text-muted-foreground">Referencia · {detail.documentNumber}</p>}
               <dl className="grid gap-3 rounded-xl border bg-muted/20 p-4 sm:grid-cols-3">
                 <Metric label="Valor original" value={formatCurrency(detail.originalAmount, detail.currencyCode,4)} />
                 <Metric label="Saldo actual" value={formatCurrency(detail.outstandingAmount, detail.currencyCode,4)} emphasized />

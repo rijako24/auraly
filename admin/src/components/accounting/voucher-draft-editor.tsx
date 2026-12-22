@@ -210,14 +210,11 @@ export function VoucherDraftEditor({ businessId, initial, adjustment, preparatio
     retry: false,
     queryFn: async () => {
       if (!openingPartyId) return null;
-      if (supplierOpening) {
-        const { items: [party] } = await partiesApi.roleOptions({ role: "Any", partyId: openingPartyId, page: 1, pageSize: 1 });
-        return party?.supplierDefaultPaymentDueDays ?? null;
-      }
       const { items: [site] } = await partiesApi.portfolioSiteOptions({
-        role: "Customer", partyId: openingPartyId, page: 1, pageSize: 1,
+        role: supplierOpening ? "Supplier" : "Customer", partyId: openingPartyId, page: 1, pageSize: 1,
       });
       if (!site) return null;
+      if (supplierOpening) return site.supplierDefaultPaymentDueDays ?? null;
       const credit = await receivablesApi.getCreditProfile(site.roleId);
       return credit.isCreditEnabled ? credit.defaultDueDays : null;
     },

@@ -22,6 +22,7 @@ export interface GoodsReceiptVoucherCostLine {
 export interface GoodsReceiptVoucherCost {
   associationId: string; entryId: string; mode: "Associate" | "Distribute";
   lines: GoodsReceiptVoucherCostLine[]; entryNumber?: string | null;
+  reference?: string | null; observation?: string | null;
 }
 export interface GoodsReceiptFinancialDiscount {
   percent: number; expectedOn: string | null; anticipateInCost: boolean;
@@ -41,6 +42,7 @@ export interface GoodsReceiptVoucherCostSnapshot extends Omit<GoodsReceiptVouche
 }
 export interface GoodsReceiptCostVoucher {
   entryId: string; entryNumber: string; sourceDocumentId: string; sourceDocumentType: string;
+  reference?: string | null; observation?: string | null;
   lines: Array<{ lineNumber: number; accountId: string; accountCode: string; accountName: string;
     partyId: string | null; partyName: string | null; description: string; debit: number; credit: number;
     eligibleFunctionalAmount: number; assignedFunctionalAmount: number }>;
@@ -50,6 +52,7 @@ export interface GoodsReceiptCostVoucherCandidate {
   partyName: string; description: string; accountCode: string; accountName: string;
   concept: string; eligibleLineCount: number; eligibleFunctionalAmount: number;
   assignedFunctionalAmount: number;
+  budgetLines?: Array<{ entryLineNumber: number; availableFunctionalAmount: number }> | null;
 }
 export interface GoodsReceiptCostVoucherCandidatePage {
   items: GoodsReceiptCostVoucherCandidate[]; page: number; pageSize: number;

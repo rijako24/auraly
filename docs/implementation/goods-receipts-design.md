@@ -925,6 +925,12 @@ de un traslado comparten el mismo publicador; no se crea otra tabla, otro motor,
 otro writer ni otro servicio desplegable.
 La pantalla propone las retenciones del proveedor para la factura y al editar cada costo. La confirmación carga el catálogo una vez si hay selecciones y omite la consulta si no las hay. Cada retención se calcula luego en memoria con el plan congelado; agregar documentos no aumenta el número de lecturas SQL de retención.
 
+En la captura, Observaciones y Retenciones comparten el espacio junto al resumen
+cuando el ancho lo permite. La grilla de retenciones presenta nombre, importe y
+acciones, y usa el resultado de la consulta de cálculo existente cuando está
+disponible. El resumen conserva el total de retenciones y el neto por pagar.
+Las facturas adicionales reutilizan la grilla con sus propias selecciones.
+
 ## Ampliación 2026-10-20: asociar comprobantes y cargos posteriores
 
 ### Decisiones cerradas y límites
@@ -951,7 +957,16 @@ tabla paginada sin rango de fechas. Cada fila identifica el documento con tercer
 descripción/observación, cuenta y concepto de costo, importe y disponible. Solo
 aparecen comprobantes contabilizados con al menos una partida de costo elegible;
 un asiento de reclasificación producido por un reparto anterior no vuelve a ser
-origen. Al seleccionar se consulta el detalle existente, y se muestran únicamente
+origen. El selector muestra la referencia de origen sobre el número de asiento,
+sin repetirlo si la referencia está vacía. En un comprobante sin referencia de
+encabezado se muestra la referencia de partida cuando es única. La observación
+y la distribución también se muestran en la compra. El importe se escribe en
+la fila o se completa con el disponible. **Aplicar comprobantes** agrega en
+conjunto los importes capturados entre páginas y terceros. Si el comprobante
+tiene varias partidas elegibles, el importe se reparte en proporción al
+disponible de cada partida y se distribuye por valor entre los productos. El
+listado entrega los presupuestos de la página en el mismo viaje. Al revisar un
+comprobante agregado se carga su detalle. Se muestran únicamente
 las partidas elegibles para distribuir, no la obligación, el banco o el IVA.
 Un comprobante con varios conceptos conserva cada partida de costo elegible.
 El importe del asiento y su obligación no cambian al asociar una parte del costo.

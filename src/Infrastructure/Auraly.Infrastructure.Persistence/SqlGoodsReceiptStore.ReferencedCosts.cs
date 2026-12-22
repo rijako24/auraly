@@ -17,7 +17,7 @@ public sealed partial class SqlGoodsReceiptStore
         if (documents is not { Count: > 0 }) return null;
         // A source lock serializes all assignments of that voucher, including
         // independent receipts. Expense cancellation takes this same lock.
-        await using var command = new SqlCommand("""
+        await using var command = new SqlCommand($$"""
             DECLARE @Requested TABLE(EntryId uniqueidentifier PRIMARY KEY,Mode nvarchar(16),LinesJson nvarchar(max));
             INSERT @Requested SELECT EntryId,Mode,LinesJson FROM OPENJSON(@Documents) WITH(
               EntryId uniqueidentifier,Mode nvarchar(16),LinesJson nvarchar(max) '$.Lines' AS JSON);
@@ -58,6 +58,7 @@ public sealed partial class SqlGoodsReceiptStore
             LEFT JOIN reference.Options method ON method.CatalogCode=N'purchase-cost-allocation-method'
               AND method.Code=selected.AllocationMethod
             OPTION(LOOP JOIN,FORCE ORDER,MAXDOP 1);
+            {{SqlGoodsReceiptWorkspaceStore.CostVoucherSourceMetadata("@ScopedEntries")}};
             """, connection, transaction);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
@@ -65,6 +66,7 @@ public sealed partial class SqlGoodsReceiptStore
         var headers = new Dictionary<Guid, (Guid DocumentId, string Type, string Number, DateOnly Date, bool ModeActive)>();
         var lines = new Dictionary<(Guid EntryId, int LineNumber),
             (Guid AccountId, Guid? PartyId, Guid? CostCenterId, decimal Eligible, decimal Assigned, bool MethodActive)>();
+        var presentation = new Dictionary<Guid, (string? Reference, string Observation)>();
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -77,6 +79,9 @@ public sealed partial class SqlGoodsReceiptStore
                 lines.Add((reader.GetGuid(0), reader.GetInt32(1)), (reader.GetGuid(2),
                     reader.IsDBNull(3) ? null : reader.GetGuid(3), reader.IsDBNull(4) ? null : reader.GetGuid(4),
                     reader.GetDecimal(5), reader.GetDecimal(6), reader.GetBoolean(7)));
+            await reader.NextResultAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                presentation.Add(reader.GetGuid(0), (reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(1)));
         }
         var snapshots = new List<GoodsReceiptVoucherCostSnapshot>();
         var invalid = new List<string>();
@@ -110,8 +115,10 @@ public sealed partial class SqlGoodsReceiptStore
                     allocations[selected.EntryLineNumber].Select(allocation => new GoodsReceiptVoucherCostAllocationSnapshot(
                         allocation.ReceiptLineNumber, allocation.Factor, allocation.FunctionalAmount)).ToArray()));
             }
+            var metadata = presentation[document.Request.EntryId];
             snapshots.Add(new(document.Request.AssociationId, document.Request.EntryId,
-                header.DocumentId, header.Type, header.Number, document.Request.Mode, selectedLines));
+                header.DocumentId, header.Type, header.Number, document.Request.Mode, selectedLines,
+                Reference: metadata.Reference, Observation: metadata.Observation));
         }
         if (invalid.Count > 0)
             throw new PurchasingValidationException(string.Join("\n", invalid.Concat(conflicts)));

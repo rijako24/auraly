@@ -208,7 +208,7 @@ for (const supplier of [true, false]) {
     await row(1).getByRole("button", { name: "Datos de la partida 1", exact: true }).click();
     const openingData = form.getByRole("region", { name: "Datos de la partida 1", exact: true });
     await openingData.getByLabel("Referencia del documento", { exact: true }).fill(reference);
-    await expect(openingData).toContainText(`Plazo del ${supplier ? "proveedor" : "cliente"} · ${days} días`);
+    await expect(openingData).toContainText(`Plazo del ${supplier ? "proveedor" : "cliente"} · ${days} días`, { timeout: 60_000 });
     if (supplier) await expect(openingData.getByLabel("Vencimiento", { exact: true })).not.toHaveText("Selecciona una fecha");
     else await openingData.getByRole("button", { name: /^Usar / }).click();
     await openingData.screenshot({ path: info.outputPath("referencia-y-vencimiento.png") });
@@ -224,22 +224,43 @@ for (const supplier of [true, false]) {
     expect(position).toMatchObject({ documentNumber: reference, observation, outstandingAmount: amount });
     expect(position.dueDate?.slice(0, 10)).toBe(due);
 
-    await page.goto(supplier ? `/dashboard/financial-traceability?new=1&supplier=${roleId}&fromPayables=1`
-      : `/dashboard/cash-receipts?new=1&customer=${roleId}&fromReceivables=1`);
+    await page.goto(`/dashboard/${supplier ? "payables" : "receivables"}`);
+    await page.getByRole("tab", { name: "Facturas", exact: true }).click();
+    await page.getByText("Filtros", { exact: true }).click();
+    const portfolioSearch = page.getByPlaceholder("Número de documento o identificación", { exact: true });
+    await portfolioSearch.fill(reference);
+    const portfolioRow = page.getByRole("row").filter({ hasText: reference });
+    await expect(portfolioRow).toContainText(name, { timeout: 60_000 });
+    await portfolioRow.screenshot({ path: info.outputPath("referencia-en-cartera.png") });
+    await portfolioSearch.fill("");
+    await page.getByRole("tab", { name: supplier ? "Proveedores" : "Clientes", exact: true }).click();
+    await page.getByRole("combobox", { name: supplier ? "Filtrar proveedor y sede" : "Filtrar cliente y sede", exact: true }).click();
+    await page.getByPlaceholder("Buscar por nombre o identificación…", { exact: true }).fill(name);
+    await page.getByRole("option").filter({ hasText: name }).click();
+    await page.getByRole("row").filter({ hasText: name }).getByRole("button", {
+      name: supplier ? "Comprobante de egreso" : "Recibo de caja", exact: true,
+    }).click();
     await expect(form.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(name);
     await form.getByLabel("Descripción", { exact: true }).fill(`Liquidación QA de ${reference}`);
     await form.getByRole("button", { name: "Ver documentos", exact: true }).click();
     const documents = form.getByRole("region", { name: "Documentos pendientes del tercero" });
     await documents.getByText("Filtros", { exact: true }).click();
+    const searched = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith("/accounting/open-positions") && url.searchParams.get("search") === reference;
+    }, { timeout: 70_000 });
     await documents.getByLabel("Buscar documento", { exact: true }).fill(reference);
     await documents.getByRole("button", { name: "Ver detalle", exact: true }).click();
+    const searchedResponse = await searched;
+    expect(searchedResponse.ok(), await searchedResponse.text()).toBe(true);
     const invoice = documents.getByRole("row", { name: `Documento ${reference}`, exact: true });
-    await expect(invoice).toContainText(due);
+    await expect(invoice).toContainText(due, { timeout: 30_000 });
     await expect(invoice).toContainText(observation);
+    await invoice.screenshot({ path: info.outputPath("referencia-en-el-comprobante.png") });
     await invoice.getByLabel(`Abono a ${reference}`, { exact: true }).fill(String(amount));
     await invoice.getByRole("button", { name: "Agregar a partidas", exact: true }).click();
     if (supplier) {
-      await form.getByRole("button", { name: "Agregar partida", exact: true }).click();
+      if (await row(2).count() === 0) await form.getByRole("button", { name: "Agregar partida", exact: true }).click();
       await accountLine(2, cash!, "Crédito");
     } else {
       await form.getByRole("button", { name: "Agregar forma de pago", exact: true }).click();

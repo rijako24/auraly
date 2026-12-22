@@ -292,8 +292,8 @@ for (const [kind, debit, credit] of [["Payable", 0, 100], ["Receivable", 100, 0]
     const partyId = scenario.draft.mainPartyId!;
     const clientId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     if (isPayable) {
-      await page.route("**/parties/role-options?**", route => new URL(route.request().url()).searchParams.get("partyId") === partyId
-        ? route.fulfill({ json: { items: [{ partyId, roleId: partyId, role: "Any", displayName: "Proveedor de prueba",
+      await page.route("**/portfolio/parties/site-options?**", route => new URL(route.request().url()).searchParams.get("partyId") === partyId
+        ? route.fulfill({ json: { items: [{ partyId, roleId: partyId, displayName: "Proveedor de prueba",
           supplierDefaultPaymentDueDays: days }] } })
         : route.fallback());
     } else {

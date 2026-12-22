@@ -108,7 +108,9 @@ public sealed record GoodsReceiptVoucherCostLineRequest(
 public sealed record GoodsReceiptVoucherCostRequest(
     Guid AssociationId, Guid EntryId, string Mode,
     IReadOnlyList<GoodsReceiptVoucherCostLineRequest> Lines,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EntryNumber = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EntryNumber = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reference = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Observation = null);
 
 public sealed record GoodsReceiptVoucherCostLineSnapshot(
     int EntryLineNumber, Guid AccountId, Guid? PartyId, Guid? CostCenterId,
@@ -123,7 +125,9 @@ public sealed record GoodsReceiptVoucherCostAllocationSnapshot(
 public sealed record GoodsReceiptVoucherCostSnapshot(
     Guid AssociationId, Guid EntryId, Guid SourceDocumentId, string SourceDocumentType,
     string EntryNumber, string Mode, IReadOnlyList<GoodsReceiptVoucherCostLineSnapshot> Lines,
-    int? CostRevisionNumber = null, string? CostRevisionStatus = null);
+    int? CostRevisionNumber = null, string? CostRevisionStatus = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reference = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Observation = null);
 
 public sealed record GoodsReceiptCostRevisionPayload(
     Guid TenantId, Guid BusinessId, Guid RevisionId, Guid GoodsReceiptId,
@@ -168,13 +172,16 @@ public sealed record GoodsReceiptCostVoucherLine(
 
 public sealed record GoodsReceiptCostVoucher(
     Guid EntryId, string EntryNumber, Guid SourceDocumentId, string SourceDocumentType,
-    IReadOnlyList<GoodsReceiptCostVoucherLine> Lines);
+    IReadOnlyList<GoodsReceiptCostVoucherLine> Lines,
+    string? Reference = null, string? Observation = null);
 
 public sealed record GoodsReceiptCostVoucherCandidate(
     Guid EntryId, string EntryNumber, string DocumentNumber, DateTimeOffset OccurredAt,
     string PartyName, string Description, string AccountCode, string AccountName,
     string Concept, int EligibleLineCount, decimal EligibleFunctionalAmount,
-    decimal AssignedFunctionalAmount);
+    decimal AssignedFunctionalAmount, IReadOnlyList<GoodsReceiptCostVoucherBudgetLine>? BudgetLines = null);
+
+public sealed record GoodsReceiptCostVoucherBudgetLine(int EntryLineNumber, decimal AvailableFunctionalAmount);
 
 public sealed record GoodsReceiptCostVoucherCandidatePage(
     IReadOnlyList<GoodsReceiptCostVoucherCandidate> Items, int Page, int PageSize, int TotalCount)
