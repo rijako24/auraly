@@ -326,8 +326,8 @@ public sealed class GoodsReceiptService(
                 Lines = request.Lines.Select(line => line with { UnitGrossWeightKg = null }).ToArray(),
                 AdditionalCostDocuments = request.AdditionalCostDocuments?.Select(document => document with
                 { WithholdingReviewHash = null }).ToArray(),
-                ReferencedCostDocuments = request.ReferencedCostDocuments?.Select(document => document with
-                { EntryNumber = null, Reference = null, Observation = null }).ToArray()
+                ReferencedCostDocuments = request.ReferencedCostDocuments
+                    ?.Select(document => document.WithoutDisplayMetadata()).ToArray()
             }
         }));
 

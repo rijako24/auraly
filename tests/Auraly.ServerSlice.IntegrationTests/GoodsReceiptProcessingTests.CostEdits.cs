@@ -515,6 +515,9 @@ public sealed partial class GoodsReceiptProcessingTests
             $"/api/commerce/v1/goods-receipts/drafts/{draftId:D}", draftRequest);
         Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
         var draft = (await saved.Content.ReadFromJsonAsync<GoodsReceiptDraft>())!;
+        var displayedReference = Assert.Single(draft.ReferencedCostDocuments!);
+        Assert.False(string.IsNullOrWhiteSpace(displayedReference.PartyName));
+        Assert.NotNull(displayedReference.PartyId);
         var revisionId = Guid.NewGuid();
         var revision = original with
         {
@@ -524,9 +527,22 @@ public sealed partial class GoodsReceiptProcessingTests
             CostEditOfReceiptId = original.DocumentId, CostEditDraftId = draftId,
             BaseCostRevisionNumber = 0, ReferencedCostDocuments = [reference]
         };
+        GoodsReceiptAcceptance firstAcceptance;
         using (var message = CreateMessage(revision, $"cost-voucher-edit-{revisionId:N}"))
         using (var response = await client.SendAsync(message))
-            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        {
+            Assert.True(response.StatusCode == HttpStatusCode.Accepted, await response.Content.ReadAsStringAsync());
+            firstAcceptance = (await response.Content.ReadFromJsonAsync<GoodsReceiptAcceptance>())!;
+            Assert.Equal(original.DocumentId, firstAcceptance.DocumentId);
+        }
+        using (var message = CreateMessage(revision with { ReferencedCostDocuments = [displayedReference] },
+                   $"cost-voucher-edit-{revisionId:N}"))
+        using (var response = await client.SendAsync(message))
+        {
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            var replay = (await response.Content.ReadFromJsonAsync<GoodsReceiptAcceptance>())!;
+            Assert.Equal(firstAcceptance with { Status = replay.Status, IdempotentReplay = true }, replay);
+        }
         Assert.Equal("Completed", await ScalarAsync<string>(
             "SELECT CONCAT(Status,CASE WHEN Status=N'Completed' THEN N'' ELSE N': '+COALESCE(LastError,N'') END) FROM dbo.DocumentProcessingJobs WHERE DocumentId=@Id AND DocumentType=N'GoodsReceiptCostRevision'",
             revisionId));

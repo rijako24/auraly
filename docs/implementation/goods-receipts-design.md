@@ -970,7 +970,9 @@ la fila o se completa con el disponible. **Aplicar comprobantes** agrega en
 conjunto los importes capturados entre páginas y terceros. Si el comprobante
 tiene un importe en la compra, la grilla lo precarga. Al aplicar, reemplaza ese
 importe y muestra por separado lo que queda disponible. El tercero se muestra
-junto con la referencia, el asiento y la observación en la compra. Si el comprobante
+junto con la referencia, el asiento y la observación en la compra. Estos datos
+visuales quedan fuera de la comparación del borrador y de la identidad del comando.
+Si el comprobante
 tiene varias partidas elegibles, el importe se reparte en proporción al
 disponible de cada partida y se distribuye por valor entre los productos. El
 listado entrega los presupuestos de la página en el mismo viaje. Al revisar un
