@@ -140,7 +140,9 @@ y la ventana del POS. Ambos accesos muestran primero el historial:
 
 - **Nueva devolución:** abre un modal con el tipo preseleccionado
   **Devolución de productos**, permite elegir una factura o un comprobante y
-  carga el editor en ese mismo modal. La nota por valor usa el mismo selector.
+  carga el editor en ese mismo modal. Al cambiar a **Nota crédito por valor**,
+  el selector espera una búsqueda de documento o un cliente y oculta las
+  disponibilidades de productos. Se conserva el vínculo con la venta de origen.
 - **Devoluciones realizadas:** consulta devoluciones ya confirmadas, ofrece **Ver detalle** y **Reimprimir** con icono de impresora en cada fila. Imprimir no exige abrir el detalle. No abre el editor de
   creación ni vuelve a confirmar una devolución existente.
 
@@ -202,6 +204,9 @@ se aplica la frontera de marca de las invariantes arquitectónicas.
   motor ni copia de devoluciones para esta pantalla.
 - El frontend y los adaptadores API/Edge conectan historial/detalle al mismo
   propietario de consultas; el transporte de Edge no crea otra proyección local.
+  El detalle de la venta de origen lee encabezado, pagos, líneas y cargos en
+  un solo comando SQL con resultados separados. El encabezado aplica el
+  alcance de empresa y sede antes de ejecutar las demás lecturas.
 - El historial exige el permiso existente de lectura; no se concede por tener
   permiso de creación. El alcance autorizado debe resolver tenant y negocio
   seleccionado de manera consistente también en POS, sin inventar una sesión

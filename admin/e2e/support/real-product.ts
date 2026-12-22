@@ -25,7 +25,12 @@ export async function createRealProduct(page: Page, manageInventory = true, gene
     const stockControl = dialog.getByText("Control de inventario", { exact: true }).locator("../..").getByRole("switch");
     await stockControl.setChecked(manageInventory);
   }
-  await dialog.getByRole("button", { name: "Crear producto", exact: true }).click();
+  const [created] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/commerce/v1/products", { timeout: 60_000 }),
+    dialog.getByRole("button", { name: "Crear producto", exact: true }).click(),
+  ]);
+  expect(created.ok(), await created.text()).toBe(true);
   await expect(dialog).toBeHidden({ timeout: 20_000 });
   return name;
 }

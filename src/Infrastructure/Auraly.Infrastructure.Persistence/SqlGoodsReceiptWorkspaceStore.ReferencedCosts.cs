@@ -6,17 +6,31 @@ namespace Auraly.Infrastructure.Persistence;
 
 public sealed partial class SqlGoodsReceiptWorkspaceStore
 {
-    private static string CostVoucherSourceMetadata(string scopedEntries, bool searchLines = false)
+    private static string CostVoucherSourceMetadata(string scopedEntries, bool searchLines = false, bool includeParty = false)
     {
         var matchedReference = searchLines ? """
             COALESCE(MIN(CASE WHEN TRIM(line.Reference)=@SearchTerm THEN TRIM(line.Reference) END),
                      MIN(CASE WHEN TRIM(line.Reference) LIKE @Search THEN TRIM(line.Reference) END))
             """ : "CAST(NULL AS nvarchar(100))";
+        var partyFields = includeParty ? "party.DisplayName PartyName,party.PartyId"
+            : "CAST(NULL AS nvarchar(200)) PartyName,CAST(NULL AS uniqueidentifier) PartyId";
+        var partyJoin = includeParty ? """
+            LEFT JOIN dbo.Suppliers supplier ON supplier.SupplierId=COALESCE(expense.SupplierId,costDocument.SupplierId)
+              AND supplier.TenantId=entry.TenantId
+            OUTER APPLY (
+              SELECT CASE WHEN COUNT(DISTINCT line.PartyId)=1
+                THEN CONVERT(uniqueidentifier,MIN(CONVERT(char(36),line.PartyId))) END PartyId
+              FROM dbo.AccountingEntryLines line
+              WHERE line.EntryId=entry.EntryId AND line.Debit>0 AND line.PartyId IS NOT NULL
+            ) lineParty
+            LEFT JOIN dbo.Parties party ON party.PartyId=COALESCE(draft.MainPartyId,supplier.PartyId,lineParty.PartyId)
+              AND party.TenantId=entry.TenantId
+            """ : "";
         return $$"""
         SELECT entry.EntryId,COALESCE(NULLIF(TRIM(draft.Description),N''),expense.Description,entry.Description) Observation,
           NULLIF(COALESCE(NULLIF(TRIM(expense.SupplierDocumentNumber),N''),expense.DocumentNumber,
             costDocument.DocumentNumber,NULLIF(TRIM(draft.Reference),N''),lineReference.Reference),entry.EntryNumber) Reference,
-          lineReference.MatchedReference
+          lineReference.MatchedReference,{{partyFields}}
         FROM {{scopedEntries}} scoped
         JOIN dbo.AccountingEntries entry ON entry.EntryId=scoped.EntryId
         LEFT JOIN dbo.Expenses expense ON expense.ExpenseId=entry.SourceDocumentId
@@ -26,6 +40,7 @@ public sealed partial class SqlGoodsReceiptWorkspaceStore
         LEFT JOIN accounting.VoucherDrafts draft ON draft.DocumentId=entry.SourceDocumentId
           AND entry.SourceDocumentType=N'ManualAccountingVoucher' AND draft.DocumentType=entry.SourceDocumentType
           AND draft.TenantId=entry.TenantId AND draft.BusinessId=entry.BusinessId
+        {{partyJoin}}
         LEFT JOIN (
             SELECT line.DocumentId,
               CASE WHEN COUNT(DISTINCT TRIM(line.Reference))=1 THEN MIN(TRIM(line.Reference)) END Reference,

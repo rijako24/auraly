@@ -10,7 +10,7 @@ import { DataTable } from "@/components/tables/data-table";
 import { ServerSearchInput } from "@/components/tables/server-search-input";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ReturnDetailsDialog } from "./return-details-dialog";
 import { Label } from "@/components/ui/label";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
 import { fiscalStatusLabel } from "@/lib/accounting-labels";
@@ -142,28 +142,13 @@ export function PurchaseReturnHistory({ canEdit, onEdit }: {
         </div>{actions(item)}</div>
       </article>}
       onPaginationChange={(page, pageSize) => setParams((previous) => ({ ...previous, page, pageSize }))} />}
-    <Dialog open={!!detail} onOpenChange={(open) => { if (!open) setDetail(null); }}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader><DialogTitle>Devolución {detail?.documentNumber}</DialogTitle>
-          <DialogDescription>{detail?.supplierName}</DialogDescription></DialogHeader>
-        {detail && <div className="space-y-4">
-          <dl className="grid gap-3 text-sm sm:grid-cols-2">{noteFields(detail, timeZone).map(([label, value]) => <div key={label}>
-            <dt className="text-muted-foreground">{label}</dt><dd className="wrap-anywhere font-medium">{value}</dd>
-          </div>)}</dl>
-          {detail.lines.length > 0 && <table className="w-full text-sm"><thead><tr className="border-b text-left">
-            <th className="py-2">Producto</th><th className="px-2">Cantidad</th><th className="text-right">Total</th>
-          </tr></thead><tbody>{detail.lines.map((line) => <tr key={line.originalLineNumber} className="border-b">
-            <td className="py-2 wrap-anywhere">{line.description}</td><td className="px-2 tabular-nums">{line.quantity}</td>
-            <td className="text-right tabular-nums">{formatCurrency(line.lineTotal)}</td>
-          </tr>)}</tbody></table>}
-          <dl className="space-y-1 text-sm">{noteAmounts(detail).map(([label, value]) => <div key={label} className="flex justify-between gap-3">
-            <dt>{label}</dt><dd className="font-medium tabular-nums">{formatCurrency(value)}</dd>
-          </div>)}</dl>
-          {detail.notes && <p className="whitespace-pre-wrap wrap-anywhere text-sm">{detail.notes}</p>}
-          <Button type="button" disabled={busy} onClick={() => void open(detail, "print")}><Printer className="mr-2 size-4" />Reimprimir</Button>
-        </div>}
-      </DialogContent>
-    </Dialog>
+    {detail && <ReturnDetailsDialog title={`${detail.discount ? "Nota crédito por valor" : "Devolución"} ${detail.documentNumber}`}
+      party={detail.supplierName} fields={noteFields(detail, timeZone)}
+      lines={detail.lines.map((line) => ({
+        id: line.originalLineNumber, description: line.description, quantity: line.quantity, total: line.lineTotal,
+      }))} showQuantity={!detail.discount} notes={detail.notes}
+      amounts={noteTaxAmounts(detail)} total={detail.totalAmount} settlement={noteSettlementAmounts(detail)}
+      printing={busy} onClose={() => setDetail(null)} onPrint={() => void open(detail, "print")} />}
   </div>;
 }
 
@@ -190,8 +175,12 @@ function noteFields(note: SupplierNote, timeZone?: string): Array<[string, strin
   return fields;
 }
 
-function noteAmounts(note: SupplierNote): Array<[string, number]> {
-  const amounts: Array<[string, number]> = [["Base", note.netAmount], ["Impuestos", note.taxAmount], ["Total", note.totalAmount]];
+function noteTaxAmounts(note: SupplierNote): Array<[string, number]> {
+  return [["Base", note.netAmount], ["Impuestos", note.taxAmount]];
+}
+
+function noteSettlementAmounts(note: SupplierNote): Array<[string, number]> {
+  const amounts: Array<[string, number]> = [];
   if (note.withholdingAmount > 0) amounts.push(["Retenciones reversadas", note.withholdingAmount]);
   if (note.payableCreditAmount != null) amounts.push(["Aplicado a cuentas por pagar", note.payableCreditAmount]);
   if (note.supplierCreditAmount != null) amounts.push(["Saldo a favor generado", note.supplierCreditAmount]);
@@ -203,7 +192,8 @@ function printNote(note: SupplierNote, tenantId: string, timeZone?: string) {
   const company = branding?.displayName ?? useTenantContextStore.getState().tenants.find((entry) => entry.tenantId === tenantId)?.name;
   const lines = note.lines.map((line) => `<tr><td>${html(line.description)}</td><td>${line.quantity}</td><td>${formatCurrency(line.lineTotal)}</td></tr>`).join("");
   const fields = noteFields(note, timeZone).map(([label, value]) => `<p><strong>${label}</strong> ${html(value)}</p>`).join("");
-  const amounts = noteAmounts(note).map(([label, value]) => `<tr><td>${label}</td><td>${formatCurrency(value)}</td></tr>`).join("");
+  const amounts = [...noteTaxAmounts(note), ["Total", note.totalAmount] as const, ...noteSettlementAmounts(note)]
+    .map(([label, value]) => `<tr><td>${label}</td><td>${formatCurrency(value)}</td></tr>`).join("");
   return printPosHtmlDocument(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${html(note.documentNumber)}</title>
     <style>body{margin:12mm;font:14px system-ui;color:#151515}h1{font-size:22px}img{width:auto;max-width:120px;max-height:60px}p{white-space:pre-wrap;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;margin:1em 0}th,td{text-align:left;border-bottom:1px solid #bbb;padding:6px}th:last-child,td:last-child{text-align:right}</style></head>
     <body>${branding?.logoUrl ? `<img src="${html(branding.logoUrl)}" alt="">` : ""}${company ? `<p>${html(company)}</p>` : ""}<h1>Devolución ${html(note.documentNumber)}</h1><p>${html(note.supplierName)}</p>${fields}

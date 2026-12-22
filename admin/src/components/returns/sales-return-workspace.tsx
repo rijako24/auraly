@@ -5,7 +5,7 @@ import { CostCenterSelect, useSingleActiveCostCenter } from "@/components/accoun
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { AlertCircle, Landmark, RotateCcw, Search } from "lucide-react";
+import { AlertCircle, Landmark, Loader2, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { SalesReturnHistory } from "./sales-return-history";
 import { PartyRoleSelect } from "@/components/parties/party-role-select";
@@ -82,12 +82,14 @@ function NewSalesReturn({ initialSearch, businessId, runtime, onCashRefundConfir
   const [loadingSale, setLoadingSale] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const opening = useRef(false);
+  const valueOnly = kind === "Value";
+  const showSales = !valueOnly || !!(customer || search.trim());
   const list = useReturnableSales({
     page, pageSize, search: search.trim() || undefined,
     customerId: customer || undefined,
     from: from || undefined, to: to || undefined,
     withAvailableQuantity: kind === "Products" && onlyAvailable ? true : undefined,
-  }, businessId, runtime, !selected);
+  }, businessId, runtime, showSales && !selected && !loadingSale);
 
   const columns = useMemo<ColumnDef<ReturnableSaleListItem>[]>(() => [
     { accessorKey: "documentNumber", header: "Documento", cell: ({ row }) => <DocumentNumbers internalNumber={row.original.documentNumber} fiscalNumber={row.original.fiscalNumber} /> },
@@ -95,8 +97,17 @@ function NewSalesReturn({ initialSearch, businessId, runtime, onCashRefundConfir
     { accessorKey: "warehouseName", header: "Bodega" },
     { accessorKey: "totalAmount", header: "Venta / devuelto", cell: ({ row }) => <div><p className="font-medium">{formatCurrency(row.original.totalAmount)}</p><p className="text-xs text-muted-foreground">Devuelto {formatCurrency(row.original.returnedAmount)}</p></div> },
     { accessorKey: "issuedAt", header: "Fecha", cell: ({ row }) => formatDateTime(row.original.issuedAt) },
-    { accessorKey: "hasAvailableQuantity", header: "Productos", cell: ({ row }) => row.original.hasAvailableQuantity ? <Badge variant="secondary">Disponibles</Badge> : <Badge variant="outline">Sin cantidad disponible</Badge> },
-  ], []);
+    ...(!valueOnly ? [{ accessorKey: "hasAvailableQuantity", header: "Productos", cell: ({ row }) => row.original.hasAvailableQuantity ? <Badge variant="secondary">Disponibles</Badge> : <Badge variant="outline">Sin cantidad disponible</Badge> } satisfies ColumnDef<ReturnableSaleListItem>] : []),
+  ], [valueOnly]);
+
+  const changeKind = (value: ReturnKind) => {
+    setKind(value);
+    setPage(1);
+    setSearch("");
+    setCustomer("");
+    setFrom("");
+    setTo("");
+  };
 
   const openSale = async (item: ReturnableSaleListItem) => {
     if (opening.current) return;
@@ -118,34 +129,41 @@ function NewSalesReturn({ initialSearch, businessId, runtime, onCashRefundConfir
     }
   };
 
-  return <Dialog open onOpenChange={(value) => { if (!value && !submitting && !loadingSale) onClose(); }}>
-    <DialogContent showClose={!submitting && !loadingSale} className="flex max-h-[94dvh] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0">
+  return <Dialog open onOpenChange={(value) => { if (!value && !submitting) onClose(); }}>
+    <DialogContent showClose={!submitting} className="flex max-h-[94dvh] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0">
       {selected ? <SalesReturnEditor key={selected.documentId} sale={selected} businessId={businessId}
-        kind={kind} onKindChange={(value) => { setKind(value); setPage(1); }} runtime={runtime} onCashRefundConfirmed={onCashRefundConfirmed}
+        kind={kind} onKindChange={changeKind} runtime={runtime} onCashRefundConfirmed={onCashRefundConfirmed}
         submitting={submitting} onSubmittingChange={setSubmitting}
         onChangeDocument={() => setSelected(undefined)} onClose={onClose} /> : <>
         <DialogHeader className="shrink-0 border-b px-4 py-4 text-left sm:px-6">
           <DialogTitle className="flex items-center gap-2"><RotateCcw className="h-5 w-5 text-primary" /> Nueva devolución</DialogTitle>
-          <DialogDescription>Selecciona la factura o el comprobante de venta de origen.</DialogDescription>
+          <DialogDescription>{valueOnly ? "Busca el documento de origen para ajustar su valor." :
+            "Selecciona la factura o el comprobante de venta de origen."}</DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6" aria-busy={loadingSale}>
+        {loadingSale ? <div role="status" className="flex min-h-40 items-center justify-center gap-2 px-4 py-8 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
+          Cargando documento de venta…
+        </div> : <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
           <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3 md:items-end">
-            <ReturnKindSelect kind={kind} disabled={loadingSale} onChange={(value) => { setKind(value); setPage(1); }} />
-            <Field label="Cliente"><PartyRoleSelect role="Customer" value={customer} leadingOptions={[{value:"",label:"Todos los clientes"}]} placeholder="Seleccionar cliente" sourceKey={`returnable-${runtime?.client.mode ?? "web"}-${businessId}`} loadPage={runtime ? (term, next, size) => runtime.client.searchServerReturnCustomers(runtime.context, term, next, size) : undefined} onChange={value => { setCustomer(value); setPage(1); }} /></Field>
-            <ServerSearchInput value={search} onSearch={(value) => { setSearch(value); setPage(1); }} isSearching={list.isFetching} placeholder="Factura, CUFE o producto" className="self-end" />
+            <ReturnKindSelect kind={kind} onChange={changeKind} />
+            <Field label="Cliente"><PartyRoleSelect role="Customer" value={customer} leadingOptions={valueOnly ? [] : [{value:"",label:"Todos los clientes"}]} placeholder={valueOnly ? "Busca un cliente" : "Seleccionar cliente"} sourceKey={`returnable-${runtime?.client.mode ?? "web"}-${businessId}`} loadPage={runtime ? (term, next, size) => runtime.client.searchServerReturnCustomers(runtime.context, term, next, size) : undefined} onChange={value => { setCustomer(value); setPage(1); }} /></Field>
+            <ServerSearchInput key={kind} value={search} onSearch={(value) => { setSearch(value); setPage(1); }} isSearching={list.isFetching} placeholder={valueOnly ? "Factura, comprobante o CUFE" : "Factura, CUFE o producto"} className="self-end" />
             <Field label="Desde"><DatePicker value={from} onChange={(value) => { setFrom(value); setPage(1); }} /></Field>
             <Field label="Hasta"><DatePicker value={to} onChange={(value) => { setTo(value); setPage(1); }} /></Field>
             {kind === "Products" && <Button variant="outline" aria-pressed={onlyAvailable} className="w-fit" onClick={() => { setOnlyAvailable((value) => !value); setPage(1); }}>Solo con productos disponibles</Button>}
           </div>
-          {loadingSale && <p role="status" className="text-sm text-muted-foreground">Cargando documento de venta…</p>}
-          {list.isError && <section role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+          {showSales && list.isError && <section role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
             <p className="flex items-center gap-2 text-sm text-destructive"><AlertCircle className="h-4 w-4" /> No fue posible consultar los documentos de venta.</p>
             <Button variant="outline" onClick={() => void list.refetch()}>Reintentar</Button>
           </section>}
-          <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading} page={list.data?.page} pageSize={list.data?.pageSize} pageCount={list.data?.totalPages} totalItems={list.data?.totalCount} enableRowSelection={false} onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }} onRowClick={loadingSale || list.isPlaceholderData ? undefined : openSale} />
-        </div>
+          {showSales ? <DataTable key={kind} columns={columns} data={list.isPlaceholderData && valueOnly ? [] : list.data?.items ?? []}
+            isLoading={list.isLoading || (valueOnly && list.isPlaceholderData)} page={page} pageSize={pageSize}
+            pageCount={list.data?.totalPages} totalItems={list.data?.totalCount} enableRowSelection={false}
+            onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }} onRowClick={list.isPlaceholderData ? undefined : openSale} /> :
+            <p className="rounded-xl border bg-muted/40 p-4 text-sm text-muted-foreground">Busca una factura o elige un cliente para ver los documentos que puedes ajustar.</p>}
+        </div>}
         <DialogFooter className="shrink-0 border-t bg-background px-6 py-4">
-          <Button variant="outline" disabled={loadingSale} onClick={onClose}>Cancelar</Button>
+          <Button variant="outline" onClick={onClose}>Cancelar</Button>
         </DialogFooter>
       </>}
     </DialogContent>
@@ -430,7 +448,7 @@ function SalesReturnEditor({ sale, businessId, kind, onKindChange, runtime, subm
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <div className="space-y-2"><Label>{label}</Label>{children}</div>; }
 
 function ReturnKindSelect({ kind, onChange, disabled, valueUnavailable }: {
-  kind: ReturnKind; onChange: (value: ReturnKind) => void; disabled: boolean; valueUnavailable?: boolean;
+  kind: ReturnKind; onChange: (value: ReturnKind) => void; disabled?: boolean; valueUnavailable?: boolean;
 }) {
   return <Field label="Tipo de devolución">
     <Select value={kind} disabled={disabled} onValueChange={onChange}>

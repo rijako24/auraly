@@ -12,7 +12,7 @@ import { PartyRoleSelect } from "@/components/parties/party-role-select";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ReturnDetailsDialog } from "./return-details-dialog";
 import { salesReturnsApi, type SalesReturnDetail, type SalesReturnListItem } from "@/services/api/sales-returns";
 import type { PosSalesReturnRuntime } from "@/hooks/use-sales-returns";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
@@ -107,21 +107,27 @@ export function SalesReturnHistory({ businessId, runtime }: {
     </section>
     {list.isError && <div role="alert" className="rounded-xl border p-4"><p>{list.error.message}</p><Button variant="outline" onClick={() => void list.refetch()}>Reintentar</Button></div>}
     <DataTable columns={columns} data={list.data?.items ?? []} isLoading={list.isLoading} page={page} pageSize={pageSize} pageCount={list.data?.totalPages} totalItems={list.data?.totalCount} enableRowSelection={false} onPaginationChange={(next, size) => { setPage(next); setPageSize(size); }} />
-    <Dialog open={!!detail} onOpenChange={open => { if (!open) setDetail(null); }}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
-      <DialogHeader><DialogTitle>{detail?.correctionCode === "3" ? "Nota crédito por valor" : "Devolución"} {detail?.documentNumber}</DialogTitle><DialogDescription asChild><div>Documento original <DocumentNumbers internalNumber={detail?.originalDocumentNumber} fiscalNumber={detail?.originalFiscalNumber}/></div></DialogDescription></DialogHeader>
-      {detail && <div className="space-y-4">
-        <p>{detail.customerName} · {detail.customerIdentification}<br />{formatDateTime(detail.returnedAt)} · {detail.warehouseName}</p>
-        <p><strong>Motivo:</strong> {detail.reasonDescription}</p>
-        <p>{detail.economicResolution === "CustomerCredit" ? "Aplicación a cartera / saldo a favor" : detail.economicResolution === "ReverseUncollected" ? "Reversión de recaudo pendiente" : "Reembolso"} · Estado fiscal: {fiscalStatusLabel(detail.fiscalStatus)}</p>
-        {detail.economicResolution === "Refund" && (detail.receivableReversalAmount ?? 0) > 0 && <dl className="grid grid-cols-2 gap-2 rounded-xl border p-3 text-sm">
-          <dt>Aplicado a cartera</dt><dd className="text-right font-medium">{formatCurrency(detail.receivableReversalAmount ?? 0)}</dd>
-          <dt>Reembolso</dt><dd className="text-right font-medium">{formatCurrency((detail.netSettlementAmount ?? detail.totalAmount) - (detail.receivableReversalAmount ?? 0))}</dd>
-        </dl>}
-        <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Producto / cargo</th><th>Cantidad</th><th className="text-right">Total</th></tr></thead><tbody>{detail.receipt.lines.map((line, index) => <tr key={index} className="border-b"><td className="py-2">{line.description}</td><td>{detail.correctionCode === "3" ? "—" : line.quantity}</td><td className="text-right tabular-nums">{formatCurrency(line.total)}</td></tr>)}</tbody></table></div>
-        <p className="text-right">Base {formatCurrency(detail.untaxedAmount)} · Impuestos {formatCurrency(detail.taxAmount)}<br />Ajuste al peso {formatCurrency(detail.roundingAmount)}<br /><strong>Total devuelto {formatCurrency(detail.totalAmount)}</strong></p>
-        {detail.notes && <p>{detail.notes}</p>}
-        <Button disabled={!!busy} onClick={() => void open(detail, true)}><Printer className="mr-2 h-4 w-4" />Reimprimir</Button>
-      </div>}
-    </DialogContent></Dialog>
+    {detail && <ReturnDetailsDialog title={`${detail.correctionCode === "3" ? "Nota crédito por valor" : "Devolución"} ${detail.documentNumber}`}
+      party={[detail.customerName, detail.customerIdentification].filter(Boolean).join(" · ")}
+      fields={[
+        ["Documento original", <DocumentNumbers key="original" internalNumber={detail.originalDocumentNumber} fiscalNumber={detail.originalFiscalNumber} />],
+        ["Fecha", formatDateTime(detail.returnedAt)],
+        ["Bodega", detail.warehouseName],
+        ["Motivo", detail.reasonDescription],
+        ["Destino del importe", detail.economicResolution === "CustomerCredit" ? "Aplicación a cartera / saldo a favor" :
+          detail.economicResolution === "ReverseUncollected" ? "Reversión de recaudo pendiente" : "Reembolso"],
+        ["Estado fiscal", fiscalStatusLabel(detail.fiscalStatus)],
+      ]}
+      lines={detail.receipt.lines.map((line, index) => ({
+        id: index, description: line.description, quantity: line.quantity, total: line.total,
+      }))} showQuantity={detail.correctionCode !== "3"} notes={detail.notes}
+      amounts={detail.roundingAmount === 0 ? [["Base", detail.untaxedAmount], ["Impuestos", detail.taxAmount]] :
+        [["Base", detail.untaxedAmount], ["Impuestos", detail.taxAmount], ["Ajuste al peso", detail.roundingAmount]]}
+      total={detail.totalAmount}
+      settlement={detail.economicResolution === "Refund" && (detail.receivableReversalAmount ?? 0) > 0 ? [
+        ["Aplicado a cartera", detail.receivableReversalAmount ?? 0],
+        ["Reembolso", (detail.netSettlementAmount ?? detail.totalAmount) - (detail.receivableReversalAmount ?? 0)],
+      ] : undefined}
+      printing={!!busy} onClose={() => setDetail(null)} onPrint={() => void open(detail, true)} />}
   </div>;
 }

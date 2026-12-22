@@ -4,6 +4,7 @@ import { realAccountingContext, realPartyRequest, waitForRealPosting } from "./s
 import type { CatalogProductDetail, CreateCatalogProductRequest } from "../src/services/api/products";
 import type { TaxProfile } from "../src/services/api/tax-profiles";
 import type { PaymentMethod } from "../src/services/api/payment-methods";
+import type { WarehouseMasterItem } from "../src/services/api/inventory";
 import type { CustomerAcceptance, PartyWorkspaceDetail, SupplierAcceptance } from "../src/services/api/parties";
 import type { ReturnableSale, SalesReturnAcceptance, SalesReturnDetail } from "../src/services/api/sales-returns";
 import { formatCurrency } from "../src/lib/utils";
@@ -44,7 +45,9 @@ test("nota por valor y devolución parcial en cartera y efectivo desde la pantal
   } satisfies CreateCatalogProductRequest);
   const { items: [center] } = await scopedJson<{ items: { costCenterId: string; name: string }[] }>("GET",
     `${api}/accounting/cost-centers?isActive=true&pageSize=1`);
-  const warehouse = await scopedJson<{ warehouseId: string }>("POST", `${api}/inventory/warehouse-masters`, {
+  const warehouses = await scopedJson<WarehouseMasterItem[]>("GET", `${api}/inventory/warehouse-masters`);
+  const warehouse = warehouses.find(item => item.isActive && item.useForSales && item.allowNegativeStockSales &&
+    item.name.startsWith("Bodega nota de venta QA ")) ?? await scopedJson<{ warehouseId: string }>("POST", `${api}/inventory/warehouse-masters`, {
     name: `Bodega nota de venta QA ${suffix}`, useForSales: true, allowNegativeStockSales: true,
     priceFormationCostBasis: "LatestReceiptCost", isActive: true,
   });
@@ -90,6 +93,11 @@ test("nota por valor y devolución parcial en cartera y efectivo desde la pantal
   const saleRow = editor.getByRole("row").filter({ hasText: receipt.documentNumber });
   await editor.getByRole("combobox", { name: "Tipo de devolución" }).click();
   await page.getByRole("option", { name: "Nota crédito por valor" }).click();
+  await expect(saleRow).toHaveCount(0);
+  await expect(editor.getByText("Busca una factura o elige un cliente", { exact: false })).toBeVisible();
+  await editor.getByPlaceholder("Factura, comprobante o CUFE").fill(receipt.documentNumber);
+  await expect(saleRow).toHaveAttribute("tabindex", "0");
+  await expect(editor.getByRole("columnheader", { name: "Productos", exact: true })).toHaveCount(0);
   await saleRow.click();
   const note = page.getByRole("dialog", { name: "Nueva nota crédito por valor" });
   await note.getByRole("textbox", { name: "Valor de la nota crédito" }).fill("20000");
@@ -116,6 +124,7 @@ test("nota por valor y devolución parcial en cartera y efectivo desde la pantal
   expect(afterNote.lines[0]).toMatchObject({ availableQuantity: 1, returnedLineTotal: 20_000 });
 
   await newReturn.click();
+  await expect(saleRow).toHaveAttribute("tabindex", "0");
   await saleRow.click();
   await editor.getByRole("button", { name: "Devolver todo lo disponible" }).click();
   await expect(editor.getByRole("button", { name: "Confirmar devolución" })).toBeDisabled();
@@ -150,8 +159,10 @@ test("nota por valor y devolución parcial en cartera y efectivo desde la pantal
   await page.getByRole("row").filter({ hasText: acceptedReturn.documentNumber })
     .getByRole("button", { name: "Ver detalle" }).click();
   const history = page.getByRole("dialog", { name: `Devolución ${acceptedReturn.documentNumber}` });
-  await expect(history.getByText("Aplicado a cartera")).toBeVisible();
-  await expect(history.getByText("Reembolso", { exact: true })).toBeVisible();
+  const amounts = history.getByRole("table", { name: "Resumen de importes" });
+  await expect(amounts.getByRole("row", { name: /Aplicado a cartera/ })).toContainText(formatCurrency(40_000));
+  await expect(amounts.getByRole("row", { name: /Reembolso/ })).toContainText(formatCurrency(40_000));
+  await expect(amounts.getByRole("row", { name: /Total devuelto/ })).toContainText(formatCurrency(80_000));
   await test.info().attach("devolucion-venta-mixta", { body: await history.screenshot(), contentType: "image/png" });
   await page.goto("/dashboard/receivables");
   await page.getByText("Filtros", { exact: true }).click();
