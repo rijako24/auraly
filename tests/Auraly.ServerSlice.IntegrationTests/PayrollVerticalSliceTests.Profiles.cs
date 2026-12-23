@@ -42,6 +42,7 @@ public sealed partial class PayrollVerticalSliceTests
         }
         var health=before.Balances.Single(row=>row.PartyId==healthPartyId);
         Assert.True(health.CanPay);
+        await AssertLegacyContributionIndexesAsync(accrual,healthPartyId);
         var liabilities=accrual.Lines.Where(line=>line.PartyId==healthPartyId&&line.Credit>0)
             .GroupBy(line=>(line.AccountId,line.CostCenterId)).ToArray();
         Assert.Equal(liabilities.Sum(group=>group.Sum(line=>line.Credit)),health.Available);
@@ -76,6 +77,49 @@ public sealed partial class PayrollVerticalSliceTests
         command.Parameters.AddWithValue("@Business",fixture.BusinessId);
         command.Parameters.AddWithValue("@Batch",request.PaymentBatchId);
         Assert.Equal(0,(int)(await command.ExecuteScalarAsync())!);
+    }
+
+    private async Task AssertLegacyContributionIndexesAsync(AccountingEntryView accrual,Guid healthPartyId)
+    {
+        await using var connection=new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var transaction=(SqlTransaction)await connection.BeginTransactionAsync();
+        await using var command=new SqlCommand("""
+            DECLARE @LineNumber int, @Description nvarchar(400);
+            SELECT TOP (1) @LineNumber=ledger.LineNumber,@Description=posted.Description
+            FROM payroll.ContributionLedger(@Tenant,@Business,'2026-11-01','2026-11-30') ledger
+            JOIN dbo.AccountingEntryLines posted ON posted.EntryId=ledger.EntryId AND posted.LineNumber=ledger.LineNumber
+            WHERE ledger.EntryId=@Entry AND ledger.PartyId=@Party ORDER BY ledger.LineNumber;
+            IF @LineNumber IS NULL THROW 51000,N'La nómina de prueba necesita un aporte por trabajador.',1;
+
+            UPDATE dbo.AccountingSourceDocuments SET PayloadJson=JSON_MODIFY(PayloadJson,
+                CONCAT('$.lines[',@LineNumber-1,'].conceptIndex'),NULL)
+            WHERE TenantId=@Tenant AND BusinessId=@Business AND SourceDocumentId=@Source AND SourceDocumentType=N'PayrollAccrual';
+
+            SELECT ConceptName,@Description FROM payroll.ContributionLedger(@Tenant,@Business,'2026-11-01','2026-11-30')
+            WHERE EntryId=@Entry AND LineNumber=@LineNumber;
+
+            UPDATE dbo.AccountingSourceDocuments SET PayloadJson=JSON_MODIFY(PayloadJson,
+                CONCAT('$.lines[',@LineNumber-1,'].employeeIndex'),NULL)
+            WHERE TenantId=@Tenant AND BusinessId=@Business AND SourceDocumentId=@Source AND SourceDocumentType=N'PayrollAccrual';
+
+            SELECT COUNT(*) FROM payroll.ContributionLedger(@Tenant,@Business,'2026-11-01','2026-11-30')
+            WHERE EntryId=@Entry AND LineNumber=@LineNumber;
+            """,connection,transaction);
+        command.Parameters.AddWithValue("@Tenant",fixture.TenantId);
+        command.Parameters.AddWithValue("@Business",fixture.BusinessId);
+        command.Parameters.AddWithValue("@Entry",accrual.EntryId);
+        command.Parameters.AddWithValue("@Source",accrual.SourceDocumentId);
+        command.Parameters.AddWithValue("@Party",healthPartyId);
+        await using(var result=await command.ExecuteReaderAsync())
+        {
+            Assert.True(await result.ReadAsync());
+            Assert.Equal(result.GetString(1),result.GetString(0));
+            Assert.True(await result.NextResultAsync());
+            Assert.True(await result.ReadAsync());
+            Assert.Equal(0,result.GetInt32(0));
+        }
+        await transaction.RollbackAsync();
     }
 
     [Theory]

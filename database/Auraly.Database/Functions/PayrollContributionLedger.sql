@@ -10,7 +10,8 @@ AS RETURN
         COALESCE(posted.PartyIdentificationSnapshot,beneficiary.Identification) Identification,
         beneficiary.PartyType,posted.CostCenterNameSnapshot,
         JSON_VALUE(employee.EmployeeSnapshotJson,'$.EmployeeName') EmployeeName,
-        COALESCE(JSON_VALUE(source.PayloadJson,CONCAT('$.concepts[',fact.ConceptIndex,'].description')),posted.Description) ConceptName,
+        COALESCE(JSON_VALUE(source.PayloadJson,CASE WHEN fact.ConceptIndex>=0
+            THEN CONCAT('$.concepts[',fact.ConceptIndex,'].description') ELSE '$' END),posted.Description) ConceptName,
         CONVERT(decimal(19,4),posted.Credit-posted.Debit) Amount
     FROM payroll.Runs run
     JOIN dbo.AccountingSourceDocuments source ON source.TenantId=run.TenantId AND source.BusinessId=run.BusinessId
@@ -29,7 +30,7 @@ AS RETURN
       AND posted.LineNumber=CONVERT(int,ordinal.[key])+1
     JOIN payroll.RunEmployees employee ON employee.PayrollRunId=run.PayrollRunId AND employee.TenantId=run.TenantId
       AND employee.EmploymentId=TRY_CONVERT(uniqueidentifier,JSON_VALUE(source.PayloadJson,
-        CONCAT('$.employees[',fact.EmployeeIndex,'].employmentId')))
+        CASE WHEN fact.EmployeeIndex>=0 THEN CONCAT('$.employees[',fact.EmployeeIndex,'].employmentId') ELSE '$' END))
     LEFT JOIN dbo.Parties beneficiary ON beneficiary.PartyId=posted.PartyId AND beneficiary.TenantId=run.TenantId
     WHERE run.TenantId=@TenantId AND run.BusinessId=@BusinessId AND run.Status=N'Approved'
       AND run.PeriodEnd>=@From AND run.PeriodStart<=@To

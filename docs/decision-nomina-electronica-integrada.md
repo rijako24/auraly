@@ -828,6 +828,10 @@ de nómina electrónica, historiales o campos de RR. HH. todavía pendientes.
   terminado; presentación y elegibilidad derivan del trabajo contable.
 - Causación: fin del período reconocido (o fecha del hecho de ajuste), separada
   de fecha prevista y efectiva de pago; no usar fecha prevista automáticamente.
+- El libro de aportes admite partidas cuya fuente carece de índice de concepto o
+  empleado. Si la partida conserva un empleado identificable y no tiene concepto,
+  presenta la descripción del asiento. La falta de índice de empleado deja esa
+  partida fuera del detalle por trabajador. La consulta conserva su lectura por conjunto.
 - Sólo Posted habilita pago del flujo solicitado. Accounting desactivado o
   CommercialEffectsApplied no equivalen a nómina contabilizada ni activan
   contabilidad de oficio.
