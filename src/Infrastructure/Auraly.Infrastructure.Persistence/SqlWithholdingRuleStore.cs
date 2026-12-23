@@ -289,7 +289,8 @@ public sealed partial class SqlWithholdingRuleStore(
         }
         catch
         {
-            await transaction.RollbackAsync(CancellationToken.None);
+            if (transaction.Connection is { State: ConnectionState.Open })
+                await transaction.RollbackAsync(CancellationToken.None);
             throw;
         }
     }

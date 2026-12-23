@@ -622,6 +622,14 @@ async function verifyManualReceipt(page: Page, context: RealAccountingContext, m
       await dialog.getByRole("button", { name: "Abrir reporte", exact: true }).click();
       await expect(page.getByText(/Versión corregida|Asiento de ajuste/)).toHaveCount(0);
       await page.screenshot({ path: test.info().outputPath("recibo-segunda-edicion-reporte.png") });
+      await page.goto("/dashboard/cash-receipts");
+      await page.getByPlaceholder("Número o referencia del recibo").fill(originalEntry.entryNumber);
+      const listedReceipt = page.getByRole("row").filter({ hasText: originalEntry.entryNumber });
+      await expect(listedReceipt).toHaveCount(1);
+      const listedAmount = await page.evaluate(() =>
+        new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 4 }).format(130));
+      await expect(listedReceipt.getByRole("cell", { name: listedAmount, exact: true })).toHaveCount(2);
+      await page.screenshot({ path: test.info().outputPath("recibo-segunda-edicion-listado.png") });
       return;
     }
   }

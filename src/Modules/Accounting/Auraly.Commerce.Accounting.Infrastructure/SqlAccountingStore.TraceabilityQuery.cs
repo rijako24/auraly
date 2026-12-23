@@ -395,6 +395,39 @@ public sealed partial class SqlAccountingStore
               AND reversalJob.TenantId=@TenantId AND reversalJob.BusinessId=@BusinessId
             """ + " OPTION(FORCE ORDER,LOOP JOIN,KEEP PLAN);";
 
+    // Only posted corrections on the selected page need another indexed lookup.
+    // A correction journal contains the inverse first, then the replacement.
+    // Legacy receipt reallocations retain the receipt amount.
+    private const string TraceabilityEffectiveTotalsSql = """
+            IF EXISTS(SELECT 1 FROM #Documents WHERE ReversalIsCorrection=1 AND ReversalStatus=N'Posted')
+            BEGIN
+              UPDATE document SET DebitTotal=currentTotals.DebitTotal,CreditTotal=currentTotals.CreditTotal
+              FROM #Documents document
+              JOIN dbo.AccountingSourceDocuments correction ON correction.SourceDocumentId=document.ReversalDocumentId
+                AND correction.SourceDocumentType=N'ManualAccountingVoucher'
+                AND correction.TenantId=@TenantId AND correction.BusinessId=@BusinessId
+              JOIN dbo.AccountingEntries correctedEntry ON correctedEntry.SourceDocumentId=correction.SourceDocumentId
+                AND correctedEntry.SourceDocumentType=correction.SourceDocumentType
+                AND correctedEntry.TenantId=@TenantId AND correctedEntry.BusinessId=@BusinessId
+              CROSS APPLY (VALUES(COALESCE(TRY_CONVERT(int,JSON_VALUE(correction.PayloadJson,'$.DisbursementReversal.LineCount')),
+                TRY_CONVERT(int,JSON_VALUE(correction.PayloadJson,'$.PaymentRevision.ReversedLineCount'))))) revision(ReversedLineCount)
+              OUTER APPLY (
+                SELECT COUNT(*) LineCount FROM dbo.AccountingEntryLines originalLine
+                WHERE originalLine.EntryId=document.EntryId AND revision.ReversedLineCount IS NULL
+                  AND document.VoucherTypeCode=N'Accounting'
+                HAVING COUNT(*)>0
+              ) originalLines
+              CROSS APPLY (
+                SELECT SUM(line.Debit) DebitTotal,SUM(line.Credit) CreditTotal
+                FROM dbo.AccountingEntryLines line
+                WHERE line.EntryId=correctedEntry.EntryId
+                  AND line.LineNumber>COALESCE(revision.ReversedLineCount,originalLines.LineCount)
+                HAVING COUNT(*)>0
+              ) currentTotals
+              WHERE document.ReversalIsCorrection=1 AND document.ReversalStatus=N'Posted';
+            END;
+            """;
+
     // One relational source map owns native number, counterparty and voucher
     // classification. Native portfolio payments retain their original source:
     // projecting their receipt/egress type must never create a second document.
@@ -453,7 +486,7 @@ public sealed partial class SqlAccountingStore
             SELECT page.*,entry.EntryId INTO #DocumentPage FROM #DocumentPageKeys page
             LEFT JOIN dbo.AccountingEntries entry ON entry.SourceDocumentId=page.SourceDocumentId
               AND entry.SourceDocumentType=page.SourceDocumentType AND entry.TenantId=@TenantId AND entry.BusinessId=@BusinessId;
-            """ + TraceabilityDocumentDetailsSql;
+            """ + TraceabilityDocumentDetailsSql + "\n" + TraceabilityEffectiveTotalsSql;
 
     // Both candidate queries recompile for the actual filters. Restrict their
     // native metadata here so a receipt lookup prunes unrelated source owners

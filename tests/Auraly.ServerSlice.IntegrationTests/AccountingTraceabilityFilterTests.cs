@@ -173,6 +173,78 @@ public sealed class AccountingTraceabilityFilterTests(ServerSliceFixture fixture
     }
 
     [Fact]
+    public async Task Voucher_list_uses_only_the_current_replacement_amount_once_it_is_posted()
+    {
+        var originalId = Guid.NewGuid();
+        var revisionId = Guid.NewGuid();
+        var entryNumber = $"QA-{originalId:N}"[..24];
+        using var scope = fixture.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
+        var actor = new AccountingUserIdentity(fixture.UserId,fixture.TenantId,fixture.BusinessId,
+            new HashSet<string>{AccountingPermissionCodes.Read,AccountingPermissionCodes.Configure});
+        await service.EnsureDefaultsAsync(actor);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var seed = new SqlCommand("""
+            DECLARE @Day date='2026-12-23',@Type nvarchar(64)=N'ManualAccountingVoucher';
+            DECLARE @Period uniqueidentifier=(SELECT TOP (1) PeriodId FROM dbo.AccountingPeriods WHERE TenantId=@Tenant);
+            IF @Period IS NULL
+            BEGIN
+              SET @Period=NEWID();
+              INSERT dbo.AccountingPeriods(PeriodId,TenantId,Name,StartsOn,EndsOn,Status,CreatedAt)
+              VALUES(@Period,@Tenant,N'Diciembre de prueba','2026-12-01','2026-12-31',N'Open',SYSDATETIMEOFFSET());
+            END;
+            DECLARE @Account uniqueidentifier=(SELECT TOP (1) AccountId FROM dbo.AccountingAccounts WHERE TenantId=@Tenant);
+            DECLARE @OriginalEntry uniqueidentifier=NEWID(),@RevisionEntry uniqueidentifier=NEWID();
+            DECLARE @Source nvarchar(max)=N'{"PayloadVersion":4,"VoucherTypeCode":"Disbursement"}';
+            DECLARE @Revision nvarchar(max)=N'{"PayloadVersion":4,"VoucherTypeCode":"Disbursement","CorrectionReason":"Editar","PaymentRevision":{"ReversedLineCount":2}}';
+            INSERT dbo.AccountingPostingJobs(AccountingPostingJobId,TenantId,BusinessId,SourceDocumentId,SourceDocumentType,
+              SourcePayloadHash,OccurredAt,Status,CreatedAt)
+            VALUES(NEWID(),@Tenant,@Business,@Original,@Type,HASHBYTES('SHA2_256',@Source),@Day,N'Posted',@Day),
+                  (NEWID(),@Tenant,@Business,@Replacement,@Type,HASHBYTES('SHA2_256',@Revision),@Day,N'Pending',@Day);
+            INSERT dbo.AccountingSourceDocuments(SourceDocumentId,SourceDocumentType,TenantId,BusinessId,PayloadJson,PayloadHash,
+              OccurredAt,AcceptedAt,AccountingPostingJobId,ReversesDocumentId,VoucherRevisionRootId,VoucherRevisionNumber)
+            SELECT job.SourceDocumentId,@Type,@Tenant,@Business,payload.Json,job.SourcePayloadHash,@Day,@Day,job.AccountingPostingJobId,
+              payload.RootId,payload.RootId,payload.RevisionNumber
+            FROM (VALUES(@Original,@Source,CAST(NULL AS uniqueidentifier),CAST(NULL AS int)),(@Replacement,@Revision,@Original,1))
+              payload(DocumentId,Json,RootId,RevisionNumber)
+            JOIN dbo.AccountingPostingJobs job ON job.SourceDocumentId=payload.DocumentId AND job.SourceDocumentType=@Type;
+            INSERT dbo.AccountingEntries(EntryId,TenantId,BusinessId,PeriodId,SourceDocumentId,SourceDocumentType,EntryNumber,
+              OccurredAt,PostedAt,Description,DebitTotal,CreditTotal,SourcePayloadHash,RuleVersion)
+            SELECT entries.Id,@Tenant,@Business,@Period,job.SourceDocumentId,@Type,entries.Number,@Day,@Day,N'Comprobante QA',
+              entries.Total,entries.Total,job.SourcePayloadHash,1
+            FROM (VALUES(@OriginalEntry,@Original,@Number,2400),
+                        (@RevisionEntry,@Replacement,LEFT(CONCAT(N'QA-',CONVERT(nvarchar(36),@Replacement)),24),4475))
+              entries(Id,SourceId,Number,Total)
+            JOIN dbo.AccountingPostingJobs job ON job.SourceDocumentId=entries.SourceId AND job.SourceDocumentType=@Type;
+            INSERT dbo.AccountingEntryLines(EntryId,LineNumber,AccountId,Description,Debit,Credit)
+            VALUES(@OriginalEntry,1,@Account,N'Original',2400,0),(@OriginalEntry,2,@Account,N'Original',0,2400),
+                  (@RevisionEntry,1,@Account,N'Inversión',0,2400),(@RevisionEntry,2,@Account,N'Inversión',2400,0),
+                  (@RevisionEntry,3,@Account,N'Vigente',2075,0),(@RevisionEntry,4,@Account,N'Vigente',0,2075);
+            """, connection);
+        seed.Parameters.AddWithValue("@Tenant", fixture.TenantId);
+        seed.Parameters.AddWithValue("@Business", fixture.BusinessId);
+        seed.Parameters.AddWithValue("@Original", originalId);
+        seed.Parameters.AddWithValue("@Replacement", revisionId);
+        seed.Parameters.AddWithValue("@Number", entryNumber);
+        await seed.ExecuteNonQueryAsync();
+
+        var day = new DateOnly(2026,12,23);
+        var pending = Assert.Single((await service.ListDocumentsAsync(actor,day,day,null,null,entryNumber,1,25)).Items);
+        Assert.Equal((2400m,2400m),(pending.DebitTotal,pending.CreditTotal));
+
+        await using var post = new SqlCommand("UPDATE dbo.AccountingPostingJobs SET Status=N'Posted' WHERE SourceDocumentId=@Id;",connection);
+        post.Parameters.AddWithValue("@Id", revisionId);
+        await post.ExecuteNonQueryAsync();
+        using var reads = new InventoryBalanceProcessingTests.CommandCounter(connection.Database);
+        var posted = Assert.Single((await service.ListDocumentsAsync(actor,day,day,null,null,entryNumber,1,25)).Items);
+        Assert.Equal(1,reads.Count);
+        Assert.Equal(originalId,posted.SourceDocumentId);
+        Assert.Equal(entryNumber,posted.EntryNumber);
+        Assert.Equal((2075m,2075m),(posted.DebitTotal,posted.CreditTotal));
+    }
+
+    [Fact]
     public async Task Voucher_filter_precedes_pagination_and_restaurant_options_preserve_only_actual_history()
     {
         var businessId=Guid.NewGuid();

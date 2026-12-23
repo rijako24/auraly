@@ -88,7 +88,14 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
     await page.goto(`/dashboard/financial-traceability?new=1&supplier=${supplier.supplierId}&fromPayables=1`);
     await expect(main.getByRole("combobox", { name: "Seleccionar tercero principal" })).toContainText(supplierName);
     await main.getByLabel("Descripción", { exact: true }).fill(`Egreso QA de retenciones ${suffix}`);
+    const loadingDocuments = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method() === "GET" && url.pathname.endsWith("/accounting/open-positions") &&
+        url.searchParams.get("partyId") === supplier.partyId && url.searchParams.get("voucherTypeCode") === "Disbursement";
+    }, { timeout: 45_000 });
     await main.getByRole("button", { name: "Ver documentos", exact: true }).click();
+    const documentsResponse = await loadingDocuments;
+    expect(documentsResponse.ok(), `Documentos pendientes del proveedor: HTTP ${documentsResponse.status()}`).toBe(true);
     for (const [index, amount] of documents) {
       const number = documentLabel(index);
       const row = invoice(index);
@@ -201,6 +208,19 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
   await addCash(2200);
   const original = await expectPosted([[0, 400], [1, 900], [2, 900]], [[1, 100], [2, 100]], 2400, 2200);
   expect((await listPositions()).items.map(item => [item.subledgerId, item.outstandingAmount])).toEqual([[payableIds[3], 900]]);
+  const entryNumber = original.row.entryNumber;
+  if (!entryNumber) throw new Error("El egreso contabilizado no tiene número de comprobante.");
+  const expectListedTotal = async (total: number) => {
+    await main.getByPlaceholder("Número del documento, comprobante o identificador").fill(entryNumber);
+    const row = main.getByRole("row").filter({ hasText: entryNumber });
+    await expect(row).toHaveCount(1);
+    const amount = await page.evaluate(value =>
+      new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 4 }).format(value), total);
+    await expect(row.getByRole("cell", { name: amount, exact: true })).toHaveCount(2);
+    return row;
+  };
+  await page.goto("/dashboard/financial-traceability");
+  await expectListedTotal(2400);
   const correctionPath = `/manual/disbursements/${original.documentId}/correction`;
   async function saveCorrection(): Promise<Response> {
     const save = main.getByRole("button", { name: "Guardar cambios", exact: true });
@@ -292,7 +312,8 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
     await expect(page.locator("html")).toHaveAttribute("data-print-tested", "true");
     await page.screenshot({ path: info.outputPath("egreso-corregido-reporte.png") });
 
-    await page.goto(`/dashboard/financial-traceability?document=${original.documentId}`);
+    await page.goto("/dashboard/financial-traceability");
+    await (await expectListedTotal(1900)).getByRole("button", { name: "Ver documento" }).click();
     await main.getByRole("button", { name: "Editar comprobante", exact: true }).click();
     await expect(main.getByLabel("Descripción", { exact: true })).toHaveValue("Egreso con pago y retenciones corregidos");
     await expect(tender.getByLabel("Valor pagado por la forma 1", { exact: true })).toHaveValue(/1\D820/);
@@ -348,6 +369,9 @@ test("egreso aplica retención por factura, paga el neto y rechaza repetirla", a
     await expect(page.getByText(`Comprobante contable ${original.row.entryNumber}`, { exact: true }).first()).toBeVisible();
     await expect(page.getByText(/Versión corregida|Asiento de ajuste/)).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("egreso-segunda-edicion-reporte.png") });
+    await page.goto("/dashboard/financial-traceability");
+    await expectListedTotal(1950);
+    await page.screenshot({ path: info.outputPath("egreso-segunda-edicion-listado.png") });
   });
 
   await test.step("Bloquear en el clic la edición del gasto abonado y del pagado", async () => {

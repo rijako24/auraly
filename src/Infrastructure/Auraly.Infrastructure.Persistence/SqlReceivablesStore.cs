@@ -656,12 +656,18 @@ public sealed partial class SqlReceivablesStore(
             await transaction.CommitAsync(token);
             return new(payloads.Length,payloads.Select(x=>x.ReceivableId).ToArray());
         }
-        catch(SqlException error) when(error.Number==51732)
+        catch (SqlException error) when (error.Number == 51732)
         {
-            await transaction.RollbackAsync(CancellationToken.None);
+            if (transaction.Connection is { State: ConnectionState.Open })
+                await transaction.RollbackAsync(CancellationToken.None);
             throw new ReceivablesConflictException("Una factura del lote ya fue aceptada con datos distintos.");
         }
-        catch{await transaction.RollbackAsync(CancellationToken.None);throw;}
+        catch
+        {
+            if (transaction.Connection is { State: ConnectionState.Open })
+                await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     private async Task<CustomerPaymentAcceptance> AcceptPaymentAttemptAsync(ReceivablesUserIdentity user,string key,

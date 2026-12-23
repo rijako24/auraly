@@ -24,14 +24,24 @@ public sealed class OrderBatchInvoiceTests(
     ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(PosSaleDocumentTypes.Invoice)]
-    [InlineData(PosSaleDocumentTypes.Receipt)]
-    public async Task Enrolled_order_invoice_replays_the_server_snapshot_without_a_second_sale(string documentType)
+    [InlineData(PosSaleDocumentTypes.Invoice, true)]
+    [InlineData(PosSaleDocumentTypes.Receipt, false)]
+    public async Task Enrolled_order_invoice_replays_the_server_snapshot_without_a_second_sale(
+        string documentType, bool hasHistoricalWarehouse)
     {
         var userId = Guid.NewGuid();
         var workSessionId = Guid.NewGuid();
         var orderId = Guid.NewGuid();
         await fixture.SeedConfirmedOrdersForInvoiceAsync(userId, workSessionId, orderId, Guid.NewGuid(), fixture.DeviceId);
+        if (!hasHistoricalWarehouse)
+        {
+            await using var sessionConnection = new SqlConnection(fixture.ConnectionString);
+            await sessionConnection.OpenAsync();
+            await using var seed = new SqlCommand(
+                "UPDATE dbo.WorkSessions SET WarehouseId=NULL WHERE WorkSessionId=@Session;", sessionConnection);
+            seed.Parameters.AddWithValue("@Session", workSessionId);
+            await seed.ExecuteNonQueryAsync();
+        }
 
         using var client = fixture.CreateClient();
         client.DefaultRequestHeaders.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
@@ -41,6 +51,18 @@ public sealed class OrderBatchInvoiceTests(
         client.DefaultRequestHeaders.Add("X-Auraly-Work-Session-Id", workSessionId.ToString("D"));
         var request = new InvoiceOrdersRequest(workSessionId, fixture.WarehouseId, userId,
             [orderId], "Cash", null, documentType);
+        if (!hasHistoricalWarehouse)
+        {
+            var otherUser = Guid.NewGuid();
+            using var wrongCashier = new HttpRequestMessage(HttpMethod.Post, "/api/commerce/v1/orders/invoice")
+            {
+                Content = JsonContent.Create(request with { UserId = otherUser })
+            };
+            wrongCashier.Headers.Add("X-Auraly-User-Id", otherUser.ToString("D"));
+            wrongCashier.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString("D"));
+            using var denied = await client.SendAsync(wrongCashier);
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden, denied.StatusCode);
+        }
         var key = Guid.NewGuid().ToString("D");
         var response = await InvoiceAsync(client, request, key);
         var issued = Assert.Single(response.Results);
@@ -49,6 +71,8 @@ public sealed class OrderBatchInvoiceTests(
         var sale = Assert.IsType<DeviceOrderInvoiceSale>(issued.LocalSale).Snapshot;
         Assert.Equal(issued.DocumentId, sale.DocumentId);
         Assert.Equal(workSessionId, sale.WorkSessionId);
+        Assert.Equal(fixture.WarehouseId, sale.WarehouseId);
+        Assert.Equal(fixture.BusinessId, sale.CostCenterId);
         Assert.Equal(orderId, sale.SourceOrderId);
         Assert.Equal(10_000m, Assert.Single(sale.Payments).Amount);
         Assert.Equal(documentType, sale.DocumentNumber.DocumentType);
