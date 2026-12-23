@@ -260,21 +260,24 @@ BEGIN
         THROW 51851,N'No se desaplicó el movimiento: selecciona la aplicación original de esta obligación, su contrapartida y una fecha posterior o igual.',1;
       -- Annulling a receipt reverses treasury. Revalidate its original bank
       -- allocation within acceptance, even if the draft was opened beforehand.
-      IF EXISTS(SELECT 1 FROM @Sources source
-        CROSS APPLY OPENJSON(source.Payload,'$.FinancialEffects.Unapplications')
-          WITH(SubledgerKind nvarchar(16),PositionId uniqueidentifier,ReversesTransactionId uniqueidentifier,
-               ReversedTransactionType nvarchar(24)) reversal
-        JOIN @OriginalSettlements original ON original.BusinessId=source.BusinessId AND original.Kind=reversal.SubledgerKind
-          AND original.PositionId=reversal.PositionId AND original.TransactionId=reversal.ReversesTransactionId
-        JOIN accounting.PortfolioPaymentOrigins origin ON origin.TenantId=@TenantId AND origin.BusinessId=original.BusinessId
-          AND origin.SubledgerKind=original.Kind AND origin.PaymentId=original.PaymentId
-        JOIN dbo.AccountingEntries entry ON entry.TenantId=origin.TenantId AND entry.BusinessId=origin.BusinessId
-          AND entry.SourceDocumentType=origin.SourceDocumentType AND entry.SourceDocumentId=origin.SourceDocumentId
-        JOIN accounting.BankReconciliationAllocations allocation WITH(HOLDLOCK)
-          ON allocation.EntryId=entry.EntryId AND allocation.ReversedAt IS NULL
-        WHERE source.DocumentType=N'ManualAccountingVoucher' AND reversal.SubledgerKind=N'Receivable'
-          AND reversal.ReversedTransactionType=N'PaymentReturn')
-        THROW 51848,N'El recaudo tiene una conciliación bancaria vigente. Desvincúlala antes de anularlo.',1;
+      IF EXISTS(SELECT 1 FROM @OriginalSettlements WHERE Kind=N'Receivable' AND TransactionType=N'Payment')
+      BEGIN
+        IF EXISTS(SELECT 1 FROM @Sources source
+          CROSS APPLY OPENJSON(source.Payload,'$.FinancialEffects.Unapplications')
+            WITH(SubledgerKind nvarchar(16),PositionId uniqueidentifier,ReversesTransactionId uniqueidentifier,
+                 ReversedTransactionType nvarchar(24)) reversal
+          JOIN @OriginalSettlements original ON original.BusinessId=source.BusinessId AND original.Kind=reversal.SubledgerKind
+            AND original.PositionId=reversal.PositionId AND original.TransactionId=reversal.ReversesTransactionId
+          JOIN accounting.PortfolioPaymentOrigins origin ON origin.TenantId=@TenantId AND origin.BusinessId=original.BusinessId
+            AND origin.SubledgerKind=original.Kind AND origin.PaymentId=original.PaymentId
+          JOIN dbo.AccountingEntries entry ON entry.TenantId=origin.TenantId AND entry.BusinessId=origin.BusinessId
+            AND entry.SourceDocumentType=origin.SourceDocumentType AND entry.SourceDocumentId=origin.SourceDocumentId
+          JOIN accounting.BankReconciliationAllocations allocation WITH(HOLDLOCK)
+            ON allocation.EntryId=entry.EntryId AND allocation.ReversedAt IS NULL
+          WHERE source.DocumentType=N'ManualAccountingVoucher' AND reversal.SubledgerKind=N'Receivable'
+            AND original.TransactionType=N'Payment' AND reversal.ReversedTransactionType=N'PaymentReturn')
+          THROW 51848,N'El recaudo tiene una conciliación bancaria vigente. Desvincúlala antes de anularlo.',1;
+      END;
       IF EXISTS(SELECT 1 FROM (SELECT DISTINCT BusinessId,WorkSessionId FROM @OriginalSettlements WHERE WorkSessionId IS NOT NULL) session
         JOIN dbo.WorkSessions closedSession ON closedSession.WorkSessionId=session.WorkSessionId AND closedSession.BusinessId=session.BusinessId
         JOIN dbo.WorkSessionClosures closure ON closure.WorkSessionId=closedSession.WorkSessionId
