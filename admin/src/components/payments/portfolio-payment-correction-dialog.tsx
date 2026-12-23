@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { accountingApi } from "@/services/api/accounting";
+import type { VoucherDraft } from "@/services/api/accounting";
 import { useTenantContextStore } from "@/stores/tenant-context-store";
 import { VoucherDraftEditor } from "@/components/accounting/voucher-draft-editor";
 import { Button } from "@/components/ui/button";
@@ -14,12 +15,13 @@ export type PaymentCorrectionTarget = {
   direction: "payable" | "receivable";
 };
 
-export function PortfolioPaymentCorrectionDialog({ businessId, target, onClose, onCorrected }: {
+export function PortfolioPaymentCorrectionDialog({ businessId, target, onClose, onCorrected, onRegisterReplacement }: {
   businessId: string; target: PaymentCorrectionTarget; onClose: () => void; onCorrected: () => void;
+  onRegisterReplacement?: () => void;
 }) {
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const [editorBusy, setEditorBusy] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [postedStatus, setPostedStatus] = useState<VoucherDraft["status"]>();
   const capture = useQuery({
     queryKey: ["payment-correction-capture", tenantId, businessId, target.direction, target.paymentId],
     queryFn: () => accountingApi.paymentCorrectionCapture(target.direction === "payable" ? "Payable" : "Receivable",
@@ -28,7 +30,7 @@ export function PortfolioPaymentCorrectionDialog({ businessId, target, onClose, 
   });
   const title = target.direction === "receivable" ? "Anular recaudo" : "Anular pago";
   const ready = capture.isSuccess && capture.isFetchedAfterMount;
-  function close() { if (sent) onCorrected(); onClose(); }
+  function close() { if (postedStatus) onCorrected(); onClose(); }
   return <Dialog open onOpenChange={open => { if (!open && !editorBusy) close(); }}>
     <DialogContent showClose={!ready} onInteractOutside={event => event.preventDefault()}
       className="max-h-[94dvh] w-[calc(100%-2rem)] max-w-6xl overflow-y-auto rounded-3xl p-4 sm:p-6">
@@ -40,7 +42,12 @@ export function PortfolioPaymentCorrectionDialog({ businessId, target, onClose, 
           <Button variant="outline" disabled={capture.isFetching} onClick={() => void capture.refetch()}>Reintentar</Button></div> :
         <VoucherDraftEditor businessId={businessId} preparation={capture.data}
           onClose={close} onBusyChange={setEditorBusy}
-          onSaved={value => { if (value.sentAt) setSent(true); }} modal closeLabel="Cerrar" />}
+          onSaved={value => { if (value.sentAt) setPostedStatus(value.status); }} modal closeLabel="Cerrar" />}
+      {onRegisterReplacement && postedStatus === "Posted" && <div className="flex justify-end px-1 pb-1">
+        <Button disabled={editorBusy} onClick={() => { close(); onRegisterReplacement(); }}>
+          Registrar abono en otra factura
+        </Button>
+      </div>}
     </DialogContent>
   </Dialog>;
 }
