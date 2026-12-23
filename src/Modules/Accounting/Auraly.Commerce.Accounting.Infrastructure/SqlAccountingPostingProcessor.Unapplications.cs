@@ -20,20 +20,29 @@ public sealed partial class SqlAccountingPostingProcessor
     {
         var reversals = effects.Unapplications ?? [];
         if (reversals.Count == 0) return;
+        var disbursementReversal = request.DisbursementReversal;
+        var reversalAdjustments = disbursementReversal?.Adjustments.ToLookup(item => item.TargetSourceLineId);
+        var paymentRevisionType = request.VoucherTypeCode == "Disbursement" ? "DisbursementCorrection" : "ReceiptCorrection";
         if (request.VoucherTypeCode != "Accounting" &&
+            !(disbursementReversal is not null && reversals.All(item => item.ReversedTransactionType == paymentRevisionType)) &&
             !(request.VoucherTypeCode == "CashReceipt" && reversals.All(item =>
                 item.ReversedTransactionType == "PaymentReturn" && item.SubledgerKind == AccountingSubledgerKinds.Payable)))
             throw new InvalidOperationException("Unapplying real money requires an accounting voucher, not another disbursement.");
         foreach (var item in reversals)
         {
             var payable = item.SubledgerKind == AccountingSubledgerKinds.Payable;
-            if (item.ReversedTransactionType is not (null or "CreditApplication" or "PaymentReturn" or "ReceiptReallocation") ||
+            var paymentCorrection = item.ReversedTransactionType is "DisbursementCorrection" or "ReceiptCorrection";
+            var restoredAdjustment = paymentCorrection
+                ? reversalAdjustments?[item.PositionSourceLineId].Sum(effect => effect.Amount) ?? 0m : 0m;
+            if (item.ReversedTransactionType is not (null or "CreditApplication" or "PaymentReturn" or "ReceiptReallocation" or "DisbursementCorrection" or "ReceiptCorrection") ||
                 item.SubledgerKind is not (AccountingSubledgerKinds.Payable or AccountingSubledgerKinds.Receivable) ||
                 item.EffectId == Guid.Empty || item.GroupId == Guid.Empty || item.ReversesTransactionId == Guid.Empty || item.Amount <= 0 ||
                 !claimed.Add(item.PositionSourceLineId) || !raw.TryGetValue(item.PositionSourceLineId, out var line) ||
                 line.ExistingPosition is not { } target || target.SubledgerKind != item.SubledgerKind || target.SubledgerId != item.PositionId ||
                 target.ReversesTransactionId != item.ReversesTransactionId || line.PaymentEvidence is not null ||
-                item.Amount != (payable ? line.Credit : line.Debit) || (payable ? line.Debit : line.Credit) != 0 ||
+                item.Amount + restoredAdjustment != (payable ? line.Credit : line.Debit) || (payable ? line.Debit : line.Credit) != 0 ||
+                paymentCorrection && (disbursementReversal is null || item.ReversedTransactionType != paymentRevisionType ||
+                    payable != (request.VoucherTypeCode == "Disbursement")) ||
                 line.FinancialGroupId is { } group && group != item.GroupId ||
                 (item.ReversedTransactionType is null && !effects.Positions.Any(advance => advance.PositionId == item.AdvancePositionId && advance.GroupId == item.GroupId &&
                     advance.SourceLineId == item.AdvanceSourceLineId && advance.PartyId == line.PartyId &&
@@ -42,12 +51,19 @@ public sealed partial class SqlAccountingPostingProcessor
                     (item.AdvanceSourceLineId is not { } creditLineId || !raw.TryGetValue(creditLineId, out var credit) || credit.PartyId != line.PartyId ||
                      credit.ExistingPosition is not { ReversesTransactionId: null } creditTarget || creditTarget.SubledgerId != item.AdvancePositionId ||
                      creditTarget.SubledgerKind != (payable ? AccountingSubledgerKinds.SupplierCredit : AccountingSubledgerKinds.CustomerCredit))) ||
-                item.ReversedTransactionType is "PaymentReturn" or "ReceiptReallocation" &&
+                item.ReversedTransactionType is "PaymentReturn" or "ReceiptReallocation" or "DisbursementCorrection" or "ReceiptCorrection" &&
                     (item.AdvancePositionId is not null || item.AdvanceSourceLineId is not null))
                 throw new InvalidOperationException("The accepted unapplication does not match its original transaction and advance lines.");
         }
         foreach (var group in reversals.GroupBy(item => (item.AdvancePositionId, item.GroupId)))
         {
+            if (group.First().ReversedTransactionType is "DisbursementCorrection" or "ReceiptCorrection")
+            {
+                if (group.Any(item => item.ReversedTransactionType != paymentRevisionType) ||
+                    effects.Payments.Any(item => item.GroupId == group.Key.GroupId))
+                    throw new InvalidOperationException("The reversed applications cannot be replacement payments.");
+                continue;
+            }
             if (group.First().ReversedTransactionType == "ReceiptReallocation")
             {
                 if (request.ReallocatedReceiptId is null || group.Key.GroupId != request.VoucherId ||

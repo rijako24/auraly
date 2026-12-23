@@ -1725,6 +1725,12 @@ export class PosEdgeClient implements PosClient {
       businessId: value.businessId, warehouseId: value.warehouseId };
   }
 
+  retryPendingOrderInvoice() {
+    return this.request<{ failedCount: number }>(
+      "/edge/v1/orders/invoice/retry", { method: "POST" },
+    );
+  }
+
   saveCharge(draftId: string, input: AddInvoiceCharge) {
     return this.request<PosDraft>(`/edge/v1/drafts/${draftId}/charges/${input.appliedChargeId}`, {
       method: "PUT", body: JSON.stringify({ ...input, expectedVersion: 0 }),

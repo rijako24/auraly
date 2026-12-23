@@ -18,6 +18,89 @@ public sealed partial class SqlAccountingStore
         return await ReadVoucherDraftAsync(connection, null, user, documentId, cancellationToken);
     }
 
+    public async Task ValidateVoucherEditAsync(AccountingUserIdentity user, Guid documentId, Guid versionId, CancellationToken token)
+    {
+        await using var connection = connections.Create();
+        await connection.OpenAsync(token);
+        await using var command = new SqlCommand("""
+            SELECT
+              CASE
+                WHEN EXISTS(SELECT 1 FROM dbo.AccountingSourceDocuments nextVersion
+                  WHERE nextVersion.TenantId=d.TenantId AND nextVersion.BusinessId=d.BusinessId
+                    AND nextVersion.ReversesDocumentId=@VersionId)
+                  THEN N'El comprobante cambió. Vuelve a abrirlo antes de editar.'
+                WHEN fiscal.DocumentId IS NOT NULL OR d.FiscalCaptureJson IS NOT NULL THEN N'El documento fiscal se gestiona desde su proceso DIAN.'
+                WHEN d.WorkSessionId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.WorkSessions session
+                  WHERE session.WorkSessionId=d.WorkSessionId AND session.TenantId=d.TenantId AND session.BusinessId=d.BusinessId
+                    AND session.Status=N'Open') THEN N'El turno de caja de este comprobante ya está cerrado.'
+                WHEN EXISTS(SELECT 1 FROM dbo.AccountingPeriods period WHERE period.TenantId=d.TenantId
+                  AND period.PeriodId IN(e.PeriodId,currentEntry.PeriodId) AND period.Status<>N'Open')
+                  THEN N'El período contable está cerrado.'
+                WHEN EXISTS(SELECT 1 FROM accounting.BankReconciliationAllocations allocation
+                  WHERE allocation.EntryId IN(e.EntryId,currentEntry.EntryId) AND allocation.ReversedAt IS NULL)
+                  THEN N'El comprobante tiene una conciliación bancaria vigente.'
+                WHEN d.VoucherTypeCode IN(N'CashReceipt',N'Disbursement') AND EXISTS (
+                  SELECT 1 FROM OPENJSON(currentSource.PayloadJson,'$.FinancialEffects.Payments')
+                    WITH(PaymentId uniqueidentifier,SubledgerKind nvarchar(16),Allocations nvarchar(max) AS JSON) payment
+                  CROSS APPLY OPENJSON(payment.Allocations)
+                    WITH(SubledgerId uniqueidentifier,Amount decimal(19,4)) captured
+                  WHERE NOT EXISTS (
+                    SELECT 1 FROM accounting.AppliedPortfolioPayments applied
+                    CROSS APPLY accounting.UnapplicationAvailability(d.BusinessId,payment.SubledgerKind,applied.TransactionId,applied.Amount) available
+                    WHERE applied.BusinessId=d.BusinessId AND applied.TenantId=d.TenantId AND applied.SubledgerKind=payment.SubledgerKind
+                      AND applied.PaymentId=payment.PaymentId AND applied.PositionId=captured.SubledgerId
+                      AND applied.Amount=captured.Amount AND available.AvailableAmount=captured.Amount))
+                  THEN N'El recibo o comprobante ya tiene abonos anulados, corregidos o con una anulación pendiente.'
+                WHEN d.VoucherTypeCode=N'Accounting' THEN (
+                  SELECT TOP(1) CASE
+                    WHEN movement.TransactionType=N'CreditApplication' THEN N'La obligación ya tiene un anticipo o saldo a favor aplicado.'
+                    WHEN movement.TransactionType=N'Payment' AND pos.SubledgerKind=N'Receivable'
+                      THEN N'La cuenta por cobrar ya tiene un recaudo registrado.'
+                    WHEN movement.TransactionType=N'Payment' THEN N'La cuenta por pagar ya tiene un pago registrado.'
+                    WHEN movement.TransactionType IS NOT NULL OR available.SourceCancelled=1
+                      THEN N'La obligación tiene movimientos posteriores a su creación.'
+                    WHEN available.PendingPaymentAmount>0 THEN N'La obligación tiene un pago pendiente de contabilizar.'
+                    WHEN available.PendingApplicationAmount>0 THEN N'La obligación tiene un cruce pendiente de contabilizar.'
+                    ELSE N'La obligación tiene un ajuste o anulación pendiente de contabilizar.' END
+                  FROM OPENJSON(currentSource.PayloadJson,'$.FinancialEffects.Positions')
+                    WITH(EffectKind nvarchar(24),SubledgerKind nvarchar(16),PositionId uniqueidentifier,Amount decimal(19,4)) pos
+                  CROSS APPLY accounting.ObligationAvailability(d.BusinessId,pos.SubledgerKind,pos.PositionId,pos.Amount,NULL) available
+                  OUTER APPLY (
+                    SELECT t.TransactionType FROM dbo.PayableTransactions t WHERE pos.SubledgerKind=N'Payable'
+                      AND t.PayableId=pos.PositionId AND t.TransactionType<>N'Opening'
+                    UNION ALL
+                    SELECT t.TransactionType FROM dbo.ReceivableTransactions t WHERE pos.SubledgerKind=N'Receivable'
+                      AND t.ReceivableId=pos.PositionId AND t.TransactionType<>N'Opening'
+                  ) movement
+                  WHERE pos.EffectKind=N'Open' AND pos.SubledgerKind IN(N'Payable',N'Receivable') AND (
+                    movement.TransactionType IS NOT NULL OR available.PendingAdjustmentCount>0
+                    OR available.PendingPaymentAmount>0 OR available.PendingApplicationAmount>0
+                    OR available.PendingCancellationCount>0 OR available.SourceCancelled=1)
+                  ORDER BY CASE WHEN movement.TransactionType IN(N'Payment',N'CreditApplication') THEN 0 ELSE 1 END,
+                    pos.PositionId,movement.TransactionType)
+              END
+            FROM accounting.VoucherDrafts d
+            JOIN dbo.AccountingSourceDocuments currentSource
+              ON currentSource.SourceDocumentId=@VersionId AND currentSource.TenantId=d.TenantId
+              AND currentSource.BusinessId=d.BusinessId AND currentSource.SourceDocumentType=d.DocumentType
+              AND d.DocumentId=COALESCE(currentSource.VoucherRevisionRootId,currentSource.ReversesDocumentId,currentSource.SourceDocumentId)
+            JOIN dbo.AccountingEntries e ON e.SourceDocumentId=d.DocumentId AND e.SourceDocumentType=d.DocumentType
+              AND e.BusinessId=d.BusinessId AND e.TenantId=d.TenantId
+            JOIN dbo.AccountingEntries currentEntry ON currentEntry.SourceDocumentId=currentSource.SourceDocumentId
+              AND currentEntry.SourceDocumentType=d.DocumentType AND currentEntry.BusinessId=d.BusinessId AND currentEntry.TenantId=d.TenantId
+            LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=d.DocumentId
+              AND fiscal.BusinessId=d.BusinessId AND fiscal.SourceDocumentType=d.DocumentType
+            WHERE d.DocumentId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId;
+            """, connection);
+        command.Parameters.AddWithValue("@Id", documentId);
+        command.Parameters.AddWithValue("@VersionId", versionId);
+        command.Parameters.AddWithValue("@TenantId", user.TenantId);
+        command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
+        var result = await command.ExecuteScalarAsync(token);
+        if (result is null) throw new AccountingConflictException("No se encontró la versión contabilizada. Vuelve a abrir el comprobante.");
+        if (result is string reason) throw new AccountingConflictException(reason);
+    }
+
     public async Task<bool> DeleteVoucherDraftAsync(AccountingUserIdentity user,
         Guid documentId, string rowVersion, CancellationToken cancellationToken)
     {
@@ -218,7 +301,10 @@ public sealed partial class SqlAccountingStore
               d.WorkSessionId,JSON_QUERY(source.PayloadJson,'$.FinancialEffects'),d.FiscalCaptureJson,
               fiscal.FiscalDocumentType,fiscal.FiscalNumber,fiscal.UniqueCodeType,fiscal.UniqueCode,fiscal.FiscalStatus,
               COALESCE(reversal.SourceDocumentId,receiptCorrection.SourceDocumentId),reversalJob.Status,j.AppliedPaymentMethodsJson,JSON_QUERY(source.PayloadJson,'$.Lines'),
-              ISNULL(j.IsExplicitRetryQueued,CONVERT(bit,0)),JSON_VALUE(COALESCE(reversal.PayloadJson,receiptCorrection.PayloadJson),'$.CorrectionReason')
+              ISNULL(j.IsExplicitRetryQueued,CONVERT(bit,0)),JSON_VALUE(COALESCE(reversal.PayloadJson,receiptCorrection.PayloadJson),'$.CorrectionReason'),
+              CASE WHEN reversalJob.Status=N'Posted' AND (JSON_QUERY(reversal.PayloadJson,'$.DisbursementReversal') IS NOT NULL
+                    OR d.VoucherTypeCode=N'Accounting' AND JSON_VALUE(reversal.PayloadJson,'$.CorrectionReason') IS NOT NULL)
+                THEN reversal.PayloadJson END,reversalJob.AppliedPaymentMethodsJson
             FROM accounting.VoucherDrafts d
             LEFT JOIN dbo.Parties mainParty ON mainParty.PartyId=d.MainPartyId AND mainParty.TenantId=d.TenantId
             LEFT JOIN dbo.AccountingSourceDocuments source ON source.SourceDocumentId=d.DocumentId
@@ -233,13 +319,20 @@ public sealed partial class SqlAccountingStore
               AND e.TenantId=j.TenantId AND e.BusinessId=j.BusinessId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=d.DocumentId
               AND fiscal.BusinessId=d.BusinessId AND fiscal.SourceDocumentType=d.DocumentType
-            LEFT JOIN dbo.AccountingSourceDocuments reversal WITH (FORCESEEK(UX_AccountingSourceDocuments_ManualReversal(TenantId,BusinessId,ReversesDocumentId)))
-              ON reversal.ReversesDocumentId=d.DocumentId AND reversal.ReversesDocumentId IS NOT NULL
+            OUTER APPLY accounting.LatestVoucherPaymentRevision(d.TenantId,d.BusinessId,
+              CASE WHEN d.VoucherTypeCode IN(N'Disbursement',N'CashReceipt',N'Accounting') THEN d.DocumentId END) latest
+            LEFT JOIN dbo.AccountingSourceDocuments firstReversal WITH (FORCESEEK(UX_AccountingSourceDocuments_ManualReversal(TenantId,BusinessId,ReversesDocumentId)))
+              ON latest.SourceDocumentId IS NULL AND firstReversal.ReversesDocumentId=d.DocumentId AND firstReversal.ReversesDocumentId IS NOT NULL
+              AND firstReversal.TenantId=d.TenantId AND firstReversal.BusinessId=d.BusinessId
+            LEFT JOIN dbo.AccountingSourceDocuments reversal
+              ON reversal.SourceDocumentId=COALESCE(latest.SourceDocumentId,firstReversal.SourceDocumentId)
+              AND reversal.SourceDocumentType=N'ManualAccountingVoucher'
               AND reversal.TenantId=d.TenantId AND reversal.BusinessId=d.BusinessId
             -- Only a posted receipt with one collection can have a correction keyed by payment ID.
             OUTER APPLY (
-              SELECT correction.SourceDocumentId,correction.SourceDocumentType,correction.PayloadJson
+              SELECT COALESCE(moved.SourceDocumentId,correction.SourceDocumentId) SourceDocumentId,correction.SourceDocumentType,correction.PayloadJson
               FROM dbo.AccountingSourceDocuments correction WITH (FORCESEEK(UX_AccountingSourceDocuments_ManualReversal(TenantId,BusinessId,ReversesDocumentId)))
+              OUTER APPLY accounting.LatestVoucherPaymentRevision(d.TenantId,d.BusinessId,correction.ReversesDocumentId) moved
               WHERE correction.TenantId=d.TenantId AND correction.BusinessId=d.BusinessId
                 AND correction.ReversesDocumentId IS NOT NULL
                 AND correction.ReversesDocumentId=TRY_CONVERT(uniqueidentifier,
@@ -271,7 +364,10 @@ public sealed partial class SqlAccountingStore
             LEFT JOIN reference.Options conceptSide ON conceptSide.OptionId=concept.SideOptionId AND conceptSide.CatalogCode=N'accounting-balance-side'
             CROSS APPLY (SELECT CONVERT(bit,CASE WHEN d.SentAt IS NULL AND a.IsActive=1 AND a.AllowsPosting=1 AND
                 l.AccountFunctionAtSave<>COALESCE(a.FinancialFunction,N'General') THEN 1 ELSE 0 END) Required) review
-            WHERE d.DocumentId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId ORDER BY l.LineNumber;
+            WHERE d.DocumentId=@Id AND d.TenantId=@TenantId AND d.BusinessId=@BusinessId ORDER BY l.LineNumber
+            -- One bounded voucher. Use keyed lookups rather than requesting a hash grant
+            -- for the reference catalogs on every read, including save and reopen.
+            OPTION(LOOP JOIN, MAXDOP 1);
             """, connection, transaction);
         AddDraftScope(command, user, documentId);
         await using var reader = await command.ExecuteReaderAsync(token);
@@ -308,6 +404,23 @@ public sealed partial class SqlAccountingStore
             ?? throw new InvalidOperationException("The completed payment form evidence is invalid.");
         var acceptedLinesJson = NullableText(reader, 41);
         var reversalCorrectionReason = NullableText(reader, 43);
+        VoucherPaymentVersion? paymentVersion = null;
+        if (!reader.IsDBNull(44))
+        {
+            var correction = JsonSerializer.Deserialize<ConfirmManualAccountingVoucherRequest>(reader.GetString(44))
+                ?? throw new InvalidOperationException("La versión vigente del comprobante no es válida.");
+            var correctedForms = reader.IsDBNull(45) ? null : JsonSerializer.Deserialize<VoucherAppliedPaymentMethod[]>(reader.GetString(45));
+            var inverseCount = correction.DisbursementReversal?.LineCount ?? correction.PaymentRevision?.ReversedLineCount
+                ?? JsonSerializer.Deserialize<ManualVoucherLineRequest[]>(acceptedLinesJson!)!.Length;
+            var replacements = correction.Lines.Skip(inverseCount).ToArray();
+            var replacementIds = replacements.Select(line => line.LineId).ToHashSet();
+            var financial = correction.FinancialEffects;
+            paymentVersion = new(inverseCount, replacements, correctedForms,
+                financial is null ? [] : financial.Payments.SelectMany(group => group.Tenders.Select(tender => tender.SourceLineId))
+                    .Concat(financial.DirectMovements.Select(movement => movement.SourceLineId))
+                    .Where(id => replacementIds.Contains(id)).ToArray(),
+                voucherType == "Accounting" ? (financial?.Positions ?? []).Where(item => item.EffectKind == "Open").ToArray() : null);
+        }
         var acceptedReferences = sent is not null && payloadVersion == 4 && acceptedLinesJson is not null
             ? (JsonSerializer.Deserialize<ManualVoucherLineRequest[]>(acceptedLinesJson)
                 ?? throw new InvalidOperationException("Las partidas aceptadas del comprobante no son válidas."))
@@ -359,7 +472,7 @@ public sealed partial class SqlAccountingStore
             sent is null && user.Permissions.Contains(AccountingPermissionCodes.ManualCreate),
             sent is null && user.Permissions.Contains(AccountingPermissionCodes.ManualSend) && lines.All(line => line.ValidationError is null), row,
             mainPartyId, mainPartyName, mainPartyIdentification, clonedFromDocumentId, payloadVersion, acceptedReference, voucherType, workSessionId, financialEffects, fiscalCapture,
-            reversalDocumentId, reversalStatus, appliedPaymentMethods, reversalCorrectionReason);
+            reversalDocumentId, reversalStatus, appliedPaymentMethods, reversalCorrectionReason, paymentVersion);
     }
 
     private static string? NullableText(SqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
@@ -399,6 +512,8 @@ public sealed partial class SqlAccountingStore
             DECLARE @InvalidForm bit=0;
             IF EXISTS(SELECT 1 FROM @RequestedForms)
             BEGIN
+              -- Probe only the forms selected on this voucher. A hash plan for the
+              -- expanded readiness checks can block even a single receipt on a grant.
               SELECT @InvalidForm=1 FROM @RequestedForms line
                 LEFT JOIN reference.PaymentMethodDetails form WITH(HOLDLOCK) ON form.TenantId=@TenantId AND form.PaymentMethodId=line.PaymentMethodId
                 WHERE form.PaymentMethodId IS NULL OR form.MethodCode<>line.MethodCode
@@ -409,7 +524,8 @@ public sealed partial class SqlAccountingStore
                     OR NOT EXISTS(SELECT 1 FROM accounting.PaymentMethodAccountReadiness(@TenantId,line.MethodCode,form.AccountId) ready
                       WHERE ready.SourceType=CASE WHEN line.Outgoing=1 THEN N'SupplierPaymentMethod' ELSE N'CustomerPaymentMethod' END)
                     OR NOT EXISTS(SELECT 1 FROM accounting.PaymentMethodAccountReadiness(@TenantId,line.MethodCode,line.AccountId) ready
-                      WHERE ready.SourceType=CASE WHEN line.Outgoing=1 THEN N'SupplierPaymentMethod' ELSE N'CustomerPaymentMethod' END));
+                      WHERE ready.SourceType=CASE WHEN line.Outgoing=1 THEN N'SupplierPaymentMethod' ELSE N'CustomerPaymentMethod' END))
+              OPTION(LOOP JOIN, MAXDOP 1);
             END;
             DECLARE @RequestedConcepts TABLE(FinancialConceptId uniqueidentifier,AccountId uniqueidentifier,SideCode nvarchar(6),TargetId uniqueidentifier,PaymentMethodId uniqueidentifier);
             INSERT @RequestedConcepts SELECT FinancialConceptId,AccountId,CASE WHEN Credit>0 THEN N'Credit' ELSE N'Debit' END,TargetId,PaymentMethodId

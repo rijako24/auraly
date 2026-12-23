@@ -481,6 +481,14 @@ public sealed class PosOfflineWorkSessionClosureService(
         await sales.HasPendingOutboxForWorkSessionAsync(workSessionId, cancellationToken) ||
         await cashMovements.HasPendingForWorkSessionAsync(workSessionId, cancellationToken);
 
+    internal async Task EnsureOrdersConfirmedAsync(Guid workSessionId, CancellationToken ct)
+    {
+        if (await sales.HasPendingOrderInvoiceAsync(workSessionId, ct))
+            throw new PosWorkSessionClosureException(409,
+                "Confirma la facturación pendiente de este pedido antes de cerrar el turno.",
+                PosOrdersServerClient.OrderInvoiceConfirmationPending);
+    }
+
     public async Task<WorkSessionClosurePreviewView> PreviewAsync(
         PosLocalUserSession session,
         CancellationToken cancellationToken)
@@ -549,6 +557,7 @@ public sealed class PosOfflineWorkSessionClosureService(
         bool authorizedToCloseWithPausedSales,
         CancellationToken cancellationToken)
     {
+        await EnsureOrdersConfirmedAsync(session.WorkSessionId, cancellationToken);
         var preview = await PreviewAsync(session, cancellationToken);
         var closedAt = timeProvider.GetUtcNow();
         var totals = ApplyCounts(preview.PaymentTotals, input.PaymentCounts);

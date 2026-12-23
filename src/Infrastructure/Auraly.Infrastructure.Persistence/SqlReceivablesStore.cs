@@ -233,7 +233,7 @@ public sealed partial class SqlReceivablesStore(
             {
                 ["paidAt"] = "payment.PaidAt",
                 ["partyName"] = partyNameSql,
-                ["documentNumber"] = "origin.DocumentNumber",
+                ["documentNumber"] = "filtered.DocumentNumber",
                 ["totalAmount"] = "filtered.TotalAmount"
             }, "paidAt", "desc", "payment.PaymentId DESC");
         var pageOrder = paymentOrder.Replace(partyNameSql, "filtered.PartyName", StringComparison.Ordinal)
@@ -256,8 +256,8 @@ public sealed partial class SqlReceivablesStore(
               PaidAt datetimeoffset(7),PartyName nvarchar(300) COLLATE DATABASE_DEFAULT,DocumentNumber nvarchar(100) COLLATE DATABASE_DEFAULT,
               PartySiteId uniqueidentifier,MatchesSearch bit NOT NULL);
             INSERT #FilteredPayments
-            SELECT payment.PaymentId,payment.TotalAmount,payment.PaidAt,{partyNameSql},origin.DocumentNumber,payment.PartySiteId,
-              CASE WHEN @Search IS NULL OR origin.DocumentNumber LIKE N'%' + @Search + N'%'
+            SELECT payment.PaymentId,payment.TotalAmount,payment.PaidAt,{partyNameSql},COALESCE(origin.VoucherRootNumber,origin.DocumentNumber),payment.PartySiteId,
+              CASE WHEN @Search IS NULL OR COALESCE(origin.VoucherRootNumber,origin.DocumentNumber) LIKE N'%' + @Search + N'%'
                 OR party.DisplayName LIKE N'%' + @Search + N'%' OR party.LegalName LIKE N'%' + @Search + N'%'
                 OR party.Identification LIKE N'%' + @Search + N'%' THEN 1 ELSE 0 END
             FROM dbo.CustomerPayments payment
@@ -269,7 +269,10 @@ public sealed partial class SqlReceivablesStore(
             WHERE payment.BusinessId=@BusinessId AND business.TenantId=@TenantId
               AND (@CustomerId IS NULL OR payment.CustomerId=@CustomerId)
               AND (@From IS NULL OR payment.PaidAt>=@From)
-              AND (@To IS NULL OR payment.PaidAt<@To);
+              AND (@To IS NULL OR payment.PaidAt<@To)
+              AND (origin.VoucherRootDocumentId IS NULL OR payment.Status=N'Processed')
+              AND NOT EXISTS(SELECT 1 FROM accounting.PostedVoucherPaymentReplacement(@TenantId,@BusinessId,
+                CASE WHEN origin.SourceDocumentType=N'ManualAccountingVoucher' THEN origin.SourceDocumentId END));
             DECLARE @ApplicationsFilter bit=CASE WHEN @PartySiteId IS NOT NULL OR @Status IS NOT NULL OR @Overdue IS NOT NULL
               OR (@Search IS NOT NULL AND EXISTS(SELECT 1 FROM #FilteredPayments WHERE MatchesSearch=0)) THEN 1 ELSE 0 END;
             DECLARE @Page TABLE(PaymentId uniqueidentifier PRIMARY KEY);
@@ -287,7 +290,10 @@ public sealed partial class SqlReceivablesStore(
             SELECT moved.PaymentId,moved.ReceivableId,moved.Amount INTO #Reapplied
             FROM accounting.ReceiptReappliedAmounts moved
             JOIN #ApplicationScope selected ON selected.PaymentId=moved.PaymentId
-            WHERE moved.TenantId=@TenantId AND moved.BusinessId=@BusinessId;
+            WHERE moved.TenantId=@TenantId AND moved.BusinessId=@BusinessId
+              AND NOT EXISTS(SELECT 1 FROM dbo.ReceivableTransactions reversed
+                WHERE reversed.ReceivableId=moved.ReceivableId AND reversed.ReversesTransactionId=moved.TransactionId
+                  AND reversed.TransactionType=N'Unapplication');
             CREATE CLUSTERED INDEX IX_Reapplied_Payment ON #Reapplied(PaymentId);
             SELECT original.PaymentId,original.ReceivableId,original.Amount,original.LineNumber
             INTO #ReceiptApplications
@@ -334,17 +340,18 @@ public sealed partial class SqlReceivablesStore(
             -- Resolve the correction by the indexed payment link first. Putting
             -- its JSON predicate in the join can make SQL scan every source per row.
             SELECT page.PaymentId,CASE WHEN TRY_CONVERT(uniqueidentifier,JSON_VALUE(correction.PayloadJson,N'$.ReallocatedReceiptId'))
-              =page.PaymentId THEN correction.SourceDocumentId END SourceDocumentId
+              =page.PaymentId THEN COALESCE(latest.SourceDocumentId,correction.SourceDocumentId) END SourceDocumentId
             INTO #PageCorrections
             FROM @Page page
             JOIN dbo.AccountingSourceDocuments correction WITH(FORCESEEK(UX_AccountingSourceDocuments_ManualReversal(TenantId,BusinessId,ReversesDocumentId)))
               ON correction.TenantId=@TenantId AND correction.BusinessId=@BusinessId
-              AND correction.ReversesDocumentId=page.PaymentId AND correction.ReversesDocumentId IS NOT NULL;
-            SELECT payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
+              AND correction.ReversesDocumentId=page.PaymentId AND correction.ReversesDocumentId IS NOT NULL
+            OUTER APPLY accounting.LatestVoucherPaymentRevision(@TenantId,@BusinessId,page.PaymentId) latest;
+            SELECT payment.PaymentId,filtered.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               filtered.TotalAmount,payment.Status,
               COUNT(application.ReceivableId) AppliedDocumentCount,payment.CustomerId,
               COALESCE(party.DisplayName,party.LegalName,party.Identification) CustomerName,
-              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId,correction.SourceDocumentId
+              COALESCE(origin.VoucherRootDocumentId,origin.SourceDocumentId),origin.SourceDocumentType,origin.SourceGroupId,correction.SourceDocumentId
             FROM @Page page INNER JOIN dbo.CustomerPayments payment ON payment.PaymentId=page.PaymentId
             JOIN #FilteredPayments filtered ON filtered.PaymentId=page.PaymentId
             INNER JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
@@ -355,10 +362,10 @@ public sealed partial class SqlReceivablesStore(
             LEFT JOIN #PageCorrections correction ON correction.PaymentId=page.PaymentId
             LEFT JOIN #PageApplications application ON application.PaymentId=page.PaymentId
             WHERE payment.BusinessId=@BusinessId AND business.TenantId=@TenantId
-            GROUP BY payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
+            GROUP BY payment.PaymentId,filtered.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               filtered.TotalAmount,payment.Status,payment.CustomerId,
               party.DisplayName,party.LegalName,party.Identification,
-              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId,correction.SourceDocumentId
+              origin.SourceDocumentId,origin.VoucherRootDocumentId,origin.SourceDocumentType,origin.SourceGroupId,correction.SourceDocumentId
             ORDER BY {paymentOrder};
             SELECT tender.PaymentId,tender.LineNumber,tender.MethodCode,tender.Amount,tender.TenderedAmount,
               tender.BankAccountId,tender.Reference,tender.Notes,tender.CardFranchiseCode,tender.ApprovalNumber,

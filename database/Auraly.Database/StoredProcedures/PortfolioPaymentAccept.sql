@@ -16,6 +16,7 @@ BEGIN
     IF @SubledgerKind IS NULL OR @SubledgerKind NOT IN(N'Payable',N'Receivable') OR ISNULL(ISJSON(@Payload),0)<>1
       THROW 51400,'The payment acceptance contract is invalid.',1;
     DECLARE @Grouped bit=CASE WHEN EXISTS(SELECT 1 FROM OPENJSON(@Payload) WHERE [key]=N'groups') THEN 1 ELSE 0 END;
+    DECLARE @Reopened TABLE(PositionId uniqueidentifier PRIMARY KEY,Amount decimal(19,4));
     DECLARE @Groups nvarchar(max)=CASE WHEN @Grouped=1 THEN JSON_QUERY(@Payload,'$.groups') ELSE CONCAT(N'[',@Payload,N']') END;
     IF @Groups IS NULL OR LEFT(LTRIM(@Groups),1)<>N'[' OR (SELECT COUNT(*) FROM OPENJSON(@Groups)) NOT BETWEEN 1 AND 250
       THROW 51400,'The payment group batch is invalid.',1;
@@ -75,6 +76,9 @@ BEGIN
           AND JSON_QUERY(source.PayloadJson,'$.FinancialEffects') IS NOT NULL;
       IF @ParentAt IS NULL OR EXISTS(SELECT 1 FROM @Headers WHERE PaidAt<>@ParentAt)
         THROW 51401,'The payment groups require their accepted financial source, without child numbering.',1;
+      IF JSON_QUERY(@ParentPayload,'$.DisbursementReversal') IS NOT NULL
+        INSERT @Reopened SELECT PositionId,Amount FROM accounting.DisbursementCorrectionReopenedAmounts(@ParentPayload)
+          WHERE SubledgerKind=@SubledgerKind;
       DECLARE @FrozenGroups TABLE(GroupId uniqueidentifier PRIMARY KEY,PaymentId uniqueidentifier,
         Kind nvarchar(16),PartyId uniqueidentifier,RoleId uniqueidentifier,PartySiteId uniqueidentifier,
         AdvancePositionId uniqueidentifier,AdvanceAmount decimal(19,4),AdditionalConceptAmount decimal(19,4),Allocations nvarchar(max),Tenders nvarchar(max));
@@ -204,6 +208,7 @@ BEGIN
     DECLARE @Error nvarchar(2048);
     SELECT TOP(1) @Error=validation.Reason
     FROM @Input input JOIN @Headers h ON h.PaymentId=input.PaymentId LEFT JOIN @Positions p ON p.PositionId=input.PositionId
+    LEFT JOIN @Reopened reopened ON reopened.PositionId=input.PositionId
     CROSS APPLY(SELECT CASE
       WHEN p.PositionId IS NULL OR (h.RoleId IS NOT NULL AND (p.RoleId IS NULL OR p.RoleId<>h.RoleId))
         OR (h.RoleId IS NULL AND (p.RoleId IS NOT NULL OR p.PartyId IS NULL OR p.PartyId<>h.PartyId)) THEN
@@ -211,7 +216,7 @@ BEGIN
           ELSE N'Una factura no corresponde al cliente seleccionado.' END
       WHEN p.CurrencyCode<>h.Currency THEN N'La moneda del abono no coincide con la obligación.'
       WHEN p.Status=N'Cancelled' THEN CONCAT(N'El documento ',p.DocumentNumber,N' está cancelado.')
-      WHEN p.Status=N'Paid' THEN CONCAT(N'El documento ',p.DocumentNumber,N' ya está pagado.')
+      WHEN p.Status=N'Paid' AND reopened.PositionId IS NULL THEN CONCAT(N'El documento ',p.DocumentNumber,N' ya está pagado.')
       WHEN @SubledgerKind=N'Payable' AND p.SourceDocumentType=N'Expense' AND NOT EXISTS(
         SELECT 1 FROM dbo.Expenses e WITH(UPDLOCK,HOLDLOCK) WHERE e.ExpenseId=p.SourceDocumentId AND e.BusinessId=@BusinessId AND e.Status=N'Processed')
         THEN CONCAT(N'El gasto ',p.DocumentNumber,N' aún no terminó de procesarse.') END Reason) validation
@@ -223,11 +228,12 @@ BEGIN
       THEN CONCAT(N'El abono neto a ',p.DocumentNumber,
         N' debe ser positivo después de la decisión del descuento financiero.')
       ELSE CONCAT(N'El abono a ',p.DocumentNumber,N' supera el saldo disponible: solicitado ',requested.Amount,
-        N', disponible ',pending.AvailableAmount,N'.') END
+        N', disponible ',pending.AvailableAmount+COALESCE(reopened.Amount,0),N'.') END
     FROM @Positions p JOIN(SELECT PositionId,SUM(Amount+COALESCE(FinancialDiscountAdjustment,0)) Amount
       FROM @Input GROUP BY PositionId) requested ON requested.PositionId=p.PositionId
+    LEFT JOIN @Reopened reopened ON reopened.PositionId=p.PositionId
     CROSS APPLY accounting.ObligationAvailability(@BusinessId,@SubledgerKind,p.PositionId,p.OutstandingAmount,NULL) pending
-    WHERE requested.Amount>pending.AvailableAmount OR requested.Amount<=0 ORDER BY p.PositionId;
+    WHERE requested.Amount>pending.AvailableAmount+COALESCE(reopened.Amount,0) OR requested.Amount<=0 ORDER BY p.PositionId;
     IF @Error IS NOT NULL
     BEGIN
       SET @Error=CONCAT(N'El pago no se realizó. ',@Error);
@@ -253,7 +259,9 @@ BEGIN
       OR (@Grouped=1 AND EXISTS(SELECT 1 FROM @Methods WHERE AccountId IS NULL OR SourceLineId IS NULL))
       OR (@Grouped=0 AND EXISTS(SELECT 1 FROM @Methods WHERE (AccountId IS NOT NULL AND PaymentMethodId IS NULL) OR SourceLineId IS NOT NULL))
       THROW 51400,'The payment methods do not match the accepted amount.',1;
-    IF EXISTS(SELECT 1 FROM @Methods method WHERE method.PaymentMethodId IS NOT NULL AND NOT EXISTS(
+    DECLARE @InvalidPaymentMethod bit=0;
+    SELECT TOP (1) @InvalidPaymentMethod=1
+    FROM @Methods method WHERE method.PaymentMethodId IS NOT NULL AND NOT EXISTS(
         SELECT 1 FROM reference.PaymentMethodDetails form
         WHERE form.TenantId=@TenantId AND form.PaymentMethodId=method.PaymentMethodId
           AND form.IsActive=1 AND form.IsReady=1 AND form.MethodCode=method.MethodCode
@@ -266,7 +274,9 @@ BEGIN
             AND ((@SubledgerKind=N'Receivable' AND form.UseForReceipts=1) OR (@SubledgerKind=N'Payable' AND form.UseForSupplierPayments=1)))
             OR (@Grouped=1 AND method.AccountId IS NOT NULL AND
               CASE JSON_VALUE(@ParentPayload,'$.VoucherTypeCode') WHEN N'CashReceipt' THEN form.UseForReceipts
-                WHEN N'Disbursement' THEN form.UseForSupplierPayments ELSE form.UseForVouchers END=1))))
+                WHEN N'Disbursement' THEN form.UseForSupplierPayments ELSE form.UseForVouchers END=1)))
+    OPTION(LOOP JOIN, MAXDOP 1);
+    IF @InvalidPaymentMethod=1
       THROW 51401,N'La forma de pago no coincide con su configuración autorizada.',1;
     IF @Grouped=1
     BEGIN

@@ -22,24 +22,21 @@ type ManualWithholdingFieldsProps = {
   loading?: boolean; error?: string; manualBase?: boolean; disabled?: boolean;
 };
 
-export function ManualWithholdingDialog({ documentPicker, ...fields }: ManualWithholdingFieldsProps & {
-  documentPicker?: React.ReactNode;
-}) {
+export function ManualWithholdingDialog(fields: ManualWithholdingFieldsProps) {
   return <Dialog open onOpenChange={open => { if (!open) fields.onClose(); }}>
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>{fields.initial ? "Editar retención" : "Agregar retención"}</DialogTitle>
         <DialogDescription>Selecciona la retención y revisa el valor en pesos.</DialogDescription>
       </DialogHeader>
-      {documentPicker}
       <ManualWithholdingFields {...fields} />
     </DialogContent>
   </Dialog>;
 }
 
 export function ManualWithholdingFields({ rules, initial, bases, onClose, onApply, onRemove,
-  loading, error, manualBase = false, disabled = false, inline = false, maximumAmount }: ManualWithholdingFieldsProps & {
-  inline?: boolean; maximumAmount?: number;
+  loading, error, manualBase = false, disabled = false, inline = false, maximumAmount, recordedByCustomer = false }: ManualWithholdingFieldsProps & {
+  inline?: boolean; maximumAmount?: number; recordedByCustomer?: boolean;
 }) {
   const [draft, setDraft] = useState<WithholdingAdjustment>(() => initial ?? {
     ruleId: "", ruleVersion: 0, manualLineId: crypto.randomUUID(), taxableBase: null, amount: null, reason: "",
@@ -51,7 +48,7 @@ export function ManualWithholdingFields({ rules, initial, bases, onClose, onAppl
   const values = rule && withholdingValues(rule, draft, effectiveBases);
   const exceedsPosition = !!values && maximumAmount !== undefined && values.amount > maximumAmount;
   const showBaseMessages = rule && values && (!inline || rule.minimumBase > 0 || values.amount > values.basis || exceedsPosition);
-  const invalid = !values || values.basis <= 0 || (!manualBase && values.basis > values.available)
+  const invalid = !values || recordedByCustomer && draft.amount == null || values.basis <= 0 || (!manualBase && values.basis > values.available)
     || values.amount <= 0 || values.amount > values.basis || exceedsPosition || (values.needsReason && !draft.reason.trim());
   const selectRule = (id: string) => {
     const selected = rules.find(item => item.ruleId === id);
@@ -71,7 +68,9 @@ export function ManualWithholdingFields({ rules, initial, bases, onClose, onAppl
               {item.name} · {rateLabel(item)}{item.jurisdictionCode && " · " + item.jurisdictionCode}
             </SelectItem>)}</SelectContent>
           </Select>
-          {inline && rule?.purchaseAccountCode && <p className="break-words text-xs text-muted-foreground">PUC {rule.purchaseAccountCode} · {rule.purchaseAccountName}</p>}
+          {inline && rule && <p className="break-words text-xs text-muted-foreground">
+            PUC {recordedByCustomer ? rule.saleAccountCode : rule.purchaseAccountCode} · {recordedByCustomer ? rule.saleAccountName : rule.purchaseAccountName}
+          </p>}
         </div>}
       {rule && values && <>
         <div className={inline ? "grid gap-3 min-[380px]:grid-cols-2 sm:col-span-2" : "grid gap-3 sm:grid-cols-2"}>
@@ -80,8 +79,9 @@ export function ManualWithholdingFields({ rules, initial, bases, onClose, onAppl
               onValueChange={v => setDraft({ ...draft, taxableBase: !manualBase && v === values.available ? null : v ?? 0, amount: null })}/>
           </div>
           <div className="space-y-2"><Label>Valor retenido</Label>
-            <FormattedNumberInput ariaLabel="Valor retenido" kind="currency" value={values.amount || ""}
-              onValueChange={v => setDraft({ ...draft, amount: v === values.expected ? null : v ?? 0 })}/>
+            <FormattedNumberInput ariaLabel="Valor retenido" kind="currency"
+              value={recordedByCustomer ? draft.amount ?? "" : values.amount || ""}
+              onValueChange={v => setDraft({ ...draft, amount: recordedByCustomer ? v : v === values.expected ? null : v ?? 0 })}/>
           </div>
         </div>
         {showBaseMessages && <div className="space-y-1 text-sm sm:col-span-full">
@@ -101,7 +101,7 @@ export function ManualWithholdingFields({ rules, initial, bases, onClose, onAppl
         <Button type="button" variant="outline" onClick={onClose}>Cancelar</Button>
         <Button type="button" disabled={disabled || invalid || !!error || loading}
           onClick={() => rule && values && onApply({ ...draft, reason: values.needsReason ? draft.reason.trim() : "" },
-            rule, values.basis, values.amount)}>{initial ? "Guardar cambios" : "Agregar retención"}</Button>
+            rule, values.basis, values.amount)}>{initial ? "Guardar cambios" : recordedByCustomer ? "Registrar retención" : "Agregar retención"}</Button>
       </Footer>
   </>;
 }

@@ -472,27 +472,40 @@ public sealed record ConfirmManualAccountingVoucherRequest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string? CorrectionReason = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    Guid? ReallocatedReceiptId = null);
+    Guid? ReallocatedReceiptId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    DisbursementReversal? DisbursementReversal = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    VoucherPaymentRevision? PaymentRevision = null);
+
+public sealed record DisbursementReversal(int LineCount, IReadOnlyList<VoucherFinancialPositionEffect> Adjustments);
+public sealed record VoucherPaymentRevision(Guid RootDocumentId, int Number,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? ReversedLineCount = null);
 
 public sealed record CancelManualAccountingVoucherRequest(Guid CancellationId, DateTimeOffset OccurredAt);
 
 public sealed record CorrectJournalVoucherRequest(
     Guid CorrectionId, DateTimeOffset OccurredAt, string Reason, string Description,
-    IReadOnlyList<JournalCorrectionLine> Lines);
+    IReadOnlyList<JournalCorrectionLine> Lines, Guid? ExpectedVersionId = null);
+
+public sealed record CorrectVoucherPaymentRequest(Guid CorrectionId, string Description,
+    IReadOnlyList<ManualVoucherLineRequest> Lines, Guid? ExpectedVersionId = null);
 
 public sealed record JournalCorrectionLine(
     Guid AccountId, Guid? PartyId, Guid? CostCenterId, string Description,
     decimal Debit, decimal Credit, decimal? BaseAmount, Guid? LineId = null,
-    DateTimeOffset? DueDate = null, string? Reference = null, Guid? PartySiteId = null);
+    DateTimeOffset? DueDate = null, string? Reference = null, Guid? PartySiteId = null,
+    Guid? FinancialGroupId = null, VoucherPaymentEvidence? PaymentEvidence = null);
 
 public sealed record ReceiptAllocationCorrectionRequest(Guid CorrectionId, DateTimeOffset OccurredAt,
-    string Reason, Guid CostCenterId, IReadOnlyList<ReceiptCorrectionAllocation> Allocations);
+    string Reason, Guid CostCenterId, IReadOnlyList<ReceiptCorrectionAllocation> Allocations, Guid? ExpectedVersionId = null);
 
 public sealed record ReceiptCorrectionAllocation(Guid LineId, Guid ReceivableId, Guid AccountId, decimal Amount);
 
 public sealed record ReceiptCorrectionCapture(Guid PartyId, string PartyName, string DocumentNumber, decimal Amount,
     IReadOnlyList<ReceiptOriginalApplication> Applications, DateTimeOffset PaidAt, Guid CostCenterId,
-    string? CostCenterName, Guid OriginDocumentId, VoucherDraftPreparation Preparation);
+    string? CostCenterName, Guid OriginDocumentId, VoucherDraftPreparation Preparation, Guid? VersionId = null);
 
 public sealed record ReceiptOriginalApplication(Guid ReceivableId, string DocumentNumber, decimal Amount);
 

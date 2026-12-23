@@ -26,8 +26,9 @@ export function canRetryAccountingPosting(status: string | null | undefined, err
     status === "NeedsIntervention" || status === "DeadLettered" || status === "Failed" ||
     (status === "Pending" && Boolean(error));
 }
-export function accountingReversalStatusLabel(documentId:string|null|undefined,status:string|null|undefined,isCorrection=false){
+export function accountingReversalStatusLabel(documentId:string|null|undefined,status:string|null|undefined,isCorrection=false,showCorrectionDetails=true){
   if(!documentId)return null;
+  if(isCorrection&&!showCorrectionDetails)return accountingStatusLabel(status==null||status==="Accepted"?"Pending":status);
   if(status==="Posted")return isCorrection ? "Corregido" : "Anulado";
   const action = isCorrection ? "Corrección" : "Anulación";
   if(status==="AccountingPendingConfiguration")return `${action} pendiente de configuración`;

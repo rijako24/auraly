@@ -5,7 +5,7 @@ public sealed record AccountingOpenPositionQuery(
     Guid? AccountId = null, string? Search = null, DateOnly? DueFrom = null,
     DateOnly? DueTo = null, Guid? SubledgerId = null, Guid? CounterpartyRoleId = null, bool ManualSupportOnly = false,
     DateOnly? EffectiveOn = null, string? VoucherTypeCode = null,
-    IReadOnlyList<Guid>? SubledgerIds = null, bool AdvancesOnly = false);
+    IReadOnlyList<Guid>? SubledgerIds = null, bool AdvancesOnly = false, Guid? EditingPaymentVersionId = null);
 
 // A bounded selection, not an unpaginated search of the party's portfolio.
 public sealed record AccountingOpenPositionSelectionRequest(

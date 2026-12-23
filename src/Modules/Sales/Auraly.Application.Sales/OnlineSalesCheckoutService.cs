@@ -89,7 +89,8 @@ public static class OnlineSalesOrderCheckoutLineMapper
 
 public sealed record CompleteOnlineOrderSaleResponse(
     OnlineSalesReceipt Receipt,
-    bool IsReplay);
+    bool IsReplay,
+    PosSaleUploadRequest? ConfirmedSale = null);
 
 public sealed record OnlineSaleSettlementContext(
     Guid BusinessId,
@@ -385,7 +386,8 @@ public sealed class OnlineSalesCheckoutService(
                 "Consulta el documento fiscal antes de volver a facturar el pedido.");
         return new(
             SalesInvoicePresentationMapper.From(prepared.Request, reception.Status),
-            prepared.IsReplay || reception.IsDuplicate);
+            prepared.IsReplay || reception.IsDuplicate,
+            prepared.Request);
     }
 
     public async Task<CompleteOnlineOrderSaleResponse> CompleteRestaurantAsync(

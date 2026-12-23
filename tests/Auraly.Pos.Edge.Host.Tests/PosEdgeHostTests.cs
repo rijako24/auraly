@@ -16,8 +16,10 @@ using Auraly.Contracts.WorkSessions;
 using Auraly.Commerce.Taxation.Contracts;
 using Auraly.Pos.Edge.Host;
 using Auraly.Pos.Edge.Infrastructure;
+using Auraly.Pos.Printing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -1009,25 +1011,35 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
             new { workSessionId = Guid.NewGuid(), userId = Guid.NewGuid() });
         using var invoice = await Client.PostAsJsonAsync(
             "/edge/v1/orders/invoice", new { orderIds = Array.Empty<Guid>() });
+        using var retry = await Client.PostAsync("/edge/v1/orders/invoice/retry", null);
 
         Assert.Equal(HttpStatusCode.Forbidden, page.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, recover.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, invoice.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, retry.StatusCode);
     }
 
     [Fact]
     public async Task Enrolled_register_keeps_saved_prices_when_recovering_an_order_and_changing_quantities()
     {
+        await RecoverAndInvoiceOrderAsync();
+    }
+
+    private async Task GrantOrderPermissionAsync(Guid userId, string permission)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _path }.ToString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO PosOfflineUserPermissions(UserId,PermissionCode) VALUES($user,$permission);";
+        command.Parameters.AddWithValue("$user", userId.ToString("D"));
+        command.Parameters.AddWithValue("$permission", permission);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private async Task<CompletePosSaleResult> RecoverAndInvoiceOrderAsync()
+    {
         var active = (await Client.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!;
-        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={_path}"))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = "INSERT INTO PosOfflineUserPermissions(UserId,PermissionCode) VALUES($user,$permission);";
-            command.Parameters.AddWithValue("$user", active.Scope.UserId.Value.ToString("D"));
-            command.Parameters.AddWithValue("$permission", OrderPermissionCodes.Recover);
-            await command.ExecuteNonQueryAsync();
-        }
+        await GrantOrderPermissionAsync(active.Scope.UserId.Value, OrderPermissionCodes.Recover);
 
         var generic = new PosCatalogItem(Guid.NewGuid(), "GEN", null, "Genérico", "EA", "01", 19m,
             0m, "COP", IsActive: true, IsWeighable: false, AllowsFractionalSale: false,
@@ -1105,8 +1117,8 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
                 DocumentType: PosSaleDocumentTypes.Invoice));
         Assert.True(completion.IsSuccessStatusCode, await completion.Content.ReadAsStringAsync());
         var issued = (await completion.Content.ReadFromJsonAsync<CompletePosSaleResult>())!;
-        var savedSale = PosSaleContractSerializer.Deserialize(Assert.Single(await _factory.Services
-            .GetRequiredService<PosEdgeSaleStore>().GetPendingOutboxAsync()).Payload);
+        var savedSale = Assert.IsType<PosSaleUploadRequest>(await _factory.Services
+            .GetRequiredService<PosEdgeSaleStore>().GetIssuedUploadAsync(issued.IssuedSale.DocumentId));
         Assert.Equal(issued.IssuedSale.DocumentId.Value, savedSale.DocumentId);
         Assert.Equal(orderId, savedSale.SourceOrderId);
         Assert.Equal(claimId, savedSale.OrderRecoveryClaimId);
@@ -1117,6 +1129,7 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Equal(35_700m, savedGeneric.LineTotal);
         Assert.Equal(7_000m, savedGeneric.DocumentUnitCost);
         Assert.Empty(issued.NextDraft.Lines);
+        return issued;
     }
 
     [Fact]
@@ -1786,6 +1799,154 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Equal(PosSynchronizationTrigger.LocalOutbox, closeSignal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Enrolled_order_invoice_is_printed_once_in_the_offline_closure_after_retry(bool recoverFirst)
+    {
+        var sales = _factory!.Services.GetRequiredService<PosEdgeSaleStore>();
+        var runtime = _factory.Services.GetRequiredService<PosEdgeRuntimeContext>();
+        using var sessionResponse = await Client.PostAsync("/edge/v1/work-sessions/current", null);
+        sessionResponse.EnsureSuccessStatusCode();
+        var session = (await sessionResponse.Content.ReadFromJsonAsync<PosLocalUserSession>())!;
+
+        await GrantOrderPermissionAsync(session.UserId, OrderPermissionCodes.Invoice);
+        async Task<CompletePosSaleResult> DirectSaleAsync()
+        {
+            using var capture = await Client.PostAsJsonAsync("/edge/v1/capture", new CaptureRequest("770123", null));
+            capture.EnsureSuccessStatusCode();
+            var draft = (await capture.Content.ReadFromJsonAsync<PosCaptureResult>())!.Draft!;
+            using var completion = await Client.PostAsJsonAsync(
+                $"/edge/v1/drafts/{draft.DraftId.Value:D}/complete",
+                new CompleteDraftRequest(null, [new("Cash", draft.PayableAmount, null)],
+                    DocumentType: PosSaleDocumentTypes.Receipt));
+            Assert.True(completion.IsSuccessStatusCode, await completion.Content.ReadAsStringAsync());
+            return (await completion.Content.ReadFromJsonAsync<CompletePosSaleResult>())!;
+        }
+
+        var issued = recoverFirst ? await RecoverAndInvoiceOrderAsync() : await DirectSaleAsync();
+        var nextDraft = issued.NextDraft;
+        var localSale = Assert.IsType<PosSaleUploadRequest>(await sales.GetIssuedUploadAsync(issued.IssuedSale.DocumentId));
+        Assert.Equal(recoverFirst, localSale.SourceOrderId.HasValue);
+
+        var orderId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        const string orderNumber = "PED-42";
+        const decimal orderAmount = 54_200m;
+        var orderSale = localSale with
+        {
+            DocumentId = documentId,
+            DeviceId = Guid.Empty,
+            SourceMode = SaleSourceModes.Online,
+            SourceOrderId = orderId,
+            OrderRecoveryClaimId = null,
+            FiscalSnapshot = null,
+            UblSnapshot = null,
+            DocumentNumber = localSale.DocumentNumber with { DocumentType = PosSaleDocumentTypes.Receipt, FullNumber = "CVI-ORD-42" },
+            CommercialSnapshot = localSale.CommercialSnapshot with { PayableAmount = orderAmount },
+            Payments = [new(1, "Cash", orderAmount, null)]
+        };
+        var confirmed = new InvoiceOrdersResponse(Guid.NewGuid(), "Completed", 1, 1, 0, false,
+            [new(orderId, orderNumber, "Invoiced", documentId, orderSale.DocumentNumber.FullNumber, null, LocalSale: new(orderSale, null))]);
+        var keys = new List<string>();
+        var canReceiveConfirmation = false;
+        _serverHandler.Reply = request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/pos/v1/work-sessions/opened")
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { session.WorkSessionId }) };
+            if (request.RequestUri.AbsolutePath != "/api/commerce/v1/orders/invoice") return null;
+            keys.Add(request.Headers.GetValues("Idempotency-Key").Single());
+            return canReceiveConfirmation
+                ? new(HttpStatusCode.OK) { Content = JsonContent.Create(confirmed with { IsReplay = keys.Count > 1 }) }
+                : null;
+        };
+
+        var input = new InvoiceOrdersRequest(session.WorkSessionId, runtime.WarehouseId.Value,
+            session.UserId, [orderId], "Cash", null, PosSaleDocumentTypes.Receipt);
+        async Task<HttpResponseMessage> InvoiceAsync(string key)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, "/edge/v1/orders/invoice")
+                { Content = JsonContent.Create(input) };
+            message.Headers.Add("Idempotency-Key", key);
+            return await Client.SendAsync(message);
+        }
+
+        var expectedCash = issued.IssuedSale.Total + orderAmount;
+        if (recoverFirst) Assert.Equal(102_400m, expectedCash);
+        using var previewRequest = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/closure-preview",
+            new PreviewLocalWorkSessionClosureRequest(nextDraft.DraftId.Value));
+        previewRequest.EnsureSuccessStatusCode();
+        var authorization = (await previewRequest.Content.ReadFromJsonAsync<AuthorizedWorkSessionClosurePreview>())!;
+        var closeRequest = new CloseLocalWorkSessionRequest(Guid.NewGuid(), authorization.AuthorizationToken,
+            expectedCash, [new("Cash", expectedCash)], null);
+        using var lostResponse = await InvoiceAsync("original-order-key");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, lostResponse.StatusCode);
+        Assert.True(await sales.HasPendingOrderInvoiceAsync(session.WorkSessionId, CancellationToken.None));
+        using var blockedPreview = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/closure-preview",
+            new PreviewLocalWorkSessionClosureRequest(nextDraft.DraftId.Value));
+        Assert.Equal(HttpStatusCode.Conflict, blockedPreview.StatusCode);
+        Assert.Contains("OrderInvoiceConfirmationPending", await blockedPreview.Content.ReadAsStringAsync());
+        using var blockedClose = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/close", closeRequest);
+        Assert.Equal(HttpStatusCode.Conflict, blockedClose.StatusCode);
+        Assert.Empty(_closurePrinter.Closures);
+
+        canReceiveConfirmation = true;
+        using var retried = await Client.PostAsync("/edge/v1/orders/invoice/retry", null);
+        Assert.True(retried.IsSuccessStatusCode, await retried.Content.ReadAsStringAsync());
+        using var replayed = await InvoiceAsync("original-order-key");
+        Assert.True(replayed.IsSuccessStatusCode, await replayed.Content.ReadAsStringAsync());
+        Assert.Null(Assert.Single((await replayed.Content.ReadFromJsonAsync<InvoiceOrdersResponse>())!.Results).LocalSale);
+        Assert.Equal(["original-order-key", "original-order-key", "original-order-key"], keys);
+        Assert.False(await sales.HasPendingOrderInvoiceAsync(session.WorkSessionId, CancellationToken.None));
+        // The uploader may have already claimed the local sale. Verify both
+        // durable documents and that the server sale never needs an upload.
+        Assert.DoesNotContain(await sales.GetPendingOutboxAsync(), item => item.DocumentId.Value == documentId);
+        var sessionSales = await sales.ReadWorkSessionSalesAsync(session.WorkSessionId);
+        Assert.Equal(2, sessionSales.Count);
+        Assert.Equal(issued.IssuedSale.Total, Assert.Single(sessionSales,
+            sale => sale.DocumentNumber == localSale.DocumentNumber.FullNumber).Total);
+        Assert.Equal(orderAmount, Assert.Single(sessionSales,
+            sale => sale.DocumentNumber == orderSale.DocumentNumber.FullNumber).Total);
+
+        await using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _path }.ToString()))
+        {
+            await db.OpenAsync();
+            await using var read = db.CreateCommand();
+            read.CommandText = """
+                SELECT sale.SourceOrderNumber,outbox.Status,sale.FiscalSnapshotJson
+                FROM IssuedSales sale JOIN Outbox outbox ON outbox.DocumentId=sale.DocumentId
+                WHERE outbox.WorkSessionId=$session AND sale.DocumentId=$document;
+                """;
+            read.Parameters.AddWithValue("$session", session.WorkSessionId);
+            read.Parameters.AddWithValue("$document", documentId);
+            await using var row = await read.ExecuteReaderAsync();
+            Assert.True(await row.ReadAsync());
+            Assert.Equal(orderNumber, row.GetString(0));
+            Assert.Equal("Uploaded", row.GetString(1));
+            Assert.Equal(PosSaleContractSerializer.Serialize(orderSale), row.GetString(2));
+            Assert.False(await row.ReadAsync());
+        }
+
+        _closurePrinter.Render = closure => WorkSessionClosureReceiptRenderer.RenderHtml(closure);
+        _serverHandler.Reply = null;
+        using var closed = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/close", closeRequest);
+        Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
+        var result = (await closed.Content.ReadFromJsonAsync<CloseLocalWorkSessionResult>())!;
+        Assert.Equal(2, result.Closure.SalesCount);
+        Assert.Equal(expectedCash, result.Closure.ExpectedCash);
+        Assert.Equal(expectedCash, result.Closure.CountedCash);
+        Assert.Equal(0m, result.Closure.PaymentTotals.Single(payment => payment.PaymentMethodCode == "Cash").Difference);
+        Assert.True(result.PrintedDirectly);
+        Assert.Equal(2, Assert.Single(_closurePrinter.Closures).SalesCount);
+        var amount = expectedCash.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("es-CO"));
+        Assert.Contains($"<strong>$ {amount}</strong>", _closurePrinter.AttemptedHtml);
+        Assert.Contains("CUADRA", _closurePrinter.AttemptedHtml);
+        Assert.Contains("@page{size:80mm", _closurePrinter.AttemptedHtml);
+        var narrowReceipt = WorkSessionClosureReceiptRenderer.RenderHtml(result.Closure, paperWidthMillimeters: 58);
+        Assert.Contains("@page{size:58mm", narrowReceipt);
+        Assert.Contains($"<strong>$ {amount}</strong>", narrowReceipt);
+    }
+
     [Fact]
     public async Task Cashier_can_close_and_print_the_work_session_while_server_is_offline()
     {
@@ -2437,11 +2598,12 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         public int FailuresRemaining { get; set; }
         public int RenderCount { get; private set; }
         public string? AttemptedHtml { get; private set; }
+        public Func<WorkSessionClosureView, string>? Render { get; set; }
 
         public string RenderHtml(WorkSessionClosureView closure)
         {
             RenderCount++;
-            return $"<p>Cierre {closure.WorkSessionClosureId:D}</p>";
+            return Render?.Invoke(closure) ?? $"<p>Cierre {closure.WorkSessionClosureId:D}</p>";
         }
 
         public Task PrintAsync(

@@ -275,6 +275,19 @@ Dentro de una transacción serializable, el servidor:
 9. crea el siguiente borrador activo vacío;
 10. persiste el payload exacto y el recibo idempotente.
 
+Para una factura emitida desde Pedidos en una caja enrolada, el servidor devuelve
+al dispositivo el snapshot canónico de la factura junto con el número de pedido.
+Edge conserva ambos en `IssuedSales` y registra en `Outbox` la factura como
+`Uploaded`, con el mismo identificador de documento y turno. La caja puede
+calcular e imprimir el cierre sin conexión con el mismo origen de datos local.
+Una repetición de la confirmación conserva una sola factura por documento.
+
+Si la respuesta se pierde, el intento conserva la solicitud y la clave original
+en el outbox de Edge hasta confirmar el resultado. La caja permite reintentar
+esa confirmación desde el aviso de cierre. La verificación de este intento es
+previa al cálculo del cierre. La impresión usa el cierre local confirmado y la
+plantilla compartida de cierre.
+
 Después, el mismo motor usado por POS Edge:
 
 - recalcula y verifica el CUFE;

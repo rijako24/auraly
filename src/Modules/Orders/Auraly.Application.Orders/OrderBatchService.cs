@@ -29,6 +29,10 @@ public interface IOrderBatchStore
         InvoiceOrdersResponse response,
         bool completed,
         CancellationToken cancellationToken);
+
+    Task<IReadOnlyDictionary<Guid, DeviceOrderInvoiceSale>> ReadConfirmedDeviceSalesAsync(
+        OrderActor actor, Guid workSessionId, IReadOnlyList<Guid> documentIds,
+        CancellationToken cancellationToken);
 }
 
 public sealed class OrderBatchService(
@@ -80,7 +84,7 @@ public sealed class OrderBatchService(
             hash,
             cancellationToken);
         if (lease.Replay is not null)
-            return lease.Replay with { IsReplay = true };
+            return await CompleteDeviceResponseAsync(lease.Replay with { IsReplay = true });
 
         var batchOrders = await orders.GetBatchAsync(
             actor, normalizedOrders, cancellationToken);
@@ -263,7 +267,9 @@ public sealed class OrderBatchService(
                     issued.Receipt.DocumentId,
                     issued.Receipt.DocumentNumber,
                     null,
-                    issued.Receipt));
+                    issued.Receipt,
+                    actor.DeviceId.HasValue && issued.ConfirmedSale is { } sale
+                        ? new DeviceOrderInvoiceSale(sale, issued.Receipt.FiscalStatus) : null));
                 completed++;
             }
             catch (Exception exception) when (IsRecoverableOrderFailure(exception))
@@ -283,7 +289,7 @@ public sealed class OrderBatchService(
                 await SaveProgressAsync(false);
         }
 
-        var final = BuildResponse(false);
+        var final = await CompleteDeviceResponseAsync(BuildResponse(false));
         await batches.SaveProgressAsync(
             actor,
             lease.OperationId,
@@ -292,6 +298,29 @@ public sealed class OrderBatchService(
             completed: true,
             cancellationToken);
         return final;
+
+        async Task<InvoiceOrdersResponse> CompleteDeviceResponseAsync(InvoiceOrdersResponse response)
+        {
+            if (!actor.DeviceId.HasValue)
+                return response.Results.Any(result => result.LocalSale is not null)
+                    ? response with { Results = response.Results.Select(result => result with { LocalSale = null }).ToArray() }
+                    : response;
+
+            // A resumed batch can find an order already issued before its
+            // progress was saved. Restore the frozen response from that sale.
+            var missing = response.Results.Where(result => result.DocumentId.HasValue && result.LocalSale is null)
+                .Select(result => result.DocumentId!.Value).Distinct().ToArray();
+            if (missing.Length == 0) return response;
+            var sales = await batches.ReadConfirmedDeviceSalesAsync(
+                actor, request.WorkSessionId, missing, cancellationToken);
+            return response with
+            {
+                Results = response.Results.Select(result =>
+                    result.LocalSale is null && result.DocumentId is { } documentId && sales.TryGetValue(documentId, out var sale)
+                        ? result with { LocalSale = sale }
+                        : result).ToArray()
+            };
+        }
 
         InvoiceOrdersResponse BuildResponse(bool replay) =>
             new(

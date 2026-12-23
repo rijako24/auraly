@@ -18,7 +18,7 @@ namespace Auraly.ServerSlice.IntegrationTests;
 public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixture, ITestOutputHelper output)
 {
     [Fact]
-    public async Task Documents_sort_by_site_day_then_registration_before_paging()
+    public async Task Documents_sort_by_registration_before_paging_and_keep_the_accounting_date()
     {
         using var scope = fixture.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<AccountingService>();
@@ -47,10 +47,11 @@ public sealed partial class AccountingVoucherDraftTests(ServerSliceFixture fixtu
             var result = await service.ListDocumentsAsync(user, new(2026, 10, 28), new(2026, 10, 30),
                 AccountingManualDocumentTypes.ManualVoucher, "Created", reference, page, 2, dateRangeVersion: 2);
             Assert.Equal(4, result.TotalCount);
+            if (page == 1) Assert.Equal(date.AddDays(-1), result.Items[0].OccurredAt);
             return result.Items.Select(row => row.SourceDocumentId).ToArray();
         }
-        Assert.Equal(new[] { latest, second }, await Read(1));
-        Assert.Equal(new[] { first, backdated }, await Read(2));
+        Assert.Equal(new[] { backdated, latest }, await Read(1));
+        Assert.Equal(new[] { second, first }, await Read(2));
     }
 
     [Fact]

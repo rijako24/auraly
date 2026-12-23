@@ -44,6 +44,7 @@ internal sealed class PosEdgeDbContext(DbContextOptions<PosEdgeDbContext> option
                 .IsUnique()
                 .HasFilter("FiscalNumber <> ''");
             entity.Property(row => row.DocumentNumber).HasMaxLength(64);
+            entity.Property(row => row.SourceOrderNumber).HasMaxLength(120);
             entity.Property(row => row.FiscalNumber).HasMaxLength(64);
             entity.Property(row => row.Cufe).HasMaxLength(96);
             entity.Property(row => row.RemoteFiscalStatus).HasMaxLength(48);
@@ -115,6 +116,7 @@ internal sealed class IssuedSaleRow
     public decimal Total { get; set; }
     public DateTimeOffset IssuedAt { get; set; }
     public string FiscalSnapshotJson { get; set; } = string.Empty;
+    public string? SourceOrderNumber { get; set; }
     public string? RemoteFiscalStatus { get; set; }
     public string? RemoteFiscalStatusCode { get; set; }
     public string? RemoteFiscalStatusDescription { get; set; }
@@ -150,6 +152,7 @@ public static class PosOutboxStatus
 {
     public const string Pending = "Pending";
     public const string Uploading = "Uploading";
+    public const string AwaitingConfirmation = "AwaitingConfirmation";
     public const string Uploaded = "Uploaded";
     public const string FiscalIntegrityConflict = "FiscalIntegrityConflict";
     public const string RetryScheduled = "RetryScheduled";
@@ -162,10 +165,12 @@ public static class PosOutboxMessageTypes
     public const string CashMovement = "cash.movement.confirmed";
     public const string WorkSessionClosure = "work-session.closed";
     public const string CustomerCreated = "customer.created";
+    public const string OrderInvoiceConfirmation = "order.invoice.confirmation";
 
     public static bool IsLocalSale(string type) =>
         !string.Equals(type, WorkSessionOpened, StringComparison.Ordinal) &&
         !string.Equals(type, CashMovement, StringComparison.Ordinal) &&
         !string.Equals(type, WorkSessionClosure, StringComparison.Ordinal) &&
-        !string.Equals(type, CustomerCreated, StringComparison.Ordinal);
+        !string.Equals(type, CustomerCreated, StringComparison.Ordinal) &&
+        !string.Equals(type, OrderInvoiceConfirmation, StringComparison.Ordinal);
 }

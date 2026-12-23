@@ -87,7 +87,10 @@ public sealed partial class SqlAccountingStore(
                 if (accepted.PayloadVersion == 4)
                 {
                     if (accepted.Lines.Any(line => line.Withholding is not null))
-                        await fiscalParticipant.PersistWithholdingsAsync(connection, transaction, user, accepted, token);
+                        await fiscalParticipant.PersistWithholdingsAsync(connection, transaction, user,
+                            accepted.DisbursementReversal is { } reversal
+                                ? accepted with { Lines = accepted.Lines.Skip(reversal.LineCount).ToArray() }
+                                : accepted, token);
                     await AcceptVoucherPaymentGroupsAsync(connection, transaction, user, accepted, cancellationToken);
                     if (preparedFiscal is not null)
                         await fiscalParticipant.PersistAsync(connection, transaction, user, accepted, preparedFiscal, token);
@@ -99,7 +102,7 @@ public sealed partial class SqlAccountingStore(
                 var inverseCount = 0;
                 if (request.ReversesDocumentId is not null)
                 {
-                    (inverseCount, _) = await ValidateJournalCancellationAsync(connection, transaction, user, request, token);
+                    (inverseCount, _, _, _, _) = await ValidateJournalCancellationAsync(connection, transaction, user, request, token);
                     await ValidateVoucherDimensionsAsync(connection, transaction, user, lines[..inverseCount],
                         request.OccurredAt, request.ConceptCode, final: true, token, historicalReversal: true);
                     if (inverseCount == lines.Length) return;
@@ -115,9 +118,13 @@ public sealed partial class SqlAccountingStore(
                 ? async (connection, transaction, raw, token) =>
                 {
                     if (raw.ReversesDocumentId is not null && raw.CorrectionReason is not null)
-                        return raw.ReallocatedReceiptId is not null
-                            ? await PrepareReceiptReallocationAsync(connection, transaction, user, raw, token)
-                            : await PrepareOpeningCorrectionAsync(connection, transaction, user, raw, token);
+                        return raw.VoucherTypeCode switch
+                        {
+                            "Disbursement" or "CashReceipt" => await PrepareVoucherPaymentCorrectionAsync(connection, transaction, user, raw, token),
+                            _ when raw.ReallocatedReceiptId is not null =>
+                                await PrepareReceiptReallocationAsync(connection, transaction, user, raw, token),
+                            _ => await PrepareOpeningCorrectionAsync(connection, transaction, user, raw, token)
+                        };
                     raw = AccountingVoucherFinancialValidation.BindSourceReferences(raw);
                     if (raw.MainPartyId is null)
                         throw new AccountingValidationException("Selecciona el tercero principal antes de contabilizar el comprobante.");
@@ -148,7 +155,9 @@ public sealed partial class SqlAccountingStore(
             catch (SqlException error) when (request.ReversesDocumentId is not null && (error.Number is 2601 or 2627) &&
                 error.Message.Contains("UX_AccountingSourceDocuments_ManualReversal", StringComparison.Ordinal))
             {
-                throw new AccountingConflictException("Este comprobante ya tiene una anulación aceptada. Consulta su asiento inverso.");
+                throw new AccountingConflictException(request.PaymentRevision is null
+                    ? "Este comprobante ya tiene una anulación aceptada. Consulta su asiento inverso."
+                    : "Ya existe una corrección para esta versión. Actualiza el comprobante antes de editarlo.");
             }
         }
     }
@@ -276,6 +285,16 @@ public sealed partial class SqlAccountingStore(
                     if (accepted is not ConfirmManualAccountingVoucherRequest stored || stored.FinancialEffects is null)
                         throw new AccountingConflictException("La captura no coincide con su fuente financiera aceptada.");
                     var comparable = stored with { FinancialEffects = null };
+                    if (stored.ReallocatedReceiptId is not null && stored.PaymentRevision is { } allocation)
+                        comparable = comparable with { PaymentRevision = allocation with { Number = 0 } };
+                    if ((stored.DisbursementReversal?.LineCount ?? stored.PaymentRevision?.ReversedLineCount) is { } reversedCount)
+                    {
+                        if (payload is not ConfirmManualAccountingVoucherRequest { PaymentRevision: { } revision } ||
+                            revision.RootDocumentId != (stored.PaymentRevision?.RootDocumentId ?? stored.ReversesDocumentId))
+                            throw new AccountingConflictException("La corrección pertenece a otro comprobante.");
+                        comparable = comparable with { DisbursementReversal = null, PaymentRevision = revision,
+                            Lines = stored.Lines.Skip(reversedCount).ToArray() };
+                    }
                     // An administrative capture may contain only an explicit credit
                     // application. Its accepted type reflects that no money
                     // moved; concurrent send still compares the same capture.
@@ -289,8 +308,11 @@ public sealed partial class SqlAccountingStore(
                     if (capturedReference is null && payload is ConfirmManualAccountingVoucherRequest { Reference: null } &&
                         stored.VoucherTypeCode is "SupportDocument" or "SupportDocumentCancellation")
                         comparable = comparable with { Reference = null };
-                    var comparableJson = JsonSerializer.Serialize(directCorrection ? comparable : AccountingVoucherFinancialValidation.BindSourceReferences(comparable));
-                    var capturedJson = !directCorrection && payload is ConfirmManualAccountingVoucherRequest captured
+                    var bindReferences = !directCorrection || stored.DisbursementReversal is not null ||
+                        stored.PaymentRevision?.ReversedLineCount is not null;
+                    var comparableJson = JsonSerializer.Serialize(bindReferences
+                        ? AccountingVoucherFinancialValidation.BindSourceReferences(comparable) : comparable);
+                    var capturedJson = bindReferences && payload is ConfirmManualAccountingVoucherRequest captured
                         ? JsonSerializer.Serialize(AccountingVoucherFinancialValidation.BindSourceReferences(captured)) : json;
                     if (comparableJson != capturedJson)
                         throw new AccountingConflictException("La captura no coincide con su fuente financiera aceptada.");
@@ -1461,12 +1483,12 @@ public sealed partial class SqlAccountingStore(
         await using var command = new SqlCommand(TraceabilityDocumentsSql(search, partyId, status is not null, dateRangeVersion, financialConceptId) + """
             SELECT d.* FROM #Documents d
             JOIN #DocumentPageKeys page ON page.SourceDocumentId=d.SourceDocumentId AND page.SourceDocumentType=d.SourceDocumentType
-            ORDER BY page.AccountingDay DESC,page.RegisteredAt DESC,page.SourceDocumentId,page.SourceDocumentType;
+            ORDER BY page.RegisteredAt DESC,page.SourceDocumentId,page.SourceDocumentType;
             SELECT COUNT(*) FROM #DocumentKeys;
             """, connection);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
-        if (!await SqlBusinessLocalDates.BindSourceDateRangeAsync(command, user.TenantId, user.BusinessId, from, to, dateRangeVersion, cancellationToken, bindDayOffsets: true))
+        if (!await SqlBusinessLocalDates.BindSourceDateRangeAsync(command, user.TenantId, user.BusinessId, from, to, dateRangeVersion, cancellationToken))
             return new([], page, pageSize, 0);
         command.Parameters.AddWithValue("@DocumentType", (object?)documentType ?? DBNull.Value);
         command.Parameters.AddWithValue("@VoucherTypeCode", (object?)voucherTypeCode ?? DBNull.Value);

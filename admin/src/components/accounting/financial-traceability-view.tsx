@@ -2,7 +2,7 @@
 
 import { Suspense, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileSearch, FilePlus2, RefreshCw, Eye, SlidersHorizontal, ChevronDown, Pencil } from "lucide-react";
+import { FileSearch, FilePlus2, RefreshCw, Eye, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { PartySelect } from "@/components/parties/party-role-select";
 import { accountingApi, type AccountingDocumentPage, type VoucherDraft, type VoucherDraftPreparation } from "@/services/api/accounting";
 import { prepareVoucherPayment } from "@/lib/voucher-payment-preparation";
@@ -52,7 +52,6 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const queryClient = useQueryClient();
   const permissions = useAuthStore(state => state.user?.permissions ?? noPermissions);
   const draftId = params.get("document");
-  const receiptPaymentId = scope && !draftId ? params.get("receiptPayment") : null;
   const creating = params.get("new") === "1";
   const payableId = !scope && creating && !draftId ? params.get("payable") : null;
   const supplierId = !scope && creating && !draftId && !payableId ? params.get("supplier") : null;
@@ -66,7 +65,7 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const openingPositionId = payableId ?? receivableId;
   const counterpartyRoleId = supplierId ?? customerId;
   const needsPreparation = !!(openingPositionId || counterpartyRoleId);
-  const editing = creating || !!draftId || !!receiptPaymentId;
+  const editing = creating || !!draftId;
   const statuses = useReferenceOptions("accounting-document-status",!editing);
   const tenantId = useTenantContextStore(state => state.selectedTenantId);
   const { today, timeZone } = useBusinessDates(businessId);
@@ -83,8 +82,6 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const [filtersOpen,setFiltersOpen]=useState(false);
   const filterCount=[from!==`${year}-01-01`,to!==`${year}-12-31`,status!=="all",documentType!=="all",voucherTypeCode!==(scope??"all"),!!partyId,!!conceptFilter].filter(Boolean).length;
   const [selected, setSelected] = useState<AccountingDocumentPage["items"][number]>();
-  const canEditDirectReceipt = scope === "CashReceipt" && ["accounting.read", "accounting.manual.correct-journal",
-    "accounting.manual.send", "receivables.payments.create"].every(permission => permissions.includes(permission));
   const [sendingId, setSendingId] = useState<string | null>(null);
   const sendingRef = useRef(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -92,9 +89,6 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
   const voucherTypes=useReferenceOptions("accounting-voucher-type",!editing && Boolean(tenantId && businessId));
   const draftKey = ["voucher-draft", tenantId, businessId, draftId];
   const draft = useQuery({ queryKey: draftKey, queryFn: () => accountingApi.voucherDraft(draftId!), enabled: !!draftId && !!tenantId && !!businessId, staleTime: Infinity, retry: false });
-  const receipt = useQuery({ queryKey: ["receipt-allocation-correction", tenantId, businessId, receiptPaymentId],
-    queryFn: () => accountingApi.receiptAllocationCapture(receiptPaymentId!), enabled: !!receiptPaymentId,
-    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const canPreparePayment = permissions.includes("accounting.read") && permissions.includes("accounting.manual.create");
   const paymentPreparation = useQuery<VoucherDraftPreparation>({
     queryKey: ["voucher-portfolio-preparation", tenantId, businessId, payableId, receivableId, supplierId, customerId, localToday],
@@ -136,6 +130,7 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
     const key = ["voucher-draft", tenantId, businessId, row.sourceDocumentId];
     const cached = queryClient.getQueryData<VoucherDraft>(key);
     if (cached && (cached.status !== row.status || (cached.reversalStatus ?? null) !== (row.reversalStatus ?? null) ||
+      (cached.reversalDocumentId ?? null) !== (row.reversalDocumentId ?? null) ||
       (cached.row.entryId ?? null) !== (row.entryId ?? null))) {
       queryClient.removeQueries({ queryKey: key, exact: true });
     }
@@ -186,21 +181,12 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
     }
   }
   if (editing) {
-    if (receiptPaymentId) {
-      if (receipt.isError) return <div role="alert">{receipt.error.message} <Button onClick={() => router.replace(basePath)}>Volver a recibos de caja</Button></div>;
-      if (!receipt.data) return <p role="status">Cargando recibo de caja…</p>;
-      return <VoucherDraftEditor key={receiptPaymentId} businessId={businessId} voucherTypeScope="CashReceipt"
-        directReceipt={{ paymentId: receiptPaymentId, capture: receipt.data }} onClose={() => router.replace(basePath)}
-        onReceiptCorrected={() => {
-          void queryClient.invalidateQueries({ queryKey: ["financial-traceability", contextKey], refetchType: "none" });
-        }} />;
-    }
     if (needsPreparation && !canPreparePayment) return <div role="alert">No tienes permiso para preparar este comprobante.<Button variant="outline" onClick={() => router.replace(closeTarget.path)}>Volver</Button></div>;
     if (paymentPreparation.isError) return <div role="alert">{paymentPreparation.error.message}<Button onClick={() => void paymentPreparation.refetch()}>Reintentar</Button><Button variant="outline" onClick={() => router.replace(closeTarget.path)}>Volver</Button></div>;
     if (needsPreparation && !paymentPreparation.data) return <p role="status">Cargando documento…</p>;
     if (draft.isError) return <div role="alert">No se pudo abrir el comprobante. <Button onClick={() => void draft.refetch()}>Reintentar</Button><Button variant="outline" onClick={() => router.replace(basePath)}>Volver</Button></div>;
     if (draftId && !draft.data) return <p>Cargando comprobante…</p>;
-    return <VoucherDraftEditor key={[tenantId, businessId, draftId ?? openingPositionId ?? counterpartyRoleId ?? "new"].join(":")} businessId={businessId} initial={draft.data} editReceipt={scope === "CashReceipt" && params.get("editReceipt") === "1"} preparation={paymentPreparation.data} voucherTypeScope={payableId || supplierId ? "Disbursement" : scope} closeLabel={closeTarget.label} onSaved={savedDraft} onSubmitted={submittedDraft} onDiscarded={discardedDraft} onCloned={value => savedDraft(value, true)} onClose={() => router.replace(closeTarget.path)} />;
+    return <VoucherDraftEditor key={[tenantId, businessId, draftId ?? openingPositionId ?? counterpartyRoleId ?? "new"].join(":")} businessId={businessId} initial={draft.data} preparation={paymentPreparation.data} voucherTypeScope={payableId || supplierId ? "Disbursement" : scope} closeLabel={closeTarget.label} onSaved={savedDraft} onSubmitted={submittedDraft} onDiscarded={discardedDraft} onCloned={value => savedDraft(value, true)} onClose={() => router.replace(closeTarget.path)} />;
   }
 
   return <div className="space-y-6">
@@ -222,7 +208,7 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
           </CollapsibleContent>
         </Collapsible>
       </CardHeader>
-      <CardContent className="p-0">{query.isError && <p role="alert" className="p-4 text-destructive">{scope ? "No se pudieron cargar los recibos de caja." : "No se pudo cargar la trazabilidad."}</p>}{sendError && <p role="alert" className="p-4 text-destructive">{sendError}</p>}<div className="overflow-x-auto"><table className="w-full min-w-[1080px] text-sm [&_th]:px-3 [&_td]:px-3"><thead className="bg-muted/50"><tr><th className="p-3 text-left">Fecha</th><th className="text-left">Documento</th><th className="text-left">Tercero principal</th>{!scope && <th className="text-left">Fiscal</th>}<th className="text-left">Comprobante</th><th className="text-left">Estado</th><th className="text-right">Débito</th><th className="text-right">Crédito</th><th className="pr-3 text-left">Observación</th><th className="p-3 text-right">Acciones</th></tr></thead><tbody>{(query.data?.items ?? []).map(row => <tr onClick={() => openDocument(row)} key={`${row.sourceDocumentType}-${row.sourceDocumentId}`} className="cursor-pointer border-t transition hover:bg-muted/40"><td className="p-3">{new Date(row.occurredAt).toLocaleDateString("es-CO", { timeZone: requireBusinessTimeZone(timeZone) })}</td><td><b>{row.sourceDocumentNumber ?? (documentTypes.data?.find(item => item.code === row.sourceDocumentType)?.label ?? row.sourceDocumentType)}</b><small className="block text-muted-foreground">{(documentTypes.data?.find(item => item.code === row.sourceDocumentType)?.label ?? row.sourceDocumentType)}</small></td><td>{row.mainPartyName ?? "—"}<small className="block text-muted-foreground">{row.mainPartyIdentification}</small></td>{!scope && <td>{row.dianNumber ?? "—"}<small className="block text-muted-foreground">{fiscalStatusLabel(row.fiscalStatus)}</small></td>}<td className="font-mono">{row.entryNumber ?? "—"}<small className="block font-sans text-muted-foreground">{voucherTypes.data?.find(type=>type.code===row.voucherTypeCode)?.label??row.voucherTypeCode??"Sin tipo informado"}</small></td><td><Badge variant={row.status === "Posted" ? "secondary" : "outline"}>{accountingReversalStatusLabel(row.reversalDocumentId,row.reversalStatus,row.reversalIsCorrection) ?? (row.hasManualDraft && isAccountingPostingPending(row.status) ? "Procesando" : statuses.data?.find(item => item.code === row.status)?.label ?? row.status)}</Badge></td><td className="text-right">{row.debitTotal == null ? "—" : money.format(row.debitTotal)}</td><td className="text-right">{row.creditTotal == null ? "—" : money.format(row.creditTotal)}</td><td className="pr-3 text-xs">{row.errorMessage ?? "—"}</td><td className="py-2 text-right">
+      <CardContent className="p-0">{query.isError && <p role="alert" className="p-4 text-destructive">{scope ? "No se pudieron cargar los recibos de caja." : "No se pudo cargar la trazabilidad."}</p>}{sendError && <p role="alert" className="p-4 text-destructive">{sendError}</p>}<div className="overflow-x-auto"><table className="w-full min-w-[1080px] text-sm [&_th]:px-3 [&_td]:px-3"><thead className="bg-muted/50"><tr><th className="p-3 text-left">Fecha</th><th className="text-left">Documento</th><th className="text-left">Tercero principal</th>{!scope && <th className="text-left">Fiscal</th>}<th className="text-left">Comprobante</th><th className="text-left">Estado</th><th className="text-right">Débito</th><th className="text-right">Crédito</th><th className="pr-3 text-left">Observación</th><th className="p-3 text-right">Acciones</th></tr></thead><tbody>{(query.data?.items ?? []).map(row => <tr onClick={() => openDocument(row)} key={`${row.sourceDocumentType}-${row.sourceDocumentId}`} className="cursor-pointer border-t transition hover:bg-muted/40"><td className="p-3">{new Date(row.occurredAt).toLocaleDateString("es-CO", { timeZone: requireBusinessTimeZone(timeZone) })}</td><td><b>{row.sourceDocumentNumber ?? (documentTypes.data?.find(item => item.code === row.sourceDocumentType)?.label ?? row.sourceDocumentType)}</b><small className="block text-muted-foreground">{(documentTypes.data?.find(item => item.code === row.sourceDocumentType)?.label ?? row.sourceDocumentType)}</small></td><td>{row.mainPartyName ?? "—"}<small className="block text-muted-foreground">{row.mainPartyIdentification}</small></td>{!scope && <td>{row.dianNumber ?? "—"}<small className="block text-muted-foreground">{fiscalStatusLabel(row.fiscalStatus)}</small></td>}<td className="font-mono">{row.entryNumber ?? "—"}<small className="block font-sans text-muted-foreground">{voucherTypes.data?.find(type=>type.code===row.voucherTypeCode)?.label??row.voucherTypeCode??"Sin tipo informado"}</small></td><td><Badge variant={row.status === "Posted" ? "secondary" : "outline"}>{accountingReversalStatusLabel(row.reversalDocumentId,row.reversalStatus,row.reversalIsCorrection,false) ?? (row.hasManualDraft && isAccountingPostingPending(row.status) ? "Procesando" : statuses.data?.find(item => item.code === row.status)?.label ?? row.status)}</Badge></td><td className="text-right">{row.debitTotal == null ? "—" : money.format(row.debitTotal)}</td><td className="text-right">{row.creditTotal == null ? "—" : money.format(row.creditTotal)}</td><td className="pr-3 text-xs">{row.errorMessage ?? "—"}</td><td className="py-2 text-right">
   <div className="flex items-center justify-end gap-1 whitespace-nowrap">
     <DocumentProcessingActions documentId={row.sourceDocumentId} accountingStatus={row.status} accountingErrorMessage={row.errorMessage} accountingRetryQueued={row.accountingRetryQueued}
  fiscalStatus={row.fiscalStatus} fiscalErrorMessage={row.fiscalErrorMessage} sendingDraft={sendingId===row.sourceDocumentId}
@@ -235,12 +221,6 @@ function FinancialTraceabilityWorkspace({ scope, businessId }: { scope?: Traceab
       onClick={event => { event.stopPropagation(); openDocument(row); }}>
       <Eye aria-hidden />Ver
     </Button>
-    {canEditDirectReceipt && !row.hasManualDraft && row.sourceDocumentType === "ReceivablePayment" &&
-      row.status === "Posted" && !row.reversalDocumentId &&
-      <Button variant="ghost" size="sm" className="shrink-0 gap-1.5" aria-label="Editar recibo"
-        onClick={event => { event.stopPropagation(); router.push(`${basePath}?receiptPayment=${row.sourceDocumentId}`); }}>
-        <Pencil aria-hidden />Editar
-      </Button>}
   </div>
 </td></tr>)}</tbody></table>{query.isLoading && <p className="p-8 text-center text-sm text-muted-foreground">Cargando documentos…</p>}{!query.isError && !query.isLoading && !query.data?.items.length && <p className="p-8 text-center text-sm text-muted-foreground">No hay documentos para estos filtros.</p>}</div><div className="flex flex-wrap items-center justify-between gap-2 border-t p-4 text-sm"><span>{query.data?.totalCount === 1 ? "1 documento" : `${query.data?.totalCount ?? 0} documentos`}</span><div className="flex items-center gap-2"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(value => value - 1)}>Anterior</Button><span className="px-2 py-2">Página {page} de {Math.max(1, query.data?.totalPages ?? 1)}</span><Button size="sm" variant="outline" disabled={page >= (query.data?.totalPages ?? 0)} onClick={() => setPage(value => value + 1)}>Siguiente</Button></div></div></CardContent></Card>
     <AccountingDocumentDialog documentId={selected?.sourceDocumentId} hasFiscalDocument={scope ? false : undefined}

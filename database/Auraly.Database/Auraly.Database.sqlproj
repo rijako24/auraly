@@ -56,6 +56,9 @@
     <Build Include="Functions\TenantSubscriptionPeriodBoundary.sql" />
     <Build Include="Functions\ManualVoucherPartyReferences.sql" />
     <Build Include="Functions\ManualVoucherCreditTargets.sql" />
+    <Build Include="Functions\DisbursementCorrectionReopenedAmounts.sql" />
+    <Build Include="Functions\LatestVoucherPaymentRevision.sql" />
+    <Build Include="Functions\PostedVoucherPaymentReplacement.sql" />
     <Build Include="Functions\AccountingAccountReferences.sql" />
     <Build Include="Functions\CashReasonPostingAccount.sql" />
     <Build Include="Functions\CashMovementConcepts.sql" />

@@ -26,11 +26,13 @@ AS RETURN
     WHERE @Kind=N'Receivable' AND application.AppliedAt IS NOT NULL
     UNION ALL
     SELECT reversal.ReceivableId,-reversal.Amount,reversal.OccurredAt,reversal.CreatedAt,
-      original.SourceDocumentId,reversal.ReceivableTransactionId
+      COALESCE(moved.PaymentId,original.SourceDocumentId),reversal.ReceivableTransactionId
     FROM dbo.ReceivableTransactions reversal
     JOIN dbo.Receivables position ON position.ReceivableId=reversal.ReceivableId AND position.BusinessId=@BusinessId
     JOIN dbo.ReceivableTransactions original ON original.ReceivableTransactionId=reversal.ReversesTransactionId
       AND original.ReceivableId=reversal.ReceivableId AND original.TransactionType=N'Payment'
+    LEFT JOIN accounting.ReceiptReappliedAmounts moved ON moved.TransactionId=original.ReceivableTransactionId
+      AND moved.BusinessId=@BusinessId AND moved.ReceivableId=original.ReceivableId
     WHERE @Kind=N'Receivable' AND reversal.TransactionType=N'Unapplication'
     UNION ALL
     SELECT applied.ReceivableId,applied.Amount,applied.OccurredAt,applied.CreatedAt,

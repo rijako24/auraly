@@ -1,6 +1,6 @@
 "use client";
 
-import { Trash2 } from "lucide-react";
+import { ClipboardPaste, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useReferenceOptions } from "@/hooks/use-reference-options";
 import { PaymentMethodSelect } from "@/components/payments/payment-method-select";
@@ -13,18 +13,22 @@ import type { VoucherAppliedPaymentMethod, VoucherDraftLine, VoucherDraftLineVie
 import type { PaymentMethod } from "@/services/api/payment-methods";
 
 export function VoucherPaymentForms({ tenantId, businessId, lines, applied,
-  disabled, readOnly, canAdd, addBlockReason, onSelect, onChange, onEvidence, onRemove }: {
+  disabled, readOnly, canAdd, addBlockReason, balanceDifference, onSelect, onChange, onEvidence, onRemove, outgoing = false }: {
   tenantId: string | null; businessId: string;
   lines: ReadonlyArray<{ line: VoucherDraftLineView; index: number }>;
   applied: ReadonlyMap<string, VoucherAppliedPaymentMethod>;
   disabled: boolean; readOnly: boolean; canAdd: boolean;
   addBlockReason?: string;
+  balanceDifference: number;
+  outgoing?: boolean;
   onSelect: (method: PaymentMethod, index: number, amount?: number) => boolean;
   onChange: (index: number, patch: Partial<VoucherDraftLine>) => void;
   onEvidence: (index: number, patch: Partial<VoucherPaymentEvidence>) => void;
   onRemove: (index: number) => void;
 }) {
-  const usage = "Receipts";
+  const usage = outgoing ? "SupplierPayments" : "Receipts";
+  const amountLabel = outgoing ? "Valor pagado" : "Valor recibido";
+  const remainingBalance = outgoing ? balanceDifference : -balanceDifference;
   const label = "Forma de pago";
   const addLabel = "Agregar forma de pago";
   const [amount, setAmount] = useState<number | null>(null);
@@ -46,7 +50,7 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied,
         onClick={() => setAdding(true)}>{addLabel}</Button>}
     </div>
     {lines.map(({ line, index }, ordinal) => {
-      const evidence = line.value.paymentEvidence!;
+      const evidence = line.value.paymentEvidence ?? {};
       const used = applied.get(line.value.lineId!);
       const card = evidence.paymentMethodTypeCode === "DebitCard" || evidence.paymentMethodTypeCode === "CreditCard";
       const transfer = evidence.paymentMethodTypeCode === "Transfer";
@@ -54,16 +58,16 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied,
         aria-label={`Forma de pago ${ordinal + 1}`} className={rowClass}>
         <div className="min-w-0 space-y-1"><Label>{label}</Label>
           <PaymentMethodSelect tenantId={tenantId} businessId={businessId} usage={usage} wrapLabels
-            value={evidence.paymentMethodId ?? ""} name={used?.name ?? evidence.paymentMethodName}
+            value={evidence.paymentMethodId ?? ""} name={used?.name ?? evidence.paymentMethodName ?? line.accountName ?? undefined}
             accountLabel={`${used?.accountCode ?? line.accountCode} · ${used?.accountName ?? line.accountName}`}
+            placeholder={line.accountCode ? `${line.accountCode} · ${line.accountName ?? ""}` : undefined}
             ariaLabel={`${label} ${ordinal + 1}`} disabled={disabled || readOnly}
             onChange={method => onSelect(method, index)} />
         </div>
-        <div className="min-w-0 space-y-1"><Label>Valor recibido</Label>
-          <FormattedNumberInput kind="currency" ariaLabel={`Valor recibido por la forma ${ordinal + 1}`}
-            value={line.value.debit}
-            onValueChange={amount => onChange(index, {debit:amount??0,credit:0})} />
-        </div>
+        <ReceivedAmount label={amountLabel} ariaLabel={`${amountLabel} por la forma ${ordinal + 1}`}
+          value={outgoing ? line.value.credit : line.value.debit}
+          remaining={(outgoing ? line.value.credit : line.value.debit) + remainingBalance} showFill={!readOnly}
+          onChange={amount => onChange(index, outgoing ? { debit: 0, credit: amount ?? 0 } : { debit: amount ?? 0, credit: 0 })} />
         {!readOnly && <Button type="button" size="icon" variant="ghost" className="mt-6 text-destructive"
           aria-label={`Quitar ${label.toLowerCase()} ${ordinal + 1}`} onClick={() => onRemove(index)}><Trash2 className="size-4" /></Button>}
         {transfer && <div className="col-span-full space-y-1"><Label htmlFor={`transfer-${line.value.lineId}`}>Referencia de transferencia</Label>
@@ -97,9 +101,8 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied,
             setDuplicate(repeated);
             if (!repeated && onSelect(method, -1, amount ?? 0)) closeCapture();
           }} /></div>
-      <div className="min-w-0 space-y-1"><Label>Valor recibido</Label>
-        <FormattedNumberInput kind="currency" ariaLabel="Valor de la nueva forma de pago" value={amount ?? ""}
-          onValueChange={setAmount} /></div>
+      <ReceivedAmount label={amountLabel} ariaLabel="Valor de la nueva forma de pago" value={amount}
+        remaining={remainingBalance} showFill onChange={setAmount} />
       <Button type="button" size="icon" variant="ghost" className="mt-6 text-destructive"
         aria-label="Cancelar nueva forma" onClick={closeCapture}><Trash2 className="size-4" /></Button>
       {duplicate && <p role="alert" className="col-span-full text-sm text-destructive">
@@ -108,4 +111,24 @@ export function VoucherPaymentForms({ tenantId, businessId, lines, applied,
     {!readOnly && hasCard && franchises.isError && <p role="alert" className="text-sm text-destructive">No se pudieron cargar las franquicias.
       <Button type="button" variant="link" onClick={() => void franchises.refetch()}>Reintentar franquicias</Button></p>}
   </section>;
+}
+
+function ReceivedAmount({ label, ariaLabel, value, remaining, showFill, onChange }: {
+  label: string; ariaLabel: string; value: number | null; remaining: number; showFill: boolean;
+  onChange: (amount: number | null) => void;
+}) {
+  const suggested = Number(remaining.toFixed(4));
+  return <div className="min-w-0 space-y-1">
+    <Label>{label}</Label>
+    <div className="flex min-w-0 items-center gap-1">
+      <div className="min-w-0 flex-1">
+        <FormattedNumberInput kind="currency" ariaLabel={ariaLabel} value={value ?? ""} onValueChange={onChange} />
+      </div>
+      {showFill && <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground"
+        title="Cargar valor pendiente" aria-label={`Cargar valor pendiente en ${ariaLabel.toLowerCase()}`}
+        disabled={suggested <= 0 || suggested === value} onClick={() => onChange(suggested)}>
+        <ClipboardPaste aria-hidden="true" />
+      </Button>}
+    </div>
+  </div>;
 }

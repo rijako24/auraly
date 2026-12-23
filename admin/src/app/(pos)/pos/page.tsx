@@ -427,6 +427,7 @@ export default function PosPage() {
   const [synchronizationEventsOpen, setSynchronizationEventsOpen] = useState(false);
   const [message, setMessage] = useState("Esperando producto");
   const [error, setError] = useState<string | null>(null);
+  const [pendingOrderConfirmation, setPendingOrderConfirmation] = useState(false);
   const [temporaryOpen, setTemporaryOpen] = useState(false);
   const [temporaryName, setTemporaryName] = useState("");
   const [chargesOpen, setChargesOpen] = useState(false);
@@ -1988,6 +1989,7 @@ export default function PosPage() {
     }
     setBusy(true);
     setError(null);
+    setPendingOrderConfirmation(false);
     try {
       const activeDraft = draft ?? await client.activeDraft();
       if (!draft) setDraft(activeDraft);
@@ -2020,11 +2022,31 @@ export default function PosPage() {
         await authorizeSensitiveEntry(closePermission, null, context, openPreview);
       }
     } catch (caught) {
+      if (caught instanceof PosEdgeError && caught.code === "OrderInvoiceConfirmationPending") {
+        setPendingOrderConfirmation(true);
+      }
       const detail = caught instanceof Error
         ? caught.message
         : "No fue posible preparar el cierre de la sesión de venta.";
       setError(detail);
       setMessage("No se pudo iniciar el cierre de caja");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryPendingOrderInvoice() {
+    if (!(client instanceof PosEdgeClient) || busy) return;
+    setBusy(true);
+    try {
+      const result = await client.retryPendingOrderInvoice();
+      setPendingOrderConfirmation(false);
+      setError(null);
+      setMessage(result.failedCount > 0
+        ? "La facturación pendiente terminó con pedidos sin facturar. Revisa los pedidos antes de cerrar."
+        : "Ya puedes iniciar el cierre de caja.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "No fue posible confirmar el pedido pendiente.");
     } finally {
       setBusy(false);
     }
@@ -2086,7 +2108,10 @@ export default function PosPage() {
         finish,
       );
     } catch (caught) {
-      if (client.mode === "edge" && caught instanceof PosEdgeError && caught.code === "ApprovalRequired") {
+      const pendingOrder = caught instanceof PosEdgeError && caught.code === "OrderInvoiceConfirmationPending";
+      if (pendingOrder) setPendingOrderConfirmation(true);
+      if (client.mode === "edge" && caught instanceof PosEdgeError &&
+          (caught.code === "ApprovalRequired" || pendingOrder)) {
         setClosurePreview(null);
         setClosureAttempt(null);
         closureOperationId.current = null;
@@ -3830,13 +3855,19 @@ export default function PosPage() {
             )}
             {(scanRejection.phase === "idle" || error) && <p
               id="capture-state"
-              className={`mt-2 flex min-h-5 items-center gap-2 text-sm ${
+              className={`mt-2 flex min-h-5 flex-wrap items-center gap-2 text-sm ${
                 error ? "text-red-700" : "text-slate-500"
               }`}
               role={error ? "alert" : "status"}
             >
               {error ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4 text-teal-600" />}
               {error ?? message}
+              {pendingOrderConfirmation && client instanceof PosEdgeClient && (
+                <button type="button" disabled={busy} onClick={() => void retryPendingOrderInvoice()}
+                  className="font-semibold underline underline-offset-2 disabled:opacity-50">
+                  Reintentar confirmación del pedido
+                </button>
+              )}
             </p>}
           </form>
 

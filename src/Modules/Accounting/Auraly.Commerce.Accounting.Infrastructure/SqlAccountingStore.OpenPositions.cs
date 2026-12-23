@@ -34,32 +34,41 @@ public sealed partial class SqlAccountingStore
             "All" => "p.SubledgerKind",
             _ => throw new AccountingValidationException("El tipo de obligación no es válido.")
         };
+        var editing = query.EditingPaymentVersionId is not null;
         var positions = $"""
             SELECT N'Payable' SubledgerKind,p.PayableId SubledgerId,supplier.PartyId,
                 p.SourceDocumentId,p.SourceDocumentType,p.DocumentNumber,source.OccurredAt,p.DueDate,
-                p.CurrencyCode,p.OriginalAmount,p.OutstandingAmount,p.OpeningEntryId,p.OpeningEntryLineNumber,
+                p.CurrencyCode,p.OriginalAmount,
+                {(editing ? "CONVERT(decimal(19,4),p.OutstandingAmount+COALESCE(original.Amount,0))" : "p.OutstandingAmount")} OutstandingAmount,
+                p.OpeningEntryId,p.OpeningEntryLineNumber,
                 supplier.SupplierId CounterpartyRoleId,p.Status,CONVERT(nvarchar(16),NULL) CreditNature,p.PartySiteId
             FROM dbo.Payables p
             JOIN dbo.Suppliers supplier ON supplier.SupplierId=p.SupplierId AND supplier.TenantId=@TenantId
             JOIN dbo.AccountingPostingJobs source ON source.SourceDocumentId=p.SourceDocumentId
                 AND source.SourceDocumentType=p.SourceDocumentType AND source.BusinessId=p.BusinessId
                 AND source.TenantId=@TenantId
+            {(editing ? "LEFT JOIN @OriginalApplications original ON original.PositionId=p.PayableId" : "")}
             WHERE {Predicate(payables)} AND p.BusinessId=@BusinessId AND p.CurrencyCode=N'COP'
                 AND (@PartyId IS NULL OR p.SupplierId=@SelectedSupplierId)
-                AND (@Id IS NOT NULL OR (p.OutstandingAmount>0 AND p.Status IN(N'Open',N'PartiallyPaid')))
+                AND (@Id IS NOT NULL OR (p.OutstandingAmount>0 AND p.Status IN(N'Open',N'PartiallyPaid'))
+                  {(editing ? "OR (original.PositionId IS NOT NULL AND p.Status=N'Paid')" : "")})
             UNION ALL
             SELECT N'Receivable',p.ReceivableId,COALESCE(p.PartyId,customer.PartyId),
                 p.SourceDocumentId,p.SourceDocumentType,p.DocumentNumber,COALESCE(p.InvoiceIssuedAt,source.OccurredAt),p.DueDate,
-                p.CurrencyCode,p.OriginalAmount,p.OutstandingAmount,p.OpeningEntryId,p.OpeningEntryLineNumber,
+                p.CurrencyCode,p.OriginalAmount,
+                {(editing ? "CONVERT(decimal(19,4),p.OutstandingAmount+COALESCE(original.Amount,0))" : "p.OutstandingAmount")},
+                p.OpeningEntryId,p.OpeningEntryLineNumber,
                 p.CustomerId,p.Status,NULL,p.PartySiteId
             FROM dbo.Receivables p
             LEFT JOIN dbo.Customers customer ON customer.CustomerId=p.CustomerId AND customer.TenantId=@TenantId
             JOIN dbo.AccountingPostingJobs source ON source.SourceDocumentId=p.SourceDocumentId
                 AND source.SourceDocumentType=p.SourceDocumentType AND source.BusinessId=p.BusinessId
                 AND source.TenantId=@TenantId
+            {(editing ? "LEFT JOIN @OriginalApplications original ON original.PositionId=p.ReceivableId" : "")}
             WHERE {Predicate(receivables)} AND p.BusinessId=@BusinessId AND p.CurrencyCode=N'COP'
                 AND (@PartyId IS NULL OR p.PartyId=@PartyId OR p.CustomerId=@SelectedCustomerId)
-                AND (@Id IS NOT NULL OR (p.OutstandingAmount>0 AND p.Status IN(N'Open',N'PartiallyPaid')))
+                AND (@Id IS NOT NULL OR (p.OutstandingAmount>0 AND p.Status IN(N'Open',N'PartiallyPaid'))
+                  {(editing ? "OR (original.PositionId IS NOT NULL AND p.Status=N'Paid')" : "")})
             UNION ALL
             SELECT N'SupplierCredit',credit.SupplierCreditId,supplier.PartyId,
                 COALESCE(entry.SourceDocumentId,history.SourceDocumentId,credit.SourceDocumentId,credit.SourcePurchaseReturnId),
@@ -192,6 +201,26 @@ public sealed partial class SqlAccountingStore
         // Filter once into narrow candidate keys. Count and page share that set;
         // only page keys reach source detail, opening-line and reservation enrichment.
         await using var command = new SqlCommand($"""
+            {(editing ? """
+            DECLARE @OriginalApplications TABLE(PositionId uniqueidentifier PRIMARY KEY,Amount decimal(19,4));
+            INSERT @OriginalApplications
+            SELECT line.PositionId,SUM(CASE WHEN @VoucherTypeCode=N'Disbursement' THEN line.Debit ELSE line.Credit END)
+            FROM dbo.AccountingSourceDocuments original
+            JOIN dbo.AccountingPostingJobs posting ON posting.AccountingPostingJobId=original.AccountingPostingJobId AND posting.Status=N'Posted'
+            CROSS APPLY OPENJSON(original.PayloadJson,'$.Lines') item
+            CROSS APPLY OPENJSON(item.value) WITH(PositionId uniqueidentifier '$.ExistingPosition.SubledgerId',
+              Kind nvarchar(16) '$.ExistingPosition.SubledgerKind',Debit decimal(19,4),Credit decimal(19,4)) line
+            WHERE original.TenantId=@TenantId AND original.BusinessId=@BusinessId AND original.SourceDocumentId=@EditingPaymentVersionId
+              AND original.SourceDocumentType=N'ManualAccountingVoucher' AND original.VoucherTypeCode=@VoucherTypeCode
+              AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(original.PayloadJson,'$.MainPartyId'))=@PartyId
+              AND TRY_CONVERT(int,item.[key])>=COALESCE(TRY_CONVERT(int,JSON_VALUE(original.PayloadJson,'$.DisbursementReversal.LineCount')),0)
+              AND line.Kind=@EditedKind AND line.PositionId IS NOT NULL
+              AND CASE WHEN @VoucherTypeCode=N'Disbursement' THEN line.Debit ELSE line.Credit END>0
+              AND NOT EXISTS(SELECT 1 FROM dbo.AccountingSourceDocuments correction
+                WHERE correction.TenantId=@TenantId AND correction.BusinessId=@BusinessId
+                  AND correction.ReversesDocumentId=original.SourceDocumentId)
+            GROUP BY line.PositionId;
+            """ : "")}
             {(query.SubledgerIds is null ? "" : "DECLARE @SelectedIds TABLE(Id uniqueidentifier PRIMARY KEY); INSERT @SelectedIds SELECT value FROM OPENJSON(@SelectedIdsJson);")}
             DECLARE @EarnedMappingId uniqueidentifier,@LostMappingId uniqueidentifier,
               @EarnedAccountId uniqueidentifier,@LostAccountId uniqueidentifier,
@@ -301,6 +330,12 @@ public sealed partial class SqlAccountingStore
         command.Parameters.AddWithValue("@AdvancesOnly", query.AdvancesOnly);
         command.Parameters.Add("@PartyId", SqlDbType.UniqueIdentifier).Value = (object?)query.PartyId ?? DBNull.Value;
         command.Parameters.Add("@Id", SqlDbType.UniqueIdentifier).Value = (object?)query.SubledgerId ?? DBNull.Value;
+        if (editing)
+        {
+            command.Parameters.AddWithValue("@EditingPaymentVersionId", query.EditingPaymentVersionId!.Value);
+            command.Parameters.AddWithValue("@VoucherTypeCode", query.VoucherTypeCode!);
+            command.Parameters.AddWithValue("@EditedKind", query.SubledgerKind);
+        }
         command.Parameters.Add("@RoleId", SqlDbType.UniqueIdentifier).Value = (object?)query.CounterpartyRoleId ?? DBNull.Value;
         command.Parameters.Add("@AccountId", SqlDbType.UniqueIdentifier).Value = (object?)query.AccountId ?? DBNull.Value;
         command.Parameters.Add("@Search", SqlDbType.NVarChar, 242).Value = query.Search is null ? DBNull.Value : $"%{query.Search}%";

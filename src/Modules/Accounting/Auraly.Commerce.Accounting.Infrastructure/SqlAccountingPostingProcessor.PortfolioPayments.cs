@@ -25,6 +25,20 @@ public sealed partial class SqlAccountingPostingProcessor
         var groupedConceptLines = request.Lines.Where(line => line.FinancialConceptId is not null)
             .ToLookup(line => line.FinancialGroupId);
         var unapplications = effects.Unapplications ?? [];
+        var disbursementReversal = request.DisbursementReversal;
+        var reversalPayable = request.VoucherTypeCode == "Disbursement";
+        var reversalKind = reversalPayable ? AccountingSubledgerKinds.Payable : AccountingSubledgerKinds.Receivable;
+        if (disbursementReversal is not null &&
+            (request.VoucherTypeCode is not ("Disbursement" or "CashReceipt") || request.ReversesDocumentId is null ||
+                request.WorkSessionId is not null || disbursementReversal.LineCount < 2 ||
+                disbursementReversal.LineCount > request.Lines.Count - 2 ||
+                disbursementReversal.Adjustments.Any(item =>
+                    item is not { EffectKind: "Adjustment", Amount: > 0 } || item.SubledgerKind != reversalKind ||
+                    !raw.TryGetValue(item.SourceLineId, out var tax) ||
+                    (reversalPayable ? tax.Debit != item.Amount || tax.Credit != 0 : tax.Credit != item.Amount || tax.Debit != 0) ||
+                    item.TargetSourceLineId is not { } targetId || !raw.TryGetValue(targetId, out var target) ||
+                    target.AccountId != item.AccountId || target.PartyId != item.PartyId)))
+            throw new InvalidOperationException("The disbursement reversal does not match its original journal lines.");
         var cancellation = request.VoucherTypeCode == "SupportDocumentCancellation";
         var reallocatingReceipt = request.ReallocatedReceiptId is { };
         var correctingOpening = request is { VoucherTypeCode: "Accounting", ReversesDocumentId: not null, CorrectionReason: not null, ReallocatedReceiptId: null };
@@ -39,11 +53,11 @@ public sealed partial class SqlAccountingPostingProcessor
             effects.DirectMovements.Count != 0 || unapplications.Count != 0 || request.WorkSessionId is not null))
             throw new InvalidOperationException("The support cancellation must reverse its original obligation without money or other effects.");
         if (correctingOpening && (request.FiscalCapture is not null || request.WorkSessionId is not null ||
-            cancellations.Length == 0 || effects.Payments.Count != 0 || effects.CreditApplications.Count != 0 ||
-            effects.DirectMovements.Count != 0 || unapplications.Count != 0 ||
+            request.PaymentRevision?.ReversedLineCount is null && (cancellations.Length == 0 || effects.DirectMovements.Count != 0) ||
+            effects.Payments.Count != 0 || effects.CreditApplications.Count != 0 || unapplications.Count != 0 ||
             effects.Positions.Any(item => item.SubledgerKind is not ("Payable" or "Receivable") || item.EffectKind is not ("Open" or "Cancellation"))))
             throw new InvalidOperationException("The opening correction must only reverse and open obligations.");
-        if (reallocatingReceipt && (request.ReallocatedReceiptId != request.ReversesDocumentId ||
+        if (reallocatingReceipt && (request.ReallocatedReceiptId != (request.PaymentRevision?.RootDocumentId ?? request.ReversesDocumentId) ||
             request.VoucherTypeCode != "Accounting" || request.MainPartyId is null ||
             request.WorkSessionId is not null || request.FiscalCapture is not null || effects.Payments.Count != 0 ||
             effects.CreditApplications.Count != 0 || effects.DirectMovements.Count != 0 || unapplications.Count == 0 ||
@@ -184,7 +198,8 @@ public sealed partial class SqlAccountingPostingProcessor
                 .Concat(unapplications.Select(item => item.EffectId)).Distinct().Count()
                 != effects.Positions.Count + effects.CreditApplications.Count + unapplications.Count)
             throw new InvalidOperationException("The financial voucher has unclaimed or repeated effects.");
-        if (effects.CreditApplications.Count > 0 || unapplications.Count > 0 || cancellations.Length > 0 || adjustmentAmounts.Count > 0)
+        if (effects.CreditApplications.Count > 0 || unapplications.Count > 0 || cancellations.Length > 0 || adjustmentAmounts.Count > 0 ||
+            disbursementReversal is not null)
             await LockManualFinancialPositionsAsync(connection, transaction, source, token);
         foreach (var group in cancellations.GroupBy(item => item.SubledgerKind))
             await ApplyManualObligationCancellationsAsync(connection, transaction, source, group.Key,
@@ -206,6 +221,14 @@ public sealed partial class SqlAccountingPostingProcessor
         var creditOpenings = effects.Positions.Where(item => item.SubledgerKind is "SupplierCredit" or "CustomerCredit").ToArray();
         if (creditOpenings.Length > 0)
             await OpenCreditsAsync(connection, transaction, source, creditOpenings, token);
+        IReadOnlyList<Guid> unapplicationCustomers = [];
+        if (disbursementReversal is not null)
+        {
+            unapplicationCustomers = await ApplyUnapplicationsAsync(connection, transaction, source, unapplications, token);
+            await ApplyPortfolioAdjustmentsAsync(connection, transaction, source, reversalKind,
+                disbursementReversal.Adjustments.Select(item =>
+                    new PortfolioAdjustment(item.EffectId, item.PositionId, item.Amount, item.SourceLineId)).ToArray(), token);
+        }
         foreach (var kind in new[] { AccountingSubledgerKinds.Payable, AccountingSubledgerKinds.Receivable })
             await ApplyPortfolioAdjustmentsAsync(connection, transaction, source, kind,
                 effects.Positions.Where(item => item.EffectKind == "Adjustment" && item.SubledgerKind == kind)
@@ -217,7 +240,8 @@ public sealed partial class SqlAccountingPostingProcessor
         await PrepareSupplierDiscountPricesAsync(connection, transaction, source.BusinessId,
             effects.AcceptedByUserId, discountedPayments, token);
         var creditCustomers = await ApplyCreditApplicationsAsync(connection, transaction, source, effects.CreditApplications, raw, token);
-        var unapplicationCustomers = await ApplyUnapplicationsAsync(connection, transaction, source, unapplications, token);
+        if (disbursementReversal is null)
+            unapplicationCustomers = await ApplyUnapplicationsAsync(connection, transaction, source, unapplications, token);
         if (reallocatingReceipt)
             await ApplyReceiptReallocationAsync(connection, transaction, source, effects.Positions, token);
         if (request.WorkSessionId is { } sessionId && effects.DirectMovements.Count > 0)

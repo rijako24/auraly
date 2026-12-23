@@ -366,7 +366,8 @@ public sealed partial class SqlPayablesStore(
         await using var command=new SqlCommand($"""
             CREATE TABLE #FilteredPayments(PaymentId uniqueidentifier PRIMARY KEY,PaidAt datetimeoffset(7),
               TotalAmount decimal(19,4),PartyName nvarchar(300) COLLATE DATABASE_DEFAULT,DocumentNumber nvarchar(100) COLLATE DATABASE_DEFAULT);
-            INSERT #FilteredPayments SELECT payment.PaymentId,payment.PaidAt,payment.TotalAmount,supplier.Name,origin.DocumentNumber
+            INSERT #FilteredPayments SELECT payment.PaymentId,payment.PaidAt,payment.TotalAmount,supplier.Name,
+              COALESCE(origin.VoucherRootNumber,origin.DocumentNumber)
             FROM dbo.SupplierPayments payment
             INNER JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
               AND origin.SubledgerKind=N'Payable' AND origin.BusinessId=payment.BusinessId
@@ -379,6 +380,9 @@ public sealed partial class SqlPayablesStore(
                 WHERE siteApplication.PaymentId=payment.PaymentId AND sitePayable.PartySiteId=@PartySiteId))
               AND (@From IS NULL OR payment.PaidAt>=@From)
               AND (@To IS NULL OR payment.PaidAt<@To)
+              AND (origin.VoucherRootDocumentId IS NULL OR payment.Status=N'Processed')
+              AND NOT EXISTS(SELECT 1 FROM accounting.PostedVoucherPaymentReplacement(@TenantId,@BusinessId,
+                CASE WHEN origin.SourceDocumentType=N'ManualAccountingVoucher' THEN origin.SourceDocumentId END))
               AND (@Status IS NULL AND @Overdue IS NULL OR EXISTS(
                 SELECT 1 FROM dbo.SupplierPaymentApplications application
                 JOIN dbo.Payables invoice ON invoice.PayableId=application.PayableId
@@ -386,7 +390,7 @@ public sealed partial class SqlPayablesStore(
                   AND (@Status IS NULL OR invoice.Status=@Status)
                   AND (@Overdue IS NULL OR (@Overdue=1 AND invoice.OutstandingAmount>0 AND invoice.DueDate<@Now)
                     OR (@Overdue=0 AND (invoice.OutstandingAmount=0 OR invoice.DueDate>=@Now)))))
-              AND (@Search IS NULL OR origin.DocumentNumber LIKE N'%' + @Search + N'%'
+              AND (@Search IS NULL OR COALESCE(origin.VoucherRootNumber,origin.DocumentNumber) LIKE N'%' + @Search + N'%'
                 OR supplier.Name LIKE N'%' + @Search + N'%' OR supplier.Identification LIKE N'%' + @Search + N'%'
                 OR EXISTS(SELECT 1 FROM dbo.SupplierPaymentApplications application
                   JOIN dbo.Payables invoice ON invoice.PayableId=application.PayableId
@@ -400,11 +404,12 @@ public sealed partial class SqlPayablesStore(
             SELECT filtered.PaymentId FROM #FilteredPayments filtered
             ORDER BY {pageOrder}
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-            SELECT payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
+            SELECT payment.PaymentId,filtered.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               payment.TotalAmount,payment.Status,
               COUNT(application.PayableId) AppliedDocumentCount,payment.SupplierId,supplier.Name,
-              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId
+              COALESCE(origin.VoucherRootDocumentId,origin.SourceDocumentId),origin.SourceDocumentType,origin.SourceGroupId
             FROM @Page page INNER JOIN dbo.SupplierPayments payment ON payment.PaymentId=page.PaymentId
+            JOIN #FilteredPayments filtered ON filtered.PaymentId=page.PaymentId
             INNER JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
               AND origin.SubledgerKind=N'Payable' AND origin.BusinessId=payment.BusinessId
             INNER JOIN dbo.Businesses business ON business.BusinessId=payment.BusinessId
@@ -413,10 +418,10 @@ public sealed partial class SqlPayablesStore(
               AND (@PartySiteId IS NULL OR EXISTS(SELECT 1 FROM dbo.Payables sitePayable
                 WHERE sitePayable.PayableId=application.PayableId AND sitePayable.PartySiteId=@PartySiteId))
             WHERE payment.BusinessId=@BusinessId AND business.TenantId=@TenantId
-            GROUP BY payment.PaymentId,origin.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
+            GROUP BY payment.PaymentId,filtered.DocumentNumber,payment.PaidAt,payment.CurrencyCode,
               payment.TotalAmount,payment.Status,payment.SupplierId,supplier.Name,
-              origin.SourceDocumentId,origin.SourceDocumentType,origin.SourceGroupId
-            ORDER BY {paymentOrder};
+              origin.SourceDocumentId,origin.VoucherRootDocumentId,origin.SourceDocumentType,origin.SourceGroupId
+            ORDER BY {paymentOrder.Replace("origin.DocumentNumber", "filtered.DocumentNumber", StringComparison.Ordinal)};
             SELECT tender.PaymentId,tender.LineNumber,tender.MethodCode,tender.Amount,tender.TenderedAmount,
               tender.BankAccountId,tender.Reference,tender.Notes,tender.CardFranchiseCode,tender.ApprovalNumber,
               tender.PaymentMethodId,tender.PaymentMethodVersion,tender.PaymentMethodCode,tender.PaymentMethodName,tender.AccountId
