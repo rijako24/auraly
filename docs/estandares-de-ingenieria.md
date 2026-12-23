@@ -230,7 +230,9 @@ Las reglas concretas del motor conversacional viven exclusivamente en `docs/agen
 Una publicación de DEV o PROD modifica la base únicamente cuando el release
 declara `database` y archiva su `pre.sql` o `post.sql` desde
 `database/Auraly.Database/Scripts/Releases/<versión>/`. El manifiesto registra
-el archivo y su SHA-256. El pre se ejecuta antes del plan de esquema y el post
+el archivo y su SHA-256. El mismo release incluye `api`, `function` y `admin`.
+También incluye `engines-function` cuando el entorno tiene aprovisionada la
+Function de motores. El pre se ejecuta antes del plan de esquema y el post
 después de publicar el DACPAC. Cada script guarda un recibo en la misma
 transacción que sus cambios, por base y por hash. Un reintento omite los scripts
 confirmados. Los scripts usan la transacción del publicador y SQL directo por
