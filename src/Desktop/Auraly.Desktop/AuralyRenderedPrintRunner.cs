@@ -228,8 +228,11 @@ internal sealed class AuralyRenderedPrintForm : Form
             if (command.PaperWidthMillimeters is int thermalPaperWidth)
             {
                 var page = installedPrinter.DefaultPageSettings;
+                var directReportCode = output.Path is null
+                    ? JsonSerializer.Deserialize<string?>(reportCodeJson)
+                    : null;
                 thermalRasterWidth = ThermalRasterWidth(thermalPaperWidth, page.PrinterResolution.X,
-                    page.PrintableArea.Width, JsonSerializer.Deserialize<string?>(reportCodeJson));
+                    page.PrintableArea.Width, directReportCode);
             }
             QrRasterGeometry? qrGeometry = null;
             await using var png = new MemoryStream();
