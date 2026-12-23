@@ -117,6 +117,11 @@ RC105 admite el salto directo desde RC99. Conserva el traslado de empaques de
 RC102 en el procedimiento `ProductPurchasePackagesBackfill` y aplica solo las
 concesiones pendientes de edición a los roles administrativos. Los productos
 que ya tienen configurado su empaque conservan su valor.
+RC124 reúne el salto desde RC105 y los binarios vigentes. El post completa los
+catálogos y la conversión de auxiliares de RC106, RC108 y RC113 cuando faltan
+sus recibos históricos. Comprueba siempre el control de revisiones contables y
+el libro de aportes con índices históricos ausentes. El publicador conserva la
+transacción y el recibo único del corte acumulado.
 El job del instalador espera que el job de nube termine correctamente, incluida
 la comprobación de salud de los binarios compatibles, antes de anunciar el cliente
 nuevo. Si el release solo incluye el instalador, el job de nube se omite y la
