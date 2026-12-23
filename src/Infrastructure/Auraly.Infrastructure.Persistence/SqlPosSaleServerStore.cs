@@ -642,6 +642,25 @@ public sealed partial class SqlPosSaleServerStore(
         CancellationToken cancellationToken)
     {
         const string sql = """
+            DECLARE @AttributedWorkSessionId uniqueidentifier;
+            IF @SourceMode=@OnlineSourceMode
+                SET @AttributedWorkSessionId=@WorkSessionId;
+            ELSE IF @SourceMode=@EdgeSourceMode AND @ProcessingStatus=N'Received' AND @OrderRecoveryClaimId IS NOT NULL
+            BEGIN
+                SELECT @AttributedWorkSessionId=sessionValue.WorkSessionId
+                FROM dbo.WorkSessions sessionValue WITH (UPDLOCK,HOLDLOCK)
+                WHERE sessionValue.WorkSessionId=@WorkSessionId AND sessionValue.TenantId=@TenantId
+                  AND sessionValue.BusinessId=@BusinessId AND sessionValue.UserId=@SoldByUserId
+                  AND sessionValue.DeviceId=@DeviceId AND sessionValue.Kind=N'Normal' AND sessionValue.Status=N'Open'
+                  AND EXISTS(
+                      SELECT 1 FROM dbo.OrderClaims claim
+                      WHERE claim.OrderClaimId=@OrderRecoveryClaimId AND claim.OrderId=@SourceOrderId
+                        AND claim.BusinessId=sessionValue.BusinessId AND claim.WorkSessionId=sessionValue.WorkSessionId
+                        AND claim.UserId=sessionValue.UserId AND claim.DeviceId=sessionValue.DeviceId
+                        AND claim.CheckoutDocumentId=@DocumentId AND claim.GuardedCheckout=1 AND claim.ReleasedAt IS NULL
+                  );
+            END;
+
             INSERT INTO dbo.SalesDocuments
             (
                 DocumentId, BusinessId, WarehouseId, CostCenterId, TableId,
@@ -660,7 +679,7 @@ public sealed partial class SqlPosSaleServerStore(
                 @DocumentId, @BusinessId, @WarehouseId,
                 CASE WHEN @SourceOrderId IS NULL THEN @CostCenterId ELSE
                     (SELECT CostCenterId FROM dbo.Orders WHERE OrderId=@SourceOrderId AND BusinessId=@BusinessId) END, @TableId,
-                @DeviceId, @WorkSessionId, @CollectionMode, @SourceMode, @DocumentSeriesId, @DocumentNumber,
+                @DeviceId, @AttributedWorkSessionId, @CollectionMode, @SourceMode, @DocumentSeriesId, @DocumentNumber,
                 @DocumentPrefix, @DocumentSeriesCode, @DocumentConsecutive,
                 @FiscalSeriesId, @FiscalAuthorizationId,
                 @DocumentType, @IdempotencyKey, @PayloadHash, @FiscalNumber,
@@ -696,22 +715,20 @@ public sealed partial class SqlPosSaleServerStore(
         var fiscal = request.FiscalSnapshot;
         await using var sqlCommand = new SqlCommand(sql, connection, transaction);
         sqlCommand.Parameters.AddWithValue("@DocumentId", request.DocumentId);
+        sqlCommand.Parameters.AddWithValue("@TenantId", request.TenantId);
         sqlCommand.Parameters.AddWithValue("@BusinessId", request.BusinessId);
         sqlCommand.Parameters.AddWithValue("@WarehouseId", request.WarehouseId);
         sqlCommand.Parameters.Add("@CostCenterId", SqlDbType.UniqueIdentifier).Value = (object?)request.CostCenterId ?? DBNull.Value;
         sqlCommand.Parameters.Add("@TableId", SqlDbType.UniqueIdentifier).Value =
             request.TableId is { } tableId ? tableId : DBNull.Value;
-        // Online checkout has already validated and materialized the work session,
-        // so retain that historical link before publishing the processing signal.
-        // An offline login creates the identifier locally, where the corresponding
-        // server row may not exist yet; those uploads remain unlinked until the
-        // canonical processor validates/materializes the session atomically.
-        sqlCommand.Parameters.Add("@WorkSessionId", SqlDbType.UniqueIdentifier).Value =
-            request.SourceMode == SaleSourceModes.Online
-                ? request.WorkSessionId
-                : DBNull.Value;
+        // The confirmed recovery claim establishes the session before an immediate close.
+        sqlCommand.Parameters.AddWithValue("@WorkSessionId", request.WorkSessionId);
+        sqlCommand.Parameters.Add("@OrderRecoveryClaimId", SqlDbType.UniqueIdentifier).Value =
+            (object?)request.OrderRecoveryClaimId ?? DBNull.Value;
         sqlCommand.Parameters.AddWithValue("@DeviceId", request.DeviceId == Guid.Empty ? DBNull.Value : request.DeviceId);
         sqlCommand.Parameters.AddWithValue("@SourceMode", request.SourceMode);
+        sqlCommand.Parameters.AddWithValue("@OnlineSourceMode", SaleSourceModes.Online);
+        sqlCommand.Parameters.AddWithValue("@EdgeSourceMode", SaleSourceModes.PosEdge);
         sqlCommand.Parameters.AddWithValue("@DocumentSeriesId", request.DocumentNumber.SeriesId);
         sqlCommand.Parameters.AddWithValue("@SoldByUserId", request.SoldByUserId);
         sqlCommand.Parameters.Add("@SelectedSellerId", SqlDbType.UniqueIdentifier).Value = (object?)request.SellerId ?? DBNull.Value;

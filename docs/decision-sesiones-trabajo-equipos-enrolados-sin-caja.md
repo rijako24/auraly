@@ -124,6 +124,11 @@ El cierre es de la sesión del usuario. Los pagos y movimientos se atribuyen al
 `WorkSessionId`; el cierre conserva totales y evidencia imprimible. No existen cierre
 de caja, turno de caja ni arqueo propiedad de una caja.
 
+Al aceptar una venta de un pedido recuperado en equipo enrolado, la recepción
+conserva el vínculo con la sesión abierta que acredita la reserva de facturación. El
+vínculo y los pagos aceptados se guardan en la misma transacción, para que un
+cierre inmediato incluya la venta aunque queden proyecciones por procesar.
+
 ## Compatibilidad
 
 El proyecto SQL ejecuta un corte unidireccional que conserva dispositivos, documentos,
