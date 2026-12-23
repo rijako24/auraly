@@ -488,9 +488,11 @@ internal sealed class AuralyRenderedPrintForm : Form
         if (measured is < 256 or > 1024)
             measured = paperWidthMillimeters == 58 ? 384 : 576;
         // RAW bypasses the driver. An 80 mm queue may report 568 dots for a
-        // device that accepts only 512, dropping the closure's right column.
+        // device that accepts only 512, dropping the right column.
+        var invoice = PosPrintTemplateCatalog.SalesInvoice;
         if (reportCode == PosPrintTemplateCatalog.WorkSessionClosure.Code ||
-            reportCode == PosPrintTemplateCatalog.RestaurantWorkSessionClosure.Code)
+            reportCode == PosPrintTemplateCatalog.RestaurantWorkSessionClosure.Code ||
+            reportCode == invoice.Code || reportCode == PosPrintTemplateCatalog.ForRestaurantSale(invoice).Code)
             measured = Math.Min(measured, paperWidthMillimeters == 58 ? 384 : 512);
         return Math.Max(256, measured / 8 * 8);
     }

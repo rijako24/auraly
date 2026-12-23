@@ -29,6 +29,17 @@ public sealed class ThermalClosurePrintingTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Direct_electronic_invoice_keeps_its_right_column_inside_the_printable_width(bool restaurant)
+    {
+        var template = PosPrintTemplateCatalog.SalesInvoice;
+        if (restaurant) template = PosPrintTemplateCatalog.ForRestaurantSale(template);
+
+        Assert.Equal(512, AuralyRenderedPrintForm.ThermalRasterWidth(80, 203, 283.2512, template.Code));
+    }
+
+    [Theory]
     [InlineData("sales-receipt")]
     [InlineData(null)]
     public void Other_receipts_keep_the_driver_width(string? reportCode)
