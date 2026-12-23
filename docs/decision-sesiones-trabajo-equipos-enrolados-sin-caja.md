@@ -52,6 +52,9 @@ tenant.
 
 El contexto operativo inmutable de una jornada es
 `TenantId + BusinessId + UserId + WorkSessionId`, y añade `DeviceId` en Edge.
+Al facturar desde Pedidos, la autorización comprueba la pertenencia del turno
+al operador, la sede y el equipo enrolado. La factura usa la bodega de venta y
+el centro de costo que el pedido conservó de la configuración de la sede.
 El `WorkSessionId` solo cambia después de un cierre explícito; un nuevo login desde
 otro navegador reemplaza únicamente la sesión de autenticación y recupera la misma
 jornada abierta del usuario en el tenant. Los documentos con contexto de caja deben

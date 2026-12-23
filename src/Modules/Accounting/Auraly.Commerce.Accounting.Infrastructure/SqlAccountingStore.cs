@@ -394,7 +394,8 @@ public sealed partial class SqlAccountingStore(
         }
         catch
         {
-            if (transaction.Connection is not null) await transaction.RollbackAsync(CancellationToken.None);
+            if (transaction.Connection is { State: ConnectionState.Open })
+                await transaction.RollbackAsync(CancellationToken.None);
             throw;
         }
     }

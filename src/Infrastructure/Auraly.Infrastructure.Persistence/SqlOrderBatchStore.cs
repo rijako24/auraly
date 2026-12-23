@@ -36,7 +36,7 @@ public sealed class SqlOrderBatchStore(
             SELECT CAST(CASE WHEN @DeviceId IS NULL OR EXISTS (
                 SELECT 1 FROM dbo.WorkSessions
                 WHERE WorkSessionId=@WorkSessionId AND TenantId=@TenantId AND BusinessId=@BusinessId
-                  AND WarehouseId=@WarehouseId AND DeviceId=@DeviceId AND UserId=@UserId
+                  AND DeviceId=@DeviceId AND UserId=@UserId
             ) THEN 1 ELSE 0 END AS bit);
 
             SELECT OperationId,RequestHash,Status,ResultJson,LeaseExpiresAt,DeviceId,UserId
@@ -47,7 +47,7 @@ public sealed class SqlOrderBatchStore(
             P("@BusinessId", actor.BusinessId),
             P("@IdempotencyKey", idempotencyKey),
             P("@DeviceId", actor.DeviceId), P("@WorkSessionId", request.WorkSessionId),
-            P("@TenantId", actor.TenantId), P("@WarehouseId", request.WarehouseId), P("@UserId", actor.UserId)
+            P("@TenantId", actor.TenantId), P("@UserId", actor.UserId)
         ]);
         await using var reader = await read.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
