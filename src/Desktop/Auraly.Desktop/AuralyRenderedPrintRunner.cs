@@ -151,7 +151,7 @@ internal sealed class AuralyRenderedPrintForm : Form
                 return;
             }
             await Task.Delay(250);
-            await browser.CoreWebView2.ExecuteScriptAsync(
+            var reportCodeJson = await browser.CoreWebView2.ExecuteScriptAsync(
                 $$"""
                 (() => {
                   const previewActions = document.querySelectorAll('.actions');
@@ -221,11 +221,16 @@ internal sealed class AuralyRenderedPrintForm : Form
                   document.documentElement.style.overflow = 'hidden';
                   document.body.style.margin = '0';
                   document.body.style.boxShadow = 'none';
+                  return reportCode ?? null;
                 })()
                 """);
-            var thermalRasterWidth = command.PaperWidthMillimeters is int thermalPaperWidth
-                ? ThermalRasterWidth(installedPrinter, thermalPaperWidth)
-                : 0;
+            var thermalRasterWidth = 0;
+            if (command.PaperWidthMillimeters is int thermalPaperWidth)
+            {
+                var page = installedPrinter.DefaultPageSettings;
+                thermalRasterWidth = ThermalRasterWidth(thermalPaperWidth, page.PrinterResolution.X,
+                    page.PrintableArea.Width, JsonSerializer.Deserialize<string?>(reportCodeJson));
+            }
             QrRasterGeometry? qrGeometry = null;
             await using var png = new MemoryStream();
             if (isThermal)
@@ -468,21 +473,22 @@ internal sealed class AuralyRenderedPrintForm : Form
         int Modules,
         int PixelsPerModule);
 
-    private static int ThermalRasterWidth(
-        PrinterSettings printer,
-        int paperWidthMillimeters)
+    internal static int ThermalRasterWidth(
+        int paperWidthMillimeters, int horizontalDpi, double driverPrintableWidth, string? reportCode)
     {
-        var page = printer.DefaultPageSettings;
-        var dpi = page.PrinterResolution.X > 0
-            ? page.PrinterResolution.X
-            : 203;
+        var dpi = horizontalDpi > 0 ? horizontalDpi : 203;
         var paperDots = (int)Math.Round(paperWidthMillimeters * dpi / 25.4d);
-        var printableDots = page.PrintableArea.Width > 0
-            ? (int)Math.Round(page.PrintableArea.Width * dpi / 100d)
+        var printableDots = driverPrintableWidth > 0
+            ? (int)Math.Round(driverPrintableWidth * dpi / 100d)
             : paperDots;
         var measured = Math.Min(paperDots, printableDots);
         if (measured is < 256 or > 1024)
             measured = paperWidthMillimeters == 58 ? 384 : 576;
+        // RAW bypasses the driver. An 80 mm queue may report 568 dots for a
+        // device that accepts only 512, dropping the closure's right column.
+        if (reportCode == PosPrintTemplateCatalog.WorkSessionClosure.Code ||
+            reportCode == PosPrintTemplateCatalog.RestaurantWorkSessionClosure.Code)
+            measured = Math.Min(measured, paperWidthMillimeters == 58 ? 384 : 512);
         return Math.Max(256, measured / 8 * 8);
     }
 
