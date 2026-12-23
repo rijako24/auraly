@@ -6363,6 +6363,8 @@ En el recibo de caja, «Ver documentos» permite desplegar «Retención del clie
 
 En el egreso, cada factura aplicada despliega su captura de retención debajo de la fila de documentos. La fila muestra la observación de origen y permite plegar y volver a abrir la captura. El auxiliar se obtiene de la regla de compras y la partida de crédito conserva la factura, su tercero, sede y centro. La base y el importe se editan desde la factura. La partida muestra esos valores bloqueados. Una sola consulta carga el catálogo para las filas del egreso. Una partida vinculada comparte el grupo financiero de la obligación y el ajuste no monetario existente. Para una aplicación de 100 con retención de 10, el movimiento de caja es 90. Si cambia el valor aplicado, la base tributaria se conserva y el neto se actualiza. La aceptación valida la cuenta y su versión, descarta repeticiones de la misma regla en la factura de origen o en otro egreso y guarda el detalle tributario y el movimiento en la misma transacción. El control usa el índice existente de aplicaciones por posición y un solo comando para el conjunto capturado.
 
+Al editar un egreso o recibo se excluye la versión que se sustituye de la comprobación de retenciones duplicadas. Las versiones anteriores dejan de bloquear cuando su reemplazo queda contabilizado. Las retenciones de la factura de origen y de otros comprobantes vigentes conservan la validación.
+
 En el comprobante manual libre, la retención contable se captura en la partida mediante su auxiliar, base e importe. El documento soporte conserva su editor fiscal.
 
 ### Edición y estado del comprobante, 19 de diciembre de 2026

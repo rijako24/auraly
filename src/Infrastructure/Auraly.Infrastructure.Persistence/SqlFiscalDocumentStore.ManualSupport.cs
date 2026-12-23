@@ -302,28 +302,38 @@ public sealed partial class SqlFiscalDocumentStore
                   JOIN dbo.DocumentWithholdingLines l ON l.DocumentId=o.SourceDocumentId AND l.RuleId=o.RuleId
                   JOIN dbo.DocumentWithholdingSnapshots s ON s.DocumentId=l.DocumentId
                     AND s.DocumentType=l.DocumentType AND s.BusinessId=@BusinessId
-                ) THEN 1 WHEN @CheckPreviousPayable=1 AND EXISTS (
+                ) THEN 1 WHEN @VoucherKind IS NOT NULL AND EXISTS (
                   SELECT 1 FROM requested i
                   JOIN accounting.SourcePositionIndex prior ON prior.BusinessId=@BusinessId
-                    AND prior.TenantId=@TenantId AND prior.SubledgerKind=N'Payable'
+                    AND prior.TenantId=@TenantId AND prior.SubledgerKind=@VoucherKind
                     AND prior.SubledgerId=i.PositionId AND prior.EffectKind=N'Adjustment'
                     AND prior.SourceDocumentId<>@VoucherId
                   JOIN dbo.DocumentWithholdingLines l ON l.DocumentId=prior.SourceDocumentId
                     AND l.DocumentType=prior.SourceDocumentType AND l.ManualLineId=prior.SourceLineId
                     AND l.RuleId=i.RuleId
+                  WHERE (@OriginalVoucherId IS NULL OR prior.SourceDocumentId<>@OriginalVoucherId)
+                    AND NOT EXISTS(SELECT 1 FROM accounting.PostedVoucherPaymentReplacement(@TenantId,@BusinessId,prior.SourceDocumentId))
                 ) THEN 2 ELSE 0 END;
                 """, connection, transaction);
             check.Parameters.AddWithValue("@BusinessId", user.BusinessId);
             check.Parameters.AddWithValue("@TenantId", user.TenantId);
             check.Parameters.AddWithValue("@VoucherId", request.VoucherId);
-            check.Parameters.AddWithValue("@CheckPreviousPayable", request.VoucherTypeCode == "Disbursement");
+            check.Parameters.AddWithValue("@OriginalVoucherId", (object?)request.ReversesDocumentId ?? DBNull.Value);
+            check.Parameters.Add("@VoucherKind", SqlDbType.NVarChar, 16).Value = request.VoucherTypeCode switch
+            {
+                "Disbursement" => AccountingSubledgerKinds.Payable,
+                "CashReceipt" => AccountingSubledgerKinds.Receivable,
+                _ => (object)DBNull.Value
+            };
             check.Parameters.Add("@Items", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(
                 applied.Where(item => item.Position.HasValue).Select(item => new { PositionId=item.Position, RuleId=item.Rule }));
             var duplicate = (int)(await check.ExecuteScalarAsync(token))!;
             if (duplicate == 1)
                 throw new AccountingValidationException("El documento de origen ya incluye esa retención.");
             if (duplicate == 2)
-                throw new AccountingValidationException("Esa retención ya se registró en un egreso anterior para la misma factura.");
+                throw new AccountingValidationException(request.VoucherTypeCode == "Disbursement"
+                    ? "Esa retención ya se registró en un egreso anterior para la misma factura."
+                    : "Esa retención ya se registró en un recibo anterior para la misma factura.");
         }
 
         var gross = request.Lines.Sum(line => line.Debit);
