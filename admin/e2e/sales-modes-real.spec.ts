@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { expect, test, type Page, type Response } from "@playwright/test";
 import { buildRestaurantStaffOrderPath } from "../src/lib/restaurant-links";
-import type { AccountingEntry } from "../src/services/api/accounting";
+import type { AccountingCostCenterPage, AccountingEntry } from "../src/services/api/accounting";
 import type { CatalogProductDetail } from "../src/services/api/products";
 import type { CustomerAcceptance, PartyWorkspaceDetail } from "../src/services/api/parties";
 import type { SellerCatalogPage, SellerOrderResult } from "../src/services/api/seller-orders";
@@ -85,10 +85,13 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
     const product = await (await productCreated).json() as CatalogProductDetail;
     const reasons = await context.scopedJson<Array<{ code: string; isActive: boolean }>>("GET", `${api}/reasons?reasonType=InventoryAdjustment`);
     const reason = reasons.find(r => r.code === "INITIAL_BALANCE" && r.isActive); expect(reason).toBeTruthy();
+    const { items: [center] } = await context.scopedJson<AccountingCostCenterPage>("GET",
+      `${api}/accounting/cost-centers?isActive=true&pageSize=1`);
+    expect(center, "La apertura de existencias necesita un centro de costo activo.").toBeTruthy();
     const opening = randomUUID();
     await context.scopedJson("POST", `${api}/inventory-adjustments/confirm`, {
       documentId: opening, businessId, warehouseId: workspace!.warehouseId, occurredAt: new Date().toISOString(),
-      reasonCode: reason!.code, costCenterId: null, notes: `E2E-MODE-${suffix}`,
+      reasonCode: reason!.code, costCenterId: center.costCenterId, notes: `E2E-MODE-${suffix}`,
       lines: [{ lineNumber: 1, productId: product.productId, quantityChange: 20, explicitUnitCost: 10000 }],
     }, { "Idempotency-Key": `inventory-adjustment-${opening}` });
     await waitForRealPosting(context, opening);
@@ -108,6 +111,9 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
       await context.scopedJson("POST", `${api}/restaurant/tables`, { tableId: randomUUID(), businessId, roomId: rooms.items[0].roomId, code: tableCode, name: "Regresión de facturación", capacity: 2 });
     }
     await page.goto("/pos?workspace=change");
+    const centerPicker = page.getByRole("combobox", { name: "Centro de costo de facturación" });
+    await centerPicker.click();
+    await page.getByRole("option").filter({ hasText: `${center.code} · ${center.name}` }).click();
     await page.getByRole("button", { name: "Comprobante de venta", exact: true }).click();
     await page.getByRole("button", { name: "Continuar a ventas", exact: true }).click();
     if (mode === "Store") {
@@ -150,11 +156,16 @@ for (const mode of ["Store", "RestaurantBar"] as const) test(`${mode}: factura y
       const debit = settlement.paymentMethods.forms.find(form =>
         form.methodCode === "DebitCard" && form.isActive && form.useForSales);
       expect(debit).toBeTruthy();
-      await payment.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
+      await payment.getByRole("button", { name: /^Tarjeta (?:de )?débito$/i }).click();
+      const card = page.getByRole("dialog").filter({
+        has: page.getByRole("heading", { name: "Datos de la tarjeta", level: 2, exact: true }),
+      });
+      await card.getByRole("combobox", { name: "Medio de pago", exact: true }).click();
       await page.getByRole("option", { name: debit!.name === debit!.code ? debit!.name : `${debit!.name} · ${debit!.code}`, exact: true }).click();
-      await payment.getByRole("combobox", { name: "Franquicia", exact: true }).click();
+      await card.getByRole("combobox", { name: "Franquicia", exact: true }).click();
       await page.getByRole("option").first().click();
-      await payment.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill(`MODE-${suffix}`);
+      await card.getByRole("textbox", { name: "Número de aprobación", exact: true }).fill(`MODE-${suffix}`);
+      await card.getByRole("button", { name: /^Guardar datos/ }).click();
       await payment.getByLabel("Valor cobrado por consumo", { exact: true }).fill(String(priced!.unitPrice * 2));
       await payment.getByRole("button", { name: "Sin imprimir", exact: true }).click();
       const completed = page.waitForResponse(r => r.request().method() === "POST" && /\/restaurant\/accounts\/[^/]+\/complete$/.test(new URL(r.url()).pathname));

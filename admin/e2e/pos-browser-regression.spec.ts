@@ -23,6 +23,12 @@ async function openOnlinePos(page: Page, businessName: string) {
       await warehouse.click();
       await page.getByRole("option").first().click();
     }
+    const unselectedCenter = page.getByRole("combobox", { name: "Centro de costo de facturación" })
+      .filter({ hasText: "Selecciona un centro de costo" });
+    if (await unselectedCenter.count()) {
+      await unselectedCenter.click();
+      await page.getByRole("option").first().click();
+    }
     const receipt = page.getByRole("button", { name: /Comprobante de venta/ });
     if (await receipt.count()) await receipt.click();
     await expect(continueButton).toBeEnabled({ timeout: 20_000 });

@@ -162,7 +162,7 @@ async function unapplyRealPayment(page: Page, context: Awaited<ReturnType<typeof
   const restoreEntry = await scopedJson<AccountingEntry>("GET", `${api}/accounting/entries/by-document/${restored.documentId}`);
   expect(restoreEntry.debitTotal).toBe(restoreAmount);
   expect(restoreEntry.creditTotal).toBe(restoreAmount);
-  await expect(restore.getByRole("status", { exact: true })).toHaveText("Contabilizado");
+  await expect(restore.getByRole("status").filter({ hasText: /^Contabilizado$/ })).toBeVisible();
   await restore.screenshot({ path: `../work/restitucion-credito-${kind}-real.png` });
   await restore.getByRole("button", { name: "Ver comprobante contabilizado", exact: true }).click();
   const postedRestore = page.getByRole("dialog", { name: `Comprobante contable ${restoreEntry.entryNumber}`, exact: true });

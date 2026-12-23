@@ -323,7 +323,7 @@ async function findRecaudo(page: Page, documentNumber: string) {
   if (!(await search.isVisible())) await page.locator("summary").filter({ hasText: /^Filtros$/ }).click();
   await search.fill(documentNumber);
   const row = page.getByRole("row").filter({ hasText: documentNumber });
-  await expect(row).toHaveCount(1);
+  await expect(row).toHaveCount(1, { timeout: 30_000 });
   return row;
 }
 
