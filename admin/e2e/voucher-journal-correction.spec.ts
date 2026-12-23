@@ -7,7 +7,7 @@ import type { CustomerPaymentAcceptance, CustomerPaymentHistoryPage, ReceivableD
 import type { CustomerAcceptance, SupplierAcceptance } from "../src/services/api/parties";
 import { proposedAccountingDate } from "../src/lib/accounting-document-date";
 import { financialVoucherScenario, installFinancialVoucherContext } from "./support/financial-voucher";
-import { realAccountingAuxiliary, realAccountingContext, realAccountingWorkspace, realPartyRequest, selectRealCashForm, waitForRealPosting } from "./support/real-accounting-workspace";
+import { realAccountingAuxiliary, realAccountingContext, realAccountingWorkspace, realPartyRequest, waitForRealPosting } from "./support/real-accounting-workspace";
 
 for (const width of [1440, 768, 390]) {
   test(`corrige un comprobante conservando el original (${width})`, async ({ page, baseURL }, info) => {
@@ -317,6 +317,16 @@ for (const cash of [false, true]) test(`contabiliza la corrección de diario ${c
 
 type RealAccountingContext = Awaited<ReturnType<typeof realAccountingWorkspace>>;
 
+async function findRecaudo(page: Page, documentNumber: string) {
+  await page.getByRole("tab", { name: "Recaudos", exact: true }).click();
+  const search = page.getByPlaceholder("Número de documento o identificación", { exact: true });
+  if (!(await search.isVisible())) await page.locator("summary").filter({ hasText: /^Filtros$/ }).click();
+  await search.fill(documentNumber);
+  const row = page.getByRole("row").filter({ hasText: documentNumber });
+  await expect(row).toHaveCount(1);
+  return row;
+}
+
 async function verifyOpeningCorrection(page: Page, context: RealAccountingContext, payable: boolean) {
   const { scopedJson } = context;
   const api = "/api/commerce/v1";
@@ -466,6 +476,7 @@ async function verifyManualReceipt(page: Page, context: RealAccountingContext, m
   for (const invoice of [original, first, second]) await waitForRealPosting(context, invoice.receivableId);
 
   let sessionPaymentId: string | undefined;
+  let sessionCashForm: PaymentMethod | undefined;
   if (manualReceiptId) {
     const target = await scopedJson<{ items: AccountingOpenPosition[] }>("GET",
       `${api}/accounting/open-positions?subledgerKind=Receivable&subledgerId=${original.receivableId}`);
@@ -511,6 +522,7 @@ async function verifyManualReceipt(page: Page, context: RealAccountingContext, m
       const posted = await scopedJson<VoucherDraft>("GET", path);
       expect(posted.workSessionId).toBe(workSessionId);
       sessionPaymentId = posted.financialEffects!.payments[0].paymentId;
+      sessionCashForm = cash;
     } else {
       const method = await createReceiptForm("CR2", newCash.accountId);
       const rule = await scopedJson<WithholdingRule>("POST", `${api}/taxation/withholding-rules`, {
@@ -614,7 +626,7 @@ async function verifyManualReceipt(page: Page, context: RealAccountingContext, m
     }
   }
 
-  if (!workSessionId || !sessionPaymentId) throw new Error("El escenario requiere un recibo asociado al turno.");
+  if (!workSessionId || !sessionPaymentId || !sessionCashForm) throw new Error("El escenario requiere un recibo asociado al turno.");
   const sessionPath = `${api}/work-sessions/${workSessionId}`;
   const preview = await scopedJson<{ expectedCash: number; paymentTotals: Array<{paymentMethodCode: string; requiresCount: boolean; netAmount: number}> }>(
     "GET", `${sessionPath}/closure-preview`);
@@ -631,8 +643,7 @@ async function verifyManualReceipt(page: Page, context: RealAccountingContext, m
   const originalPayment = (await scopedJson<CustomerPaymentHistoryPage>("GET", historyPath)).items[0];
   expect(originalPayment).toMatchObject({ paymentId: sessionPaymentId, totalAmount: 100, netAppliedAmount: 100 });
   await page.goto("/dashboard/receivables");
-  await page.getByRole("tab", { name: "Recaudos", exact: true }).click();
-  const paymentRow = page.getByRole("row").filter({ hasText: originalPayment.documentNumber });
+  const paymentRow = await findRecaudo(page, originalPayment.documentNumber);
   await expect(paymentRow.getByRole("button", { name: "Editar recibo", exact: true })).toHaveCount(0);
   await paymentRow.getByRole("button", { name: "Anular recaudo", exact: true }).click();
   const annulment = page.getByRole("dialog", { name: "Anular recaudo", exact: true });
@@ -654,18 +665,15 @@ async function verifyManualReceipt(page: Page, context: RealAccountingContext, m
   expect(await balance(original.receivableId)).toBe(100);
   expect(await scopedJson("GET", `${sessionPath}/closure`)).toEqual(closure);
 
-  await page.goto("/dashboard/receivables");
-  await page.getByRole("tab", { name: "Recaudos", exact: true }).click();
-  await expect(paymentRow).toContainText("Aplicación revertida");
-  await expect(paymentRow.getByRole("button", { name: "Anular recaudo", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Registrar abono", exact: true }).first().click();
+  const refresh = annulment.getByRole("button", { name: "Actualizar estado", exact: true });
+  if (await refresh.isVisible()) await refresh.click();
+  await annulment.getByRole("button", { name: "Registrar abono en otra factura", exact: true }).click();
   const wizard = page.getByRole("dialog", { name: "Abono a cartera", exact: true });
-  await wizard.getByRole("combobox", { name: "Seleccionar cliente", exact: true }).click();
-  await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
-  await page.getByRole("option").filter({ hasText: name }).click();
+  await expect(wizard.getByRole("combobox", { name: "Seleccionar cliente", exact: true })).toContainText(name);
   await chooseCenter(wizard, "Centro de costo del pago");
   await wizard.getByLabel(`Abono para ${first.documentNumber}`, { exact: true }).fill("100");
-  await selectRealCashForm(page, wizard);
+  await wizard.getByRole("combobox", { name: "Medio de pago", exact: true }).first().click();
+  await page.getByRole("option").filter({ hasText: sessionCashForm.name }).click();
   const paymentWrite = page.waitForResponse(response => response.request().method() === "POST" &&
     response.url().endsWith("/receivable-payments/confirm"));
   await wizard.getByRole("button", { name: "Sin imprimir", exact: true }).click();
@@ -678,6 +686,10 @@ async function verifyManualReceipt(page: Page, context: RealAccountingContext, m
   expect(await scopedJson("POST", `${api}/receivable-payments/confirm`, submittedPayment.postDataJSON(), {
     "Idempotency-Key": submittedPayment.headers()["idempotency-key"],
   })).toMatchObject({ paymentId: payment.paymentId, idempotentReplay: true });
+  await expect(wizard).toBeHidden();
+  const annulledRow = await findRecaudo(page, originalPayment.documentNumber);
+  await expect(annulledRow).toContainText("Aplicación revertida");
+  await expect(annulledRow.getByRole("button", { name: "Anular recaudo", exact: true })).toHaveCount(0);
   expect(await balance(first.receivableId)).toBe(0);
   expect(await balance(original.receivableId)).toBe(100);
   expect(await scopedJson("GET", `${sessionPath}/closure`)).toEqual(closure);
@@ -778,9 +790,8 @@ test("bloquea la anulación de un recaudo conciliado en la apertura y en el guar
   await waitForRealPosting(context, paymentId);
   const entry = await scopedJson<AccountingEntry>("GET", `${api}/accounting/entries/by-document/${paymentId}`);
   await page.goto("/dashboard/receivables");
-  await page.getByRole("tab", { name: "Recaudos", exact: true }).click();
-  const action = page.getByRole("row").filter({ hasText: payment.documentNumber })
-    .getByRole("button", { name: "Anular recaudo", exact: true });
+  const row = await findRecaudo(page, payment.documentNumber);
+  const action = row.getByRole("button", { name: "Anular recaudo", exact: true });
   await action.click();
   const dialog = page.getByRole("dialog", { name: "Anular recaudo", exact: true });
   await expect(dialog.locator(`input[value="Reabrir ${documentNumber}"]`)).toBeVisible();
@@ -816,7 +827,7 @@ test("bloquea la anulación de un recaudo conciliado en la apertura y en el guar
   expect(blocked.status(), await blocked.text()).toBe(409);
   await expect(dialog.getByRole("alert").filter({ hasText: "conciliación bancaria vigente" })).toBeVisible();
   await page.reload();
-  await page.getByRole("tab", { name: "Recaudos", exact: true }).click();
+  await findRecaudo(page, payment.documentNumber);
   await action.click();
   await expect(dialog.getByRole("alert")).toContainText("conciliación bancaria vigente");
   expect((await scopedJson<ReceivableDetail>("GET", `${api}/receivables/${receivableId}`)).outstandingAmount).toBe(0);

@@ -25,7 +25,7 @@ const onlineCatalogClient = { mode: "online" as const, referenceOptions: referen
 
 export type PortfolioLedgerTab = "parties" | "invoices" | "payments";
 export type PartyRow={id:string;name:string;identification:string;partySiteId?:string|null;partySiteName?:string|null;invoiceCount:number;originalAmount:number;paidAmount:number;outstandingAmount:number;overdueAmount:number;supplierCreditAmount:number;currencyCode:string};
-type PaymentRow={paymentId:string;sourceDocumentId?:string;sourceDocumentType?:string;paidAt:string;partyName:string|null;documentNumber:string;status:string;appliedDocumentCount:number;payments:Array<{methodCode:string}>;applications:Array<{invoiceId:string;documentNumber:string;amount:number;internalDocumentNumber?:string|null;fiscalNumber?:string|null}>;totalAmount:number;currencyCode:string;netAppliedAmount?:number|null;allocationCorrectionId?:string|null};
+type PaymentRow={paymentId:string;sourceDocumentId?:string;sourceDocumentType?:string;paidAt:string;partyName:string|null;customerId?:string|null;documentNumber:string;status:string;appliedDocumentCount:number;payments:Array<{methodCode:string}>;applications:Array<{invoiceId:string;documentNumber:string;amount:number;internalDocumentNumber?:string|null;fiscalNumber?:string|null}>;totalAmount:number;currencyCode:string;netAppliedAmount?:number|null;allocationCorrectionId?:string|null};
 type Page<T>={items:T[];page:number;pageSize:number;totalCount:number;totalPages:number;totalOutstanding?:number;totalOverdue?:number;totalInvoiceCount?:number;totalSupplierCredit?:number;currencyTotals?:Array<{currencyCode:string;outstandingAmount:number;overdueAmount:number}>};
 type LedgerSort = { by: string; direction: "asc" | "desc" };
 
@@ -42,6 +42,7 @@ export function PortfolioLedgerTabs({
   to,
   onRefreshInvoices,
   onPartyClick,
+  onReplaceReceipt,
   canPay, canVoucher,
   onInvoiceClick,
   invoiceSummary,
@@ -61,6 +62,7 @@ export function PortfolioLedgerTabs({
   to?: string;
   onRefreshInvoices: () => void;
   onPartyClick: (party: PartyRow, voucher?: boolean) => void;
+  onReplaceReceipt?: (customer: { id: string; name: string }) => void;
   canPay: boolean; canVoucher: boolean;
   onInvoiceClick: (invoiceId: string) => void;
   invoiceSummary?: { totalCount: number; totalOutstanding: number; totalOverdue: number;
@@ -90,7 +92,7 @@ export function PortfolioLedgerTabs({
     setSelectedPayment({ documentId: item.sourceDocumentId ?? item.paymentId,
       correctionId: item.allocationCorrectionId ?? undefined, number: item.documentNumber });
   };
-  const [correction,setCorrection]=useState<PaymentCorrectionTarget>();
+  const [correction,setCorrection]=useState<PaymentCorrectionTarget & { customer?: { id: string; name: string } }>();
   const [partySort,setPartySort]=useState<LedgerSort>({by:"name",direction:"asc"});
   const [paymentSort,setPaymentSort]=useState<LedgerSort>({by:"paidAt",direction:"desc"});
   const toggleSort=(current:LedgerSort,setSort:(next:LedgerSort)=>void,by:string)=>
@@ -179,7 +181,8 @@ export function PortfolioLedgerTabs({
           {!item.allocationCorrectionId && item.status === "Processed" && paymentGrossApplied(item) > 0 &&
             item.netAppliedAmount === paymentGrossApplied(item) &&
             <Button type="button" variant="outline" size="sm"
-              onClick={() => setCorrection({ paymentId: item.paymentId, documentNumber: item.documentNumber, direction })}>
+              onClick={() => setCorrection({ paymentId: item.paymentId, documentNumber: item.documentNumber, direction,
+                customer: item.customerId && item.partyName ? { id: item.customerId, name: item.partyName } : undefined })}>
               {direction === "receivable" ? "Anular recaudo" : "Anular pago"}
             </Button>}
         </td>}</tr>)}</tbody>
@@ -191,7 +194,8 @@ export function PortfolioLedgerTabs({
       sourceLabel={direction==="receivable"?"Recaudo de cartera":"Pago a proveedor"}
       onClose={()=>setSelectedPayment(undefined)}/>}
     {correction&&businessId&&<PortfolioPaymentCorrectionDialog businessId={businessId} target={correction}
-      onClose={()=>setCorrection(undefined)} onCorrected={()=>void payments.refetch()}/>}
+      onClose={()=>setCorrection(undefined)} onCorrected={()=>void payments.refetch()}
+      onRegisterReplacement={correction.customer && onReplaceReceipt ? () => onReplaceReceipt(correction.customer!) : undefined}/>}
   </Tabs>;
 }
 

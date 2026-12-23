@@ -6274,9 +6274,10 @@ originales y registra las nuevas en la transacción del asiento de corrección.
 
 En la pestaña **Recaudos**, la acción de corrección es **Anular recaudo**. La
 anulación registra un comprobante posterior vinculado a las aplicaciones
-originales. El usuario puede registrar el abono correcto desde Cuentas por
-cobrar. La captura de la anulación y la del nuevo abono administrativo trabajan
-fuera de caja. Si el recaudo tiene una conciliación bancaria vigente, la captura
+originales. Una vez contabilizada, **Registrar abono en otra factura** abre el
+formulario de cartera con el cliente del recaudo y sin asignación de turno.
+El abono ordinario mantiene su atribución habitual. Si el recaudo tiene una
+conciliación bancaria vigente, la captura
 y la aceptación del comprobante la rechazan. La aceptación también verifica
 si una conciliación del cierre ya ajustó la aplicación original.
 
