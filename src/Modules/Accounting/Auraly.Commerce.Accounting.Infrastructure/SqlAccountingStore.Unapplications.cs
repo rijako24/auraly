@@ -13,7 +13,7 @@ public sealed partial class SqlAccountingStore
         CancellationToken token)
     {
         var paymentId = request.ReallocatedReceiptId!.Value;
-        if (request.ReversesDocumentId != paymentId || request.MainPartyId is not { } partyId)
+        if ((request.PaymentRevision?.RootDocumentId ?? request.ReversesDocumentId) != paymentId || request.MainPartyId is not { } partyId)
             throw new AccountingValidationException("Identifica el recaudo original y su tercero.");
         var context = await ValidateVoucherDimensionsAsync(connection, transaction, user,
             request.Lines.Select(ToCapturedVoucherLine).ToArray(), request.OccurredAt, request.ConceptCode,
@@ -39,9 +39,10 @@ public sealed partial class SqlAccountingStore
         }
         await using var command = new SqlCommand("""
             DECLARE @EntryId uniqueidentifier,@Total decimal(19,4),@SessionId uniqueidentifier,@PeriodId uniqueidentifier,
+              @ParentId uniqueidentifier,
               @PaidAt datetimeoffset(7);
             SELECT @EntryId=entry.EntryId,@Total=payment.TotalAmount,@SessionId=payment.WorkSessionId,
-              @PeriodId=entry.PeriodId,@PaidAt=payment.PaidAt
+              @PeriodId=entry.PeriodId,@PaidAt=payment.PaidAt,@ParentId=payment.ParentSourceDocumentId
             FROM dbo.CustomerPayments payment WITH(UPDLOCK,HOLDLOCK)
             JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId AND origin.SubledgerKind=N'Receivable'
               AND origin.BusinessId=@BusinessId AND origin.TenantId=@TenantId
@@ -50,6 +51,24 @@ public sealed partial class SqlAccountingStore
             WHERE payment.PaymentId=@PaymentId AND payment.BusinessId=@BusinessId AND payment.Status=N'Processed';
             IF @EntryId IS NULL OR CONVERT(date,SWITCHOFFSET(@PaidAt,DATEPART(TZOFFSET,@Date)))>CONVERT(date,@Date)
               THROW 51848,N'El recaudo original debe estar contabilizado y tener una fecha anterior o igual.',1;
+            DECLARE @Revision int=0;
+            IF @Expected<>@PaymentId
+            BEGIN
+              SELECT @Revision=COALESCE(prior.VoucherRevisionNumber,1)
+              FROM dbo.AccountingSourceDocuments prior WITH(UPDLOCK,HOLDLOCK)
+              JOIN dbo.AccountingPostingJobs job ON job.AccountingPostingJobId=prior.AccountingPostingJobId AND job.Status=N'Posted'
+              WHERE prior.SourceDocumentId=@Expected AND prior.SourceDocumentType=N'ManualAccountingVoucher'
+                AND prior.TenantId=@TenantId AND prior.BusinessId=@BusinessId
+                AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(prior.PayloadJson,'$.ReallocatedReceiptId'))=@PaymentId;
+              IF @Revision=0 THROW 51848,N'La versión seleccionada no corresponde al recibo contabilizado.',1;
+            END;
+            IF EXISTS(SELECT 1 FROM dbo.AccountingSourceDocuments successor WITH(UPDLOCK,HOLDLOCK)
+              WHERE successor.TenantId=@TenantId AND successor.BusinessId=@BusinessId AND successor.ReversesDocumentId=@Expected)
+              THROW 51848,N'El recibo cambió. Vuelve a abrirlo para ver las aplicaciones vigentes.',1;
+            IF @ParentId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.AccountingSourceDocuments replacement WITH(UPDLOCK,HOLDLOCK)
+              WHERE replacement.TenantId=@TenantId AND replacement.BusinessId=@BusinessId
+                AND replacement.ReversesDocumentId=@ParentId AND JSON_QUERY(replacement.PayloadJson,'$.DisbursementReversal') IS NOT NULL)
+              THROW 51848,N'El recibo tiene una versión posterior. Abre el comprobante vigente para editarlo.',1;
             IF NOT EXISTS(SELECT 1 FROM dbo.AccountingPeriods WHERE TenantId=@TenantId AND PeriodId=@PeriodId AND Status=N'Open')
               THROW 51848,N'El período del recaudo original está cerrado.',1;
             IF @SessionId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.WorkSessions WITH(UPDLOCK,HOLDLOCK)
@@ -70,7 +89,9 @@ public sealed partial class SqlAccountingStore
                   AND original.TenantId=@TenantId AND original.TransactionId=input.TransactionId
                   AND original.PositionId=input.PositionId AND original.Amount=input.Amount))
               THROW 51848,N'El importe del recibo o sus aplicaciones originales cambió.',1;
+            SELECT @Revision+1;
             """, connection, transaction);
+        command.Parameters.AddWithValue("@Expected", request.ReversesDocumentId!.Value);
         command.Parameters.AddWithValue("@TenantId", user.TenantId);
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@PaymentId", paymentId);
@@ -78,16 +99,25 @@ public sealed partial class SqlAccountingStore
         command.Parameters.AddWithValue("@CostCenterId", request.Lines[0].CostCenterId!.Value);
         command.Parameters.AddWithValue("@TotalApplications", applications.Sum(item => item.Amount));
         command.Parameters.Add("@ReversalsJson", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(reversals);
-        await command.ExecuteNonQueryAsync(token);
-        return request with { FinancialEffects = new(user.UserId, [], applications, [], [], reversals) };
+        var number = (int)(await command.ExecuteScalarAsync(token))!;
+        return request with { FinancialEffects = new(user.UserId, [], applications, [], [], reversals),
+            PaymentRevision = request.PaymentRevision is { } revision ? revision with { Number = number } : null };
     }
 
     public async Task<PaymentCorrectionCandidate?> GetPaymentCorrectionAsync(AccountingUserIdentity user,
-        string kind, Guid paymentId, CancellationToken cancellationToken)
+        string kind, Guid paymentId, CancellationToken cancellationToken, Guid? allocationVersionId = null)
     {
         await using var connection = connections.Create();
         await connection.OpenAsync(cancellationToken);
         await using var command = new SqlCommand("""
+            DECLARE @Version uniqueidentifier=COALESCE(@SelectedVersion,@PaymentId);
+            IF @Kind=N'Receivable' AND @SelectedVersion IS NULL
+              SELECT @Version=COALESCE(latest.SourceDocumentId,firstEdit.SourceDocumentId)
+              FROM dbo.AccountingSourceDocuments firstEdit
+              OUTER APPLY accounting.LatestVoucherPaymentRevision(@TenantId,@BusinessId,@PaymentId) latest
+              WHERE firstEdit.TenantId=@TenantId AND firstEdit.BusinessId=@BusinessId
+                AND firstEdit.ReversesDocumentId=@PaymentId
+                AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(firstEdit.PayloadJson,'$.ReallocatedReceiptId'))=@PaymentId;
             SELECT TOP (101) original.PositionId,original.TransactionId,opening.AccountId,account.Code,account.Name,
               original.PartyId,original.PartyName,original.PartyIdentification,original.PartySiteId,
               original.DocumentNumber,original.CurrencyCode,available.AvailableAmount,opening.Issue,
@@ -110,15 +140,19 @@ public sealed partial class SqlAccountingStore
             WHERE original.PaymentId=@PaymentId AND original.SubledgerKind=@Kind
               AND original.BusinessId=@BusinessId AND original.TenantId=@TenantId
               AND original.PositionStatus<>N'Cancelled'
+              AND (@Kind<>N'Receivable' OR EXISTS(SELECT 1 FROM dbo.ReceivableTransactions active
+                WHERE active.ReceivableTransactionId=original.TransactionId AND active.SourceDocumentId=@Version))
             ORDER BY original.PositionId,original.TransactionId;
 
-            SELECT TOP (101) tender.AccountId,account.Code,account.Name,tender.MethodCode,tender.Amount,tender.LineNumber
+            SELECT TOP (101) tender.AccountId,account.Code,account.Name,tender.MethodCode,tender.Amount,tender.LineNumber,
+              tender.Reference,tender.CardFranchiseCode,tender.ApprovalNumber
             FROM dbo.SupplierPaymentTenders tender
             JOIN dbo.SupplierPayments payment ON payment.PaymentId=tender.PaymentId AND payment.BusinessId=@BusinessId
             LEFT JOIN dbo.AccountingAccounts account ON account.AccountId=tender.AccountId AND account.TenantId=@TenantId
             WHERE @Kind=N'Payable' AND tender.PaymentId=@PaymentId
             UNION ALL
-            SELECT TOP (101) tender.AccountId,account.Code,account.Name,tender.MethodCode,tender.Amount,tender.LineNumber
+            SELECT TOP (101) tender.AccountId,account.Code,account.Name,tender.MethodCode,tender.Amount,tender.LineNumber,
+              tender.Reference,tender.CardFranchiseCode,tender.ApprovalNumber
             FROM dbo.CustomerPaymentTenders tender
             JOIN dbo.CustomerPayments payment ON payment.PaymentId=tender.PaymentId AND payment.BusinessId=@BusinessId
             LEFT JOIN dbo.AccountingAccounts account ON account.AccountId=tender.AccountId AND account.TenantId=@TenantId
@@ -126,16 +160,25 @@ public sealed partial class SqlAccountingStore
             ORDER BY LineNumber;
 
             IF @Kind=N'Receivable'
-              SELECT payment.PaidAt, center.CostCenterId, center.Name, origin.SourceDocumentId
+              SELECT payment.PaidAt, center.CostCenterId, center.Name, origin.SourceDocumentId,
+                CASE WHEN payment.WorkSessionId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.WorkSessions ws
+                      WHERE ws.WorkSessionId=payment.WorkSessionId AND ws.BusinessId=@BusinessId AND ws.TenantId=@TenantId
+                        AND ws.Status=N'Open') THEN N'El turno de caja de este recibo ya está cerrado.'
+                  WHEN NOT EXISTS(SELECT 1 FROM dbo.AccountingPeriods period WHERE period.PeriodId=entry.PeriodId
+                      AND period.TenantId=@TenantId AND period.Status=N'Open') THEN N'El período del recaudo está cerrado.'
+                  WHEN reconciliation.IsMatched=1 THEN N'El recaudo tiene una conciliación bancaria vigente.'
+                END,@Version,reconciliation.IsMatched
               FROM dbo.CustomerPayments payment
               JOIN accounting.PortfolioPaymentOrigins origin ON origin.PaymentId=payment.PaymentId
                 AND origin.TenantId=@TenantId AND origin.BusinessId=@BusinessId AND origin.SubledgerKind=N'Receivable'
               JOIN dbo.AccountingEntries entry ON entry.TenantId=origin.TenantId AND entry.BusinessId=origin.BusinessId
                 AND entry.SourceDocumentId=origin.SourceDocumentId AND entry.SourceDocumentType=origin.SourceDocumentType
-              CROSS APPLY (SELECT MIN(CONVERT(char(36),line.CostCenterId)) CenterKey
+              CROSS APPLY (SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM accounting.BankReconciliationAllocations allocation
+                WHERE allocation.EntryId=entry.EntryId AND allocation.ReversedAt IS NULL) THEN 1 ELSE 0 END) IsMatched) reconciliation
+              OUTER APPLY (SELECT MIN(CONVERT(char(36),line.CostCenterId)) CenterKey
                 FROM dbo.AccountingEntryLines line WHERE line.EntryId=entry.EntryId AND line.Credit>0
                 HAVING COUNT(*)=COUNT(line.CostCenterId) AND COUNT(DISTINCT line.CostCenterId)=1) original
-              JOIN dbo.AccountingCostCenters center ON center.TenantId=@TenantId
+              LEFT JOIN dbo.AccountingCostCenters center ON center.TenantId=@TenantId
                 AND center.CostCenterId=CONVERT(uniqueidentifier,original.CenterKey)
               WHERE payment.PaymentId=@PaymentId AND payment.BusinessId=@BusinessId AND payment.Status=N'Processed';
             """, connection);
@@ -143,6 +186,7 @@ public sealed partial class SqlAccountingStore
         command.Parameters.AddWithValue("@BusinessId", user.BusinessId);
         command.Parameters.AddWithValue("@Kind", kind);
         command.Parameters.AddWithValue("@PaymentId", paymentId);
+        command.Parameters.Add("@SelectedVersion", SqlDbType.UniqueIdentifier).Value=(object?)allocationVersionId ?? DBNull.Value;
         var applications = new List<PaymentCorrectionApplication>();
         var tenders = new List<PaymentCorrectionTender>();
         decimal originalTotal = 0;
@@ -162,10 +206,11 @@ public sealed partial class SqlAccountingStore
         await reader.NextResultAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             tenders.Add(new(NullableId(reader, 0), NullableText(reader, 1), NullableText(reader, 2),
-                reader.GetString(3), reader.GetDecimal(4)));
+                reader.GetString(3), reader.GetDecimal(4), NullableText(reader, 6), NullableText(reader, 7), NullableText(reader, 8)));
         if (await reader.NextResultAsync(cancellationToken) && await reader.ReadAsync(cancellationToken))
             return applications.Count == 0 ? null : new(paymentId, documentNumber!, originalTotal, applications, tenders,
-                reader.GetDateTimeOffset(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3));
+                reader.GetDateTimeOffset(0), NullableId(reader, 1), NullableText(reader, 2), reader.GetGuid(3), NullableText(reader, 4),
+                reader.GetGuid(5), reader.GetBoolean(6));
         return applications.Count == 0 ? null : new(paymentId, documentNumber!, originalTotal, applications, tenders);
     }
 

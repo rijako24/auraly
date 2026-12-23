@@ -39,12 +39,6 @@ export interface AccountingOpenPosition {
   supplierInvoiceNumber?: string | null; fiscalNumber?: string | null; paidAmount?: number | null; otherMovementsAmount?: number | null; overdueDays?: number | null;
 }
 export interface AccountingOpenPositionPage { items: AccountingOpenPosition[]; page: number; pageSize: number; totalCount: number; totalOutstandingAmount: number; referenceDate?: string | null; }
-export interface ReceiptCorrectionCapture {
-  partyId: string; partyName: string; documentNumber: string; amount: number;
-  applications: { receivableId: string; documentNumber: string; amount: number }[];
-  paidAt: string; costCenterId: string; costCenterName: string | null; originDocumentId: string;
-  preparation: VoucherDraftPreparation;
-}
 export interface AccountingCostCenter {
   costCenterId: string; tenantId: string; code: string; name: string;
   isActive: boolean; rowVersion:string;
@@ -163,19 +157,16 @@ export const accountingApi = {
     apiClient.post<AccountingOpenPositionPage>("/commerce/v1/accounting/open-positions/selection", request),
   openPositions: (params: { subledgerKind: AccountingOpenPosition["subledgerKind"] | "All"; page: number; pageSize: number;
     partyId?: string; accountId?: string; search?: string; dueFrom?: string; dueTo?: string;
-    subledgerId?: string; counterpartyRoleId?: string; manualSupportOnly?: boolean; advancesOnly?:boolean; effectiveOn?: string; voucherTypeCode?: "CashReceipt" | "Disbursement" }) => apiClient.get<AccountingOpenPositionPage>("/commerce/v1/accounting/open-positions", params),
+    subledgerId?: string; counterpartyRoleId?: string; manualSupportOnly?: boolean; advancesOnly?:boolean; effectiveOn?: string; voucherTypeCode?: "CashReceipt" | "Disbursement"; editingPaymentVersionId?: string }) => apiClient.get<AccountingOpenPositionPage>("/commerce/v1/accounting/open-positions", params),
   voucherDraft: (id: string) => apiClient.get<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${id}`),
+  correctVoucherPayment: (id: string, cashReceipt: boolean, request: {
+    correctionId: string; expectedVersionId: string; description: string; lines: VoucherDraftLine[];
+  }) => apiClient.post<AccountingManualAcceptance>(
+    `/commerce/v1/accounting/manual/${cashReceipt ? "receipts" : "disbursements"}/${id}/correction`, request),
   unapplicationCapture: (subledgerKind: "Payable" | "Receivable", subledgerId: string, transactionId: string) =>
     apiClient.get<VoucherDraftPreparation>(`/commerce/v1/accounting/unapplication-capture?${new URLSearchParams({ subledgerKind, subledgerId, transactionId })}`),
   paymentCorrectionCapture: (subledgerKind: "Payable" | "Receivable", paymentId: string) =>
     apiClient.get<VoucherDraftPreparation>(`/commerce/v1/accounting/payment-correction-capture?${new URLSearchParams({ subledgerKind, paymentId })}`),
-  receiptAllocationCapture: (paymentId: string) =>
-    apiClient.get<ReceiptCorrectionCapture>(`/commerce/v1/accounting/manual/receipts/${paymentId}/allocation-correction`),
-  correctReceiptAllocation: (paymentId: string, request: {
-    correctionId: string; occurredAt: string; reason: string; costCenterId: string;
-    allocations: { lineId: string; receivableId: string; accountId: string; amount: number }[];
-  }) => apiClient.post<AccountingManualAcceptance>(
-    `/commerce/v1/accounting/manual/receipts/${paymentId}/allocation-correction`, request),
   supportCancellationCapture: (payableId: string) => apiClient.get<VoucherDraftPreparation>("/commerce/v1/accounting/support-cancellation-capture", { payableId }),
   saveVoucherDraft: (request: SaveVoucherDraft) => apiClient.put<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${request.documentId}`, request),
   discardVoucherDraft: (id: string, rowVersion: string) => apiClient.delete<{ deleted: boolean }>(
@@ -190,10 +181,12 @@ export const accountingApi = {
   cancelJournalVoucher: (sourceId: string, cancellationId: string, occurredAt: string) =>
     apiClient.post<AccountingManualAcceptance>(`/commerce/v1/accounting/manual/vouchers/${sourceId}/cancel`,
       { cancellationId, occurredAt }),
+  validateVoucherEdit: (id: string, versionId: string) => apiClient.get<boolean>(`/commerce/v1/accounting/manual/vouchers/${id}/edit-availability`, { versionId }),
   correctJournalVoucher: (sourceId: string, request: {
+    expectedVersionId: string;
     correctionId: string; occurredAt: string; reason: string; description: string;
     lines: Array<Pick<VoucherDraftLine,"accountId" | "partyId" | "costCenterId" | "description" | "debit" | "credit" |
-      "baseAmount" | "lineId" | "dueDate" | "reference" | "partySiteId">>;
+      "baseAmount" | "lineId" | "dueDate" | "reference" | "partySiteId" | "financialGroupId" | "paymentEvidence">>;
   }) => apiClient.post<AccountingManualAcceptance>(`/commerce/v1/accounting/manual/vouchers/${sourceId}/correction`, request),
   sendVoucherDraft: (id: string, rowVersion: string) => apiClient.post<VoucherDraft>(`/commerce/v1/accounting/manual/drafts/${id}/send`, { rowVersion }),
   accountOptions:(params:{page:number;pageSize:number;search?:string;expenseOnly?:boolean;liabilityOnly?:boolean;assetOnly?:boolean;accountId?:string;paymentType?:string;paymentBankId?:string;category?:string;financialFunction?:string})=>apiClient.get<{items:AccountingAccount[];page:number;pageSize:number;totalCount:number;totalPages:number}>("/commerce/v1/accounting/account-options",params),
@@ -281,6 +274,13 @@ export interface VoucherFiscalPreview {
   payableSourceLineId?:string|null;supplierPartySiteId?:string|null;
 }
 export interface SaveVoucherDraft { payloadVersion?:number|null;clonedFromDocumentId?:string|null;mainPartyId?:string|null;voucherTypeCode?:string|null;workSessionId?:string|null;fiscalCapture?:VoucherFiscalCapture|null; documentId:string;documentType:"ManualAccountingVoucher"|"AccountAdjustment";occurredAt:string;conceptCode:string;description:string;reference:string|null;lines:VoucherDraftLine[];adjustment:VoucherDraftAdjustment|null;rowVersion:string|null; }
-export interface VoucherDraftLineView { value:VoucherDraftLine;accountFunction?:string|null;requiresAccountFunctionReview?:boolean;accountCode:string|null;accountName:string|null;partyName:string|null;partyIdentification:string|null;costCenterName:string|null;validationError?:string|null;financialConceptCode?:string|null;financialConceptName?:string|null;financialConceptSideCode?:string|null; }
+export interface VoucherDraftLineView { value:VoucherDraftLine;accountFunction?:string|null;isPaymentLine?:boolean;requiresAccountFunctionReview?:boolean;accountCode:string|null;accountName:string|null;partyName:string|null;partyIdentification:string|null;costCenterName:string|null;validationError?:string|null;financialConceptCode?:string|null;financialConceptName?:string|null;financialConceptSideCode?:string|null; }
 export interface VoucherDraftPreparation { description:string;reference:string|null;mainPartyId:string;mainPartyName:string;mainPartyIdentification:string|null;lines:VoucherDraftLineView[]; }
-export interface VoucherDraft extends Omit<SaveVoucherDraft,"lines"> { mainPartyName?:string|null;mainPartyIdentification?:string|null;lines:VoucherDraftLineView[];currencyCode:string;rowVersion:string;sentAt:string|null;status:string;canEdit:boolean;canSend:boolean;row:AccountingDocumentRow;reversalDocumentId?:string|null;reversalStatus?:string|null;financialEffects?:{positions:{effectKind:string;subledgerKind:string}[];payments:{paymentId:string;advanceAmount:number;allocations:unknown[]}[];creditApplications:unknown[];directMovements:unknown[];unapplications?:unknown[]|null}|null;appliedPaymentMethods?:VoucherAppliedPaymentMethod[]|null; reversalCorrectionReason?:string|null; }
+export interface VoucherDraft extends Omit<SaveVoucherDraft,"lines"> { mainPartyName?:string|null;mainPartyIdentification?:string|null;lines:VoucherDraftLineView[];currencyCode:string;rowVersion:string;sentAt:string|null;status:string;canEdit:boolean;canSend:boolean;row:AccountingDocumentRow;reversalDocumentId?:string|null;reversalStatus?:string|null;financialEffects?:{positions:{positionId?:string;effectKind:string;subledgerKind:string;sourceLineId:string;amount:number;documentReference?:string|null}[];payments:{paymentId:string;advanceAmount:number;allocations:unknown[]}[];creditApplications:unknown[];directMovements:unknown[];unapplications?:unknown[]|null}|null;appliedPaymentMethods?:VoucherAppliedPaymentMethod[]|null; reversalCorrectionReason?:string|null; paymentVersion?: VoucherPaymentVersion | null; }
+interface VoucherPaymentVersion {
+  reversedLineCount: number;
+  lines: VoucherDraftLine[];
+  appliedPaymentMethods?: VoucherAppliedPaymentMethod[] | null;
+  tenderLineIds: string[];
+  openings?: NonNullable<VoucherDraft["financialEffects"]>["positions"] | null;
+}

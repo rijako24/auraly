@@ -195,9 +195,9 @@ Hallazgos que deben resolverse en el slice que los toque:
 
 ### Bandeja
 
-Conservar `/dashboard/financial-traceability`. Cabecera con título, **Nuevo comprobante** y **Reportes**. El botón **Ajuste de cartera** pertenece a Cuentas por cobrar/Cuentas por pagar, no se duplica aquí. Las filas ofrecen **Ver**, **Editar** y **Guardar comprobante** según estado, permisos y validación. Filtros combinables de fecha, origen, operación, estado contable, tercero, número y sede autorizada. Paginación y orden desde servidor; por defecto 25 documentos.
+Conservar `/dashboard/financial-traceability`. Cabecera con título, **Nuevo comprobante** y **Reportes**. Las filas ofrecen **Ver**, **Editar** y **Guardar comprobante** según estado, permisos y validación. Filtros combinables de fecha, origen, operación, estado contable, tercero, número y sede autorizada. Paginación y orden desde servidor; por defecto 25 documentos.
 
-En Cuentas por cobrar y por pagar, el encabezado ofrece **Ajuste de cartera** al usuario con permiso de captura manual. Abre el editor completo en un modal de la misma vista: primero se elige el tercero con el combo paginado y luego una factura u obligación de ese tercero. Los campos del ajuste permanecen bloqueados hasta cargar la obligación. El detalle de una factura abre el mismo modal con tercero y obligación seleccionados, mostrando número, valor original, saldo y vencimiento antes de editar el importe. Los indicadores de saldo pendiente, saldo vencido y número de facturas/obligaciones usan los agregados de la respuesta de terceros o facturas que está visible. La pestaña de pagos muestra su historial y conteo; no carga un directorio de terceros oculto para reconstruir saldos. El saldo a favor de proveedores corresponde al agregado de la pestaña de terceros. Una respuesta fallida muestra importes sin confirmar, no ceros inventados.
+En Cuentas por cobrar y por pagar, los indicadores de saldo pendiente, saldo vencido y número de facturas/obligaciones usan los agregados de la respuesta de terceros o facturas que está visible. La pestaña de pagos muestra su historial y conteo; no carga un directorio de terceros oculto para reconstruir saldos. El saldo a favor de proveedores corresponde al agregado de la pestaña de terceros. Una respuesta fallida muestra importes sin confirmar, no ceros inventados. Las notas crédito y devoluciones se registran desde sus módulos de ventas y compras. La cartera conserva la consulta y trazabilidad de los ajustes históricos.
 
 Columnas: fecha, número/referencia, operación, tercero o “Varios”, descripción, débitos, créditos, estado, comprobante ASI, fiscal y acciones. El filtro **Creados / Sin enviar** muestra todos los comprobantes guardados de ese alcance, no solo los del usuario que los elaboró. **Todos** los incluye junto a documentos automáticos; los creados nunca se presentan como ausencia contable.
 
@@ -3847,6 +3847,20 @@ directo puede leer una vez el detalle elegido porque la fila no trae la sede
 del proveedor; el egreso conserva la preparación por CxP exacta existente.
 La aceptación vuelve a comprobar cuentas, saldos, ámbito y concurrencia.
 
+La revisión de este flujo quita la selección previa de documentos para la
+captura manual. Cuentas por cobrar abre el recibo desde el encabezado, el
+cliente o la factura. Cuentas por pagar abre el egreso desde la fila del
+proveedor o el detalle de la obligación y conserva el encabezado para el pago
+directo. En la grilla de terceros, la acción de pago directo abre el modal de
+pago o abono y la acción contable abre el editor con el tercero seleccionado
+mediante una sola consulta acotada al tercero. Los accesos de
+compras y gastos siguen usando el mismo editor de egreso. Al entrar por una
+obligación, el editor carga su pendiente, auxiliar y centro de costo en una
+consulta acotada. Se pueden agregar documentos desde **Ver documentos** en el
+editor. Salir sin guardar vuelve a la cartera de origen y enviar vuelve a la
+bandeja del comprobante. El ajuste de proveedor por devolución o descuento
+entra por Compras; se conservan los ajustes históricos y sus movimientos.
+
 La finalización de una venta POS conserva su distribución e interacción. Todas
 las superficies, incluido POS web/Edge, consumen el mismo catálogo de formas
 por tenant y las mismas reglas
@@ -4645,8 +4659,7 @@ las entradas de cartera; la implementación manual no exige habilitar otro uso
 para el mismo documento. Omitir `UseForVouchers` al editar desde un cliente anterior
 conserva su valor. Las proyecciones `VoucherReceipts` y `VoucherPayments` de
 Comprobante contable general validan dirección, cuenta y sede en el servidor. La captura
-usa el selector paginado existente dentro de Detalles de la partida; muestra
-la cuenta de la forma y captura el importe sin vuelto. Permite varias formas
+de las formas muestra la cuenta y el importe sin vuelto. Permite varias formas
 del mismo tipo, hasta diez por documento, sin mezclar identidades configuradas
 con partidas monetarias del contrato anterior. La validación pertenece a
 `PaymentTenderBreakdown`; los recaudos nuevos aplican además la restricción de
@@ -4852,8 +4865,11 @@ esa forma. La evidencia específica depende del medio. En el comprobante
 contable general el usuario trabaja con el auxiliar. Se conserva la evidencia de
 pagos registrados anteriormente. Las aplicaciones vinculadas y las filas
 ordinarias del recibo se gestionan en la grilla sin abrir un detalle de pago.
-Los conceptos conservan sus vínculos y los documentos nuevos mantienen la
-captura de referencia y vencimiento cuando corresponde.
+Las referencias editables se registran en la fila. Los datos que solo
+corresponden a algunas partidas, como la evidencia del pago, la sede fiscal
+o el vencimiento de una nueva obligación, se abren debajo de la grilla en
+el mismo editor. Caja, banco y tarjetas conservan su evidencia sin campos
+de referencia documental ni vencimiento. Los conceptos conservan sus vínculos.
 
 «Actualizar estado» consulta el documento enviado. Se oculta en la captura y en
 borradores, y al terminar la contabilización ordinaria. Sigue disponible para
@@ -6236,37 +6252,97 @@ correcciones de una y cincuenta filas; no se aumenta su límite de dos segundos.
 
 ## Corrección de obligaciones y aplicaciones contabilizadas
 
-La corrección de un comprobante con cartera usa el asiento original para capturar
+Al pulsar **Editar** se valida la versión mostrada en la sede y el tenant activos.
+Abrir el comprobante para lectura no consulta la disponibilidad de las obligaciones.
+El editor manual usa una petición a `manual/vouchers/{id}/edit-availability` y una
+consulta por conjunto para la versión indicada. Un conflicto conserva la lectura y
+explica el bloqueo junto al botón. La consulta previa no reserva saldos. La aceptación
+revalida dentro de la transacción y rechaza una versión obsoleta o una obligación
+con pagos, anticipos aplicados, recaudos u otros movimientos. En una reasignación,
+la captura de aplicaciones hace su propia validación al entrar en edición, sin
+otra solicitud previa. El documento soporte contabilizado queda fuera del editor.
+
+Cada edición del genérico conserva el número y el documento raíz. Al reabrir se
+usan las partidas vigentes. La cantidad de partidas invertidas en la versión
+anterior delimita las líneas que se sustituyen, incluidas las de tesorería directa.
+La corrección de un comprobante con cartera usa el asiento vigente para capturar
 su inverso y el comprobante de reemplazo. Las obligaciones de origen deben seguir
 abiertas por el valor inicial, con su único movimiento de apertura y sin reservas
 activas de pago, cruce, cancelación o ajuste. La aceptación toma las reservas en
 el índice de posiciones del motor contable. El procesador cancela las aperturas
 originales y registra las nuevas en la transacción del asiento de corrección.
 
-La corrección de aplicaciones de un recibo conserva su importe, tercero y medios.
+En la pestaña **Recaudos**, la acción de corrección es **Anular recaudo**. La
+anulación registra un comprobante posterior vinculado a las aplicaciones
+originales. El usuario puede registrar el abono correcto desde Cuentas por
+cobrar. La captura de la anulación y la del nuevo abono administrativo trabajan
+fuera de caja. Si el recaudo tiene una conciliación bancaria vigente, la captura
+y la aceptación del comprobante la rechazan. La aceptación también verifica
+si una conciliación del cierre ya ajustó la aplicación original.
+
+La reasignación de aplicaciones de un recaudo conserva su importe, tercero y medios.
 El asiento reabre las obligaciones de origen y aplica el mismo importe a otros
 documentos elegibles de la sede. El procesador usa los efectos de cartera de la
 misma fuente contable para ambos movimientos. El historial de recaudos toma el
 destino de los movimientos contabilizados y conserva el recibo original como
 soporte. La corrección exige el período original abierto y, cuando el recaudo
 pertenece a una sesión de caja, que esa sesión esté abierta. Las partidas a
-reaplicar conservan el centro de costo de las aplicaciones originales. Los recaudos ya
-conciliados, las aplicaciones previamente corregidas y los recibos que contienen
-anticipos requieren su flujo de corrección correspondiente.
+reaplicar conservan el centro de costo de las aplicaciones originales.
+Los recaudos conciliados y los recibos con anticipos quedan fuera de la
+reasignación. Cada nueva distribución reemplaza las aplicaciones vigentes
+del mismo recaudo. La versión esperada corresponde al ID del recaudo en la
+primera edición y al último documento contabilizado en las siguientes.
+El historial muestra un único ingreso y sus aplicaciones vigentes. Admin conserva
+la lectura de esas reasignaciones históricas. Se conserva el contrato anterior
+de la API durante la actualización de los clientes que todavía abren ese editor.
+La retirada del contrato requiere completar la actualización y verificar que no
+queden capturas en curso.
 
 Editar comprobante y Editar recibo usan el formulario habitual del documento.
-Recibos de caja carga los abonos de Cartera en ese mismo formulario. La sección
-Ver documentos incorpora los abonos de destino en la grilla de partidas. El
-importe, los medios, el tercero y el centro de costo original del recibo quedan
-protegidos. El centro se obtiene por conjunto del asiento de origen. Cuando hay
-varios centros se conserva la validación de corrección por separado.
+El formulario registra la acción de edición como motivo técnico y conserva
+la trazabilidad sin un campo adicional. La reasignación carga las aplicaciones
+originales y permite incorporar los abonos de destino. Mantiene el importe,
+los medios, el tercero y el centro de costo de origen. El centro se obtiene
+por conjunto del asiento original. La reasignación requiere un único centro
+de costo. El comprobante contable muestra las obligaciones que registró y
+permite consultar la cartera del tercero en la misma grilla paginada.
 
-El documento conserva su consecutivo. La vista de impresión corregida muestra
-las partidas sustitutas del ajuste de comprobante. Para un recibo muestra los
-débitos originales y las aplicaciones de destino del ajuste. Identifica el
-asiento vinculado y comprueba el equilibrio antes de imprimir. Abre el original
-y el ajuste por sus identidades y reutiliza la caché del visor. Los libros y su
-vista de auditoría conservan las partidas persistidas de ambos asientos.
+El documento conserva su consecutivo. Al abrir un documento con la corrección
+contabilizada, el formulario y el visor de impresión consumen la misma proyección.
+Para un comprobante muestra las partidas sustitutas del ajuste. Para una
+reasignación muestra los débitos originales y las aplicaciones de destino. La proyección
+comprueba el equilibrio, consulta el original y el ajuste por sus identidades y
+comparte el resultado entre el formulario y el visor. Los libros y su vista de
+auditoría conservan las partidas persistidas de ambos asientos.
+
+### Edición de egresos y recibos manuales contabilizados
+
+El mismo editor carga las partidas, formas de pago y retenciones de la versión
+vigente, junto con una página de documentos del tercero. Incluye los documentos
+saldados por esa versión y suma su propio abono al disponible de edición. Se
+pueden cambiar documentos, valores, auxiliares de pago y retenciones conservando
+el número del comprobante. La acción registra el motivo técnico de auditoría.
+
+Cada corrección enlaza la versión contabilizada que revierte y el comprobante
+raíz. La aceptación verifica la versión esperada y reserva sus nuevas
+aplicaciones con el saldo que liberará esa misma corrección. El procesador usa
+los escritores de desaplicación, ajustes, pagos y diario en una transacción.
+Solo la versión vigente figura en los importes de pagos, recaudos y retenciones.
+El libro conserva la inversión y las partidas sustitutas. El mismo ID con el
+mismo contenido devuelve la aceptación previa. Dos guardados distintos sobre
+la misma versión generan un conflicto de versión.
+
+El formulario y la impresión presentan el comprobante habitual con los datos
+vigentes y su consecutivo. La referencia al asiento de ajuste pertenece al
+libro y a la trazabilidad contable.
+
+La edición completa requiere un período abierto, sin sesión de caja ni
+conciliación bancaria vigente. Los anticipos, cruces, decisiones de descuento
+y recaudos nativos conservan sus operaciones específicas. Los recibos manuales
+ya corregidos por la reasignación anterior conservan ese historial. Las primeras
+correcciones de egreso anteriores a la revisión indexada se resuelven por el
+vínculo existente. El detalle obtiene la última versión por su clave de sede y
+comprobante raíz, sin recorrer toda la cadena ni consultar por cada partida.
 
 El historial resuelve las aplicaciones vigentes en un conjunto. Si los filtros
 o el total de la sede requieren leer aplicaciones, se consultan sobre los
@@ -6282,7 +6358,7 @@ tiene un número propio.
 
 ## Retenciones elegidas en recibos y comprobantes
 
-En el recibo de caja, «Agregar retención» usa el [catálogo tributario](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo) para insertar una partida de débito con tercero, centro, base y cuenta configurada. Con varias facturas, la persona elige la factura.
+En el recibo de caja, «Ver documentos» permite desplegar «Retención del cliente» en cada factura aplicada. Se registra el importe ya descontado por el cliente y pendiente de reconocer en la factura. El [catálogo tributario](expenses-account-selection-and-withholdings-design.md#configuración-y-cálculo) ofrece reglas con cuenta de ventas y el valor retenido se captura explícitamente. La partida de débito comparte el tercero, sede, centro y vínculo de la factura. La ayuda de «Valor recibido» carga la diferencia de las partidas capturadas y toma en cuenta las retenciones y las demás formas registradas.
 
 En el egreso, cada factura aplicada despliega su captura de retención debajo de la fila de documentos. La fila muestra la observación de origen y permite plegar y volver a abrir la captura. El auxiliar se obtiene de la regla de compras y la partida de crédito conserva la factura, su tercero, sede y centro. La base y el importe se editan desde la factura. La partida muestra esos valores bloqueados. Una sola consulta carga el catálogo para las filas del egreso. Una partida vinculada comparte el grupo financiero de la obligación y el ajuste no monetario existente. Para una aplicación de 100 con retención de 10, el movimiento de caja es 90. Si cambia el valor aplicado, la base tributaria se conserva y el neto se actualiza. La aceptación valida la cuenta y su versión, descarta repeticiones de la misma regla en la factura de origen o en otro egreso y guarda el detalle tributario y el movimiento en la misma transacción. El control usa el índice existente de aplicaciones por posición y un solo comando para el conjunto capturado.
 
@@ -6292,7 +6368,7 @@ En el comprobante manual libre, la retención contable se captura en la partida 
 
 Los recibos de caja y los recaudos que se originan en Cartera comparten el editor del recibo. El asistente de balance calcula la diferencia entre débitos y créditos de todas las demás líneas y reemplaza el valor de la línea actual. Una descripción vacía de partida manual adopta la observación general. Mientras se consulta si hay un único centro activo para completar las partidas, el editor espera el resultado antes de habilitar el guardado. El documento soporte conserva sus validaciones.
 
-Al aceptar el envío, Recibos de caja y Trazabilidad financiera vuelven a la primera página de su listado. Guardar un borrador o recibir un rechazo conserva la captura. El propietario del listado vuelve a leer una sola página porque la respuesta del comando no incluye el orden ni el total filtrado. La fecha contable se ordena de forma descendente antes de paginar. Para la misma fecha se ordena por momento de registro descendente y, en caso de empate exacto, por identidad de origen. La fecha del listado usa el calendario de la sede en la versión 2 y conserva el del documento en la versión 1. La consulta de zona ya existente proporciona los intervalos necesarios, sin viajes adicionales. El procesamiento posterior y los reintentos no mueven el comprobante.
+Al aceptar el envío, Recibos de caja y Trazabilidad financiera vuelven a la primera página de su listado. Guardar un borrador o recibir un rechazo conserva la captura. El propietario del listado vuelve a leer una sola página porque la respuesta del comando no incluye el orden ni el total filtrado. El momento de registro se ordena de forma descendente antes de paginar, con desempate por identidad de origen. La fecha mostrada conserva la fecha efectiva del documento, incluida la fecha elegida al confirmar un pago de nómina. El rango por fecha sigue usando el calendario de la sede en la versión 2 y el del documento en la versión 1. El procesamiento posterior y los reintentos conservan la posición por registro.
 
 El listado muestra «Procesando» mientras el motor trabaja y «Contabilizado» cuando existe el resultado. El reloj es un indicador. «Actualizar», junto a los filtros, vuelve a consultar la página visible una vez y conserva los filtros. Abrir el detalle descarta una copia anterior cuando cambió su estado, asiento o anulación. No hay consultas periódicas ni una suscripción para estos listados. El nombre histórico `ManualVouchers` sigue admitido en la restricción de la bandeja para conservar filas previas. La aplicación ya no publica ni usa esa señal. Los avisos de sincronización de clientes y aprobaciones de caja mantienen su finalidad original.
 

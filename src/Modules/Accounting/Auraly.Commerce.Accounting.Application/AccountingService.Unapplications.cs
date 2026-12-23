@@ -12,14 +12,15 @@ public sealed record UnapplicationCandidate(Guid? AccountId, string? AccountCode
     bool FinancialDiscountDecided = false);
 
 public sealed record PaymentCorrectionTender(Guid? AccountId, string? AccountCode, string? AccountName,
-    string MethodCode, decimal Amount);
+    string MethodCode, decimal Amount, string? Reference, string? CardFranchiseCode, string? ApprovalNumber);
 
 public sealed record PaymentCorrectionApplication(Guid PositionId, Guid TransactionId, UnapplicationCandidate Original, decimal Amount);
 
 public sealed record PaymentCorrectionCandidate(Guid PaymentId, string DocumentNumber, decimal TotalAmount,
     IReadOnlyList<PaymentCorrectionApplication> Applications,
     IReadOnlyList<PaymentCorrectionTender> Tenders, DateTimeOffset? PaidAt = null,
-    Guid? CostCenterId = null, string? CostCenterName = null, Guid? OriginDocumentId = null);
+    Guid? CostCenterId = null, string? CostCenterName = null, Guid? OriginDocumentId = null, string? ReallocationBlockReason = null,
+    Guid? AllocationVersionId = null, bool HasBankReconciliation = false);
 
 public sealed partial class AccountingService
 {
@@ -29,12 +30,15 @@ public sealed partial class AccountingService
         DemandReceiptReallocation(user);
         var payment = await store.GetPaymentCorrectionAsync(user, "Receivable", paymentId, token);
         if (payment is null) return null;
+        if (payment.ReallocationBlockReason is { } reason) throw new AccountingConflictException(reason);
         var party = ValidateReceiptReallocationShape(payment);
         foreach (var application in payment.Applications) ValidateUnapplicationCandidate(application.Original);
         if (payment.Applications.Any(item => item.Original.AvailableAmount != item.Amount))
             throw new AccountingConflictException("El recibo tiene aplicaciones previamente corregidas.");
         if (payment.CostCenterId is not { } centerId || payment.PaidAt is not { } paidAt || payment.OriginDocumentId is not { } originId)
             throw new AccountingConflictException("El recibo requiere un centro de costo único en sus aplicaciones originales.");
+        if (payment.Applications.Sum(item => item.Amount) != payment.TotalAmount)
+            throw new AccountingConflictException("Las aplicaciones no coinciden con el recaudo. Revisa sus anticipos y retenciones.");
         var tenders = payment.Tenders.Select(tender => new VoucherDraftLineView(
             new(tender.AccountId, party.PartyId, centerId, tender.MethodCode, tender.Amount, 0m),
             tender.AccountCode, tender.AccountName, party.PartyName, party.PartyIdentification, payment.CostCenterName));
@@ -46,7 +50,7 @@ public sealed partial class AccountingService
             payment.Applications.Select(item => new ReceiptOriginalApplication(item.PositionId, item.Original.DocumentNumber, item.Amount)).ToArray(),
             paidAt, centerId, payment.CostCenterName, originId,
             new($"Recibo de caja {payment.DocumentNumber}", payment.DocumentNumber, party.PartyId,
-                party.PartyName, party.PartyIdentification, [.. tenders, .. originalLines]));
+                party.PartyName, party.PartyIdentification, [.. tenders, .. originalLines]), payment.AllocationVersionId);
     }
 
     public async Task<AccountingManualDocumentAcceptance> ReallocateReceiptAsync(AccountingUserIdentity user,
@@ -60,7 +64,10 @@ public sealed partial class AccountingService
                 item.LineId == Guid.Empty || item.ReceivableId == Guid.Empty || item.AccountId == Guid.Empty) ||
             request.Allocations.Select(item => item.ReceivableId).Distinct().Count() != request.Allocations.Count)
             throw new AccountingValidationException("Indica el motivo, los documentos de destino y el valor que se aplicará a cada uno.");
-        var payment = await store.GetPaymentCorrectionAsync(user, "Receivable", paymentId, token)
+        var expected = request.ExpectedVersionId ?? paymentId;
+        if (expected == Guid.Empty || expected == request.CorrectionId)
+            throw new AccountingValidationException("Identifica la versión del recibo que quieres editar.");
+        var payment = await store.GetPaymentCorrectionAsync(user, "Receivable", paymentId, token, expected)
             ?? throw new AccountingConflictException("El recaudo original no tiene aplicaciones contabilizadas en esta sede.");
         var party = ValidateReceiptReallocationShape(payment);
         if (request.Allocations.Any(item => item.Amount > payment.TotalAmount) ||
@@ -78,7 +85,8 @@ public sealed partial class AccountingService
         return await AcceptJournalAsync(user, new ConfirmManualAccountingVoucherRequest(request.CorrectionId, user.BusinessId,
             request.OccurredAt, "MANUAL_VOUCHER", "Corrección de aplicaciones del recibo", [.. inverse, .. destinations],
             party.PartyId, Reference: payment.DocumentNumber, PayloadVersion: 4, VoucherTypeCode: "Accounting", CurrencyCode: "COP",
-            ReversesDocumentId: paymentId, CorrectionReason: request.Reason.Trim(), ReallocatedReceiptId: paymentId), token);
+            ReversesDocumentId: expected, CorrectionReason: request.Reason.Trim(), ReallocatedReceiptId: paymentId,
+            PaymentRevision: expected == paymentId ? null : new(paymentId, 0)), token);
     }
 
     private static void DemandReceiptReallocation(AccountingUserIdentity user)
@@ -111,6 +119,8 @@ public sealed partial class AccountingService
         AccountingVoucherFinancialValidation.DemandPaymentPermission(user, payable);
         var payment = await store.GetPaymentCorrectionAsync(user, kind, paymentId, token);
         if (payment is null) return null;
+        if (payment.HasBankReconciliation)
+            throw new AccountingConflictException("El recaudo tiene una conciliación bancaria vigente. Desvincúlala antes de anularlo.");
         foreach (var item in payment.Applications) ValidateUnapplicationCandidate(item.Original);
         if (payment.Applications.Count > 100 || payment.Tenders.Count is < 1 or > 100 ||
             payment.Applications.Select(item => item.Original.PartyId).Distinct().Count() != 1 ||
@@ -130,25 +140,27 @@ public sealed partial class AccountingService
                 var original = item.Original;
                 var sourceLineId = ids.NewId();
                 originLineId ??= sourceLineId;
-                var line = new VoucherDraftLine(original.AccountId, original.PartyId, null,
+                var line = new VoucherDraftLine(original.AccountId, original.PartyId, payment.CostCenterId,
                     $"Reabrir {original.DocumentNumber}", payable ? 0m : original.AvailableAmount,
                     payable ? original.AvailableAmount : 0m, original.DocumentNumber,
                     ExistingPosition: new(kind, item.PositionId, item.TransactionId),
                     LineId: sourceLineId, FinancialGroupId: originLineId, PartySiteId: siteGroup.Key);
                 lines.Add(new(line, original.AccountCode, original.AccountName,
-                    original.PartyName, original.PartyIdentification, null));
+                    original.PartyName, original.PartyIdentification, payment.CostCenterName));
             }
             for (var index = 0; index < payment.Tenders.Count && groupAmount > 0; index++)
             {
                 var amount = decimal.Min(groupAmount, tenderRemainders[index]);
                 if (amount == 0) continue;
                 var tender = payment.Tenders[index];
-                var line = new VoucherDraftLine(tender.AccountId, first.PartyId, null,
+                var line = new VoucherDraftLine(tender.AccountId, first.PartyId, payment.CostCenterId,
                     $"Reversar {tender.MethodCode} registrado",
-                    payable ? amount : 0m, payable ? 0m : amount,
-                    LineId: ids.NewId(), FinancialGroupId: originLineId, PartySiteId: siteGroup.Key);
+                    payable ? amount : 0m, payable ? 0m : amount, Reference: tender.Reference,
+                    LineId: ids.NewId(), FinancialGroupId: originLineId, PartySiteId: siteGroup.Key,
+                    PaymentEvidence: tender.CardFranchiseCode is not null || tender.ApprovalNumber is not null
+                        ? new(tender.CardFranchiseCode, tender.ApprovalNumber) : null);
                 lines.Add(new(line, tender.AccountCode, tender.AccountName,
-                    first.PartyName, first.PartyIdentification, null));
+                    first.PartyName, first.PartyIdentification, payment.CostCenterName));
                 tenderRemainders[index] -= amount;
                 groupAmount -= amount;
             }

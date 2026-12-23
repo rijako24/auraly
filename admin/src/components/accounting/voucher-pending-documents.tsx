@@ -30,7 +30,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
   linked: LinkedPosition[]; remainingLineCapacity: number;
   crossTargets: ReadonlyArray<VoucherCreditTarget>;
   onCross: (position: AccountingOpenPosition, targetLineId: string, amount: number) => void;
-  onAdd: (lines: VoucherDraftLineView[], position: AccountingOpenPosition) => void; onOpenOrigin: (id: string) => void;
+  onAdd?: (lines: VoucherDraftLineView[], position: AccountingOpenPosition) => void; onOpenOrigin: (id: string) => void;
   addBlockReason?: string;
   getWithholding?: GetWithholding;
 }) {
@@ -81,7 +81,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
       (adjustment === 0 || !!discountAccountId));
 
   function add() {
-    if (!canAdd || addBlockReason || amount === null) return;
+    if (!onAdd || !canAdd || addBlockReason || amount === null) return;
     onAdd(createVoucherPositionLines(position, amount, decision), position);
   }
 
@@ -103,7 +103,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
       {(details || position.availableAmount !== position.outstandingAmount) && <p className="text-xs text-muted-foreground">Disponible: {money.format(position.availableAmount)}</p>}
       {linkedAmount !== null && linkedAmount !== amount && <p className="text-xs text-primary">En este comprobante: {money.format(linkedAmount)}</p>}</td>
     {details && <td className="p-2 whitespace-nowrap">{position.overdueDays == null ? "—" : position.overdueDays === 0 ? "Al día" : `${position.overdueDays} días`}</td>}
-    <td className="min-w-0 p-2">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Abono</span>}<div className="flex w-full min-w-0 max-w-44 items-center gap-1">
+    {onAdd && <><td className="min-w-0 p-2">{!details && <span className="block text-xs text-muted-foreground sm:hidden">Abono</span>}<div className="flex w-full min-w-0 max-w-44 items-center gap-1">
         <div className="min-w-0 flex-1"><FormattedNumberInput kind="currency" placeholder="0" ariaLabel={`Abono a ${documentLabel}`} value={amount ?? ""} onValueChange={setAmount} /></div>
         <Button type="button" size="icon" variant="outline" className="shrink-0" title="Usar saldo disponible"
           aria-label={"Usar saldo disponible de " + documentLabel}
@@ -119,14 +119,15 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
       : <Button size="sm" disabled={!canAdd || !!addBlockReason} onClick={add}>{editableLinked.length === 1 ? "Actualizar abono" : "Agregar a partidas"}</Button>}
       {withholding && <Button type="button" size="sm" variant="ghost" disabled={withholding.disabled}
         aria-expanded={withholding.active} aria-controls={withholding.active ? `retencion-${position.subledgerId}` : undefined}
-        onClick={() => withholding.setOpen(!withholding.active)}>{withholding.active ? "Ocultar retenciones" : "Agregar retención"}</Button>}</div>
-      {addBlockReason && <p className="mt-1 max-w-56 text-xs text-muted-foreground">{addBlockReason}</p>}</td>
+        onClick={() => withholding.setOpen(!withholding.active)}>{withholding.active ? "Ocultar retenciones" :
+          voucherTypeCode === "CashReceipt" ? "Retención del cliente" : "Agregar retención"}</Button>}</div>
+      {addBlockReason && <p className="mt-1 max-w-56 text-xs text-muted-foreground">{addBlockReason}</p>}</td></>}
   </tr>
-  {withholding?.active && <tr className={`border-t bg-muted/20 ${details ? "" : "block sm:table-row"}`}>
+  {onAdd && withholding?.active && <tr className={`border-t bg-muted/20 ${details ? "" : "block sm:table-row"}`}>
     <td id={`retencion-${position.subledgerId}`} colSpan={details ? 9 : 4}
       className={`min-w-0 p-3 ${details ? "" : "block sm:table-cell"}`}>{withholding.content}</td>
   </tr>}
-  {crossOpen && assistedCredit && <tr className="border-t bg-muted/20"><td colSpan={details ? 9 : 4} className="space-y-2 px-3 py-3 text-sm">
+  {onAdd && crossOpen && assistedCredit && <tr className="border-t bg-muted/20"><td colSpan={details ? 9 : 4} className="space-y-2 px-3 py-3 text-sm">
     <p>Selecciona la obligación que cubrirá este saldo a favor. El cruce agrega sus dos partidas y reduce el importe pendiente de cubrir con dinero nuevo; no cambia el dinero registrado.</p>
     {targets.length === 0 ? <p>Agrega primero la factura que quieres cubrir desde esta lista.</p> : <div className="flex flex-wrap items-center gap-3">
       <Select value={target ? targetId : ""} onValueChange={setTargetId}><SelectTrigger className="w-full max-w-80" aria-label={`Factura para cruzar ${position.documentNumber}`}><SelectValue placeholder="Seleccionar factura agregada" /></SelectTrigger>
@@ -135,7 +136,7 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
       {target && amount !== null && amount > targetAmount && <p role="alert" className="text-xs text-destructive">El cruce supera el abono seleccionado para esa factura.</p>}
     </div>}
   </td></tr>}
-  {(discountAvailable || position.openingLinkIssue || position.currencyCode !== "COP" || !assistedCredit && editableLinked.length > 1 || linked.some(item => item.financialDiscountEarned != null)) &&
+  {onAdd && (discountAvailable || position.openingLinkIssue || position.currencyCode !== "COP" || !assistedCredit && editableLinked.length > 1 || linked.some(item => item.financialDiscountEarned != null)) &&
     <tr className="border-t bg-muted/20"><td colSpan={details ? 9 : 4} className="px-3 py-2 text-xs">
       {position.openingLinkIssue && <p role="alert" className="text-destructive">{position.openingLinkIssue}</p>}
       {position.currencyCode !== "COP" && <p role="alert" className="text-destructive">Este saldo requiere conciliación de moneda antes de aplicarse en COP.</p>}
@@ -154,15 +155,15 @@ function PendingDocumentRow({ position, kind, voucherTypeCode, details, linked, 
 }
 
 export function VoucherPendingDocuments({ businessId, documentId, occurredAt, voucherTypeCode, partyId,
-  remainingLineCapacity, linkedPositions, crossTargets, onCross, onAdd, receivableSelectionLimit, receiptOriginalDocuments,
-  getWithholding, onDocumentViewChange }: {
+  remainingLineCapacity, linkedPositions, crossTargets, onCross, onAdd, receivableSelectionLimit,
+  getWithholding, onDocumentViewChange, editingPaymentVersionId }: {
   businessId: string; documentId: string; occurredAt: string; voucherTypeCode?: string | null; partyId: string;
   remainingLineCapacity: number; linkedPositions: ReadonlyArray<LinkedPosition>;
   crossTargets: ReadonlyArray<VoucherCreditTarget>;
   onCross: (position: AccountingOpenPosition, targetLineId: string, amount: number) => void;
-  onAdd: (lines: VoucherDraftLineView[], position: AccountingOpenPosition) => void;
+  onAdd?: (lines: VoucherDraftLineView[], position: AccountingOpenPosition) => void;
   receivableSelectionLimit?: number;
-  receiptOriginalDocuments?: readonly string[];
+  editingPaymentVersionId?: string;
   getWithholding?: GetWithholding;
   onDocumentViewChange?: () => void;
 }) {
@@ -174,7 +175,8 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
   const disbursement = voucherTypeCode === "Disbursement";
   const eligibleKind = (code: string) => (!cashReceipt || code === "Receivable" || code === "CustomerCredit") &&
     (!disbursement || code === "Payable" || code === "SupplierCredit");
-  const effectiveKind = receiptOriginalDocuments ? "Receivable" : kind !== "All" && !eligibleKind(kind) ? "All" : kind;
+  const effectiveKind = editingPaymentVersionId && cashReceipt ? "Receivable" : editingPaymentVersionId ? "Payable"
+    : kind !== "All" && !eligibleKind(kind) ? "All" : kind;
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -183,10 +185,11 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
   const [dueTo, setDueTo] = useState("");
   const [originId, setOriginId] = useState<string | null>(null);
   useEffect(() => { const timer = window.setTimeout(() => { setSearch(searchInput); setPage(1); }, 300); return () => window.clearTimeout(timer); }, [searchInput]);
-  const positions = useQuery({ queryKey: ["voucher-position-options", businessId, documentId, effectiveKind, cashReceipt, disbursement, partyId, accountId, dueFrom, dueTo, search, page, occurredAt.slice(0, 10)],
+  const positions = useQuery({ queryKey: ["voucher-position-options", businessId, documentId, effectiveKind, cashReceipt, disbursement, partyId, accountId, dueFrom, dueTo, search, page, occurredAt.slice(0, 10), editingPaymentVersionId],
     queryFn: () => accountingApi.openPositions({ subledgerKind: effectiveKind, partyId, page, pageSize: 10, search: search || undefined,
       accountId: accountId || undefined, dueFrom: dueFrom || undefined, dueTo: dueTo || undefined,
-      effectiveOn: occurredAt.slice(0, 10), voucherTypeCode: cashReceipt ? "CashReceipt" : disbursement ? "Disbursement" : undefined }), enabled: !!partyId, staleTime: 60_000 });
+      effectiveOn: editingPaymentVersionId ? undefined : occurredAt.slice(0, 10),
+      voucherTypeCode: cashReceipt ? "CashReceipt" : disbursement ? "Disbursement" : undefined, editingPaymentVersionId }), enabled: !!partyId, staleTime: 60_000 });
   const totalPages = Math.ceil((positions.data?.totalCount ?? 0) / 10);
   const selectedReceivables = new Set(linkedPositions.filter(item => item.subledgerKind === "Receivable" && item.amount > 0).map(item => item.subledgerId));
 
@@ -196,14 +199,14 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
     setPage(1);
   }
 
-  return <section id="voucher-pending-documents" aria-label="Documentos pendientes del tercero" className="min-w-0 space-y-2 border-t p-3">
+  return <section aria-label="Documentos pendientes del tercero" className="min-w-0 space-y-2 border-t p-3">
     <div>
-      <p className="text-xs text-muted-foreground">Escribe el abono en cada documento y pulsa Agregar a partidas. El saldo se actualiza al contabilizar.</p>
+      <p className="text-xs text-muted-foreground">{onAdd ? "Escribe el abono en cada documento y pulsa Agregar a partidas. El saldo se actualiza al contabilizar." : "Consulta los saldos del tercero mientras editas el comprobante."}</p>
       {details && positions.data?.referenceDate && <p className="text-xs text-muted-foreground">Saldos y edad consultados al {positions.data.referenceDate.split("-").reverse().join("/")}. La fecha del pago se registra por separado.</p>}</div>
     <div className="flex items-start justify-between gap-2">
     <details className="min-w-0 flex-1 text-sm" onToggle={event => setFiltersOpen(event.currentTarget.open)}><summary className="cursor-pointer font-medium">Filtros</summary>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        {!receiptOriginalDocuments && <div className="space-y-1"><Label>Tipo de saldo</Label><div className="flex gap-1"><Select value={effectiveKind === "All" ? "" : effectiveKind} onValueChange={value => { if (supportedKind(value)) changeFilter(() => setKind(value)); }}>
+        {!editingPaymentVersionId && <div className="space-y-1"><Label>Tipo de saldo</Label><div className="flex gap-1"><Select value={effectiveKind === "All" ? "" : effectiveKind} onValueChange={value => { if (supportedKind(value)) changeFilter(() => setKind(value)); }}>
           <SelectTrigger aria-label="Tipo de saldo pendiente"><SelectValue placeholder="Todos los saldos" /></SelectTrigger>
           <SelectContent>{kinds.data?.filter(item => supportedKind(item.code) && eligibleKind(item.code)).map(item =>
             <SelectItem key={item.id} value={item.code}>{item.label}</SelectItem>)}</SelectContent>
@@ -227,17 +230,18 @@ export function VoucherPendingDocuments({ businessId, documentId, occurredAt, vo
         <th className="p-2 text-right">Original</th><th className="p-2 text-right">Abonado / pagado</th><th className="p-2 text-right">Otros movimientos</th></>}
         <th className="p-2 text-right">Saldo</th>
         {details && <th className="p-2">Edad de cartera</th>}
-        <th className="p-2">Valor a aplicar</th><th className="p-2">Acción</th></tr></thead><tbody className={details ? undefined : "block sm:table-row-group"}>
-        {positions.data.items.map(position => <PendingDocumentRow key={`${position.subledgerKind}:${position.subledgerId}`} position={position} details={details} kind={position.subledgerKind}
+        {onAdd && <><th className="p-2">Valor a aplicar</th><th className="p-2">Acción</th></>}</tr></thead><tbody className={details ? undefined : "block sm:table-row-group"}>
+        {positions.data.items.map(position => {
+          return <PendingDocumentRow key={`${position.subledgerKind}:${position.subledgerId}`} position={position} details={details} kind={position.subledgerKind}
           voucherTypeCode={voucherTypeCode} remainingLineCapacity={remainingLineCapacity}
-          addBlockReason={receiptOriginalDocuments?.includes(position.subledgerId) ? "El recibo ya se aplicó a este documento." :
-            position.subledgerKind === "Receivable" && receivableSelectionLimit !== undefined &&
+          addBlockReason={position.subledgerKind === "Receivable" && receivableSelectionLimit !== undefined &&
             !selectedReceivables.has(position.subledgerId) && selectedReceivables.size >= receivableSelectionLimit
             ? "El recibo tiene varias formas de pago. Retira las formas adicionales para agregar otra factura." : undefined}
           crossTargets={crossTargets} onCross={onCross}
           linked={linkedPositions.filter(item => item.subledgerKind === position.subledgerKind && item.subledgerId === position.subledgerId)}
           getWithholding={getWithholding}
-          onAdd={onAdd} onOpenOrigin={setOriginId} />)}
+          onAdd={onAdd} onOpenOrigin={setOriginId} />;
+        })}
       </tbody></table></div>
       {positions.data.items.length === 0 && <p className="text-sm text-muted-foreground">No hay documentos pendientes para este tercero y filtro.</p>}
       {totalPages > 1 && <div className="flex items-center justify-end gap-2 text-sm"><Button variant="outline" size="sm" disabled={page <= 1} onClick={() => { onDocumentViewChange?.(); setPage(value => value - 1); }}>Anterior</Button>

@@ -20,6 +20,7 @@ export default defineConfig(base, {
     "reporting-projection-real-dev.spec.ts",
     "sales-modes-real.spec.ts",
     "voucher-disbursement-withholdings.spec.ts",
+    "voucher-journal-correction.spec.ts",
   ],
   use: {
     baseURL: "https://proud-moss-0d9cf540f.7.azurestaticapps.net",

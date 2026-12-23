@@ -384,8 +384,12 @@ public sealed partial class SqlAccountingStore
             LEFT JOIN dbo.AccountingEntries entry ON entry.EntryId=job.EntryId
             LEFT JOIN dbo.FiscalDocuments fiscal ON fiscal.DocumentId=job.SourceDocumentId AND fiscal.BusinessId=@BusinessId
             LEFT JOIN dbo.FiscalDocumentProcesses fiscalProcess ON fiscalProcess.DocumentId=fiscal.DocumentId AND fiscalProcess.BusinessId=@BusinessId
-            LEFT JOIN dbo.AccountingSourceDocuments reversal ON reversal.ReversesDocumentId=job.SourceDocumentId
-              AND reversal.TenantId=@TenantId AND reversal.BusinessId=@BusinessId
+            OUTER APPLY accounting.LatestVoucherPaymentRevision(@TenantId,@BusinessId,
+              CASE WHEN job.SourceDocumentType=N'ReceivablePayment' OR accepted.VoucherTypeCode IN(N'Disbursement',N'CashReceipt',N'Accounting') THEN job.SourceDocumentId END) latest
+            LEFT JOIN dbo.AccountingSourceDocuments firstReversal ON latest.SourceDocumentId IS NULL
+              AND firstReversal.ReversesDocumentId=job.SourceDocumentId AND firstReversal.TenantId=@TenantId AND firstReversal.BusinessId=@BusinessId
+            LEFT JOIN dbo.AccountingSourceDocuments reversal ON reversal.SourceDocumentId=COALESCE(latest.SourceDocumentId,firstReversal.SourceDocumentId)
+              AND reversal.SourceDocumentType=N'ManualAccountingVoucher' AND reversal.TenantId=@TenantId AND reversal.BusinessId=@BusinessId
             LEFT JOIN dbo.AccountingPostingJobs reversalJob ON reversalJob.SourceDocumentId=reversal.SourceDocumentId
               AND reversalJob.SourceDocumentType=reversal.SourceDocumentType
               AND reversalJob.TenantId=@TenantId AND reversalJob.BusinessId=@BusinessId
@@ -438,21 +442,13 @@ public sealed partial class SqlAccountingStore
 
     private static string TraceabilityDocumentsSql(string? search, Guid? partyId, bool filterStatus, int dateRangeVersion, Guid? financialConceptId) =>
             TraceabilityDocumentKeysSql(search, partyId, dateRangeVersion, includeEntry: false, reuseAcceptedPartyMetadata: !filterStatus, financialConceptId: financialConceptId) + TraceabilityVoucherFilterSql + "\n" +
-            (dateRangeVersion == 2 ? """
-            SELECT [Start],[End],Seconds INTO #DayOffsets
-            FROM OPENJSON(@DayOffsets) WITH ([Start] datetimeoffset(7),[End] datetimeoffset(7),Seconds int);
-            """ : "") + "\n" + $"""
+            """
             -- The same filtered query can switch from five to 50,005 keys.
             -- Size this page sort for its current set, not a prior party's grant.
-            -- Vouchers capture a calendar date (often noon). A GUID is not a timestamp.
-            SELECT job.SourceDocumentId,job.SourceDocumentType,job.OccurredAt,job.Status,job.RegisteredAt,
-              { (dateRangeVersion == 2
-                ? "CONVERT(date,DATEADD(second,zone.Seconds,SWITCHOFFSET(job.OccurredAt,0)))"
-                : "CONVERT(date,job.OccurredAt)") } AccountingDay
+            SELECT job.SourceDocumentId,job.SourceDocumentType,job.OccurredAt,job.Status,job.RegisteredAt
             INTO #DocumentPageKeys
             FROM #DocumentKeys job
-            {(dateRangeVersion == 2 ? "JOIN #DayOffsets zone ON job.OccurredAt>=zone.[Start] AND job.OccurredAt<zone.[End]" : "")}
-            ORDER BY AccountingDay DESC,job.RegisteredAt DESC,job.SourceDocumentId,job.SourceDocumentType
+            ORDER BY job.RegisteredAt DESC,job.SourceDocumentId,job.SourceDocumentType
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY OPTION(RECOMPILE);
             SELECT page.*,entry.EntryId INTO #DocumentPage FROM #DocumentPageKeys page
             LEFT JOIN dbo.AccountingEntries entry ON entry.SourceDocumentId=page.SourceDocumentId

@@ -82,4 +82,8 @@ public sealed record VoucherDraftView(
     Guid? ReversalDocumentId = null,
     string? ReversalStatus = null,
     IReadOnlyList<VoucherAppliedPaymentMethod>? AppliedPaymentMethods = null,
-    string? ReversalCorrectionReason = null);
+    string? ReversalCorrectionReason = null,
+    VoucherPaymentVersion? PaymentVersion = null);
+
+public sealed record VoucherPaymentVersion(int ReversedLineCount, IReadOnlyList<ManualVoucherLineRequest> Lines,
+    IReadOnlyList<VoucherAppliedPaymentMethod>? AppliedPaymentMethods, IReadOnlyList<Guid> TenderLineIds, IReadOnlyList<VoucherFinancialPositionEffect>? Openings = null);

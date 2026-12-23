@@ -90,7 +90,8 @@ internal static class SqlPaymentMethodResolver
               OR (@Usage=N'SupplierPayments' AND form.UseForSupplierPayments=1)
               OR (@Usage=N'Sales' AND form.UseForSales=1) OR (@Usage=N'Payroll' AND form.UseForPayroll=1))
               AND readiness.SourceType=CASE @Usage WHEN N'SupplierPayments' THEN N'SupplierPaymentMethod'
-                WHEN N'Sales' THEN N'PosPaymentMethod' ELSE N'CustomerPaymentMethod' END;
+                WHEN N'Sales' THEN N'PosPaymentMethod' ELSE N'CustomerPaymentMethod' END
+            OPTION(LOOP JOIN, MAXDOP 1);
             UPDATE form SET TypeLockedAt=SYSUTCDATETIME()
             FROM reference.PaymentMethods form JOIN OPENJSON(@Ids) WITH(Id uniqueidentifier '$') input
               ON input.Id=form.PaymentMethodId

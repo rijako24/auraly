@@ -167,6 +167,11 @@ BEGIN
         OR EXISTS(SELECT 1 FROM @CreditPositions WHERE Currency IS NULL OR Currency<>N'COP' OR Status=N'Cancelled')
         THROW 51849,N'The application requires positions in scope with their currency and credit nature reconciled.',1;
       DECLARE @ApplicationError nvarchar(2048);
+      DECLARE @Reopened TABLE(BusinessId uniqueidentifier,Kind nvarchar(16),PositionId uniqueidentifier,
+        Amount decimal(19,4),PRIMARY KEY(BusinessId,Kind,PositionId));
+      IF (SELECT COUNT(*) FROM @NewManualSources)=1
+        INSERT @Reopened SELECT source.BusinessId,restored.SubledgerKind,restored.PositionId,restored.Amount
+        FROM @NewManualSources source CROSS APPLY accounting.DisbursementCorrectionReopenedAmounts(source.Payload) restored;
       SELECT TOP(1) @ApplicationError=CASE WHEN available.SourceCancelled=1
           THEN N'No se aplicó el cruce: el documento de origen fue anulado. Sus saldos se conservan.'
           WHEN available.PendingCancellationCount>0
@@ -176,8 +181,11 @@ BEGIN
         JOIN(SELECT BusinessId,Kind,PositionId,SUM(Amount) Amount FROM @CreditTargets
           WHERE EffectKind IN(N'CreditApplication',N'Cancellation',N'Adjustment',N'Reapplication') GROUP BY BusinessId,Kind,PositionId) requested
           ON requested.BusinessId=position.BusinessId AND requested.Kind=position.Kind AND requested.PositionId=position.PositionId
+        LEFT JOIN @Reopened restored ON restored.BusinessId=position.BusinessId AND restored.PositionId=position.PositionId
+          AND restored.Kind=position.Kind
         CROSS APPLY accounting.ObligationAvailability(position.BusinessId,position.Kind,position.PositionId,position.Outstanding,NULL) available
-        WHERE available.SourceCancelled=1 OR available.PendingCancellationCount>0 OR requested.Amount>available.AvailableAmount
+        WHERE available.SourceCancelled=1 OR available.PendingCancellationCount>0
+          OR requested.Amount>available.AvailableAmount+COALESCE(restored.Amount,0)
         ORDER BY position.BusinessId,position.Kind,position.PositionId;
       IF @ApplicationError IS NOT NULL THROW 51848,@ApplicationError,1;
 
@@ -250,6 +258,23 @@ BEGIN
           WHERE CONVERT(date,source.OccurredAt)<CONVERT(date,
             SWITCHOFFSET(original.OccurredAt,DATEPART(TZOFFSET,source.OccurredAt))))
         THROW 51851,N'No se desaplicó el movimiento: selecciona la aplicación original de esta obligación, su contrapartida y una fecha posterior o igual.',1;
+      -- Annulling a receipt reverses treasury. Revalidate its original bank
+      -- allocation within acceptance, even if the draft was opened beforehand.
+      IF EXISTS(SELECT 1 FROM @Sources source
+        CROSS APPLY OPENJSON(source.Payload,'$.FinancialEffects.Unapplications')
+          WITH(SubledgerKind nvarchar(16),PositionId uniqueidentifier,ReversesTransactionId uniqueidentifier,
+               ReversedTransactionType nvarchar(24)) reversal
+        JOIN @OriginalSettlements original ON original.BusinessId=source.BusinessId AND original.Kind=reversal.SubledgerKind
+          AND original.PositionId=reversal.PositionId AND original.TransactionId=reversal.ReversesTransactionId
+        JOIN accounting.PortfolioPaymentOrigins origin ON origin.TenantId=@TenantId AND origin.BusinessId=original.BusinessId
+          AND origin.SubledgerKind=original.Kind AND origin.PaymentId=original.PaymentId
+        JOIN dbo.AccountingEntries entry ON entry.TenantId=origin.TenantId AND entry.BusinessId=origin.BusinessId
+          AND entry.SourceDocumentType=origin.SourceDocumentType AND entry.SourceDocumentId=origin.SourceDocumentId
+        JOIN accounting.BankReconciliationAllocations allocation WITH(HOLDLOCK)
+          ON allocation.EntryId=entry.EntryId AND allocation.ReversedAt IS NULL
+        WHERE source.DocumentType=N'ManualAccountingVoucher' AND reversal.SubledgerKind=N'Receivable'
+          AND reversal.ReversedTransactionType=N'PaymentReturn')
+        THROW 51848,N'El recaudo tiene una conciliación bancaria vigente. Desvincúlala antes de anularlo.',1;
       IF EXISTS(SELECT 1 FROM (SELECT DISTINCT BusinessId,WorkSessionId FROM @OriginalSettlements WHERE WorkSessionId IS NOT NULL) session
         JOIN dbo.WorkSessions closedSession ON closedSession.WorkSessionId=session.WorkSessionId AND closedSession.BusinessId=session.BusinessId
         JOIN dbo.WorkSessionClosures closure ON closure.WorkSessionId=closedSession.WorkSessionId
@@ -280,7 +305,8 @@ BEGIN
     INSERT dbo.AccountingSourceDocuments
       (SourceDocumentId,SourceDocumentType,TenantId,BusinessId,PayloadJson,PayloadHash,
        OccurredAt,AcceptedAt,AccountingEntryRequired,ReversesDocumentId,
-       CorrectsSaleDocumentId,PaymentCorrectionVerificationKey,PaymentCorrectionClosureId)
+       CorrectsSaleDocumentId,PaymentCorrectionVerificationKey,PaymentCorrectionClosureId,
+       VoucherRevisionRootId,VoucherRevisionNumber)
     OUTPUT inserted.SourceDocumentId,inserted.SourceDocumentType INTO @Accepted
     SELECT i.DocumentId,i.DocumentType,@TenantId,i.BusinessId,i.Payload,i.PayloadHash,
       i.OccurredAt,@Now,i.EntryRequired,
@@ -291,7 +317,11 @@ BEGIN
       CASE WHEN i.DocumentType=N'WorkSessionClosureReconciliation' AND JSON_VALUE(i.Payload,N'$.directSaleDocumentId') IS NOT NULL
         THEN JSON_VALUE(i.Payload,N'$.paymentCorrections[0].verificationKey') END,
       CASE WHEN i.DocumentType=N'WorkSessionClosureReconciliation' AND JSON_VALUE(i.Payload,N'$.directSaleDocumentId') IS NOT NULL
-        THEN TRY_CONVERT(uniqueidentifier,JSON_VALUE(i.Payload,N'$.workSessionClosureId')) END
+        THEN TRY_CONVERT(uniqueidentifier,JSON_VALUE(i.Payload,N'$.workSessionClosureId')) END,
+      CASE WHEN i.DocumentType=N'ManualAccountingVoucher' AND JSON_QUERY(i.Payload,N'$.PaymentRevision') IS NOT NULL
+        THEN TRY_CONVERT(uniqueidentifier,JSON_VALUE(i.Payload,N'$.PaymentRevision.RootDocumentId')) END,
+      CASE WHEN i.DocumentType=N'ManualAccountingVoucher' AND JSON_QUERY(i.Payload,N'$.PaymentRevision') IS NOT NULL
+        THEN TRY_CONVERT(int,JSON_VALUE(i.Payload,N'$.PaymentRevision.Number')) END
     FROM @Sources i
     WHERE (i.EntryRequired=1 OR @Requirement=1)
       AND NOT EXISTS(SELECT 1 FROM dbo.AccountingSourceDocuments s WITH(UPDLOCK,HOLDLOCK)

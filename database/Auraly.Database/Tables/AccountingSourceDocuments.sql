@@ -24,6 +24,8 @@ CREATE TABLE [dbo].[AccountingSourceDocuments]
     -- A posted journal reversal remains a separate immutable source. The
     -- filtered unique key prevents two reversals of the same original.
     [ReversesDocumentId] UNIQUEIDENTIFIER NULL,
+    [VoucherRevisionRootId] UNIQUEIDENTIFIER NULL,
+    [VoucherRevisionNumber] INT NULL,
     -- Derived by the same financial acceptance from an individual sale
     -- correction. These are lookup/idempotency links, never another balance.
     [CorrectsSaleDocumentId] UNIQUEIDENTIFIER NULL,
@@ -47,6 +49,11 @@ CREATE TABLE [dbo].[AccountingSourceDocuments]
       REFERENCES [dbo].[WorkSessionClosures]([WorkSessionClosureId]),
     CONSTRAINT [CK_AccountingSourceDocuments_ManualReversal] CHECK ([ReversesDocumentId] IS NULL OR
       ([SourceDocumentType]=N'ManualAccountingVoucher' AND [ReversesDocumentId]<>[SourceDocumentId])),
+    CONSTRAINT [CK_AccountingSourceDocuments_VoucherRevision] CHECK (
+      ([VoucherRevisionRootId] IS NULL AND [VoucherRevisionNumber] IS NULL) OR
+      ([VoucherRevisionRootId] IS NOT NULL AND [VoucherRevisionNumber] IS NOT NULL AND [VoucherRevisionNumber]>0
+        AND [VoucherRevisionRootId]<>[SourceDocumentId] AND [ReversesDocumentId] IS NOT NULL
+        AND [SourceDocumentType]=N'ManualAccountingVoucher')),
     -- Derived from the immutable request, including legacy direct adjustments
     -- that have no VoucherDraft. This is a lookup key, never another balance.
     [AdjustmentObligationId] AS (
@@ -68,6 +75,10 @@ GO
 CREATE UNIQUE INDEX [UX_AccountingSourceDocuments_ManualReversal]
     ON [dbo].[AccountingSourceDocuments]([TenantId],[BusinessId],[ReversesDocumentId])
     WHERE [ReversesDocumentId] IS NOT NULL;
+GO
+CREATE UNIQUE INDEX [UX_AccountingSourceDocuments_VoucherRevision]
+    ON [dbo].[AccountingSourceDocuments]([TenantId],[BusinessId],[VoucherRevisionRootId],[VoucherRevisionNumber] DESC)
+    INCLUDE([AccountingPostingJobId]) WHERE [VoucherRevisionRootId] IS NOT NULL;
 GO
 
 CREATE UNIQUE INDEX [UX_AccountingSourceDocuments_SalePaymentCorrection]

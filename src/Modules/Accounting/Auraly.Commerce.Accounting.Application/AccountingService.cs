@@ -18,7 +18,7 @@ public interface IAccountingStore
     Task<UnapplicationCandidate?> GetUnapplicationAsync(AccountingUserIdentity user, string kind,
         Guid positionId, Guid transactionId, CancellationToken cancellationToken);
     Task<PaymentCorrectionCandidate?> GetPaymentCorrectionAsync(AccountingUserIdentity user,
-        string kind, Guid paymentId, CancellationToken cancellationToken);
+        string kind, Guid paymentId, CancellationToken cancellationToken, Guid? allocationVersionId = null);
     Task<AccountingOpenPositionPage> OpenPositionsAsync(AccountingUserIdentity user, AccountingOpenPositionQuery query, CancellationToken cancellationToken);
     Task<AccountingAccountOptionPage> AccountOptionsAsync(AccountingUserIdentity user, AccountingAccountOptionQuery query, CancellationToken cancellationToken);
     Task<IReadOnlyList<AccountingAccountView>> ListAccountsAsync(AccountingUserIdentity user, CancellationToken cancellationToken);
@@ -38,6 +38,7 @@ public interface IAccountingStore
     Task<AccountingOpeningBalanceView> SaveOpeningBalanceAsync(AccountingUserIdentity user, SaveAccountingOpeningBalanceRequest request, CancellationToken cancellationToken);
     Task<AccountingOpeningBalanceView> ApproveOpeningBalanceAsync(AccountingUserIdentity user, Guid batchId, CancellationToken cancellationToken);
     Task<IReadOnlyList<AccountingOpeningBalancePosting>> ListPendingOpeningPostingsAsync(AccountingUserIdentity user, CancellationToken cancellationToken);
+    Task ValidateVoucherEditAsync(AccountingUserIdentity user, Guid documentId, Guid versionId, CancellationToken token);
     Task<VoucherDraftView?> GetVoucherDraftAsync(AccountingUserIdentity user, Guid documentId, CancellationToken cancellationToken);
     Task<VoucherDraftView> SaveVoucherDraftAsync(AccountingUserIdentity user, SaveVoucherDraftRequest request, CancellationToken cancellationToken);
     Task<bool> DeleteVoucherDraftAsync(AccountingUserIdentity user, Guid documentId, string rowVersion, CancellationToken cancellationToken);
@@ -90,6 +91,13 @@ public sealed partial class AccountingService(
         AccountingOpenPositionQuery query, CancellationToken cancellationToken = default)
     {
         var selected = query.SubledgerIds;
+        if (query.EditingPaymentVersionId is { } editingId)
+        {
+            Demand(user, AccountingPermissionCodes.CorrectJournalVoucher);
+            if (editingId == Guid.Empty || query.PartyId is null || (query.VoucherTypeCode, query.SubledgerKind) is not
+                (("Disbursement", AccountingSubledgerKinds.Payable) or ("CashReceipt", AccountingSubledgerKinds.Receivable)))
+                throw new AccountingValidationException("Identifica la versión del comprobante y su tercero para consultar los documentos aplicados.");
+        }
         var sourceReadPermission = query.VoucherTypeCode == "CashReceipt" ? ReceivablesPermissionCodes.Read
             : query.VoucherTypeCode == "Disbursement" ? PayablesPermissionCodes.Read : query.SubledgerKind switch
         {
@@ -263,7 +271,8 @@ public sealed partial class AccountingService(
         Demand(user, AccountingPermissionCodes.ManualSend);
         if (request.PayloadVersion == 4)
             throw new AccountingValidationException("Guarda y envía la versión financiera desde la captura del comprobante; no admite aceptación directa sin su borrador.");
-        if (request.CorrectionReason is not null || request.ReallocatedReceiptId is not null)
+        if (request.CorrectionReason is not null || request.ReallocatedReceiptId is not null || request.DisbursementReversal is not null ||
+            request.PaymentRevision is not null)
             throw new AccountingValidationException("Usa la acción de corrección del comprobante original.");
         return await AcceptJournalAsync(user, request, cancellationToken);
     }
@@ -279,6 +288,15 @@ public sealed partial class AccountingService(
         return result;
     }
 
+    public async Task<bool> ValidateVoucherEditAsync(AccountingUserIdentity user, Guid documentId, Guid versionId, CancellationToken token)
+    {
+        Demand(user, AccountingPermissionCodes.Read);
+        Demand(user, AccountingPermissionCodes.CorrectJournalVoucher);
+        Demand(user, AccountingPermissionCodes.ManualSend);
+        await store.ValidateVoucherEditAsync(user, documentId, versionId, token);
+        return true;
+    }
+
     public async Task<AccountingManualDocumentAcceptance> CorrectJournalVoucherAsync(
         AccountingUserIdentity user, Guid originalDocumentId, CorrectJournalVoucherRequest request,
         CancellationToken cancellationToken = default)
@@ -291,9 +309,28 @@ public sealed partial class AccountingService(
             string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length > 500 ||
             request.Lines is not { Count: >= 2 and <= 498 } || request.Lines.Any(line => line is null))
             throw new AccountingValidationException("Indica la fecha, el motivo y las partidas corregidas.");
+        var original = await store.GetVoucherDraftAsync(user, originalDocumentId, cancellationToken);
+        if (request.ExpectedVersionId is { } expected)
+        {
+            if (expected == Guid.Empty || expected == request.CorrectionId ||
+                original is not { Status: "Posted", PayloadVersion: 4, VoucherTypeCode: "Accounting",
+                    FiscalCapture: null, WorkSessionId: null, MainPartyId: not null })
+                throw new AccountingConflictException("Selecciona un comprobante contable interno de esta sede.");
+            var lines = request.Lines.Select(line => new ManualVoucherLineRequest(line.AccountId, line.PartyId,
+                line.CostCenterId, Normalize(line.Description) ?? request.Description, line.Debit, line.Credit,
+                BaseAmount: line.BaseAmount, LineId: line.LineId, DueDate: line.DueDate, Reference: line.Reference,
+                PartySiteId: line.PartySiteId, FinancialGroupId: line.FinancialGroupId, PaymentEvidence: line.PaymentEvidence)).ToArray();
+            return await AcceptJournalAsync(user, new ConfirmManualAccountingVoucherRequest(request.CorrectionId,
+                user.BusinessId, original.OccurredAt, original.ConceptCode, request.Description, lines,
+                original.MainPartyId, Reference: original.Reference, PayloadVersion: 4, VoucherTypeCode: "Accounting",
+                CurrencyCode: original.CurrencyCode, ReversesDocumentId: expected, CorrectionReason: request.Reason.Trim(),
+                PaymentRevision: new(originalDocumentId, 0)), cancellationToken);
+        }
+
+        // Pre-version clients submit a first edit without a predecessor or stable line IDs.
+        // Preserve the exact legacy payload for retries of already accepted documents.
         var entry = await store.GetEntryAsync(user, originalDocumentId, cancellationToken)
             ?? throw new AccountingConflictException("El comprobante original no está contabilizado en esta sede.");
-        var original = await store.GetVoucherDraftAsync(user, originalDocumentId, cancellationToken);
         var openings = original?.FinancialEffects?.Positions ?? [];
         if (openings.Count > 0 && (original is not { Status: "Posted", VoucherTypeCode: "Accounting", PayloadVersion: 4,
                 FiscalCapture: null } || original.Row.EntryId != entry.EntryId ||
@@ -325,6 +362,33 @@ public sealed partial class AccountingService(
             ReversesDocumentId = originalDocumentId,
             CorrectionReason = request.Reason.Trim()
         }, cancellationToken);
+    }
+
+    public async Task<AccountingManualDocumentAcceptance> CorrectVoucherPaymentAsync(
+        AccountingUserIdentity user, Guid originalId, CorrectVoucherPaymentRequest request, bool payable, CancellationToken token)
+    {
+        Demand(user, AccountingPermissionCodes.Read);
+        Demand(user, AccountingPermissionCodes.CorrectJournalVoucher);
+        Demand(user, AccountingPermissionCodes.ManualSend);
+        AccountingVoucherFinancialValidation.DemandPaymentPermission(user, payable);
+        var expectedVersion = request.ExpectedVersionId ?? originalId;
+        if (originalId == Guid.Empty || expectedVersion == Guid.Empty || request.CorrectionId == Guid.Empty ||
+            request.CorrectionId == originalId || request.CorrectionId == expectedVersion)
+            throw new AccountingValidationException("Identifica el comprobante, su versión vigente y su corrección.");
+
+        var voucherType = payable ? "Disbursement" : "CashReceipt";
+        var original = await store.GetVoucherDraftAsync(user, originalId, token);
+        if (original is not { Status: "Posted", PayloadVersion: 4, MainPartyId: not null } || original.VoucherTypeCode != voucherType)
+            throw new AccountingConflictException("El comprobante original debe estar contabilizado en esta sede.");
+
+        var replacement = new ConfirmManualAccountingVoucherRequest(request.CorrectionId, user.BusinessId,
+            original.OccurredAt, original.ConceptCode, request.Description, request.Lines,
+            MainPartyId: original.MainPartyId, PayloadVersion: 4, Reference: original.Reference,
+            VoucherTypeCode: voucherType, WorkSessionId: original.WorkSessionId, CurrencyCode: original.CurrencyCode,
+            ReversesDocumentId: expectedVersion,
+            CorrectionReason: payable ? "Edición desde el comprobante de egreso" : "Edición desde el recibo de caja",
+            PaymentRevision: new(originalId, 0));
+        return await AcceptJournalAsync(user, replacement, token);
     }
 
     public async Task<AccountingManualDocumentAcceptance> CancelJournalVoucherAsync(
@@ -363,8 +427,10 @@ public sealed partial class AccountingService(
     {
         var financialCorrection = request is { PayloadVersion: 4, VoucherTypeCode: "Accounting", CorrectionReason: not null,
             FinancialEffects: null, FiscalCapture: null, WorkSessionId: null };
+        var paymentCorrection = request is { PayloadVersion: 4, VoucherTypeCode: "Disbursement" or "CashReceipt", CorrectionReason: not null,
+            FinancialEffects: null, FiscalCapture: null, DisbursementReversal: null, ReallocatedReceiptId: null };
         if (request.ReversesDocumentId is not null && (request.ReversesDocumentId == Guid.Empty ||
-            request.ReversesDocumentId == request.VoucherId || !financialCorrection && (request.PayloadVersion is not null ||
+            request.ReversesDocumentId == request.VoucherId || !financialCorrection && !paymentCorrection && (request.PayloadVersion is not null ||
             request.FinancialEffects is not null || request.FiscalCapture is not null || request.VoucherTypeCode is not null)))
             throw new AccountingValidationException("La anulación contable debe ser un asiento inverso sin efectos auxiliares nuevos.");
         if (request.PayloadVersion != 4 && (request.VoucherTypeCode is not null || request.WorkSessionId is not null ||
@@ -504,7 +570,9 @@ public sealed partial class AccountingService(
             Demand(user, AccountingPermissionCodes.Read);
         var canRead = user.Permissions.Contains(AccountingPermissionCodes.Read) ||
             user.Permissions.Contains(AccountingPermissionCodes.ManualCreate);
-        if (!canRead && !(query.ExpenseOnly && (user.Permissions.Contains(ExpensePermissionCodes.Create) || user.Permissions.Contains(ExpensePermissionCodes.Configure))) &&
+        var canPickSupplierCredit = query is { FinancialFunction: "SupplierAdvance", AssetOnly: true } &&
+            user.Permissions.Contains(Auraly.Contracts.Purchasing.PurchasingPermissionCodes.CreatePurchaseReturns);
+        if (!canRead && !canPickSupplierCredit && !(query.ExpenseOnly && (user.Permissions.Contains(ExpensePermissionCodes.Create) || user.Permissions.Contains(ExpensePermissionCodes.Configure))) &&
             !((query.LiabilityOnly || query.AssetOnly) && user.Permissions.Contains(Auraly.Commerce.Taxation.Contracts.TaxationPermissionCodes.ManageWithholdingRules)))
             throw new AccountingForbiddenException("No tienes permiso para consultar estas cuentas.");
         if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.Search?.Length > 160)
