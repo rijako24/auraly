@@ -770,7 +770,7 @@ test("gasto real usa cuenta automática y su abono actualiza la misma cuenta por
   await detailDialog.screenshot({ path: "../work/gasto-anulado-tras-desaplicacion-real.png" });
 });
 
-test("retenciones manuales reales conservan las cuentas de recibo y comprobante", async ({ page }) => {
+test("la retención manual se registra en una partida y el recibo no ofrece una retención global", async ({ page }) => {
   test.setTimeout(180_000);
   const { scopedJson, businessId } = await realAccountingContext(page);
   const api = "/api/commerce/v1";
@@ -792,36 +792,23 @@ test("retenciones manuales reales conservan las cuentas de recibo y comprobante"
   try {
     await page.goto("/dashboard/accounting/withholdings");
     await expect(page.getByText(name, {exact:true})).toBeVisible();
-    for (const receipt of [true, false]) {
-      await page.goto(receipt ? "/dashboard/cash-receipts?new=1" : "/dashboard/financial-traceability?new=1");
-      if (!receipt) {
-        await expect(page.getByRole("button", {name:"Agregar retención"})).toHaveCount(0);
-        const row = page.getByRole("row", {name:"Partida 1", exact:true});
-        await row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true}).click();
-        await page.getByPlaceholder("Buscar por código o nombre…").fill(purchase.code);
-        await page.getByRole("option").filter({hasText:purchase.code}).click();
-        await row.getByLabel("Base de la partida",{exact:true}).fill("100000");
-        await row.getByLabel("Crédito de la partida",{exact:true}).fill("2500");
-        await expect(row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true})).toContainText(purchase.code);
-        await expect(row.getByLabel("Crédito de la partida",{exact:true})).toHaveValue("2 500");
-        continue;
-      }
-      await page.getByRole("combobox", {name:"Seleccionar tercero principal", exact:true}).click();
-      await page.getByRole("option").first().click();
-      await page.getByRole("button", {name:"Agregar retención"}).click();
-      const dialog = page.getByRole("dialog", {name:"Agregar retención"});
-      await dialog.getByLabel("Retención", {exact:true}).click();
-      await page.getByRole("option").filter({ hasText:name }).click();
-      const base = dialog.getByLabel("Base de retención");
-      await base.fill("100000");
-      await base.blur();
-      await dialog.getByRole("button", {name:"Agregar retención"}).click();
-      const row = page.getByRole("row", {name:"Partida 1", exact:true});
-      await expect(row.getByRole("combobox",{name:"Seleccionar cuenta contable", exact:true}))
-        .toContainText(sale.code);
-      await expect(row.getByRole("textbox", {name:"Débito de la partida", exact:true}))
-        .toHaveValue("2 500");
-    }
+    const firstLine = page.getByRole("row", {name:"Partida 1", exact:true});
+    await page.goto("/dashboard/cash-receipts?new=1");
+    await expect(firstLine).toBeVisible();
+    await expect(page.getByRole("button", {name:"Agregar retención", exact:true})).toHaveCount(0);
+
+    await page.goto("/dashboard/financial-traceability?new=1");
+    await expect(firstLine).toBeVisible();
+    await expect(page.getByRole("button", {name:"Agregar retención", exact:true})).toHaveCount(0);
+    const accountPicker = firstLine.getByRole("combobox", {name:"Seleccionar cuenta contable", exact:true});
+    await accountPicker.click();
+    await page.getByPlaceholder("Buscar por código o nombre…").fill(purchase.code);
+    await page.getByRole("option").filter({hasText:purchase.code}).click();
+    await firstLine.getByLabel("Base de la partida", {exact:true}).fill("100000");
+    const credit = firstLine.getByLabel("Crédito de la partida", {exact:true});
+    await credit.fill("2500");
+    await expect(accountPicker).toContainText(purchase.code);
+    await expect(credit).toHaveValue("2 500");
   } finally {
     await scopedJson("PUT", rules + "/" + saved.ruleId, {...input, version:saved.version, isActive:false});
   }
