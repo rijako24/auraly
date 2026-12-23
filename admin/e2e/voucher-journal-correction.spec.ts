@@ -140,7 +140,7 @@ for (const width of [1440, 768, 390]) {
 }
 
 test("documento soporte contabilizado queda fuera de la edición manual", async ({ page, baseURL }) => {
-    test.skip(process.env.AURALY_E2E_TARGET === "dev", "Escenario de interfaz con respuestas simuladas.");
+  test.skip(process.env.AURALY_E2E_TARGET === "dev", "Escenario de interfaz con respuestas simuladas.");
   const scenario = financialVoucherScenario();
   scenario.user.permissions.push("accounting.manual.correct-journal");
   const draft = scenario.draft;
@@ -158,16 +158,25 @@ test("documento soporte contabilizado queda fuera de la edición manual", async 
 });
 
 test("un recibo de caja asociado a un turno remite a Anular recaudo", async ({ page, baseURL }) => {
-    test.skip(process.env.AURALY_E2E_TARGET === "dev", "Escenario de interfaz con respuestas simuladas.");
+  test.skip(process.env.AURALY_E2E_TARGET === "dev", "Escenario de interfaz con respuestas simuladas.");
   await page.setViewportSize({ width: 390, height: 850 });
   const scenario = financialVoucherScenario();
   scenario.user.permissions.push("accounting.manual.correct-journal", "receivables.payments.create");
-  scenario.draft.voucherTypeCode = "CashReceipt";
-  scenario.draft.workSessionId = randomUUID();
-  scenario.draft.sentAt = scenario.draft.occurredAt;
-  scenario.draft.status = "Posted";
-  scenario.draft.row.status = "Posted";
+  const { draft, positionId } = scenario;
+  draft.voucherTypeCode = "CashReceipt";
+  draft.workSessionId = randomUUID();
+  draft.sentAt = draft.occurredAt;
+  draft.status = draft.row.status = "Posted";
+  draft.row.entryId = randomUUID();
+  draft.row.entryNumber = "ASI-001";
+  const centerId = "cccccccc-cccc-4ccc-8ccc-000000000001";
+  draft.lines[0].value = { ...draft.lines[0].value, debit: 0, credit: 100, costCenterId: centerId,
+    existingPosition: { subledgerKind: "Receivable", subledgerId: positionId } };
+  draft.lines[1].value = { ...draft.lines[1].value, debit: 100, credit: 0, costCenterId: centerId };
+  draft.financialEffects = { positions: [], creditApplications: [], directMovements: [],
+    payments: [{ paymentId: randomUUID(), advanceAmount: 0, allocations: [{ positionId }] }] };
   await installFinancialVoucherContext(page, baseURL!, scenario);
+  await page.route(`**/accounting/manual/drafts/${draft.documentId}`, route => route.fulfill({ json: draft }));
   await page.goto(`/dashboard/cash-receipts?document=${scenario.documentId}`);
   await expect(page.getByText(/Para corregir el recaudo, usa Anular recaudo/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Editar recibo", exact: true })).toHaveCount(0);
