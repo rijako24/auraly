@@ -1117,8 +1117,8 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
                 DocumentType: PosSaleDocumentTypes.Invoice));
         Assert.True(completion.IsSuccessStatusCode, await completion.Content.ReadAsStringAsync());
         var issued = (await completion.Content.ReadFromJsonAsync<CompletePosSaleResult>())!;
-        var savedSale = PosSaleContractSerializer.Deserialize(Assert.Single(await _factory.Services
-            .GetRequiredService<PosEdgeSaleStore>().GetPendingOutboxAsync()).Payload);
+        var savedSale = Assert.IsType<PosSaleUploadRequest>(await _factory.Services
+            .GetRequiredService<PosEdgeSaleStore>().GetIssuedUploadAsync(issued.IssuedSale.DocumentId));
         Assert.Equal(issued.IssuedSale.DocumentId.Value, savedSale.DocumentId);
         Assert.Equal(orderId, savedSale.SourceOrderId);
         Assert.Equal(claimId, savedSale.OrderRecoveryClaimId);
@@ -1826,7 +1826,7 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
 
         var issued = recoverFirst ? await RecoverAndInvoiceOrderAsync() : await DirectSaleAsync();
         var nextDraft = issued.NextDraft;
-        var localSale = PosSaleContractSerializer.Deserialize(Assert.Single(await sales.GetPendingOutboxAsync()).Payload);
+        var localSale = Assert.IsType<PosSaleUploadRequest>(await sales.GetIssuedUploadAsync(issued.IssuedSale.DocumentId));
         Assert.Equal(recoverFirst, localSale.SourceOrderId.HasValue);
 
         var orderId = Guid.NewGuid();
@@ -1898,7 +1898,15 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Null(Assert.Single((await replayed.Content.ReadFromJsonAsync<InvoiceOrdersResponse>())!.Results).LocalSale);
         Assert.Equal(["original-order-key", "original-order-key", "original-order-key"], keys);
         Assert.False(await sales.HasPendingOrderInvoiceAsync(session.WorkSessionId, CancellationToken.None));
-        Assert.Equal(localSale.DocumentId, Assert.Single(await sales.GetPendingOutboxAsync()).DocumentId.Value);
+        // The uploader may have already claimed the local sale. Verify both
+        // durable documents and that the server sale never needs an upload.
+        Assert.DoesNotContain(await sales.GetPendingOutboxAsync(), item => item.DocumentId.Value == documentId);
+        var sessionSales = await sales.ReadWorkSessionSalesAsync(session.WorkSessionId);
+        Assert.Equal(2, sessionSales.Count);
+        Assert.Equal(issued.IssuedSale.Total, Assert.Single(sessionSales,
+            sale => sale.DocumentNumber == localSale.DocumentNumber.FullNumber).Total);
+        Assert.Equal(orderAmount, Assert.Single(sessionSales,
+            sale => sale.DocumentNumber == orderSale.DocumentNumber.FullNumber).Total);
 
         await using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _path }.ToString()))
         {
