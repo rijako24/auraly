@@ -122,8 +122,9 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         using var completed=await Client.PostAsJsonAsync($"/edge/v1/drafts/{draft.DraftId.Value:D}/complete",
             new CompleteDraftRequest(null,[new("Cash",draft.PayableAmount,null)],DocumentType:PosSaleDocumentTypes.Receipt));
         Assert.True(completed.IsSuccessStatusCode,await completed.Content.ReadAsStringAsync());
-        var immutable=PosSaleContractSerializer.Deserialize(Assert.Single(await _factory.Services
-            .GetRequiredService<PosEdgeSaleStore>().GetPendingOutboxAsync()).Payload);
+        var result = (await completed.Content.ReadFromJsonAsync<CompletePosSaleResult>())!;
+        var immutable = Assert.IsType<PosSaleUploadRequest>(await _factory.Services
+            .GetRequiredService<PosEdgeSaleStore>().GetIssuedUploadAsync(result.IssuedSale.DocumentId));
         Assert.Equal(center,immutable.CostCenterId);
         Assert.Equal(configurationReads,paths.Count(path=>path.EndsWith("/cost-centers",StringComparison.Ordinal)));
         using var cleared=await Client.PutAsJsonAsync("/edge/v1/configuration/cost-center",new SelectPosCostCenterRequest(null));

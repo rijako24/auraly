@@ -99,7 +99,7 @@ public sealed class SalesReceiptHtmlRenderer
                     : string.Empty;
         var customerDetails = isOrder && template.Version >= 2
             ? customerContact
-            : $"<div class=\"pair\"><span>Cliente</span><strong>{Encode(receipt.CustomerName ?? receipt.CustomerIdentification)}</strong></div>" +
+            : $"<div class=\"pair receipt-customer-name\"><span>Cliente</span><strong>{Encode(receipt.CustomerName ?? receipt.CustomerIdentification)}</strong></div>" +
               $"<div class=\"pair\"><span>Identificación</span><strong>{Encode(receipt.CustomerIdentification)}</strong></div>" +
               customerContact;
         var fiscalDetails = isFiscal && template.Version >= 3 &&
@@ -201,6 +201,7 @@ public sealed class SalesReceiptHtmlRenderer
                 .product { font-weight: 800; overflow-wrap: anywhere; }
                 .pair { display: flex; justify-content: space-between; gap: 10px; }
                 .pair strong, .amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+                .receipt-customer-name strong { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: right; }
                 .discount { color: #9a4b08; font-size: 11px; }
                 .section-title { margin: 7px 0 3px; font-weight: 900; text-transform: uppercase; }
                 .fiscal-compliance { margin: 8px 0; padding: 7px 0; border-top: 1px dashed #789093; border-bottom: 1px dashed #789093; font-size: 9px; overflow-wrap: anywhere; }
@@ -234,6 +235,7 @@ public sealed class SalesReceiptHtmlRenderer
                 }
                 @media print {
                   html, body { background: white; margin: 0; box-shadow: none; }
+                  {{(isFiscal ? "body { max-width: 100%; }" : string.Empty)}}
                   .actions { display: none; }
                   .receipt { padding: 0; }
                 }

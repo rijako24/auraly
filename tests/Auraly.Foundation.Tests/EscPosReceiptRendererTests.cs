@@ -820,6 +820,35 @@ public sealed class EscPosReceiptRendererTests
     }
 
     [Theory]
+    [InlineData(58, 181)]
+    [InlineData(80, 272)]
+    public async Task Thermal_invoice_print_keeps_its_amounts_and_fiscal_fields_inside_the_page(
+        int paperWidth, int printableWidth)
+    {
+        var receipt = OnlineReceipt() with
+        {
+            InvoicePrintDetails = InvoiceDetails(),
+            CustomerName = "Cliente de prueba con un nombre largo que debe quedar dentro de la tirilla"
+        };
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
+        var page = await browser.NewPageAsync(new() { ViewportSize = new() { Width = printableWidth, Height = 1000 } });
+        await page.EmulateMediaAsync(new() { Media = Media.Print });
+        await page.SetContentAsync(new SalesReceiptHtmlRenderer().Render(receipt, paperWidth, autoPrint: false));
+
+        Assert.Contains("23.800", await page.Locator(".total").InnerTextAsync());
+        Assert.Contains(receipt.Cufe!, await page.Locator(".cufe").InnerTextAsync());
+        Assert.True(await page.EvaluateAsync<bool>("""
+            () => ['.receipt', '.receipt > .pair strong', '.total strong', '.cufe', '.qr svg'].every(selector => {
+              const element = document.querySelector(selector);
+              if (!element) return false;
+              const bounds = element.getBoundingClientRect();
+              return bounds.left >= 0 && bounds.right <= innerWidth && bounds.width > 0;
+            })
+            """));
+    }
+
+    [Theory]
     [InlineData(58)]
     [InlineData(80)]
     public async Task Thermal_invoice_address_starts_beside_label_and_wraps_right(int width)

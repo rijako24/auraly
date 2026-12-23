@@ -186,7 +186,7 @@ public static class WorkSessionClosureReceiptRenderer
                 section + "<h2 class=\"section-title\">Detalle por medio de pago</h2>",
                 StringComparison.Ordinal)
             .Replace($"data-auraly-report=\"{PosPrintTemplateCatalog.WorkSessionClosureV2.Code}\"",
-                "data-auraly-report=\"restaurant-work-session-closure\"",
+                $"data-auraly-report=\"{PosPrintTemplateCatalog.RestaurantWorkSessionClosure.Code}\"",
                 StringComparison.Ordinal)
             .Replace("data-auraly-report-version=\"7\"",
                 "data-auraly-report-version=\"8\"", StringComparison.Ordinal);
