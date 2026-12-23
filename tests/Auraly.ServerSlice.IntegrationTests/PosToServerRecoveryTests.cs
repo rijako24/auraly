@@ -45,6 +45,17 @@ public sealed class PosToServerRecoveryTests(ServerSliceFixture fixture)
             var orderId = Guid.NewGuid();
             await fixture.SeedConfirmedOrdersForInvoiceAsync(user.Value, opened.WorkSessionId,
                 orderId, Guid.NewGuid(), fixture.DeviceId);
+            await using (var seedConnection = new SqlConnection(fixture.ConnectionString))
+            {
+                await seedConnection.OpenAsync();
+                await using var seed = new SqlCommand(
+                    "UPDATE dbo.Orders SET WarehouseId=@WarehouseId WHERE OrderId=@OrderId AND BusinessId=@BusinessId;",
+                    seedConnection);
+                seed.Parameters.AddWithValue("@OrderId", orderId);
+                seed.Parameters.AddWithValue("@BusinessId", fixture.BusinessId);
+                seed.Parameters.AddWithValue("@WarehouseId", fixture.WarehouseId);
+                Assert.Equal(1, await seed.ExecuteNonQueryAsync());
+            }
 
             using var server = fixture.CreateClient();
             var credentials = new PosDeviceCredentials(fixture.DeviceId, ServerSliceFixture.DeviceSecret);
@@ -52,6 +63,7 @@ public sealed class PosToServerRecoveryTests(ServerSliceFixture fixture)
             var openings = new PosWorkSessionOpenUploader(connection, server, credentials, clock, events);
             var orders = new PosOrdersServerClient(server, credentials, runtime, openings);
             var recovered = await orders.PrepareRecoveryAsync(orderId, session, CancellationToken.None);
+            Assert.Equal(fixture.WarehouseId, recovered.Order.WarehouseId);
             var claim = Assert.IsType<OrderClaimSummary>(recovered.Order.Claim);
             Assert.True(claim.GuardedCheckout);
             var document = new DocumentId(Guid.NewGuid());
@@ -68,7 +80,6 @@ public sealed class PosToServerRecoveryTests(ServerSliceFixture fixture)
             var context = SalesExecutionContext(user) with { WorkSessionId = new WorkSessionId(session.WorkSessionId) };
             var issued = await sales.IssueAsync(CreateCommand(user, document, context, fixture) with
             {
-                IssuedAt = opened.OpenedAt,
                 SourceOrderId = orderId,
                 OrderRecoveryClaimId = claim.ClaimId
             });
