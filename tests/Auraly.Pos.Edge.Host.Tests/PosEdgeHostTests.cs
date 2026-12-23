@@ -1020,9 +1020,54 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
     }
 
     [Fact]
-    public async Task Enrolled_register_keeps_saved_prices_when_recovering_an_order_and_changing_quantities()
+    public async Task Enrolled_register_recovers_and_invoices_immediately_after_opening_and_counts_the_order_once()
     {
-        await RecoverAndInvoiceOrderAsync();
+        var issued = await RecoverAndInvoiceOrderAsync();
+        var expectedCash = issued.IssuedSale.Total;
+        _serverHandler.Reply = null;
+        using var previewResponse = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/closure-preview",
+            new PreviewLocalWorkSessionClosureRequest(issued.NextDraft.DraftId.Value));
+        Assert.True(previewResponse.IsSuccessStatusCode, await previewResponse.Content.ReadAsStringAsync());
+        var preview = (await previewResponse.Content.ReadFromJsonAsync<AuthorizedWorkSessionClosurePreview>())!;
+        Assert.Equal(1, preview.Preview.SalesCount);
+        Assert.Equal(expectedCash, preview.Preview.ExpectedCash);
+
+        _closurePrinter.Render = closure => WorkSessionClosureReceiptRenderer.RenderHtml(closure);
+        using var close = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/close",
+            new CloseLocalWorkSessionRequest(Guid.NewGuid(), preview.AuthorizationToken,
+                expectedCash, [new("Cash", expectedCash)], null));
+        Assert.True(close.IsSuccessStatusCode, await close.Content.ReadAsStringAsync());
+        var result = (await close.Content.ReadFromJsonAsync<CloseLocalWorkSessionResult>())!;
+        Assert.Equal(1, result.Closure.SalesCount);
+        Assert.Equal(expectedCash, result.Closure.TotalSales);
+        Assert.Equal(expectedCash, result.Closure.CountedCash);
+        Assert.Equal(0m, result.Closure.CashDifference);
+        Assert.Equal(1, Assert.Single(_closurePrinter.Closures).SalesCount);
+        Assert.Contains("CUADRA", _closurePrinter.AttemptedHtml);
+    }
+
+    [Fact]
+    public async Task Enrolled_order_recovery_does_not_claim_the_order_when_the_opening_is_unconfirmed()
+    {
+        var active = (await Client.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!;
+        await GrantOrderPermissionAsync(active.Scope.UserId.Value, OrderPermissionCodes.Recover);
+        var orderId = Guid.NewGuid();
+        var recoveryReachedServer = false;
+        _serverHandler.Reply = request =>
+        {
+            if (request.RequestUri!.AbsolutePath == $"/api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery")
+                recoveryReachedServer = true;
+            return null;
+        };
+
+        using var recovery = await Client.PostAsync($"/edge/v1/orders/{orderId:D}/recover", null);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, recovery.StatusCode);
+        Assert.Contains("WorkSessionPending", await recovery.Content.ReadAsStringAsync());
+        Assert.False(recoveryReachedServer);
+        var draft = (await Client.GetFromJsonAsync<PosDraft>("/edge/v1/drafts/active"))!;
+        Assert.Equal(active.DraftId, draft.DraftId);
+        Assert.Null(draft.SourceOrderId);
     }
 
     private async Task GrantOrderPermissionAsync(Guid userId, string permission)
@@ -1055,10 +1100,23 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         var customerId = Guid.NewGuid();
         var partySiteId = Guid.NewGuid();
         var claimId = Guid.NewGuid();
+        const string openingRoute = "/api/pos/v1/work-sessions/opened";
         var route = $"/api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery";
         var checkoutRoute = $"/api/commerce/v1/orders/{orderId:D}/claim/prepare-checkout";
+        var openingConfirmed = false;
+        var registrations = 0;
+        _serverHandler.BeforeSend = async request =>
+        {
+            if (request.RequestUri!.AbsolutePath != openingRoute) return;
+            var opening = (await request.Content!.ReadFromJsonAsync<RegisterDeviceWorkSessionRequest>())!;
+            Assert.Equal(active.Scope.WorkSessionId.Value, opening.WorkSessionId);
+            Assert.Equal(active.Scope.UserId.Value, opening.UserId);
+            Assert.Equal(active.Scope.BusinessId.Value, opening.BusinessId);
+        };
         _serverHandler.Reply = request => request.RequestUri!.AbsolutePath switch
         {
+            openingRoute => ConfirmOpening(),
+            var path when path == route && !openingConfirmed => new(HttpStatusCode.NotFound),
             var path when path == route => new(HttpStatusCode.OK) { Content = JsonContent.Create(new EdgePreparedOrderRecovery(
                 new OrderDetail(orderId, active.Scope.BusinessId.Value, "PED-1", "Available", 1,
                     customerId, "Cliente", null, null, null, null, null, "COP", 38_800m, 10_000m,
@@ -1074,9 +1132,17 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
             var path when path == checkoutRoute => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { }) },
             _ => null
         };
+        HttpResponseMessage ConfirmOpening()
+        {
+            registrations++;
+            openingConfirmed = true;
+            return new(HttpStatusCode.OK)
+                { Content = JsonContent.Create(new { workSessionId = active.Scope.WorkSessionId.Value }) };
+        }
 
         using var response = await Client.PostAsync($"/edge/v1/orders/{orderId:D}/recover", null);
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        Assert.Equal(1, registrations);
         var recovered = (await response.Content.ReadFromJsonAsync<PosDraft>())!;
         Assert.Equal(orderId, recovered.SourceOrderId);
         var genericLine = Assert.Single(recovered.Lines, line => line.ProductId.Value == generic.ProductId);
@@ -1129,6 +1195,8 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         Assert.Equal(35_700m, savedGeneric.LineTotal);
         Assert.Equal(7_000m, savedGeneric.DocumentUnitCost);
         Assert.Empty(issued.NextDraft.Lines);
+        Assert.Equal(1, registrations);
+        _serverHandler.BeforeSend = null;
         return issued;
     }
 

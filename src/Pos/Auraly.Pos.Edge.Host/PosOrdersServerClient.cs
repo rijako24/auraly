@@ -106,6 +106,17 @@ public sealed class PosOrdersServerClient(HttpClient http, PosDeviceCredentials 
         PosLocalUserSession user, CancellationToken token, string? idempotencyKey = null) =>
         SendCoreAsync(method, path, body, user, token, idempotencyKey, "Pedidos");
 
+    public async Task<EdgePreparedOrderRecovery> PrepareRecoveryAsync(
+        Guid orderId, PosLocalUserSession user, CancellationToken ct)
+    {
+        await workSessionOpenings.EnsureUploadedAsync(user.WorkSessionId, ct);
+        var response = await SendAsync(HttpMethod.Post, $"api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery",
+            JsonSerializer.SerializeToElement(new ClaimOrderRequest(user.WorkSessionId, user.UserId,
+                GuardedCheckout: true), Json), user, ct);
+        return response.Deserialize<EdgePreparedOrderRecovery>(Json)
+            ?? throw new PosOrdersServerException(502, "InvalidOrderResponse", "El servidor devolvió un pedido inválido.");
+    }
+
     public Task<JsonElement> PrepareRecoveredCheckoutAsync(PosDraft draft, Guid documentId,
         PosLocalUserSession user, CancellationToken ct) => SendCheckoutAsync(draft.SourceOrderId!.Value, "prepare-checkout",
         new PrepareRecoveredOrderCheckoutRequest(user.WorkSessionId, user.UserId, draft.OrderRecoveryClaimId, documentId), user, ct);

@@ -1291,15 +1291,7 @@ public static class PosEdgeHostApplication
             await ServerOrderResult(async () =>
             {
                 var user = RequiredOrderUser(sessions, OrderPermissionCodes.Recover);
-                var json = await server.SendAsync(HttpMethod.Post,
-                    $"api/commerce/v1/orders/{orderId:D}/prepare-edge-recovery",
-                    JsonSerializer.SerializeToElement(new { workSessionId = user.WorkSessionId,
-                        userId = user.UserId, guardedCheckout = true }),
-                    user, ct);
-                var prepared = JsonSerializer.Deserialize<EdgePreparedOrderRecovery>(json.GetRawText(),
-                    new JsonSerializerOptions(JsonSerializerDefaults.Web))
-                    ?? throw new PosOrdersServerException(502, "InvalidOrderResponse",
-                        "El servidor devolvió un pedido inválido.");
+                var prepared = await server.PrepareRecoveryAsync(orderId, user, ct);
                 var order = prepared.Order;
                 try
                 {

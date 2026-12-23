@@ -77,6 +77,10 @@ administrativa del usuario o tenant.
   sesión en SQLite con su ID definitivo y encola `WorkSessionOpened`. El servidor
   registra exactamente ese ID y nunca lo sustituye. La cola conserva el orden global
   apertura, documentos/movimientos y cierre, incluso entre dos jornadas consecutivas.
+  Al recuperar un pedido desde un turno recién abierto, el cliente Edge confirma esa
+  apertura mediante el mismo uploader antes de solicitar la ocupación del pedido. Un
+  turno ya confirmado evita otra subida. Si la confirmación no está disponible, Edge
+  informa que el turno sigue pendiente sin solicitar la ocupación del pedido.
   La subida de apertura reutiliza la clasificación canónica de errores: transporte,
   timeout, 408, 429 y 5xx admiten reintento; un rechazo permanente queda visible como
   `FailedPermanent` y no se repite indefinidamente. El detalle técnico se conserva
