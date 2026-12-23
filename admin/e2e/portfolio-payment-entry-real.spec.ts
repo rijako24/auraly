@@ -14,6 +14,7 @@ for (const supplier of [false, true]) {
     const initial = process.env.AURALY_E2E_DEV_OPENING_FIXTURE ? await openingPortfolioContext(page) : null;
     const context = initial?.context ?? await realAccountingContext(page);
     const { scopedJson } = context, api = "/api/commerce/v1", kind = supplier ? "Payable" : "Receivable";
+    const originObservation = "Dos obligaciones QA para el menú de pago";
     test.skip(!!initial?.fixture.Payments?.[kind], "Este pago inicial ya tiene evidencia completa; conservar el mismo documento y sus abonos.");
     let name: string, party: { partyId: string; supplierId?: string; customerId?: string }, roleId: string, cash: AccountingAccount | null;
     if (initial) {
@@ -47,7 +48,7 @@ for (const supplier of [false, true]) {
     const openingId = randomUUID(), at = proposedAccountingDate(context.timeZone);
     const opening: SaveVoucherDraft = {
       documentId: openingId, documentType: "ManualAccountingVoucher", payloadVersion: 4, voucherTypeCode: "Accounting",
-      occurredAt: at, conceptCode: "MANUAL_VOUCHER", description: "Dos obligaciones QA para el menú de pago",
+      occurredAt: at, conceptCode: "MANUAL_VOUCHER", description: originObservation,
       reference: null, rowVersion: null, adjustment: null, mainPartyId: party.partyId,
       lines: [1, 2].map(index => ({ accountId: debt.accountId, partyId: party.partyId, costCenterId: center.costCenterId,
         partySiteId: sites.items[0].partySiteId, description: `Factura QA ${index}`, reference: `MENU-${index}`,
@@ -63,21 +64,34 @@ for (const supplier of [false, true]) {
     const positions = await scopedJson<AccountingOpenPositionPage>("GET",
       `${api}/accounting/open-positions?subledgerKind=${kind}&counterpartyRoleId=${roleId}&page=1&pageSize=10`);
     expect(positions.items).toHaveLength(2);
-    await page.goto(`/dashboard/${supplier ? "payables" : "receivables"}`);
+    if (supplier) {
+      await page.goto(`/dashboard/financial-traceability?new=1&payable=${positions.items[0].subledgerId}`);
+    } else {
+      await page.goto("/dashboard/receivables");
+      await page.getByRole("button", { name: "Recibo de caja", exact: true }).first().click();
+      await expect(page).toHaveURL(/cash-receipts\?new=1/);
+    }
     const title = supplier ? "Comprobante de egreso" : "Recibo de caja";
-    await page.getByRole("button", { name: title, exact: true }).first().click();
-    const selection = page.getByRole("dialog", { name: title, exact: true });
-    await selection.getByRole("combobox").first().click();
-    await page.getByPlaceholder("Buscar por nombre o identificación…").fill(name);
-    await page.getByRole("option").filter({ hasText: name }).click();
-    for (const [index, position] of positions.items.entries())
-      await selection.getByLabel(`Abono para ${position.documentNumber}`, { exact: true }).fill(index === 0 ? "125" : "75");
-    if (!initial) await expect(selection.getByText("Dos obligaciones QA para el menú de pago", { exact: true })).toHaveCount(2);
-    const loading = page.waitForResponse(response => response.url().endsWith("/accounting/open-positions/selection"));
-    await selection.getByRole("button", { name: "Continuar", exact: true }).click();
-    expect((await loading).ok()).toBe(true);
-    const capture = page.getByRole("dialog", { name: supplier ? "Comprobante de egreso" : "Recibo de caja", exact: true });
-    await expect(capture.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true })).toContainText(name);
+    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    const capture = page.locator("main");
+    const thirdParty = capture.getByRole("combobox", { name: "Seleccionar tercero principal", exact: true });
+    if (!supplier) {
+      await thirdParty.click();
+      await page.getByPlaceholder("Buscar por nombre o identificación…", { exact: true }).fill(name);
+      await page.getByRole("listbox").getByRole("option").filter({ hasText: name }).click();
+    }
+    await expect(thirdParty).toContainText(name);
+    const description = `Dos abonos QA para ${name}`;
+    await capture.getByLabel("Descripción", { exact: true }).fill(description);
+    const documents = capture.getByRole("region", { name: "Documentos pendientes del tercero" });
+    if (!(await documents.isVisible()))
+      await capture.getByRole("button", { name: "Ver documentos", exact: true }).click();
+    for (const [index, position] of positions.items.entries()) {
+      const documentRow = documents.getByRole("row", { name: `Documento ${position.documentNumber}`, exact: true });
+      if (!initial) await expect(documentRow).toContainText(originObservation);
+      await documentRow.getByLabel(`Abono a ${position.documentNumber}`,{ exact: true }).fill(index === 0 ? "125" : "75");
+      await documentRow.getByRole("button",{ name: supplier && index === 0 ? "Actualizar abono" : "Agregar a partidas", exact: true }).click();
+    }
     if (supplier) {
       await capture.getByRole("button", { name: "Agregar partida", exact: true }).click();
       const row = capture.getByRole("row", { name: "Partida 3", exact: true });
@@ -100,10 +114,12 @@ for (const supplier of [false, true]) {
     const saveResponse = await saving;
     expect(saveResponse.ok(), await saveResponse.text()).toBe(true);
     const draft = await saveResponse.json() as VoucherDraft;
+    expect(draft.description).toBe(description);
     const selected = draft.lines.filter(line => line.value.existingPosition);
     expect(selected.map(line => line.value.existingPosition!.subledgerId)).toEqual(positions.items.map(item => item.subledgerId));
     expect(selected.map(line => line.value.costCenterId)).toEqual(positions.items.map(item => item.costCenterId));
     expect(selected.map(line => supplier ? line.value.debit : line.value.credit)).toEqual([125, 75]);
+    expect(selected.map(line => line.value.description)).toEqual(positions.items.map(item => `Aplicación ${item.documentNumber}`));
     expect(selected.every(line => line.value.partyId === party.partyId && line.value.partySiteId === sites.items[0].partySiteId)).toBe(true);
     await capture.screenshot({ path: testInfo.outputPath("selected-payment-desktop.png") });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -114,10 +130,11 @@ for (const supplier of [false, true]) {
     await capture.getByRole("button", { name: "Guardar comprobante", exact: true }).click();
     const sentResponse = await sending;
     expect(sentResponse.ok(), await sentResponse.text()).toBe(true);
-    await expect(capture).toHaveCount(0);
+    await expect(page).toHaveURL(supplier ? /financial-traceability$/ : /cash-receipts$/);
     await waitForRealPosting(context, draft.documentId);
     const sent = await scopedJson<VoucherDraft>("GET", `${api}/accounting/manual/drafts/${draft.documentId}`);
     expect(sent.status, sent.row.errorMessage ?? undefined).toBe("Posted");
+    expect(sent.description).toBe(description);
     const entry = await scopedJson<AccountingEntry>("GET", `${api}/accounting/entries/by-document/${draft.documentId}`);
     expect(entry.debitTotal).toBe(200); expect(entry.creditTotal).toBe(200);
     await scopedJson("POST", `${api}/accounting/manual/drafts/${draft.documentId}/send`, { rowVersion: sent.rowVersion });
@@ -127,6 +144,16 @@ for (const supplier of [false, true]) {
     expect(positions.items.map(item => final.items.find(value => value.subledgerId === item.subledgerId)?.outstandingAmount)).toEqual(expected);
     const replayEntry = await scopedJson<AccountingEntry>("GET", `${api}/accounting/entries/by-document/${draft.documentId}`);
     expect(replayEntry.entryId).toBe(entry.entryId);
+    if (!supplier) {
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.goto(`/dashboard/cash-receipts?document=${draft.documentId}`);
+      await expect(capture.getByLabel("Descripción", { exact: true })).toHaveValue(description);
+      for (const [index, position] of positions.items.entries()) {
+        const line = capture.getByRole("row", { name: `Partida ${index + 1}`, exact: true });
+        await expect(line.getByLabel("Descripción de la partida", { exact: true })).toHaveValue(`Aplicación ${position.documentNumber}`);
+      }
+      await capture.screenshot({ path: testInfo.outputPath("recibo-contabilizado-con-descripcion.png") });
+    }
     if (initial) {
       initial.fixture.Payments ??= {};
       initial.fixture.Payments[kind] = { documentId: draft.documentId, outstanding: expected };
