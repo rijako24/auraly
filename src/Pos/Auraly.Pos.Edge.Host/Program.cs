@@ -1235,13 +1235,26 @@ public static class PosEdgeHostApplication
                 RequiredOrderInvoiceUser(sessions), ct)));
         edge.MapPost("/orders/invoice", async (HttpContext http, InvoiceOrdersRequest request,
             PosOrdersServerClient server, PosEdgeRuntimeContext runtime,
-            PosLocalSessionAccessor sessions, CancellationToken ct) =>
-            await ServerOrderResult(() => server.SendAsync(HttpMethod.Post,
-                "api/commerce/v1/orders/invoice", JsonSerializer.SerializeToElement(
-                    request with { CostCenterId=runtime.CostCenter.CostCenterId },
-                    new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-                RequiredOrderInvoiceUser(sessions), ct,
-                http.Request.Headers["Idempotency-Key"])));
+            PosLocalSessionAccessor sessions, PosEdgeSaleStore sales,
+            PosLocalWorkSessionStore workSessions, TimeProvider time,
+            ILogger<PosOrdersServerClient> logger, CancellationToken ct) =>
+            await ServerOrderResult(() => server.InvoiceAsync(
+                request with { CostCenterId = runtime.CostCenter.CostCenterId },
+                RequiredOrderInvoiceUser(sessions), http.Request.Headers["Idempotency-Key"],
+                sales, workSessions, time, logger, ct)));
+        edge.MapPost("/orders/invoice/retry", async (
+            PosOrdersServerClient server, PosLocalSessionAccessor sessions, PosEdgeSaleStore sales,
+            PosLocalWorkSessionStore workSessions, TimeProvider time,
+            ILogger<PosOrdersServerClient> logger, CancellationToken ct) =>
+            await ServerOrderResult(async () =>
+            {
+                var response = await server.InvoiceAsync(null, RequiredOrderInvoiceUser(sessions), null,
+                    sales, workSessions, time, logger, ct);
+                return new
+                {
+                    failedCount = response?.Status == "CreditRejected" ? response.RequestedCount : response?.FailedCount ?? 0
+                };
+            }));
         edge.MapPost("/orders", async (JsonElement request,
             PosOrdersServerClient server, PosCustomerOutboxUploader customers,
             PosLocalSessionAccessor sessions, CancellationToken ct) =>

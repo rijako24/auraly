@@ -99,6 +99,7 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
   const [editingOrder, setEditingOrder] = useState<CommerceOrderDetail | null>(null);
   const [ordersRevision, setOrdersRevision] = useState(0);
   const [printerClient, setPrinterClient] = useState<PosEdgeClient | null>();
+  const [installedHealth, setInstalledHealth] = useState<Awaited<ReturnType<PosEdgeClient["health"]>> | null>(null);
   useEffect(() => {
     const token = readEdgeTokenFromLaunch();
     setPrinterClient(token ? new PosEdgeClient(token, readEdgeUserSession()) : null);
@@ -112,6 +113,7 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
       if (printerClient) {
         const health = await printerClient.health().catch(() => null);
         if (!active) return;
+        setInstalledHealth(health);
         if (resolvePosExecutionMode(true, health) === "edge" &&
             health?.businessId === businessId) {
           setPreparedPrintBranding(true);
@@ -154,6 +156,11 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
   }, [businessId]);
 
   const workspace = useMemo(() => {
+    if (installedHealth && resolvePosExecutionMode(true, installedHealth) === "edge") {
+      const enrolled = workspaces.find(option => option.businessId === installedHealth.businessId &&
+        option.warehouseId === installedHealth.warehouseId);
+      if (enrolled) return enrolled;
+    }
     const remembered = rememberedSalesWorkspaceKey();
     return (
       workspaces.find(
@@ -161,13 +168,35 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
           salesWorkspaceKey(option.businessId, option.warehouseId) === remembered,
       ) ?? workspaces[0] ?? null
     );
-  }, [workspaces]);
+  }, [installedHealth, workspaces]);
   const editingWorkspace = useMemo(
     () => editingOrder?.warehouseId
       ? workspaces.find((option) => option.warehouseId === editingOrder.warehouseId) ?? workspace
       : workspace,
     [editingOrder?.warehouseId, workspace, workspaces],
   );
+
+  function enrolledOrderClient() {
+    if (!printerClient) return null;
+    if (!installedHealth)
+      throw new Error("No fue posible consultar el turno de la aplicación instalada. Verifica que Auraly esté abierto.");
+    if (resolvePosExecutionMode(true, installedHealth) !== "edge") return null;
+    if (!installedHealth.workSessionId || installedHealth.userId !== user?.userId ||
+        installedHealth.businessId !== workspace?.businessId || installedHealth.warehouseId !== workspace?.warehouseId)
+      throw new Error("Abre el turno de la bodega en la caja enrolada con tu usuario para trabajar con estos pedidos.");
+    return printerClient;
+  }
+
+  async function orderBillingClient(option: SalesWorkspaceOption, cashier: NonNullable<typeof user>) {
+    return enrolledOrderClient() ?? new OnlinePosClient(
+      await selectSalesWorkspace(option),
+      cashier.userId,
+      `${cashier.firstName} ${cashier.lastName}`.trim() || cashier.username,
+      readEdgeTokenFromLaunch(),
+      preparedPrintBranding === true,
+      tenantName,
+    );
+  }
 
   if (!businessId)
     return <PageError message="Selecciona una sede para consultar sus pedidos." />;
@@ -218,24 +247,16 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
         onEditOrder={user?.permissions?.includes("orders.update") ? setEditingOrder : undefined}
         onPrintSelected={
           workspace && user && preparedPrintBranding !== null
-            ? async (orders) => {
-                const context = await selectSalesWorkspace(workspace);
-                return new OnlinePosClient(
-                  context,
-                  user.userId,
-                  `${user.firstName} ${user.lastName}`.trim() || user.username,
-                  readEdgeTokenFromLaunch(),
-                  preparedPrintBranding,
-                  tenantName,
-                ).printOrders(orders.map((order) => order.orderId));
-              }
+            ? async (orders) => (await orderBillingClient(workspace, user)).printOrders(orders.map((order) => order.orderId))
             : undefined
         }
         onRecover={
           workspace && workspace.pointOfSaleMode !== "RestaurantBar" && user?.permissions?.includes("orders.recover")
             ? async (order) => {
-                const context = await selectSalesWorkspace(workspace);
-                if (context.pointOfSaleMode === "RestaurantBar") throw new Error("Edita este pedido desde Pedidos.");
+                if (!enrolledOrderClient()) {
+                  const context = await selectSalesWorkspace(workspace);
+                  if (context.pointOfSaleMode === "RestaurantBar") throw new Error("Edita este pedido desde Pedidos.");
+                }
                 router.push(buildOrderRecoveryUrl(order.orderId));
               }
             : undefined
@@ -243,16 +264,7 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
         onInvoiceSelected={
           workspace && user && preparedPrintBranding !== null
             ? async (orders, documentType, paymentMethodCode, printAfterInvoice, idempotencyKey, onProgress, charges, paymentForm, paymentDetails) => {
-                const edgeToken = readEdgeTokenFromLaunch();
-                const context = await selectSalesWorkspace(workspace);
-                const client = new OnlinePosClient(
-                  context,
-                  user.userId,
-                  `${user.firstName} ${user.lastName}`.trim() || user.username,
-                  edgeToken,
-                  preparedPrintBranding,
-                  tenantName,
-                );
+                const client = await orderBillingClient(workspace, user);
                 const response = await client.invoiceOrders(
                   orders.map((order) => order.orderId),
                   paymentMethodCode,
@@ -279,16 +291,8 @@ function OrdersPageContent({ initialOrderId }: { initialOrderId?: string }) {
             : undefined
         }
         onLoadInvoiceCharges={
-          workspace && user
-            ? async (page) => {
-                const context = await selectSalesWorkspace(workspace);
-                return new OnlinePosClient(
-                  context,
-                  user.userId,
-                  `${user.firstName} ${user.lastName}`.trim() || user.username,
-                  readEdgeTokenFromLaunch(),
-                ).invoiceCharges(page);
-              }
+          workspace && user && preparedPrintBranding !== null
+            ? async (page) => (await orderBillingClient(workspace, user)).invoiceCharges(page)
             : undefined
         }
         onConfigurePrinting={() => setPrinterOpen(true)}

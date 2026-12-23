@@ -4,8 +4,9 @@ import { expectNoHorizontalOverflow } from "./support/layout-bounds";
 
 test.use({ timezoneId: "Asia/Tokyo" });
 
-for (const paymentCode of ["Cash", "DebitCard", "CreditCard", "Transfer", "Credit"] as const) {
-test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalación`, async ({ page, baseURL }) => {
+for (const [paymentCode, enrolled] of [["Cash", true], ["Cash", false], ["DebitCard", false],
+  ["CreditCard", false], ["Transfer", false], ["Credit", false]] as const) {
+test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalación${enrolled ? " enrolada" : ""}`, async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   await page.clock.setFixedTime(new Date("2026-11-17T01:30:00Z"));
   if (process.env.AURALY_E2E_TENANT_KEY) await login(page, undefined, 90_000);
@@ -90,6 +91,13 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
 
   await page.route("http://127.0.0.1:47831/**", async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === "/edge/v1/health") {
+      await route.fulfill({ json: enrolled
+        ? { status: "Ready", identityReady: true, businessId, warehouseId, userId, workSessionId }
+        : { status: "EnrollmentRequired", identityReady: false },
+        headers: { "access-control-allow-origin": "*" } });
+      return;
+    }
     if (url.pathname === "/edge/v1/print/receipt") {
       const receipt = route.request().postDataJSON() as { documentNumber: string };
       sequence.push(`print:start:${receipt.documentNumber}`);
@@ -104,7 +112,8 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
   let releaseWorkspace!: () => void;
   const workspaceGate = new Promise<void>(resolve => { releaseWorkspace = resolve; });
   if (paymentCode !== "Cash") releaseWorkspace();
-  await page.route("**/api/**", async (route) => {
+  await page.route(url => url.pathname.includes("/api/") ||
+    url.pathname === "/edge/v1/orders/invoice" || url.pathname === "/edge/v1/orders/print-batch", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith("/tenants/branding/print")) {
@@ -153,6 +162,7 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
       totalCount: 1,
     };
     else if (path.endsWith("/orders/print-batch") && route.request().method() === "POST") {
+      expect(path.startsWith("/edge/")).toBe(enrolled);
       const request = route.request().postDataJSON() as { orderIds: string[] };
       body = orders
         .filter((order) => request.orderIds.includes(order.orderId))
@@ -200,6 +210,8 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
       body = [];
     } else if (path.endsWith("/orders/invoice") && route.request().method() === "POST") {
       const request = route.request().postDataJSON() as (typeof invoiceRequests)[number];
+      expect(path.startsWith("/edge/")).toBe(enrolled);
+      if (enrolled) expect(request).toMatchObject({ workSessionId, warehouseId, userId });
       invoiceRequests.push(request);
       expect(request.orderIds).toHaveLength(1);
       const order = orders.find((candidate) => candidate.orderId === request.orderIds[0])!;
@@ -239,7 +251,8 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
         }],
       };
     }
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body),
+      headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*" } });
   });
 
   if (paymentCode === "Cash") await page.setViewportSize({ width: 390, height: 844 });
@@ -431,10 +444,10 @@ test(`factura e imprime pedidos con evidencia de ${paymentCode} en una instalaci
     expect(invoiceRequests.every(request => request.cardFranchiseCode === "Visa" && request.approvalNumber === "APPROVAL-456" && request.paymentReference === null)).toBe(true);
   if (paymentCode === "Transfer")
     expect(invoiceRequests.every(request => request.paymentReference === "TRANSFER-456" && request.bankAccountId === "bank-configured" && request.cardFranchiseCode === undefined)).toBe(true);
-  expect(brandingReads).toBe(1);
+  expect(brandingReads).toBe(enrolled ? 0 : 1);
   expect(invoiceRequests.every((request) => request.charges == null)).toBe(true);
 
-  if (paymentCode !== "Cash") return;
+  if (paymentCode !== "Cash" || enrolled) return;
 
   orders.push(...Array.from({ length: 2 }, (_, index) => ({
     ...orders[index],

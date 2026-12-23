@@ -274,6 +274,7 @@ public static class PosWorkSessionClosureEndpoints
                 : WorkSessionPermissionCodes.Close;
             try
             {
+                await offline.EnsureOrdersConfirmedAsync(session.WorkSessionId, ct);
                 var authorization = await authorizer.AuthorizeAsync(
                     session,
                     requiredPermission,
@@ -293,6 +294,10 @@ public static class PosWorkSessionClosureEndpoints
                 return Results.Problem(exception.Message,
                     statusCode: StatusCodes.Status403Forbidden, title: exception.Code);
             }
+            catch (PosWorkSessionClosureException exception)
+            {
+                return Results.Problem(exception.Message, statusCode: exception.StatusCode, title: exception.Code);
+            }
         });
 
         edge.MapPost("/work-sessions/current/close", async (
@@ -301,6 +306,7 @@ public static class PosWorkSessionClosureEndpoints
             PosSensitiveActionAuthorizer authorizer,
             PosPendingClosureAuthorizationStore pending,
             PosOfflineWorkSessionClosureService offline,
+            PosLocalWorkSessionStore workSessions,
             PosSynchronizationSignal synchronization,
             IPosWorkSessionClosurePrinter printer,
             ILogger<PosOfflineWorkSessionClosureService> logger,
@@ -316,6 +322,10 @@ public static class PosWorkSessionClosureEndpoints
                     [nameof(request)] = ["El identificador y los valores conciliados son obligatorios."]
                 });
             var session = sessions.Required();
+            var gate = workSessions.OrderInvoiceAndClosureGate;
+            if (!await gate.WaitAsync(0, ct))
+                return Results.Problem("La caja está confirmando un pedido o cerrando el turno. Reintenta al terminar.",
+                    statusCode: StatusCodes.Status409Conflict);
             try
             {
                 var authorization = pending.Required(
@@ -359,7 +369,8 @@ public static class PosWorkSessionClosureEndpoints
             {
                 return Results.Problem(
                     exception.Message,
-                    statusCode: exception.StatusCode);
+                    statusCode: exception.StatusCode,
+                    title: exception.Code);
             }
             catch (Exception exception) when (exception is IOException or InvalidOperationException)
             {
@@ -367,14 +378,19 @@ public static class PosWorkSessionClosureEndpoints
                     exception.Message,
                     statusCode: StatusCodes.Status503ServiceUnavailable);
             }
+            finally
+            {
+                gate.Release();
+            }
         });
         return edge;
     }
 
 }
 
-public sealed class PosWorkSessionClosureException(int statusCode, string message)
+public sealed class PosWorkSessionClosureException(int statusCode, string message, string? code = null)
     : Exception(message)
 {
     public int StatusCode { get; } = statusCode;
+    public string? Code { get; } = code;
 }

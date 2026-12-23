@@ -25,6 +25,8 @@ public sealed class PosLocalWorkSessionStore(
     TimeProvider timeProvider,
     PosEdgeRuntimeContext runtime)
 {
+    internal SemaphoreSlim OrderInvoiceAndClosureGate { get; } = new(1, 1);
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const string CreateTableSql = """
         CREATE TABLE IF NOT EXISTS PosLocalWorkSessions(

@@ -16,8 +16,10 @@ using Auraly.Contracts.WorkSessions;
 using Auraly.Commerce.Taxation.Contracts;
 using Auraly.Pos.Edge.Host;
 using Auraly.Pos.Edge.Infrastructure;
+using Auraly.Pos.Printing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -1787,6 +1789,132 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
     }
 
     [Fact]
+    public async Task Enrolled_order_invoice_is_printed_once_in_the_offline_closure_after_retry()
+    {
+        var sales = _factory!.Services.GetRequiredService<PosEdgeSaleStore>();
+        var runtime = _factory.Services.GetRequiredService<PosEdgeRuntimeContext>();
+        using var sessionResponse = await Client.PostAsync("/edge/v1/work-sessions/current", null);
+        sessionResponse.EnsureSuccessStatusCode();
+        var session = (await sessionResponse.Content.ReadFromJsonAsync<PosLocalUserSession>())!;
+
+        using var capture = await Client.PostAsJsonAsync("/edge/v1/capture", new CaptureRequest("770123", null));
+        capture.EnsureSuccessStatusCode();
+        var draft = (await capture.Content.ReadFromJsonAsync<PosCaptureResult>())!.Draft!;
+        using var completion = await Client.PostAsJsonAsync(
+            $"/edge/v1/drafts/{draft.DraftId.Value:D}/complete",
+            new CompleteDraftRequest(null, [new("Cash", draft.PayableAmount, null)],
+                DocumentType: PosSaleDocumentTypes.Receipt));
+        Assert.True(completion.IsSuccessStatusCode, await completion.Content.ReadAsStringAsync());
+        var nextDraft = (await completion.Content.ReadFromJsonAsync<CompletePosSaleResult>())!.NextDraft;
+        var localSale = PosSaleContractSerializer.Deserialize(Assert.Single(await sales.GetPendingOutboxAsync()).Payload);
+
+        var orderId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        const string orderNumber = "PED-42";
+        const decimal orderAmount = 54_200m;
+        var orderSale = localSale with
+        {
+            DocumentId = documentId,
+            DeviceId = Guid.Empty,
+            SourceMode = SaleSourceModes.Online,
+            SourceOrderId = orderId,
+            DocumentNumber = localSale.DocumentNumber with { FullNumber = "CVI-ORD-42" },
+            CommercialSnapshot = localSale.CommercialSnapshot with { PayableAmount = orderAmount },
+            Payments = [new(1, "Cash", orderAmount, null)]
+        };
+        var confirmed = new InvoiceOrdersResponse(Guid.NewGuid(), "Completed", 1, 1, 0, false,
+            [new(orderId, orderNumber, "Invoiced", documentId, orderSale.DocumentNumber.FullNumber, null, LocalSale: new(orderSale, null))]);
+        var keys = new List<string>();
+        var canReceiveConfirmation = false;
+        _serverHandler.Reply = request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/pos/v1/work-sessions/opened")
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { session.WorkSessionId }) };
+            if (request.RequestUri.AbsolutePath != "/api/commerce/v1/orders/invoice") return null;
+            keys.Add(request.Headers.GetValues("Idempotency-Key").Single());
+            return canReceiveConfirmation
+                ? new(HttpStatusCode.OK) { Content = JsonContent.Create(confirmed with { IsReplay = keys.Count > 1 }) }
+                : null;
+        };
+
+        var input = new InvoiceOrdersRequest(session.WorkSessionId, runtime.WarehouseId.Value,
+            session.UserId, [orderId], "Cash", null, PosSaleDocumentTypes.Receipt);
+        async Task<HttpResponseMessage> InvoiceAsync(string key)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, "/edge/v1/orders/invoice")
+                { Content = JsonContent.Create(input) };
+            message.Headers.Add("Idempotency-Key", key);
+            return await Client.SendAsync(message);
+        }
+
+        var expectedCash = draft.PayableAmount + orderAmount;
+        using var previewRequest = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/closure-preview",
+            new PreviewLocalWorkSessionClosureRequest(nextDraft.DraftId.Value));
+        previewRequest.EnsureSuccessStatusCode();
+        var authorization = (await previewRequest.Content.ReadFromJsonAsync<AuthorizedWorkSessionClosurePreview>())!;
+        var closeRequest = new CloseLocalWorkSessionRequest(Guid.NewGuid(), authorization.AuthorizationToken,
+            expectedCash, [new("Cash", expectedCash)], null);
+        using var lostResponse = await InvoiceAsync("original-order-key");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, lostResponse.StatusCode);
+        Assert.True(await sales.HasPendingOrderInvoiceAsync(session.WorkSessionId, CancellationToken.None));
+        using var blockedPreview = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/closure-preview",
+            new PreviewLocalWorkSessionClosureRequest(nextDraft.DraftId.Value));
+        Assert.Equal(HttpStatusCode.Conflict, blockedPreview.StatusCode);
+        Assert.Contains("OrderInvoiceConfirmationPending", await blockedPreview.Content.ReadAsStringAsync());
+        using var blockedClose = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/close", closeRequest);
+        Assert.Equal(HttpStatusCode.Conflict, blockedClose.StatusCode);
+        Assert.Empty(_closurePrinter.Closures);
+
+        canReceiveConfirmation = true;
+        using var retried = await Client.PostAsync("/edge/v1/orders/invoice/retry", null);
+        Assert.True(retried.IsSuccessStatusCode, await retried.Content.ReadAsStringAsync());
+        using var replayed = await InvoiceAsync("original-order-key");
+        Assert.True(replayed.IsSuccessStatusCode, await replayed.Content.ReadAsStringAsync());
+        Assert.Null(Assert.Single((await replayed.Content.ReadFromJsonAsync<InvoiceOrdersResponse>())!.Results).LocalSale);
+        Assert.Equal(["original-order-key", "original-order-key", "original-order-key"], keys);
+        Assert.False(await sales.HasPendingOrderInvoiceAsync(session.WorkSessionId, CancellationToken.None));
+        Assert.Equal(localSale.DocumentId, Assert.Single(await sales.GetPendingOutboxAsync()).DocumentId.Value);
+
+        await using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _path }.ToString()))
+        {
+            await db.OpenAsync();
+            await using var read = db.CreateCommand();
+            read.CommandText = """
+                SELECT sale.SourceOrderNumber,outbox.Status,sale.FiscalSnapshotJson
+                FROM IssuedSales sale JOIN Outbox outbox ON outbox.DocumentId=sale.DocumentId
+                WHERE outbox.WorkSessionId=$session AND sale.DocumentId=$document;
+                """;
+            read.Parameters.AddWithValue("$session", session.WorkSessionId);
+            read.Parameters.AddWithValue("$document", documentId);
+            await using var row = await read.ExecuteReaderAsync();
+            Assert.True(await row.ReadAsync());
+            Assert.Equal(orderNumber, row.GetString(0));
+            Assert.Equal("Uploaded", row.GetString(1));
+            Assert.Equal(PosSaleContractSerializer.Serialize(orderSale), row.GetString(2));
+            Assert.False(await row.ReadAsync());
+        }
+
+        _closurePrinter.Render = closure => WorkSessionClosureReceiptRenderer.RenderHtml(closure);
+        _serverHandler.Reply = null;
+        using var closed = await Client.PostAsJsonAsync("/edge/v1/work-sessions/current/close", closeRequest);
+        Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
+        var result = (await closed.Content.ReadFromJsonAsync<CloseLocalWorkSessionResult>())!;
+        Assert.Equal(2, result.Closure.SalesCount);
+        Assert.Equal(expectedCash, result.Closure.ExpectedCash);
+        Assert.Equal(expectedCash, result.Closure.CountedCash);
+        Assert.Equal(0m, result.Closure.PaymentTotals.Single(payment => payment.PaymentMethodCode == "Cash").Difference);
+        Assert.True(result.PrintedDirectly);
+        Assert.Equal(2, Assert.Single(_closurePrinter.Closures).SalesCount);
+        var amount = expectedCash.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("es-CO"));
+        Assert.Contains($"<strong>$ {amount}</strong>", _closurePrinter.AttemptedHtml);
+        Assert.Contains("CUADRA", _closurePrinter.AttemptedHtml);
+        Assert.Contains("@page{size:80mm", _closurePrinter.AttemptedHtml);
+        var narrowReceipt = WorkSessionClosureReceiptRenderer.RenderHtml(result.Closure, paperWidthMillimeters: 58);
+        Assert.Contains("@page{size:58mm", narrowReceipt);
+        Assert.Contains($"<strong>$ {amount}</strong>", narrowReceipt);
+    }
+
+    [Fact]
     public async Task Cashier_can_close_and_print_the_work_session_while_server_is_offline()
     {
         using var currentSessionResponse = await Client.PostAsync(
@@ -2267,7 +2395,7 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
                     userId,
                     "cashier",
                     "Cajera de prueba",
-                    ["sales.create", TaxationPermissionCodes.ManageWithholdingRules, "sales.change-price", "sales.lines.cost-margin.read", "sales.reprint", "sales.void", "orders.create",
+                    ["sales.create", TaxationPermissionCodes.ManageWithholdingRules, "sales.change-price", "sales.lines.cost-margin.read", "sales.reprint", "sales.void", "orders.create", OrderPermissionCodes.Invoice,
                         "sales.returns.create", "pos.receivables.payments.create", "pos.payables.payments.create",
                         CommercePermissionCodes.SalesRemoveLine,
                         CommercePermissionCodes.SalesRestartDraft,
@@ -2437,11 +2565,12 @@ public sealed class PosEdgeHostTests(Xunit.Abstractions.ITestOutputHelper output
         public int FailuresRemaining { get; set; }
         public int RenderCount { get; private set; }
         public string? AttemptedHtml { get; private set; }
+        public Func<WorkSessionClosureView, string>? Render { get; set; }
 
         public string RenderHtml(WorkSessionClosureView closure)
         {
             RenderCount++;
-            return $"<p>Cierre {closure.WorkSessionClosureId:D}</p>";
+            return Render?.Invoke(closure) ?? $"<p>Cierre {closure.WorkSessionClosureId:D}</p>";
         }
 
         public Task PrintAsync(

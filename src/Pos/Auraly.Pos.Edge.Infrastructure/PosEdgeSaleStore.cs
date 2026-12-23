@@ -168,7 +168,7 @@ public sealed record PosSaleOutboxStatus(
     DateTimeOffset? OldestPendingAt,
     string? LastError);
 
-public sealed class PosEdgeSaleStore
+public sealed partial class PosEdgeSaleStore
 {
     private readonly DbContextOptions<PosEdgeDbContext> _options;
     private readonly ConfirmOfflineSaleService _confirmationService;
@@ -1443,6 +1443,7 @@ public sealed class PosEdgeSaleStore
         var additions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["RemoteFiscalStatus"] = "TEXT NULL",
+            ["SourceOrderNumber"] = "TEXT NULL",
             ["RemoteFiscalStatusCode"] = "TEXT NULL",
             ["RemoteFiscalStatusDescription"] = "TEXT NULL",
             ["RemoteFiscalUpdatedAt"] = "TEXT NULL"

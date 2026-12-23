@@ -23,6 +23,74 @@ public sealed class OrderBatchInvoiceTests(
     ServerSliceFixture fixture,
     ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(PosSaleDocumentTypes.Invoice)]
+    [InlineData(PosSaleDocumentTypes.Receipt)]
+    public async Task Enrolled_order_invoice_replays_the_server_snapshot_without_a_second_sale(string documentType)
+    {
+        var userId = Guid.NewGuid();
+        var workSessionId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        await fixture.SeedConfirmedOrdersForInvoiceAsync(userId, workSessionId, orderId, Guid.NewGuid(), fixture.DeviceId);
+
+        using var client = fixture.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Auraly-Device-Id", fixture.DeviceId.ToString("D"));
+        client.DefaultRequestHeaders.Add("X-Auraly-Device-Secret", ServerSliceFixture.DeviceSecret);
+        client.DefaultRequestHeaders.Add("X-Auraly-User-Id", userId.ToString("D"));
+        client.DefaultRequestHeaders.Add("X-Auraly-Business-Id", fixture.BusinessId.ToString("D"));
+        client.DefaultRequestHeaders.Add("X-Auraly-Work-Session-Id", workSessionId.ToString("D"));
+        var request = new InvoiceOrdersRequest(workSessionId, fixture.WarehouseId, userId,
+            [orderId], "Cash", null, documentType);
+        var key = Guid.NewGuid().ToString("D");
+        var response = await InvoiceAsync(client, request, key);
+        var issued = Assert.Single(response.Results);
+        Assert.Equal("Invoiced", issued.Status);
+        Assert.Equal("PED-LOTE-01", issued.OrderNumber);
+        var sale = Assert.IsType<DeviceOrderInvoiceSale>(issued.LocalSale).Snapshot;
+        Assert.Equal(issued.DocumentId, sale.DocumentId);
+        Assert.Equal(workSessionId, sale.WorkSessionId);
+        Assert.Equal(orderId, sale.SourceOrderId);
+        Assert.Equal(10_000m, Assert.Single(sale.Payments).Amount);
+        Assert.Equal(documentType, sale.DocumentNumber.DocumentType);
+        Assert.Equal(documentType == PosSaleDocumentTypes.Invoice, sale.FiscalSnapshot is not null);
+
+        var replay = await InvoiceAsync(client, request, key);
+        Assert.True(replay.IsReplay);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        // Reproduce a shutdown after accepting the sale, before acknowledging its checkout and batch.
+        await using (var interrupt = new SqlCommand("""
+            UPDATE dbo.OnlineSalesCheckoutReceipts SET Status=N'Prepared',CompletedAt=NULL WHERE DocumentId=@DocumentId;
+            UPDATE dbo.OrderInvoiceBatchReceipts
+            SET Status=N'Processing',CompletedCount=0,ResultJson=NULL,CompletedAt=NULL,LeaseExpiresAt=CreatedAt
+            WHERE OperationId=@OperationId;
+            """, connection))
+        {
+            interrupt.Parameters.AddWithValue("@DocumentId", sale.DocumentId);
+            interrupt.Parameters.AddWithValue("@OperationId", response.OperationId);
+            await interrupt.ExecuteNonQueryAsync();
+        }
+        var recovered = await InvoiceAsync(client, request, key);
+        Assert.Equal("AlreadyInvoiced", Assert.Single(recovered.Results).Status);
+        foreach (var reply in new[] { replay, recovered })
+            Assert.Equal(PosSaleContractSerializer.Serialize(sale),
+                PosSaleContractSerializer.Serialize(Assert.IsType<DeviceOrderInvoiceSale>(Assert.Single(reply.Results).LocalSale).Snapshot));
+
+        await using var verify = new SqlCommand("""
+            SELECT COUNT(DISTINCT sale.DocumentId),COUNT(DISTINCT entry.EntryId)
+            FROM dbo.SalesDocuments sale
+            JOIN dbo.OrderInvoiceLinks link ON link.DocumentId=sale.DocumentId
+            LEFT JOIN dbo.AccountingEntries entry ON entry.SourceDocumentId=sale.DocumentId AND entry.BusinessId=sale.BusinessId
+            WHERE link.OrderId=@OrderId AND sale.WorkSessionId=@WorkSessionId;
+            """, connection);
+        verify.Parameters.AddWithValue("@OrderId", orderId);
+        verify.Parameters.AddWithValue("@WorkSessionId", workSessionId);
+        await using var row = await verify.ExecuteReaderAsync();
+        Assert.True(await row.ReadAsync());
+        Assert.Equal(1, row.GetInt32(0));
+        Assert.Equal(1, row.GetInt32(1));
+    }
+
     [Fact]
     public async Task Batch_invoice_preserves_each_order_cost_center_and_replay_keeps_it()
     {

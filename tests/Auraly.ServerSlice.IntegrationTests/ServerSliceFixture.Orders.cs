@@ -35,7 +35,8 @@ public sealed partial class ServerSliceFixture
         Guid userId,
         Guid workSessionId,
         Guid firstOrderId,
-        Guid secondOrderId)
+        Guid secondOrderId,
+        Guid? deviceId = null)
     {
         var ordersWarehouseId = Guid.NewGuid();
         await using var connection = new SqlConnection(ConnectionString);
@@ -54,7 +55,7 @@ public sealed partial class ServerSliceFixture
               WorkSessionId,TenantId,BusinessId,WarehouseId,UserId,DeviceId,
               OpenedAt,LastActivityAt,Status)
             VALUES(
-              @WorkSessionId,@TenantId,@BusinessId,@WarehouseId,@UserId,NULL,
+              @WorkSessionId,@TenantId,@BusinessId,@WarehouseId,@UserId,@DeviceId,
               SYSDATETIMEOFFSET(),SYSDATETIMEOFFSET(),N'Open');
 
             INSERT dbo.Warehouses(
@@ -99,6 +100,7 @@ public sealed partial class ServerSliceFixture
                N'Producto lote',N'EA',2,10000,6000,0,20000,DATEADD(day,-1,SYSUTCDATETIME()));
             """;
         command.Parameters.AddWithValue("@UserId", userId);
+        command.Parameters.Add("@DeviceId", System.Data.SqlDbType.UniqueIdentifier).Value = (object?)deviceId ?? DBNull.Value;
         command.Parameters.AddWithValue("@WorkSessionId", workSessionId);
         command.Parameters.AddWithValue("@WarehouseId", WarehouseId);
         command.Parameters.AddWithValue("@OrdersWarehouseId", ordersWarehouseId);

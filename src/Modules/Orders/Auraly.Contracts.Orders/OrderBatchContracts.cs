@@ -37,7 +37,11 @@ public sealed record InvoiceOrderResult(
     Guid? DocumentId,
     string? DocumentNumber,
     string? Error,
-    OnlineSalesReceipt? Receipt = null);
+    OnlineSalesReceipt? Receipt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    DeviceOrderInvoiceSale? LocalSale = null);
+
+public sealed record DeviceOrderInvoiceSale(PosSaleUploadRequest Snapshot, string? FiscalStatus);
 
 public sealed record OrderCreditValidationIssue(
     Guid? CustomerId,
