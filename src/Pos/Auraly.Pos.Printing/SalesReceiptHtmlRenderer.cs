@@ -12,9 +12,9 @@ public sealed class SalesReceiptHtmlRenderer
         CultureInfo.GetCultureInfo("es-CO");
 
     public string Render(OnlineSalesReceipt receipt, int paperWidthMillimeters = 80,
-        string? businessName = null, int? templateVersion = null, bool autoPrint = true, bool compactQr = false)
+        string? businessName = null, int? templateVersion = null, bool autoPrint = true)
     {
-        var parts = RenderParts(receipt, paperWidthMillimeters, businessName, templateVersion, autoPrint, compactQr);
+        var parts = RenderParts(receipt, paperWidthMillimeters, businessName, templateVersion, autoPrint);
         return parts.Start + parts.Ticket + parts.End;
     }
 
@@ -35,8 +35,7 @@ public sealed class SalesReceiptHtmlRenderer
         int paperWidthMillimeters = 80,
         string? businessName = null,
         int? templateVersion = null,
-        bool autoPrint = true,
-        bool compactQr = false)
+        bool autoPrint = true)
     {
         ArgumentNullException.ThrowIfNull(receipt);
         if (paperWidthMillimeters is not (58 or 80))
@@ -73,8 +72,9 @@ public sealed class SalesReceiptHtmlRenderer
         var qrSvg = string.Empty;
         if (isFiscal)
         {
-            using var qrData = QRCodeGenerator.GenerateQrCode(
-                receipt.QrPayload!, compactQr ? QRCodeGenerator.ECCLevel.M : QRCodeGenerator.ECCLevel.Q);
+            var cameraUrl = CameraUrl(receipt.QrPayload, receipt.Cufe);
+            using var qrData = QRCodeGenerator.GenerateQrCode(cameraUrl ?? receipt.QrPayload!,
+                cameraUrl is null ? QRCodeGenerator.ECCLevel.Q : QRCodeGenerator.ECCLevel.M);
             using var qr = new SvgQRCode(qrData);
             qrSvg = qr.GetGraphic(
                 pixelsPerModule: 4, darkColorHex: "#061f22", lightColorHex: "#ffffff",
@@ -295,6 +295,23 @@ public sealed class SalesReceiptHtmlRenderer
 
     private static string Pair(string label, string value) =>
         $"<div class=\"pair\"><span>{Encode(label)}</span><strong>{value}</strong></div>";
+
+    private static string? CameraUrl(string? fiscalPayload, string? cufe)
+    {
+        var separator = fiscalPayload?.LastIndexOf('\n') ?? -1;
+        if (separator <= 0 || string.IsNullOrWhiteSpace(cufe) ||
+            !Uri.TryCreate(fiscalPayload![(separator + 1)..], UriKind.Absolute, out var url) ||
+            url.Scheme != Uri.UriSchemeHttps || !url.IsDefaultPort || url.UserInfo.Length != 0 ||
+            url.Host is not ("catalogo-vpfe.dian.gov.co" or "catalogo-vpfe-hab.dian.gov.co") ||
+            !url.AbsolutePath.Equals("/document/searchqr", StringComparison.OrdinalIgnoreCase) ||
+            url.Query != $"?documentkey={cufe}" || url.Fragment.Length != 0)
+            return null;
+
+        // A reversible fragment carries the fiscal fields without sending them
+        // to DIAN. The camera can open the official URL directly.
+        var fiscalFields = fiscalPayload![..separator].TrimEnd('\r');
+        return url.AbsoluteUri + "#" + Uri.EscapeDataString(fiscalFields);
+    }
 
     private static string CashTender(IReadOnlyCollection<OnlineSalesPayment> payments)
     {

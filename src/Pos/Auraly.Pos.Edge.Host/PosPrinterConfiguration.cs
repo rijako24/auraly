@@ -781,7 +781,7 @@ public sealed class ConfigurablePosReceiptPrinter(
             return renderedPrintJob.PrintAsync(
                 printerName,
                 $"Auraly-{receipt.DocumentNumber}",
-                html.Render(receipt with { PaperWidthMillimeters = paperWidthMillimeters }, directThermal: true),
+                html.Render(receipt with { PaperWidthMillimeters = paperWidthMillimeters }),
                 settings.ReceiptOutputDirectory,
                 paperWidthMillimeters,
                 cancellationToken);
