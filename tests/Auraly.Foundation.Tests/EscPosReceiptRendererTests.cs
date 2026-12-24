@@ -247,6 +247,38 @@ public sealed class EscPosReceiptRendererTests
     }
 
     [Theory]
+    [InlineData("catalogo-vpfe.dian.gov.co", true)]
+    [InlineData("catalogo-vpfe-hab.dian.gov.co", true)]
+    [InlineData("example.org", false)]
+    public void Native_and_browser_receipts_share_one_qr_with_all_fiscal_fields(string host, bool official)
+    {
+        const string cufe = "abc123";
+        const string fiscalFields = "NumFac: FE42\nValTolFac: 14875.00\nCUFE: abc123";
+        var link = $"https://{host}/document/searchqr?documentkey={cufe}";
+        var canonicalPayload = $"{fiscalFields}\n{link}";
+        var receipt = Receipt() with { Cufe = cufe, QrPayload = canonicalPayload };
+        var thermal = new HtmlReceiptPreviewRenderer().Render(receipt);
+        var browser = new SalesReceiptHtmlRenderer().RenderBatch([receipt.ToPrintDocument()]);
+        var expectedPayload = official ? $"{link}#{Uri.EscapeDataString(fiscalFields)}" : canonicalPayload;
+
+        var svg = QrSvg(expectedPayload, official ? QRCoder.QRCodeGenerator.ECCLevel.M :
+            QRCoder.QRCodeGenerator.ECCLevel.Q);
+        Assert.Contains(svg, thermal);
+        Assert.Contains(svg, browser);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(thermal, "<div class=\"qr\">"));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(browser, "<div class=\"qr\">"));
+        Assert.Equal(canonicalPayload, receipt.QrPayload);
+
+        static string QrSvg(string payload, QRCoder.QRCodeGenerator.ECCLevel level = QRCoder.QRCodeGenerator.ECCLevel.Q)
+        {
+            using var data = QRCoder.QRCodeGenerator.GenerateQrCode(payload, level);
+            using var qr = new QRCoder.SvgQRCode(data);
+            return qr.GetGraphic(4, "#061f22", "#ffffff", drawQuietZones: true,
+                sizingMode: QRCoder.SvgQRCode.SizingMode.ViewBoxAttribute);
+        }
+    }
+
+    [Theory]
     [InlineData(105, 158.74, 1.9, 3)]
     [InlineData(73, 158.74, 1.9, 4)]
     public void Thermal_qr_uses_the_integer_module_size_nearest_to_the_web_width(
