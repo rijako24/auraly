@@ -225,12 +225,14 @@ internal sealed class AuralyRenderedPrintForm : Form
                 })()
                 """);
             var thermalRasterWidth = 0;
+            var directElectronicInvoice = false;
             if (command.PaperWidthMillimeters is int thermalPaperWidth)
             {
                 var page = installedPrinter.DefaultPageSettings;
                 var directReportCode = output.Path is null
                     ? JsonSerializer.Deserialize<string?>(reportCodeJson)
                     : null;
+                directElectronicInvoice = IsElectronicInvoice(directReportCode);
                 thermalRasterWidth = ThermalRasterWidth(thermalPaperWidth, page.PrinterResolution.X,
                     page.PrintableArea.Width, directReportCode);
             }
@@ -243,13 +245,33 @@ internal sealed class AuralyRenderedPrintForm : Form
                 var width = JsonSerializer.Deserialize<int>(widthJson);
                 var captureScale = thermalRasterWidth / (double)width;
                 var qrSizingJson = await browser.CoreWebView2.ExecuteScriptAsync(
-                    "(() => { const qr=document.querySelector('.qr'); const svg=qr?.querySelector('svg'); if(!qr||!svg) return null; return [svg.viewBox.baseVal.width,qr.getBoundingClientRect().width]; })()");
+                    $$"""
+                    (() => {
+                      if ({{(directElectronicInvoice ? "true" : "false")}}) {
+                        const logo = document.querySelector('.receipt .brand-logo');
+                        // Keep the logo's previous black point with a lighter threshold for text.
+                        if (logo) logo.style.filter = 'brightness(58%)';
+                        document.querySelectorAll('.rule:not(.summary), .fiscal-compliance, .tax-table th')
+                          .forEach(element => element.style.borderColor = '#355258');
+                      }
+                      const qr = document.querySelector('.qr');
+                      const svg = qr?.querySelector('svg');
+                      if (!qr || !svg) return null;
+                      const parent = qr.parentElement;
+                      const style = getComputedStyle(parent);
+                      const availableWidth = parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+                      return [svg.viewBox.baseVal.width, qr.getBoundingClientRect().width, availableWidth];
+                    })()
+                    """);
                 var qrSizing = JsonSerializer.Deserialize<double[]?>(qrSizingJson);
-                if (qrSizing is { Length: 2 })
+                if (qrSizing is { Length: 3 })
                 {
                     var modules = (int)Math.Round(qrSizing[0]);
                     var pixelsPerModule = PosReceiptPrintGeometry.NearestThermalPixelsPerModule(
                         modules, qrSizing[1], captureScale);
+                    if (directElectronicInvoice)
+                        pixelsPerModule = ElectronicInvoiceQrPixelsPerModule(
+                            pixelsPerModule, modules, qrSizing[2] * captureScale);
                     await browser.CoreWebView2.ExecuteScriptAsync(
                         $$"""
                         (() => {
@@ -300,7 +322,7 @@ internal sealed class AuralyRenderedPrintForm : Form
             png.Position = 0;
             using var captured = new Bitmap(png);
             using var image = isThermal
-                ? ToThermalMonochrome(captured, thermalRasterWidth, qrGeometry)
+                ? ToThermalMonochrome(captured, thermalRasterWidth, qrGeometry, directElectronicInvoice)
                 : new Bitmap(captured);
             var diagnosticPreview = Environment.GetEnvironmentVariable(
                 "AURALY_PRINT_DIAGNOSTIC_PNG");
@@ -389,10 +411,11 @@ internal sealed class AuralyRenderedPrintForm : Form
         }
     }
 
-    private static Bitmap ToThermalMonochrome(
+    internal static Bitmap ToThermalMonochrome(
         Bitmap source,
         int targetWidth,
-        QrRasterGeometry? qrGeometry)
+        QrRasterGeometry? qrGeometry,
+        bool directElectronicInvoice)
     {
         var targetHeight = (int)Math.Ceiling(
             source.Height * targetWidth / (double)source.Width);
@@ -425,11 +448,12 @@ internal sealed class AuralyRenderedPrintForm : Form
         {
             var bytes = new byte[Math.Abs(data.Stride) * data.Height];
             Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+            var inkThreshold = directElectronicInvoice ? 128 : 220;
             for (var index = 0; index < bytes.Length; index += 3)
             {
                 var luminance =
                     (bytes[index] * 29 + bytes[index + 1] * 150 + bytes[index + 2] * 77) >> 8;
-                var value = luminance < 220 ? (byte)0 : (byte)255;
+                var value = luminance < inkThreshold ? (byte)0 : (byte)255;
                 bytes[index] = value;
                 bytes[index + 1] = value;
                 bytes[index + 2] = value;
@@ -470,11 +494,21 @@ internal sealed class AuralyRenderedPrintForm : Form
         }
     }
 
-    private sealed record QrRasterGeometry(
+    internal sealed record QrRasterGeometry(
         int Left,
         int Top,
         int Modules,
         int PixelsPerModule);
+
+    internal static int ElectronicInvoiceQrPixelsPerModule(int preferred, int modules, double availableDots)
+    {
+        // Dense three-dot symbols lose contrast on thermal paper. Thicken the symbol
+        // only if all its modules and quiet zone fit inside the printable area.
+        const int minimumRobustPitch = 4;
+        return preferred < minimumRobustPitch && modules * minimumRobustPitch <= availableDots
+            ? minimumRobustPitch
+            : preferred;
+    }
 
     internal static int ThermalRasterWidth(
         int paperWidthMillimeters, int horizontalDpi, double driverPrintableWidth, string? reportCode)
@@ -489,12 +523,17 @@ internal sealed class AuralyRenderedPrintForm : Form
             measured = paperWidthMillimeters == 58 ? 384 : 576;
         // RAW bypasses the driver. An 80 mm queue may report 568 dots for a
         // device that accepts only 512, dropping the right column.
-        var invoice = PosPrintTemplateCatalog.SalesInvoice;
         if (reportCode == PosPrintTemplateCatalog.WorkSessionClosure.Code ||
             reportCode == PosPrintTemplateCatalog.RestaurantWorkSessionClosure.Code ||
-            reportCode == invoice.Code || reportCode == PosPrintTemplateCatalog.ForRestaurantSale(invoice).Code)
+            IsElectronicInvoice(reportCode))
             measured = Math.Min(measured, paperWidthMillimeters == 58 ? 384 : 512);
         return Math.Max(256, measured / 8 * 8);
+    }
+
+    private static bool IsElectronicInvoice(string? reportCode)
+    {
+        var template = PosPrintTemplateCatalog.SalesInvoice;
+        return reportCode == template.Code || reportCode == PosPrintTemplateCatalog.ForRestaurantSale(template).Code;
     }
 
     private static byte[] EncodeEscPosRaster(Bitmap image)
