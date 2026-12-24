@@ -12,9 +12,9 @@ public sealed class SalesReceiptHtmlRenderer
         CultureInfo.GetCultureInfo("es-CO");
 
     public string Render(OnlineSalesReceipt receipt, int paperWidthMillimeters = 80,
-        string? businessName = null, int? templateVersion = null, bool autoPrint = true)
+        string? businessName = null, int? templateVersion = null, bool autoPrint = true, bool compactQr = false)
     {
-        var parts = RenderParts(receipt, paperWidthMillimeters, businessName, templateVersion, autoPrint);
+        var parts = RenderParts(receipt, paperWidthMillimeters, businessName, templateVersion, autoPrint, compactQr);
         return parts.Start + parts.Ticket + parts.End;
     }
 
@@ -35,7 +35,8 @@ public sealed class SalesReceiptHtmlRenderer
         int paperWidthMillimeters = 80,
         string? businessName = null,
         int? templateVersion = null,
-        bool autoPrint = true)
+        bool autoPrint = true,
+        bool compactQr = false)
     {
         ArgumentNullException.ThrowIfNull(receipt);
         if (paperWidthMillimeters is not (58 or 80))
@@ -73,7 +74,7 @@ public sealed class SalesReceiptHtmlRenderer
         if (isFiscal)
         {
             using var qrData = QRCodeGenerator.GenerateQrCode(
-                receipt.QrPayload!, QRCodeGenerator.ECCLevel.Q);
+                receipt.QrPayload!, compactQr ? QRCodeGenerator.ECCLevel.M : QRCodeGenerator.ECCLevel.Q);
             using var qr = new SvgQRCode(qrData);
             qrSvg = qr.GetGraphic(
                 pixelsPerModule: 4, darkColorHex: "#061f22", lightColorHex: "#ffffff",

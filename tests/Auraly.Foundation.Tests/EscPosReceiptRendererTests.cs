@@ -247,6 +247,38 @@ public sealed class EscPosReceiptRendererTests
     }
 
     [Theory]
+    [InlineData("catalogo-vpfe.dian.gov.co", true)]
+    [InlineData("catalogo-vpfe-hab.dian.gov.co", true)]
+    [InlineData("example.org", false)]
+    public void Direct_thermal_invoice_encodes_one_actionable_qr_with_all_fiscal_fields(string host, bool official)
+    {
+        const string cufe = "abc123";
+        const string fiscalFields = "NumFac: FE42\nValTolFac: 14875.00\nCUFE: abc123";
+        var link = $"https://{host}/document/searchqr?documentkey={cufe}";
+        var canonicalPayload = $"{fiscalFields}\n{link}";
+        var receipt = Receipt() with { Cufe = cufe, QrPayload = canonicalPayload };
+        var renderer = new HtmlReceiptPreviewRenderer();
+
+        var preview = renderer.Render(receipt);
+        var thermal = renderer.Render(receipt, directThermal: true);
+        var expectedPayload = official ? $"{link}#{Uri.EscapeDataString(fiscalFields)}" : canonicalPayload;
+
+        Assert.Contains(QrSvg(canonicalPayload), preview);
+        Assert.Contains(QrSvg(expectedPayload, official ? QRCoder.QRCodeGenerator.ECCLevel.M :
+            QRCoder.QRCodeGenerator.ECCLevel.Q), thermal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(thermal, "<div class=\"qr\">"));
+        Assert.Equal(canonicalPayload, receipt.QrPayload);
+
+        static string QrSvg(string payload, QRCoder.QRCodeGenerator.ECCLevel level = QRCoder.QRCodeGenerator.ECCLevel.Q)
+        {
+            using var data = QRCoder.QRCodeGenerator.GenerateQrCode(payload, level);
+            using var qr = new QRCoder.SvgQRCode(data);
+            return qr.GetGraphic(4, "#061f22", "#ffffff", drawQuietZones: true,
+                sizingMode: QRCoder.SvgQRCode.SizingMode.ViewBoxAttribute);
+        }
+    }
+
+    [Theory]
     [InlineData(105, 158.74, 1.9, 3)]
     [InlineData(73, 158.74, 1.9, 4)]
     public void Thermal_qr_uses_the_integer_module_size_nearest_to_the_web_width(

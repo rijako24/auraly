@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Auraly.Contracts.Sales;
 using Auraly.Pos.Printing;
 
 namespace Auraly.Pos.Edge.Infrastructure;
@@ -32,9 +33,37 @@ public sealed class ShellReceiptPreviewLauncher : IReceiptPreviewLauncher
 
 public sealed class HtmlReceiptPreviewRenderer
 {
-    public string Render(PosReceipt receipt, int? templateVersion = null, bool autoPrint = true) =>
-        new SalesReceiptHtmlRenderer().Render(receipt.ToPrintDocument(),
-            receipt.PaperWidthMillimeters, receipt.BusinessName, templateVersion, autoPrint);
+    public string Render(PosReceipt receipt, int? templateVersion = null, bool autoPrint = true,
+        bool directThermal = false)
+    {
+        var document = receipt.ToPrintDocument();
+        var cameraUrl = directThermal && PosSaleDocumentTypes.IsFiscal(document.DocumentType)
+            ? ThermalCameraUrl(document.QrPayload, document.Cufe)
+            : null;
+        if (cameraUrl is not null)
+            document = document with { QrPayload = cameraUrl };
+
+        return new SalesReceiptHtmlRenderer().Render(document,
+            receipt.PaperWidthMillimeters, receipt.BusinessName, templateVersion, autoPrint,
+            compactQr: cameraUrl is not null);
+    }
+
+    private static string? ThermalCameraUrl(string? fiscalPayload, string? cufe)
+    {
+        var separator = fiscalPayload?.LastIndexOf('\n') ?? -1;
+        if (separator <= 0 || string.IsNullOrWhiteSpace(cufe) ||
+            !Uri.TryCreate(fiscalPayload![(separator + 1)..], UriKind.Absolute, out var url) ||
+            url.Scheme != Uri.UriSchemeHttps || !url.IsDefaultPort || url.UserInfo.Length != 0 ||
+            url.Host is not ("catalogo-vpfe.dian.gov.co" or "catalogo-vpfe-hab.dian.gov.co") ||
+            !url.AbsolutePath.Equals("/document/searchqr", StringComparison.OrdinalIgnoreCase) ||
+            url.Query != $"?documentkey={cufe}" || url.Fragment.Length != 0)
+            return null;
+
+        // Keep the official URL actionable for a phone camera. A reversible
+        // fragment carries the original fiscal fields without sending them to DIAN.
+        var fiscalFields = fiscalPayload![..separator].TrimEnd('\r');
+        return url.AbsoluteUri + "#" + Uri.EscapeDataString(fiscalFields);
+    }
 }
 
 public sealed class HtmlReceiptPreviewPrinter(
